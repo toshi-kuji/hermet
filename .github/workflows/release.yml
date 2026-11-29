@@ -1,0 +1,68 @@
+name: Release
+
+# Makes a release and its tag vX.Y.Z on main. Run it by hand on main (Actions → Release → Run workflow, or the API)
+# with the version: the tag is made here, on the commit the run started from, by this workflow's own token. Nobody
+# pushes a tag: an agent working on this repository releases by running this workflow, not with `git push origin vX.Y.Z`.
+#
+# The version must be the one in the crates (crates/hermet-cli/Cargo.toml): `hermet new` writes a new site's dependency
+# on Hermet at the tag of the CLI's own version, and the README's install line names the same tag. A tag that does not
+# match would point new sites at the wrong crates.
+# Notes (Markdown) can be given: they go above the generated list of changes on the release page.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, vX.Y.Z (the tag is made on main)'
+        required: true
+        type: string
+      notes:
+        description: 'Notes (Markdown) put above the generated list of changes; may be empty'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      # The version and the notes are passed through the environment, never pasted into a script
+      VERSION: ${{ inputs.version }}
+      NOTES: ${{ inputs.notes }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the version
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "Run this workflow on main (it ran on $GITHUB_REF)." >&2; exit 1
+          fi
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "The version must look like v1.2.3 (got \"$VERSION\")." >&2; exit 1
+          fi
+          if [ -n "$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$VERSION")" ]; then
+            echo "The tag $VERSION already exists; choose another version." >&2; exit 1
+          fi
+          # Every crate has the version being released
+          for manifest in crates/*/Cargo.toml; do
+            found=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -1)
+            if [ "v$found" != "$VERSION" ]; then
+              echo "$manifest is version $found, not ${VERSION#v}: set the version in the crates first." >&2; exit 1
+            fi
+          done
+      - name: The lock files match the crates
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --locked --format-version 1 --manifest-path crates/hermet-cli/Cargo.toml > /dev/null
+      - name: Make the release and its tag
+        run: |
+          notes=()
+          if [ -n "$NOTES" ]; then
+            notes=(--notes "$NOTES")
+          fi
+          # Makes the tag on the commit this run checked out
+          gh release create "$VERSION" --title "Hermet ${VERSION#v}" --generate-notes "${notes[@]}" --target "$GITHUB_SHA"

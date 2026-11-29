@@ -1735,6 +1735,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `docs/verification.md` | Verification records and edge-case rules |
+| `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand with the version (see [AGENTS.md](AGENTS.md)) |
 | `docs/ci-examples/` | The workflows the samples are deployed with (`hermet deploy --no-build` across two jobs), as examples to copy: they are not run from this repository |
 | `scripts/` | Dependency allowlist check (`check-deps.cjs`), running a command against a site served by `hermet dev` (`with-hermet-dev.sh`), and other scripts |
 
