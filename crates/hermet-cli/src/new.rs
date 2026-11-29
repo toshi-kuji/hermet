@@ -1,0 +1,246 @@
+//! `hermet new <project>`: generates a minimal Hermet project.
+//!
+//! A freshly generated project passes `hermet check` and `hermet check --deploy`.
+//! Contents: the Gate and Renderer entrypoints, one page, and the configuration in Rust (`cloudflare.rs`, taken into
+//! `build.rs`). The Gate and Renderer cache settings, `main` and the public directory (once Client
+//! Islands or static/ are added) are Hermet's to write. The configuration has the one mode `default`; how to split modes
+//! and where to deploy from (CI or by hand) is up to the site.
+
+use std::{fs, path::Path, process::ExitCode};
+
+use crate::Args;
+
+/// The Hermet repository. Used unless `--hermet-path` is given, at the tag of this CLI's own version ([`HERMET_TAG`]):
+/// the crates a new site builds with are the ones this `hermet` was released with.
+const HERMET_GIT: &str = "https://github.com/toshi-kuji/hermet";
+/// The tag of this CLI's version in [`HERMET_GIT`] (`v0.1.0`).
+const HERMET_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+/// The workers-rs used by the site. Pinned to the same commit as Hermet (the workspace Cargo.toml).
+const WORKER_DEP: &str = r#"{ git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0" }"#;
+/// The configuration of a new site. A real Rust file, so that the test can evaluate it; the Worker name in it stands for
+/// the project's.
+const CLOUDFLARE_RS: &str = include_str!("../templates/cloudflare.rs");
+/// The Worker name written in [`CLOUDFLARE_RS`].
+const TEMPLATE_NAME: &str = "hermet-new-project";
+
+pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
+    let (mut project, mut hermet_path) = (None, None);
+    let mut args = Args::new(args);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--hermet-path" => hermet_path = Some(args.value("--hermet-path")?.to_string()),
+            a if a.starts_with("--") => return Err(format!("new: unknown argument: {a}")),
+            a if project.is_none() => project = Some(a),
+            a => return Err(format!("new: unexpected argument: {a}")),
+        }
+    }
+    let project = project.ok_or("missing project name")?;
+    let dir = Path::new(project);
+    let name = dir.file_name().and_then(|n| n.to_str()).ok_or("cannot read the project name")?;
+    check_name(name)?;
+    if dir.exists() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    let hermet = |krate: &str| match &hermet_path {
+        // A relative path is taken relative to the current directory, not the generated project, and written as an absolute path
+        Some(p) => {
+            let base = crate::canonical(Path::new(p)).map_err(|e| format!("cannot read --hermet-path ({p}): {e}"))?;
+            let at = base.join("crates").join(krate);
+            if !at.join("Cargo.toml").is_file() {
+                return Err(format!("no crates/{krate} in {}", base.display()));
+            }
+            Ok(format!("{{ path = {:?} }}", at.to_string_lossy()))
+        }
+        None => Ok(format!("{{ git = \"{HERMET_GIT}\", tag = \"{HERMET_TAG}\" }}")),
+    };
+    let files = [
+        (
+            "Cargo.toml",
+            CARGO_TOML.replace("{name}", name).replace("{hermet}", &hermet("hermet")?).replace("{hermet_build}", &hermet("hermet-build")?).replace("{hermet_config}", &hermet("hermet-config")?).replace("{worker}", WORKER_DEP),
+        ),
+        ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
+        ("build.rs", BUILD_RS.to_string()),
+        (".gitignore", GITIGNORE.to_string()),
+        ("src/lib.rs", LIB_RS.to_string()),
+        ("src/manifest.rs", MANIFEST_RS.to_string()),
+        ("src/pages/mod.rs", PAGES_MOD_RS.to_string()),
+        ("src/pages/home.rs", HOME_RS.to_string()),
+        ("src/pages/home.html", HOME_HTML.replace("{name}", name)),
+    ];
+    for (file, body) in &files {
+        let to = dir.join(file);
+        fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::write(&to, body)).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    }
+    println!("Created {} ({} files).", dir.display(), files.len());
+    for line in next_steps(&dir.display().to_string()) {
+        println!("{line}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// What to do next, as printed. `hermet dev` builds the one mode `default` and serves it with workerd (the test
+/// follows the lines under "Run it locally" as they are and fetches `/`).
+fn next_steps(dir: &str) -> Vec<String> {
+    vec![
+        "Check it (no Rust compilation, no API calls):".to_string(),
+        format!("  cd {dir}"),
+        "  hermet check".to_string(),
+        "Run it locally (needs worker-build; the first run downloads workerd, about 45 MB, to the cache folder):".to_string(),
+        format!("  cd {dir}"),
+        "  hermet dev".to_string(),
+        "Deploy it (needs CLOUDFLARE_API_TOKEN; the account comes from CLOUDFLARE_ACCOUNT_ID or cloudflare.rs):".to_string(),
+        "  hermet deploy".to_string(),
+        "The Worker's name and what it connects to are in cloudflare.rs.".to_string(),
+    ]
+}
+
+/// Project names are limited to what works both as a Worker name and a Rust package name: lowercase letters, digits, `-`.
+/// Length is capped at the workers.dev hostname limit (63 characters).
+fn check_name(name: &str) -> Result<(), String> {
+    let ok = !name.is_empty()
+        && name.len() <= 63
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && !name.ends_with('-');
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("the project name ({name}) must start with a lowercase letter, contain only lowercase letters, digits, and -, not end with -, and be at most 63 characters (it becomes the Worker name)"))
+    }
+}
+
+const CARGO_TOML: &str = r#"[package]
+name = "{name}"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = {hermet}
+worker = {worker}
+
+[build-dependencies]
+hermet-build = {hermet_build}
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = {hermet_config}
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+# A workspace for this project alone, so that it is not treated as part of a parent workspace when created under one
+[workspace]
+"#;
+
+const BUILD_RS: &str = "// The site's configuration (cloudflare.rs) is evaluated here, at every build, for the mode in HERMET_MODE (default if unset).\n#[path = \"cloudflare.rs\"]\nmod site;\n\nfn main() {\n    hermet_build::run_site(&site::site());\n}\n";
+
+const GITIGNORE: &str = "target/\nbuild/\n.hermet/\n.dev.vars\n.wrangler/\nnode_modules/\n";
+
+const LIB_RS: &str = r#"//! These two entrypoints are all a site writes.
+
+use worker::*;
+
+mod manifest;
+mod pages;
+
+/// Gate: cache disabled. Runs on every request and calls the Renderer.
+#[event(fetch)]
+async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::gate(manifest::app(), req, env, ctx).await
+}
+
+/// Renderer: cache enabled. Returns only HTML that can be shared.
+#[event(fetch, entrypoint = "Renderer")]
+async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::renderer(manifest::app(), req, env, ctx).await
+}
+"#;
+
+const MANIFEST_RS: &str = r#"//! The manifest: entry points (pages, forms, APIs) and how long each is cached.
+
+use hermet::{App, Page};
+
+use crate::pages::home;
+
+pub fn app() -> App {
+    App::new(hermet::generated!())
+        // Every page must choose how long it stays in Workers Cache
+        .page(Page::at("/", home::load).until_deploy())
+}
+"#;
+
+const PAGES_MOD_RS: &str = "pub mod home;\n";
+
+const HOME_RS: &str = r#"//! The first page: the view (what the HTML shows) and `load`, which makes it. The manifest registers `load` at `/`.
+//! `load` takes nothing, so it can read only what is deployed with the code, and the page can be cached until the next
+//! deploy (`.until_deploy()`).
+
+use hermet::Result;
+
+pub struct HomeView {
+    message: &'static str,
+}
+hermet::template!(HomeView, "pages/home.html");
+
+pub async fn load() -> Result<HomeView> {
+    Ok(HomeView { message: "Running on Hermet." })
+}
+"#;
+
+const HOME_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{name}</title>
+{hermet:head}
+</head>
+<body>
+<h1>{name}</h1>
+<p>{message}</p>
+</body>
+</html>
+"#;
+
+/// The template itself, as the Rust it is (for the test below).
+#[cfg(test)]
+#[path = "../templates/cloudflare.rs"]
+mod template;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+
+    /// What a new site deploys: its Worker, built with worker-build, with the Gate and Renderer cache settings Hermet adds, no
+    /// cron, and workers.dev on.
+    #[test]
+    fn the_template_deploys_one_worker_with_the_gate_and_renderer_settings() {
+        use hermet_build::target;
+        let evaluated = hermet_config::evaluate(&hermet_config::Ctx::with_env("default", []), &template::site()).unwrap();
+        let after = target::Resolved::from_config_json(&evaluated.to_json(), false).unwrap();
+        assert_eq!(after.name.as_deref(), Some(TEMPLATE_NAME));
+        assert!(target::diagnose_resolved(&after).is_empty(), "{:?}", target::diagnose_resolved(&after));
+        let metadata = after.upload_metadata("index.js", None);
+        assert!(metadata.contains(r#""cache_options":{"enabled":true}"#) && metadata.contains(r#""exports":{"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
+        assert_eq!(after.schedules_json().unwrap(), "[]");
+        assert_eq!(after.subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
+        assert_eq!(after.main(), Some("build/index.js"));
+        assert!(matches!(target::build_command(&after.table), Ok(target::Build::WorkerBuild(argv)) if argv == ["worker-build", "--release"]));
+        // Only `default` is defined: the steps printed name default's file
+        assert_eq!(template::site().mode_names().unwrap(), ["default"]);
+        assert!(next_steps("x").contains(&"  hermet dev".to_string()));
+    }
+
+    /// The project's name takes the place of the template's Worker name, and nothing of the template's name is left.
+    #[test]
+    fn the_project_name_becomes_the_worker_name() {
+        let text = CLOUDFLARE_RS.replace(TEMPLATE_NAME, "my-site");
+        assert!(text.contains("Worker::new(\"my-site\")") && !text.contains(TEMPLATE_NAME), "{text}");
+        assert_eq!(CLOUDFLARE_RS.matches(TEMPLATE_NAME).count(), 1);
+    }
+}

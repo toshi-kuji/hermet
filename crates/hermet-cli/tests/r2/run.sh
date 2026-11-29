@@ -1,0 +1,30 @@
+#!/bin/bash
+# hermet dev's R2 stand-in (src/dev/r2.js) against what Wrangler 4.162.0's local R2 gave for the same calls
+# (worker.js: puts, heads, gets with ranges and conditions, lists, deletes; values of 0 bytes, exactly 1 MiB, 2.5 MiB).
+#   bash run.sh            runs worker.js by workerd alone on r2.js and compares with expected.txt; exit 1 on a difference
+#   bash run.sh record     writes expected.txt from wrangler dev (WRANGLER names its executable); only for a new Wrangler
+# workerd is the one hermet dev downloaded (the newest under the cache folder), or HERMET_WORKERD_BIN.
+set -u
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+# On Windows (Git Bash) the programs started below are not MSYS programs: give them a path they can open
+command -v cygpath >/dev/null 2>&1 && work=$(cygpath -m "$work")
+pid=
+trap '[ -n "$pid" ] && { kill $pid 2>/dev/null; wait $pid 2>/dev/null; }; rm -rf "$work"' EXIT
+if [ "${1:-}" = record ]; then
+  cp worker.js wrangler.json "$work/"
+  (cd "$work" && exec "${WRANGLER:-wrangler}" dev --config wrangler.json --port 8795 --ip 127.0.0.1 >"$work/log" 2>&1) &
+  pid=$!
+  for i in $(seq 60); do curl -s -m 60 -o "$work/out" -f "http://127.0.0.1:8795/run" && break; sleep 1; done
+  [ -s "$work/out" ] || { echo "wrangler dev gave nothing"; tail -5 "$work/log"; exit 1; }
+  cp "$work/out" expected.txt
+  echo "recorded $(wc -l < expected.txt) answers"
+  exit 0
+fi
+bin=${HERMET_WORKERD_BIN:-$(ls -t "${XDG_CACHE_HOME:-$HOME/.cache}"/hermet/workerd/*/workerd* 2>/dev/null | head -1)}
+[ -x "$bin" ] || { echo "no workerd: run hermet dev once, or set HERMET_WORKERD_BIN"; exit 1; }
+mkdir "$work/state" && cp worker.js config.capnp "$work/" && cp ../../src/dev/r2.js "$work/r2.js" || exit 1
+(cd "$work" && exec "$bin" serve config.capnp >"$work/log" 2>&1) &
+pid=$!
+for i in $(seq 30); do curl -s -m 60 -o "$work/got.txt" -f "http://127.0.0.1:8794/run" && break; sleep 0.5; done
+if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "r2.js: $(wc -l < expected.txt) answers, all as Wrangler 4.162.0's local R2 gave them"; else echo "r2.js differs from the recorded answers (< recorded, > r2.js):"; head -60 "$work/diff" | cut -c1-400; tail -5 "$work/log"; exit 1; fi

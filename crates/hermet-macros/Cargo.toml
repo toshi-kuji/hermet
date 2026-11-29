@@ -1,0 +1,12 @@
+[package]
+name = "hermet-macros"
+version = "0.1.0"
+license = "MIT"
+edition = "2021"
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+hermet-syntax = { path = "../hermet-syntax" }

@@ -1,0 +1,89 @@
+# The hermet CLI on macOS and Windows (2026-11-29). CI (ci.yml) runs on Linux only; this workflow checks what depends on
+# the operating system: the CLI's own tests, downloading and unpacking the pinned workerd, serving a sample with hermet
+# dev (D1, KV, public files), reaching its local storage, stopping it (on Windows also with Ctrl-C in its console),
+# rebuilding on a change, and the comparisons with Wrangler's recorded answers (public files, R2, D1, KV). Nothing is deployed and no Cloudflare token is used.
+#
+# Manual only (workflow_dispatch): macOS and Windows runners count several times the minutes of a Linux runner in a
+# private repository, so this is not run on every push.
+name: CLI on macOS and Windows
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Without the list of crates being compiled: the log is read to find what failed
+  CARGO_TERM_QUIET: "true"
+  # One place for the workerd that hermet dev downloads, on every operating system (the comparisons look there too)
+  XDG_CACHE_HOME: ${{ github.workspace }}/.cache-os
+
+jobs:
+  cli:
+    name: hermet CLI on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hermet-tools
+      - name: cargo test (CLI)
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
+      # The steps below run even when an earlier one failed, so one run shows everything that differs on this system
+      - name: Build the shop sample (D1, KV, public files)
+        if: ${{ !cancelled() }}
+        working-directory: examples/shop
+        run: hermet build
+      - name: hermet dev - download workerd, serve the shop, reach its D1 and KV, stop it
+        if: ${{ !cancelled() }}
+        working-directory: examples/shop
+        run: bash ../../scripts/check-hermet-dev-os.sh 8788 /products
+      # Ctrl-C in the console of a running hermet dev (Windows only: on Linux and macOS the step above stops it with a
+      # signal). The script starts it in a console of its own and sends that console a Ctrl-C
+      - name: hermet dev - Ctrl-C in its console (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        working-directory: examples/shop
+        shell: pwsh
+        run: ../../scripts/check-hermet-dev-ctrl-c.ps1 8787
+      - uses: actions/setup-node@v4
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 22
+      # hermet dev rebuilds when a file changes: the version from before answers meanwhile, a build that passes takes its
+      # place, a failing one leaves it (examples/min-form/tests/watch.cjs), and a new version that cannot start (a
+      # failing migration) leaves nothing served until the next change (examples/shop/tests/watch-migration.cjs)
+      - name: hermet dev builds and serves a change (examples/min-form/tests/watch.cjs)
+        if: ${{ !cancelled() }}
+        working-directory: examples/min-form
+        run: node tests/watch.cjs
+      - name: hermet dev, a rebuild whose new version cannot start (examples/shop/tests/watch-migration.cjs)
+        if: ${{ !cancelled() }}
+        working-directory: examples/shop
+        run: node tests/watch-migration.cjs
+      # hermet keeps its own worker-build: with none on PATH, the first build installs the verified one under the cache
+      # folder with cargo (a few minutes), and it passes the check of where it was installed from
+      - name: hermet build installs worker-build when none is on PATH (scripts/check-worker-build-install.sh)
+        if: ${{ !cancelled() }}
+        working-directory: examples/min-form
+        run: bash ../../scripts/check-worker-build-install.sh
+      - name: hermet dev's answers for public files, as Wrangler gave them (crates/hermet-cli/tests/front/run.sh)
+        if: ${{ !cancelled() }}
+        run: bash crates/hermet-cli/tests/front/run.sh
+      - name: hermet dev's R2 stand-in, as Wrangler's local R2 answered (crates/hermet-cli/tests/r2/run.sh)
+        if: ${{ !cancelled() }}
+        run: bash crates/hermet-cli/tests/r2/run.sh
+      - name: hermet dev's D1 stand-in, as Wrangler's local D1 answered (crates/hermet-cli/tests/d1/run.sh)
+        if: ${{ !cancelled() }}
+        run: bash crates/hermet-cli/tests/d1/run.sh
+      - name: hermet dev's KV stand-in, as Wrangler's local KV answered (crates/hermet-cli/tests/kv/run.sh)
+        if: ${{ !cancelled() }}
+        run: bash crates/hermet-cli/tests/kv/run.sh

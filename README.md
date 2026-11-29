@@ -1,0 +1,1745 @@
+# Hermet
+
+**SSR. Islands. Rust.**
+
+Hermet is an SSR/Islands framework for Cloudflare Workers, written in Rust.
+
+A page's HTML is the same for every visitor and is cached at the edge. The parts that differ per user (Server Islands) and the parts that run only in the browser (Client Islands) are kept separate. Which data may be shared with whom is enforced by types, the manifest, and the delivery architecture, not by developer discipline.
+
+> **Early prototype.** Hermet depends directly on commits from two unmerged workers-rs pull requests ([#1078](https://github.com/cloudflare/workers-rs/pull/1078), [#1079](https://github.com/cloudflare/workers-rs/pull/1079)). The API will change. Nothing is published on crates.io. Hermet has had no independent security audit: what it enforces is described in this README and checked by its own tests, and that is all. Review it yourself before you rely on it for a production site. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Contents
+
+- [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
+- [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
+- [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
+- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, `hermet deploy`, deployment settings
+- [Repository layout](#repository-layout)
+- [License](#license)
+- Verification records and edge-case rules live in a separate document: [docs/verification.md](docs/verification.md)
+
+## How it works
+
+```
+Browser
+  │
+  ▼
+Gate (the Worker's default entrypoint; runs on every request, in front of the cache)
+  ├─ Authentication, members-only checks, forms and APIs
+  ├─ Requests the page from the Renderer entrypoint, path only ──▶ Workers Cache ──▶ Renderer (does not run on a HIT)
+  │                                                                                  └─ Renders the page's HTML, the same for everyone (SSR)
+  └─ Streams that HTML, then streams each Server Island as the Gate renders it
+```
+
+| Part | Where it runs | What it holds |
+|---|---|---|
+| **Renderer** | The Worker's entrypoint named `Renderer`, behind Workers Cache | Renders, on request, the page's HTML that is the same for everyone (or for everyone allowed in): layout and body together. It never receives the Request, cookies, or the user |
+| **Server Islands** | Gate | Per-user data (cart contents, login state, and so on), streamed as a continuation of the same response |
+| **Client Islands** | Browser | Client-side behavior, as Custom Elements (Declarative Shadow DOM or light DOM) |
+
+A page is rendered on the server when it is requested (SSR), and the HTML that is the same for everyone is cached: on a cache miss, the Renderer entrypoint renders the shared layout, the page body and the components factored out of it (`components/`) together, for that URL, and Workers Cache keeps the result. Islands add what cannot be shared: a Server Island is rendered per request by the Gate and streamed after the shared HTML; a Client Island carries client-side JS. An Island can do both. (In this README, "shell" means only an outer frame prerendered at build time, into which content is put when the page is served. Hermet does not have one yet.)
+
+Because Hermet targets Cloudflare only, application code (the Gate) can sit in front of the cache. That makes a few things straightforward: redirecting signed-out visitors to the login page on the server, sharing one cached copy of a members-only page among all members, and delivering per-user content without a second request.
+
+### Where state lives (why most sites need no client-side store)
+
+What a Hermet site usually does without is a client-side store: application state kept in the browser and kept in sync with the server (Redux, Zustand, React Context, a client-side fetch cache). Hermet puts together what each page needs on the server, on every request.
+
+| What | Where it lives | How the browser gets it |
+|---|---|---|
+| Content that is the same for everyone (or for every member of a type) | Shared data (`shared_d1`, `shared_kv`, `shared_r2`) | The Renderer renders it into HTML; Workers Cache shares it |
+| Content per user (cart, favorites, the signed-in name) | Sessions and user data (the cart in `examples/shop` is a table of the shop's D1, next to the products) | The Gate reads the session; a Server Island renders the HTML and streams it in the same response |
+| The result of a form | The server: the handler checks the input, changes the data, and purges the cached shared HTML the change affects | A 303 to the next page, which is rendered from the data as it is now. For an input it did not accept (nothing changed), the page again with the input and the reasons, 422 |
+| What is happening on screen (editing, reviewing, sending; a menu open) | The Client Island's own variables and attributes (`hidden`, `disabled`); typed input stays in the form's own fields | It stays on that page; it is never sent anywhere or carried to another page |
+
+Why that is enough:
+
+- **Every navigation is a new page from the server** (a multi-page site). Nothing in browser memory survives from one page to the next, so there is nothing to carry over or to throw away when it goes stale.
+- **The data has one copy, on the server.** A form that changed the data answers with a 303 (Post/Redirect/Get), so there is no browser copy to patch afterwards. (A form that changed nothing because it did not accept the input may answer with the page instead: `Reject::Invalid`, [Forms and APIs](#forms-and-apis).) If the change affects cached shared HTML, the handler purges it; if the purge is rate-limited, that HTML stays until its TTL. Server Islands are rendered per request and always show the data as it is.
+- **Per-user parts are rendered on the server.** A cached page is personalized by its Server Islands, not by fetching user data in the browser and keeping it in state.
+- **When a Client Island updates without reloading, the value comes from the server's response.** "Add to cart" in `examples/shop` calls the API, announces the returned count with a DOM event (`cart:changed`), and each Island that shows the count updates itself. Nothing keeps the count in the browser.
+
+`examples/min-form` shows the split: the fields hold what was typed, `x-contact-form` keeps only whether it is editing, reviewing or sending, and the 303 to `/thanks` is how the server says the message was received.
+
+What is still the browser's:
+
+- **A page shown again from the browser's history is a snapshot, not a new response.** With the back-forward cache, Back can show the page as it was left, Server Island HTML included (Chromium did so for min-form's `/`, served with `Cache-Control: private, no-store`). A Client Island whose state must not come back as it was (min-form's "sending") resets it on `pageshow` when `event.persisted` is true. That event does not say whether a submission succeeded; only the server knows.
+- **State kept across pages in the browser brings syncing back.** A "sent" flag in `sessionStorage`, for example, has to be kept in line with what the server actually did, by the site. Consider a session (read by the Gate) or a hidden form field first.
+- **Some screens do need client-side state**: offline use, real-time co-editing, a large editor that works with a lot of data without page loads. Hermet has no store for them; that state lives inside the Client Island.
+
+## Getting started
+
+### Prerequisites
+
+Needed for either development workflow (see [Development workflow](#development-workflow-with-or-without-wrangler) below):
+
+- Rust (stable) with the `wasm32-unknown-unknown` target
+- The `hermet` command, installed with Cargo (one line, below)
+- A network connection for the first run, which takes a few minutes: the first command that builds (`hermet build`, `hermet dev`, `hermet deploy`) installs the worker-build Hermet is verified with (1–2 minutes, once), and the first site build takes about 30 seconds (it also downloads wasm-bindgen and wasm-opt)
+
+To run a site locally, `hermet dev` needs nothing more: it downloads the pinned workerd (Cloudflare's Workers runtime, one executable; about 45 MB, once, checked by SHA-256) and unpacks it with the system's `tar`.
+
+Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet dev` serves every sample without them). Building, static generation included, and deploying do not use them:
+
+- Node.js 22.12 or later (required by Wrangler 4.162.0; tested with v26) and Wrangler 4.162.0 (run it with `npx wrangler@4.162.0`; no sample has a `package.json` any more)
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --git https://github.com/toshi-kuji/hermet --tag v0.1.0 hermet-cli --locked   # installs hermet
+```
+
+(Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
+
+**worker-build is installed for you.** A site's build runs `worker-build`, and the one Hermet needs is not a release yet: it is a commit of workers-rs (pull request #1079, which includes #1078). The worker-build of crates.io (`cargo install worker-build`) has the same version number, 0.9.0, but does not emit the Renderer entrypoint. So `hermet` keeps its own: the first `hermet build`, `hermet dev` or `hermet deploy` installs that commit with Cargo under the cache folder (`$XDG_CACHE_HOME` or `~/.cache`, then `hermet/worker-build/<commit>/`; `%LOCALAPPDATA%` on Windows) and runs it from there. A worker-build on your `PATH` that is that same commit is used instead (nothing is installed); one that is not (the crates.io one, say) is passed over. `hermet check --deploy` installs nothing: before the first build it says, as a warning, that the build will. A build command in `cloudflare.rs` that names a path to a worker-build is run as written and checked as before (its version, and where it was installed from; a warning when that cannot be told). `hermet deploy --no-build` builds nothing, so it does not look at worker-build.
+
+### Create a minimal site
+
+```sh
+# Run it anywhere. The new site depends on Hermet at the tag of your hermet (with a clone of this repository instead:
+# hermet new my-site --hermet-path <path to the clone>)
+hermet new my-site
+cd my-site
+hermet check                # checks configuration, templates, CSS, and Client Island JS (the site's own code is not compiled; the first run downloads dependencies)
+hermet build                # builds the Worker (worker-build) without a Cloudflare token; about 30 seconds the first time
+hermet dev                  # builds and serves it at http://127.0.0.1:8787 with workerd (no Node.js, no Wrangler); Ctrl-C stops it
+```
+
+This creates a one-page site (9 files) with no login and no database. `hermet build` writes the Worker to `build/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
+
+| File | Contents |
+|---|---|
+| `Cargo.toml`, `build.rs` | `crate-type = ["cdylib"]`; depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
+| `cloudflare.rs` | The Cloudflare configuration, in Rust. Shown below |
+| `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)) |
+| `src/manifest.rs` | The manifest, with one page (`/`) |
+| `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`), and `mod.rs`, which lists the pages |
+| `.gitignore` | `target/`, `build/`, `.hermet/`, and so on |
+
+```rust
+// cloudflare.rs as written by hermet new (its header comment left out). compatibility_date must be 2025-11-17 or later (ctx.exports)
+use hermet_config::*;
+
+pub fn site() -> Site {
+    // One function per mode. `default` is the one used when no `--mode` is given. To add another (a development Worker
+    // with its own name and storage, say): `Site::new(default).mode("dev", dev)`, then `hermet deploy --mode dev`
+    Site::new(default)
+}
+
+fn default(_: &Ctx) -> Result<Config, ConfigError> {
+    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("my-site")))
+}
+```
+
+Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from nothing else: it does not read `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, and every `hermet` command stops before anything else when one of them is next to `cloudflare.rs` (`config.wrangler_file`) or when there is no `cloudflare.rs` (`config.missing`). The cache settings for the Gate and the Renderer entrypoint, `main`, and the public directory (once you add a Client Island or files under `static/`) are not written in `cloudflare.rs`: Hermet adds them. For `wrangler dev`, the build writes a configuration Wrangler reads (`.hermet/wrangler/<mode>.json`; see [Development workflow](#development-workflow-with-or-without-wrangler)).
+
+- This step passes the checkout you installed the `hermet` command from to `--hermet-path`, so the generated site builds with the same version of Hermet. The dependencies are written as paths into that checkout. Without the flag, `hermet new` writes them as this repository's git URL (its default branch) instead.
+- To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
+- To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
+
+### Choose where HTML is rendered
+
+You choose when and where HTML is rendered for each page. Static generation is a per-page setting, so it can coexist with pages rendered on request in the same site (`examples/status` mixes the two). For details, see [Rendering and serving HTML](#rendering-and-serving-html).
+
+| | Rendered on request (the usual case) | Static generation: render program in the site's package | Static generation: render program in a package of its own |
+|---|---|---|---|
+| How to write it | `Page::at(…).cache(…)` or `.until_deploy()` | `Build::prerender()` in `cloudflare.rs`, a `[[bin]]` of the site, `native = "<the site's package>"` in Cargo.toml; `Page::at(…).prerender(paths)` shares the list of URLs | `Build::prerender()` in `cloudflare.rs`, `native = "<render package>"` in Cargo.toml |
+| When HTML is rendered | On request (by the Renderer entrypoint; the result goes into Workers Cache) | At build time (by the program, on the build machine) | At build time (by the program, on the build machine) |
+| Served by | The Worker | Static Assets (the Worker does not run) | Static Assets (the Worker does not run) |
+| Server Islands, members-only pages (`only_for`), `redirect_with` | Supported | Not supported | Not supported |
+| Client Islands | Supported | Supported (the Worker build writes their JS) | They run on the generated page, but the render package cannot emit their JS |
+| Images and fonts under `static/` | Supported | Supported | Not supported in the render package yet |
+| Rendering code in the production Wasm | Yes | Yes (the same pages are built for the Worker) | No |
+| Files at a fixed URL (`/favicon.svg` and the like) | Not possible (`static/` files get content-hashed names) | Possible (in the post-processing step or the render program) | Possible (in the post-processing step or the render program) |
+| Node.js and Wrangler needed to build | No | No | No |
+| Sample | `examples/shop`, `examples/law` | `examples/prerender-worker` | `examples/guide` |
+
+### Development workflow (with or without Wrangler)
+
+There are three ways to develop: without a local Worker (A), with `hermet dev` (B; workerd alone, since 2026-11-29), or with Wrangler's `wrangler dev` (C). Deployment is the same for all: `hermet deploy`, or `hermet deploy --no-build` if CI builds and deploys in separate jobs (see [hermet deploy](#hermet-deploy)).
+
+| | A. Develop without a local Worker | B. `hermet dev` | C. `wrangler dev` |
+|---|---|---|---|
+| Wrangler (and Node.js) on the developer's machine | Not needed | Not needed | Needed |
+| What you can check locally | `hermet check` (`--deploy`, `--full`), `cargo test`, `hermet build` (static generation included), the public-directory check (`hermet-check-public`), and the generated HTML (`.hermet/public`) | Everything in A, plus the Worker's responses (routes, redirects, 404s, middleware, Islands, forms), responses with `_headers` and `_redirects` applied, statically generated pages, D1, KV and R2 with local data, and the site's own caching and purging (which pages are cached, that a write purges them) on local stand-ins | Everything in A, plus the Worker's responses, responses with `_headers` applied, Service Workers, R2, and statically generated pages |
+| Where you verify the Worker's behavior | On Cloudflare, after deploying | In `hermet dev`; what Cloudflare itself does (its cache, the purge rate limit, D1, KV and R2 as services) after deploying; see [Local vs. production](#local-vs-production) | In local `wrangler dev` (Workers Cache and purge only after deploying; see [Local vs. production](#local-vs-production)) |
+| Sites it serves | Any | Sites with D1, KV, R2, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`) | Any |
+
+No CI build needs Wrangler either:
+
+| Kind of site | Wrangler in the CI build |
+|---|---|
+| No static generation (the build is worker-build; `examples/shop`, `examples/law`) | Not needed |
+| Static generation (`[package.metadata.hermet.prerender] native = "…"`; `examples/guide`, `examples/prerender-worker`) | Not needed (the pages are rendered by a program of the site's, natively) |
+| The deploy job (`hermet deploy --no-build`) | Not needed (only Rust and `hermet`; neither the site's `build.rs` nor worker-build runs) |
+
+The samples (shop, law, guide) use neither Node.js nor Wrangler in CI, for building or deploying. For a working example to adapt to your own CI, see [docs/ci-examples/deploy-guide.yml](docs/ci-examples/deploy-guide.yml) (`hermet build` and check → hand over the artifacts → `hermet deploy --no-build`). The guide sample is configured in `cloudflare.rs`, so three things are handed over together: the Worker's folder (`build/`), `.hermet/public`, and the build record `.hermet/build-record.json`; `hermet deploy --no-build` sends nothing unless they match.
+
+**A. Develop without a local Worker**
+
+`hermet` is all that is installed (see [Prerequisites](#prerequisites)). `hermet check-public` is the check of the public folder; the same check is also a command of its own, `hermet-check-public` (`cargo install --path crates/hermet-build --bin hermet-check-public` in a clone of this repository), which the samples' CI uses.
+
+```sh
+hermet check                  # configuration, templates, CSS, Client Island JS (the site's own code is not compiled)
+hermet build                  # builds mode default (and runs static generation when the site uses it), without a token
+cargo test                    # the parts of the site that run natively
+hermet-check-public           # checks all of .hermet/public before it is served
+```
+
+`examples/guide` renders natively, but it still uses fhl (v0.7.2) to convert the Markdown body. Put it on your PATH or point the `FHL` environment variable at the executable. (For CI, see `.github/actions/hermet-tools/action.yml`, which downloads the release binary and verifies its SHA-256.)
+
+You verify the Worker's behavior after deploying. Deploy to a Worker separate from production (another mode) and open the workers.dev URL that is printed. For a site created with `hermet new`, add a mode `dev` with its own Worker name to `cloudflare.rs`:
+
+```rust
+pub fn site() -> Site {
+    Site::new(default).mode("dev", dev)
+}
+
+fn dev(_: &Ctx) -> Result<Config, ConfigError> {
+    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("my-site-dev")))
+}
+```
+
+```sh
+export CLOUDFLARE_API_TOKEN=…      # for how the account is chosen, see "hermet deploy" below
+hermet check --mode dev            # can mode dev be deployed with hermet deploy? (makes no API calls)
+hermet deploy --mode dev           # builds and deploys mode dev's Worker
+```
+
+- Pass the same `--mode` to both the check and the deploy. Without `--mode`, the deploy checks look at mode `default`.
+- A mode's function returns its whole configuration: a site that uses D1 or KV gives mode `dev` its own development storage there. (`examples/shop` is the example: its mode `dev` reads its Worker name and storage IDs from environment variables, and the example under [hermet deploy](#hermet-deploy) shows how to create the storage.)
+- Anyone who knows a workers.dev URL can open it.
+- You deploy every time you want to try a change.
+- `hermet deploy` cannot yet upload a version without changing production (the equivalent of `wrangler versions upload`). For preview URLs, it only reports whether they are enabled.
+- The generated HTML is readable under `.hermet/public`, but its links are absolute paths such as `/guide/…/` and the CSP from `_headers` is not applied, so opening a file directly does not behave like the site.
+
+**B. Develop with `hermet dev`**
+
+```sh
+hermet dev                   # builds mode default as hermet build does, then serves http://127.0.0.1:8787 (--port to change)
+hermet dev --no-build        # the build in place (it must match its build record, as for hermet deploy --no-build)
+hermet dev --fresh           # empty local storage first
+hermet dev --mode dev        # another mode of cloudflare.rs
+```
+
+- It runs the same build output a deploy sends, on workerd, the runtime Cloudflare runs Workers on. Neither Node.js nor Wrangler is used, and nothing is sent to Cloudflare: the D1 and KV IDs in `cloudflare.rs` are not used.
+- workerd is one pinned version (1.20261113.1, the one Wrangler 4.162.0 ships). The first run downloads its package for your OS and CPU from the npm registry to the cache folder (`$XDG_CACHE_HOME` or `~/.cache`, then `hermet/workerd/<version>/`; `%LOCALAPPDATA%` on Windows), checks its SHA-256 against the value in the CLI, and unpacks the executable with `tar`. To use a workerd already on the machine (offline, or a CI cache), set `HERMET_WORKERD_BIN` to it. Run on Linux x86-64, macOS arm64 and Windows x86-64 (GitHub's runners; `.github/workflows/cli-os.yml`, started by hand, runs the CLI's tests, the shop on `hermet dev` and the two comparison tests on the last two); the other two packages (Linux arm64, macOS x86-64) are pinned by hash and were not run.
+- What stands in for Cloudflare, each a small script the CLI hands to workerd (`crates/hermet-cli/src/dev/`):
+  - **Public files** (`.hermet/public`, the pages of static generation included): answered before the Worker, as Static Assets does with its default settings. A page's `index.html` answers its folder's URL (`/notes/hello/`), and the other spellings of the same page (`/notes/hello`, `/notes/hello/index.html`) get a 307 to it. `_redirects` is applied first (static and pattern rules, the statuses 301, 302, 303, 307, 308, and 200 for another file's content); a rule that breaks a limit is left out and listed at start. `_headers` rules (patterns with `*` and `:name`) are added to every answer given here. These follow the asset worker of the Wrangler version Hermet is tested with: `crates/hermet-cli/tests/front/run.sh` compares 291 answers with the ones that Wrangler gave (its oddities included: a pattern with two `*`, or with a `:name` that begins another `:name`, matches nothing there and here; here it is listed at start). Not here: `ETag` and `If-None-Match`.
+  - **D1**: each binding is a database in workerd's own SQLite, kept in `.hermet/dev/<mode>/state`. For each binding with a folder `db/migrations/<BINDING>/`, the files not applied yet are applied at start, in the same order and with the same history table (`hermet_d1_migrations`) as `hermet d1 migrate`. A file changed after it was applied stops the start; `--fresh` begins again. What a Worker gets back from the binding (`exec`, `all`, `run`, `first`, `raw`, `batch`; the value types; the errors and their words; a failed batch leaves nothing) is as Wrangler's local D1 gives it: `crates/hermet-cli/tests/d1/run.sh` compares 55 answers with the ones that Wrangler gave.
+  - **KV**: each binding is a namespace kept the same way (a write is read back at once). `get` (one key or a list of up to 100, by type), `getWithMetadata`, `put` (expiration, TTL, metadata), `delete` and `list` (prefix, limit, cursor) answer as Wrangler's local KV does, with the same limits and refusals (a TTL below 60 seconds, a key over 512 bytes, metadata over 1024 bytes, a value over 25 MiB): `crates/hermet-cli/tests/kv/run.sh` compares 136 answers with the ones that Wrangler gave.
+  - **R2**: each binding is a bucket kept the same way (values in rows of 1 MiB). It has `head`, `get` (a range, a `Range` header, `onlyIf`), `put` (HTTP and custom metadata, checksums, `onlyIf`), `delete` and `list` (prefix, delimiter, limit, cursor), written after Wrangler's local R2: `crates/hermet-cli/tests/r2/run.sh` compares 92 answers with the ones that Wrangler gave. Multipart uploads are not there (refused).
+  - **The Renderer's cache and purge**: kept in memory between the Gate and the Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-renderer-cache`), per member type where the page is, and `deps.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
+- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV or R2 binding stops the start.
+- Until the migration files are applied, every request is answered 503: no page is rendered from a half-made database (or kept by the cache stand-in). `Ready:` is printed once requests reach the site.
+- What it does not serve stops it before anything is built: public-file options beyond the folder (`Assets::binding`, `html_handling`, `not_found_handling`).
+- These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV or R2: the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, and a path prefix purge matches by plain text prefix. Verify those after deploying.
+- **A change in the site folder is built and served.** While `hermet dev` runs it looks at the site folder (every 0.4 seconds; no file-watching library): every file except what a build writes directly under it (`.hermet`, `build`, `target`; a folder of that name deeper down, `src/pages/build` say, is looked at), and at any depth `node_modules`, names that start with a dot other than `.dev.vars`, and the files editors leave while saving. A link to a folder is followed. `--watch <path>` adds a folder or a file outside the site folder (repeatable), for example a crate the site depends on by path; a path that is not there stops the start. When something changed, it says which files and builds as at start:
+  - While the build runs, the version from before keeps answering. (The public files are the folder `.hermet/public` itself, so a build that rewrites them shows through before the Worker is exchanged.)
+  - A build that passes takes its place: the workerd from before is stopped and a new one started on the same port and the same local storage, with the migration files not applied yet applied. For that moment (about a second) requests are refused or get a 503. The Renderer's cache stand-in starts empty; D1, KV and R2 data stay. `--fresh` empties the storage at start only.
+  - A build that fails leaves the version from before in place: the error is printed, and the next change is built.
+  - A build whose output is the same as what is served (the same configuration, Worker files, public files, `.dev.vars` and migration files) restarts nothing.
+  - If the new one cannot start after the one from before was stopped (a migration file that fails, for example), nothing is served until the next change builds; `hermet dev` says so.
+  - Run on Linux, macOS and Windows (`examples/min-form/tests/watch.cjs`; a new version that cannot start: `examples/shop/tests/watch-migration.cjs`).
+  - `--no-watch` turns this off; with `--no-build` it is off (there is nothing to rebuild with). A script that starts `hermet dev` and writes into the site folder should pass one of them.
+- Stopping `hermet dev` stops workerd: with Ctrl-C everywhere; on Linux and macOS also when `hermet dev` is sent SIGTERM or SIGHUP (it tells workerd to stop and ends when workerd has, with exit status 0); on Linux also when it is killed outright. On Windows only Ctrl-C does. Run: SIGTERM on Linux and macOS; on Windows, `kill` from Git Bash (no workerd, no open port and no `admin.json` were left) and Ctrl-C in the console of `hermet dev` (`scripts/check-hermet-dev-ctrl-c.ps1`: `hermet dev` and workerd ended and the port closed; `admin.json` stayed, and the next `hermet dev` removes it).
+- For a script that needs a running site, see `scripts/with-hermet-dev.sh` (`examples/knowledge-base/tests/local.sh` uses it).
+- **Cron triggers are not fired on their schedule.** Run the scheduled job (`App::cron`) once, from another terminal in the site folder, with `hermet dev cron`: it runs as the mode's cron trigger would, and prints `Done` once the scheduled handler has returned, together with what it handed to `ctx.waitUntil`. The exit status is 1 when the handler threw (a panic included; the error is in the output of `hermet dev`) or the Worker has no scheduled handler. A job that reports its own failure and returns is `Done`: when `App::cron` returns `Err`, Hermet logs it and the handler returns, as on Cloudflare, so look at the output of `hermet dev`. A mode with several cron triggers needs `--cron "<expression>"`, which must be one of them. The way in is the same as for the two commands below (`admin.json`), so a page open in a browser cannot start the job.
+- **The local D1, KV and R2 of a running `hermet dev`** can be read and written from another terminal, in the site folder: `hermet dev d1 <BINDING> "<SQL>"` (prints the result as JSON), `hermet dev d1 <BINDING> --file <file>` (every statement of an SQL file, or none of them: for test data that is not a migration), `hermet dev r2 <BINDING> get <key> | put <key> --path <file> [--content-type <type>] | delete <key> | list [--prefix <p>]`, and `hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | delete <key> | list [--prefix <p>]`, with `--mode <name>` for another mode. `kv put <key> --path <file>` takes the value from a file (for a value that is not text). `kv get` prints the value as stored, with no newline added; put `--` before SQL or a value that starts with `--`; an empty key is refused (in `kv`, also `.` and `..`; an R2 key travels in the query, so those are only characters there). They reach only that local storage, never Cloudflare, and say so when no `hermet dev` of that mode is running. `hermet dev` leaves the way in (a port on 127.0.0.1 and a token) in `.hermet/dev/<mode>/admin.json`, readable by you alone (the folder is 0700 and the file 0600 on Linux and macOS): written once the site is ready (after the migrations), and removed when it stops, however it stops. The shop's tests use them (`examples/shop/tests/store.cjs`), and so does the shared KV test site (`examples/shared-kv-checks/tests/shared-kv.cjs`, with `hermet dev cron`); the law sample's README loads its statute and its audio with `d1 --file` and `r2 put`.
+
+**C. Develop with `wrangler dev`**
+
+```sh
+# A site created with hermet new (configured in cloudflare.rs; no package.json, so the version Hermet is tested with is named here).
+# Wrangler has no file of its own to find: the build writes one per mode, and you pass it
+hermet build                                                       # builds mode default and writes .hermet/wrangler/default.json
+npx wrangler@4.162.0 dev --config .hermet/wrangler/default.json    # run in the site folder; serves http://localhost:8787 (--port to change)
+
+```
+
+- Wrangler runs the build command in that file (`hermet build --mode default`) when it starts, and again when the sources or `cloudflare.rs` change.
+- Each sample's README covers its port, variables, and local D1 setup ([examples/law/README.md](examples/law/README.md)). The shop runs on `hermet dev` ([examples/shop/README.md](examples/shop/README.md)).
+- The checks and tests from A work here too. Deploy the same way as in A (`hermet deploy`, from CI or by hand).
+
+### Four roles
+
+| Role | Where and when it runs | What it does |
+|---|---|---|
+| **Builder** (`hermet build`) | At build time, locally or in CI | Checks the HTML, CSS, JS and configuration; collects the CSS; extracts Client Island JS; computes the CSP hashes; static generation |
+| **Gate** (`exports.default`) | In the Worker, on every request (cache off) | Authentication, members-only checks (`only_for`) and redirects; forms, APIs and webhooks; requests the page from the Renderer; renders Server Islands and streams them in the same response |
+| **Renderer** (`exports.Renderer`) | In the Worker, behind Workers Cache (cache on; does not run on a HIT) | Renders the shared HTML (SSR) and checks its `data-island` placeholders and `{hermet:head}` (a mismatch returns 500 and is not stored); serves shared public files and public text; purges the cache when the Gate asks (`POST /__hermet/purge`) |
+| **Patcher** (`hermet-patch`) | In the visitor's browser | Moves each `<hermet-patch>` that arrives later in the stream into its `data-island` element |
+
+Files served by Static Assets (images and fonts in `static/`, Client Island JS, statically generated pages) never reach the Worker, so the Gate does not run for them.
+
+**The Gate and the Renderer are two entrypoints of one Worker**, not two Workers (`#[event(fetch)]` and `#[event(fetch, entrypoint = "Renderer")]` in `src/lib.rs`):
+
+| | Gate | Renderer |
+|---|---|---|
+| Called by | Requests from browsers (except what Static Assets serves directly) | Only the Gate, through `ctx.exports`. No public URL reaches it |
+| Cache | Off: runs every time | On: on a HIT its code does not run |
+| Receives | Cookies, the session, the query string, form and API input | The path only: the Gate rebuilds the request without the query, cookies or headers. For a page with HTML per member type, also the member type name (`ctx.props`); for a file that is the same for everyone (`Download::public_file`), a single `Range` |
+
+**Order within a page response.** Server Islands start when the Gate requests the page from the Renderer (they do not wait for it). A fragment that finishes early is held until the shared HTML has been sent, then fragments follow in the order they finish. If the Renderer returns anything other than 200, the Gate returns that response and sends no fragments. An Island registered twice on one page is caught by the Gate after the access decision and before the Renderer request or any Island starts (that page returns 500).
+
+**Why a small script (`hermet-patch`) instead of no JS.** Each way of avoiding JS gives something up:
+
+- Embedding each Island at its placeholder, in document order: no script is needed, but a slow Island holds back all the HTML after it.
+- Declarative Shadow DOM `<slot>`s filled by elements streamed later: no script and still streaming, but the page body lives in a shadow root, which constrains global CSS, `document.querySelector`, form association, `#id` anchors and ARIA ID references.
+
+Hermet sends the shared HTML first and lets `hermet-patch`, about 1 KB written directly into `<head>` by `{hermet:head}` (allowed in the CSP by its hash; the fragments themselves carry no script), move the later fragments into the ordinary DOM.
+
+## Writing a site
+
+Site code is split into three layers.
+
+| Layer | Role | Knows about | Does not know about |
+|---|---|---|---|
+| App (the manifest) | Declares entry points (pages, forms, APIs) and member types, and routes requests | Entry-point paths and kinds, `Cache`, `only_for`, `Member` | Page content, Islands, `User` |
+| Pages and handlers | Render content, including any conditional rendering | Load, Islands, templates, `User` | Other entry points |
+| Middleware (optional) | Blocks or redirects before the App; adds headers on the way out. Cannot produce content | `Request` (read-only), Cloudflare request metadata, `Bindings` (the site's D1, KV, secrets and variables) | The destination, `Member`, `User` |
+
+You write two entrypoints, the manifest, and the Rust and HTML for each page and component.
+
+**Files and folders.** The folder gives a file's role; file names are plain (`product.rs`, `product.html`; snake_case by convention):
+
+| Folder | What goes there | `<script>` | CSS layer |
+|---|---|---|---|
+| `src/pages/` | Pages and their parts: `product.rs` (the view type and Load) and `product.html` | Not allowed (put JS in a component) | `pages` |
+| `src/components/` | Everything else: shared parts (`badge.html`), the layout (`layout.html`), Server Islands (`cart.rs` + `cart.html`), and components with client JS (`counter.html`) | At most one per file; the build takes it out and serves it | `components` (`layout` for a file directly in `components/` whose name starts with `layout`) |
+
+- HTML anywhere else under `src/`, or with one of the old role suffixes (`.page.html`, `.server.html`, `.client.html`), stops the build (`html.unknown_role`), with where HTML goes.
+- A template is a `.html` file: `hermet::template!` refuses any other name (`.htm` and so on). The build finds templates by that name before compiling, to take out their `<script>` and collect their CSS, so a template under another name would lose both without an error.
+- A page and a component may share a name (`pages/cart.html` and `components/cart.html`). Two components whose `<script>` would be served under the same name (`components/shop/cart.html` and `components/admin/cart.html`) stop the build.
+- **Which components render per-user data?** Not the file name or the folder: a component is a Server Island when a page's or a layout's template wires its render function in `islands { … }`. That function is called by the Gate and is the only place that receives the session. Everything else under `components/` is rendered by whoever calls it: into the shared HTML when a page's `load` does, into an Island's fragment when a Server Island's render function does. One component can be used both ways, with the same type and the same HTML: the knowledge base's article row is rendered by the Renderer in the default view of `/tags/{tag}` and by that page's Server Island in the other orders and pages (`ArticleRow`, `src/components/tag_listing.rs`). The same holds for a form's 422 answer: the post form is rendered empty by the Renderer on `/posts/new` and with the author's text by the form's handler (`Reject::Invalid`).
+- **Components and their roles.** Everything under `src/components/` is a component:
+
+  ```text
+  Component (src/components/)
+  ├── plain component : rendered as it is into whatever calls it: the shared HTML, or an Island's fragment (layout, badge, ...)
+  ├── Server Island   : a data-island placeholder plus islands { … }, filled per user later in the response
+  └── Client Island   : has a <script type="module"> and runs in the browser
+      (one component can be both a Server Island and a Client Island, for example cart.html)
+  ```
+- **Where a part lives.** A small piece of HTML that one page or one component needs (a row, a note shown only sometimes, a link) is a template of its own, and it goes in the folder of the one that uses it:
+
+  | The part | Where |
+  |---|---|
+  | Used only by one page's `load` | `src/pages/<page>/` |
+  | Used only inside one component (a Server Island, a Client Island, a larger shared part) | `src/components/<component>/`; the component itself stays `src/components/<component>.rs` and `<component>.html` |
+  | Used by several pages or components; the layout | directly in `src/components/` |
+
+  ```text
+  src/                                 (the knowledge base)
+    pages/
+      home.rs, home.html
+      article.rs, article.html
+      article/                         parts only article.rs renders
+        paragraph.html, tag.html
+      tag.rs, tag.html  …
+    components/
+      mod.rs
+      layout.html                      directly in components/, named layout*: the layout layer
+      article_row.html                 used by the home page and by tag_listing
+      search.html, next_field.html     Client Islands
+      header.rs                        a Server Island
+      header/                          its parts
+        guest.html, signed_in.html, new_post.html
+      tag_listing.rs, tag_listing.html     rendered by the Renderer and by a Server Island
+      tag_listing/
+        pager_link.html, empty.html, empty_back.html
+      post_form.rs, post_form.html         rendered by the Renderer and by a Server Island
+      post_form/
+        notice.html, error.html, nothing.html
+  ```
+
+  `src/pages/` and `src/components/` then list the pages and the main components, and the one-line parts are under their owner's name. The shop and the law sample are arranged the same way (685115d): for example `shop/src/components/cart_detail/{empty,guest,row,table}.html`, `law/src/pages/article/{item,nav,paragraph}.html`; the parts that several pages or components use (the shop's `badge.html` and `product_link.html`, which two Islands list; the law sample's `link_row.html`) stay directly in `components/`. What the build checks, and what is only how the samples are written:
+  - Checked: a part under `src/pages/` cannot have a `<script>`; a part in a component's folder is in the `components` CSS layer whatever its name (only a file directly in `components/` named `layout*` is the layout); two files may have the same name in different folders (`post_form/error.html`, `checkout/error.html`), unless both have a `<script>`.
+  - Because of that last rule, a component with a `<script>` is `components/search.html`, not `components/search/index.html`: its JS is served as `/assets/<file name>.<hash>.js`, so every `index.html` with a `<script>` would ask for the same name.
+  - By convention: a part that only fills values has no `.rs` of its own. Its type and its `template!` line are in the owner's `.rs` (private to it). When the part grows work of its own, give it a `.rs` beside its HTML (`pages/article/error.rs`, `mod error;` in `article.rs`) and call it as a plain function.
+  - By convention: `render` is the name of a function wired in `islands { … }`, and of nothing else. A function that builds a part for any caller has another name (`PostForm::empty()`, `tag_listing::listing(&shared, …)`); taking `&Shared`, it serves a page's `load` and a Server Island alike. The name is for the reader: what keeps a page from calling an Island's function is its arguments (it takes the session).
+  - A file's local CSS classes are named from its path, so a part in its own file cannot share a local class with its owner's file: give the part its own `<style>`, or put the class in `global.css`.
+  - `components/` is not split into Islands and shared parts: being a Server Island is a registration, not a property of the file, and the same component is often both.
+- **A component's `<script>` is a public asset.** The build takes it out of the file, and `{hermet:head}` loads it on every page, served without authentication. Write it as a custom element, and put no secrets or members-only logic in it. A natively rendered static generation package (`examples/guide/render`) cannot emit this JS yet (the build stops with `static_site.client_island`).
+
+```rust
+// src/lib.rs
+#[event(fetch)]
+async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::gate(manifest::app(), req, env, ctx).await
+}
+
+#[event(fetch, entrypoint = "Renderer")]
+async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::renderer(manifest::app(), req, env, ctx).await
+}
+```
+
+```rust
+// src/manifest.rs
+pub fn app() -> App {
+    App::new(hermet::generated!())
+        .sessions(Sessions::kv("SESSIONS").members([REGULAR, VIP]))   // the cookie holds only a user tag and an ID; the data is in KV. Routing looks only at Member
+        .login("/login")             // guests who open a members-only page are sent here
+        // Every page must choose how long it stays in Workers Cache. The content (Load and Islands) is defined by the page's page()
+        .page(Page::at("/about", about::page()).until_deploy())   // about's Load does not take Shared
+        .page(
+            Page::at("/products/{id}", product::page())
+                .cache(Cache::Ttl(300))
+                .tags(|p| vec![format!("product-{}", p.get("id").unwrap_or_default())]),
+        )
+        .page(Page::at("/members", members::page()).cache(Cache::Ttl(600)).only_for([REGULAR, VIP]))
+        .page(Page::at("/offers", offers::page()).only_for([REGULAR, VIP]).cache(Cache::Ttl(600)))
+        // State-changing entry points (the Gate checks Origin and more before calling them)
+        .form(Form::at("/cart/add", cart::add))
+        .api(Api::post("/api/cart", cart::add_json))
+}
+```
+
+Only sites with login need `.sessions(…)` and `.login(…)`. A site created with `hermet new` has neither.
+
+### Pages
+
+A page is a Load plus its Server Islands. The Islands are written where their placeholders are: in the page's template declaration (`islands { … }`), and the layout's in the layout's. Load receives only a read-only handle for shared data (`Shared`) and the path parameters (`RouteParams`).
+
+Pages do not receive the query string (`?q=…`, `?sort=…`). The Gate requests the page from the Renderer entrypoint with the path only, so the HTML is the same whatever the query. To vary content by a value the user chooses, put the value in a path segment (`/products/in-stock`, `/search/{q}`), let a Server Island of the page receive it ([`with query(…)`](#passing-the-pages-query-to-a-server-island-with-query)), or call an `Api::get` from a Client Island (it does receive the query; see [Forms, APIs, and cache purge](#forms-apis-and-cache-purge)).
+
+When several routes (pages and the public text entry points described below) match one path, **segments are compared left to right and the route with a literal segment first wins**. Between `/docs/search` and `/docs/{slug}`, `/docs/search` wins. Neither the order in the manifest nor the kind of route matters.
+
+```rust
+pub struct ProductView { name: &'static str, price: String }
+// product.html is a whole document (<head>…</head> and <body>). Its data-island="cart" is filled by cart::render
+hermet::template!(ProductView, "pages/product.html", islands { "cart": cart::render });
+
+// The load goes to Page::at as it is (see the manifest below); the Island comes with the view
+pub async fn load(_shared: Shared, params: RouteParams) -> Result<Option<ProductView>> {
+    let Some(p) = catalog::find(params.require("id")?) else { return Ok(None) }; // 404
+    Ok(Some(ProductView { name: p.name, price: catalog::yen(p.price) }))
+}
+```
+
+**Reading a path value: `params.require("id")?` for one the route must have, `params.get("id")` for one that may not be there.** `require` returns an error when the route has no such name, which happens when the name here and the `{id}` in the manifest differ. The mistake is not caught at build time; it shows when the entry point runs, as what it is: a page's `load` answers 500 and the log says `load /products/1: no route parameter "idd" (the route has: id)`. A Server Island that uses it fails alone ("Could not load." in its place, the rest of the page is served), and a `Download::private` handler answers 500. With `params.get("idd").unwrap_or_default()` the same mistake gives an empty value, and a product that exists answers 404 as if it did not. `get` stays for values that are optional, such as an Island in the shared layout that looks at `slug` only on pages that have one.
+
+**A path value is the text, not the `%xx` spelling.** `/tags/c%2B%2B` gives `c++` and `/tags/%E6%86%B2%E6%B3%95` gives `憲法`, so the value can go to `WHERE tag = ?` as it is. A value that is not UTF-8, or that would hold a `/` (`%2F`), matches no route: the path answers 404. `+` stays `+` (it is a space only in a query). Fixed segments are compared as written.
+
+```html
+<!-- src/pages/product.html -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{name}</title>
+{hermet:head}
+</head>
+<body>
+<h1>{name}</h1>
+<p class="price">{price} yen</p>
+<div data-island="cart"><p>Checking your cart…</p></div>
+</body>
+</html>
+```
+
+`{hermet:head}` expands to the JS Hermet uses to insert Islands, plus the Client Island JS. The `data-island` element is a placeholder shown until the Server Island arrives.
+
+If the build produces any JS or CSS (that is, if the site has a `data-island`, a component with a `<script>`, a `<style>`, or `src/global.css` anywhere), every page must place `{hermet:head}` exactly once inside `<head>` and close it with `</head>`. (`{hermet:head}` also carries the site's CSS, so leaving it out drops the styles too. Placing it inside a `<template>` or in `<body>` makes the Renderer entrypoint return 500.) A page without the layout is itself a whole document (that is what lets it go to `Page::at` as it is), so it has its own `<head>` with `{hermet:head}`. In a site with no Islands, no `<style>`, and no `global.css`, `{hermet:head}` is empty and not required. `data-island` must be lowercase, double-quoted, non-empty, and free of interpolation.
+
+| Manifest | Use it when |
+|---|---|
+| `.until_deploy()` | The page changes only when you deploy. The Worker version is part of the cache key, so the cache starts empty after each deploy. Only pages whose Load does not take `Shared` (`PageBody::bundled`) can choose this |
+| `.cache(Cache::Ttl(seconds))` | You can state the acceptable staleness in seconds |
+| `.cache(Cache::None)` | No staleness is acceptable (the Renderer entrypoint renders it every time) |
+
+An until-deploy cache entry is rendered separately in each data center, whenever the first request arrives there. If Load could read a database, each data center could keep different content until the next deploy, so writing `.until_deploy()` on a page whose Load takes `Shared` is a compile error. Data that ships with the deploy is read directly, from Rust constants or `include_str!`.
+
+```rust
+pub fn page() -> BundledPageBody { framed(PageBody::bundled(load)) }
+pub async fn load(_params: RouteParams) -> Result<Option<AboutView>> { … }   // does not take Shared
+```
+
+A shared layout (header, footer) is a component of your site, not a Hermet mechanism. Load returns only its own view, and a function of yours puts it in the layout with `.layout(layout)`. That function returns a whole document (the layout's template has `<head>…</head>` and then `<body>`): `.layout()` closes the page, so the `PageBody` it gives (`PageBody<Closed>`, written `PageBody`) is the page as it will be served. The layout's own Islands (the header) are written in the layout's template declaration, so every page put in it gets them.
+
+```rust
+// src/components/mod.rs (site code; a component rendered with the page)
+pub trait PageView: Template { fn title(&self) -> String; }
+
+pub struct Layout { title: String, main: PageMarkup }   // the page, from main.into_markup()
+// layout.html's data-island="header" is filled by header::render
+hermet::template!(Layout, "components/layout.html", islands { "header": header::render });
+
+// .layout gives the view as a PageMain: read it with view(), render it with into_markup()
+fn layout<V: PageView>(main: PageMain<V>) -> Layout {          // private
+    Layout { title: main.view().title(), main: main.into_markup() }
+}
+
+// .layout wires the page's Islands (its view's islands { … }) and the layout's (the header)
+pub fn framed<V: PageView + 'static, K, D>(body: PageBody<V, K, D>) -> PageBody<Closed, K, D> {
+    body.layout(layout)
+}
+
+// A page whose template is a fragment with its own Island (the law sample's article: favorite)
+hermet::template!(ArticleView, "pages/article.html", islands { "favorite": favorite::render });
+pub fn page() -> PageBody { framed(PageBody::new(load)) }
+```
+
+```rust
+// src/manifest.rs: the route, who may open it, and how long it is cached. The Islands stay with the pages and the layout
+.page(Page::at("/products/{id}", product::load).cache(Cache::Ttl(300)))
+.page(Page::at("/law/{slug}/{num}", article::page()).cache(Cache::Ttl(600)))
+```
+
+**`.map` or `.layout`.** Both turn what Load returned into a whole document with your function. They differ in whose Islands they wire:
+
+| | Wires | Load may return |
+|---|---|---|
+| `.layout(f)` | the view's Islands **and** the document's (the layout's) | a template (`V: Template`) |
+| `.map(f)` | only the document's (what `f` returns) | anything, plain data too (`PageBody::new(load).map(to_document)`) |
+
+`.layout(f)` gives `f` the view as a `PageMain<V>`, which only Hermet makes: `main.view()` reads it and `main.into_markup()` renders it for the layout's main content. That is the only way to render a view that has Server Island placeholders into another template: `Markup::of` and `Markup::each` refuse a template with a `data-island` (it does not implement `EmbeddableTemplate`), because `Markup` keeps no type and the Islands would not be wired. So putting such a view in the layout with `.map` (where your function would call `Markup::of(&view)`) is a compile error at that call, naming the view's type (prototype, 2026-11-26; before, it compiled and the page returned 500 on its first render). Still check in a test that each Island's fragment arrives (count them; a 200 alone does not show it). The law sample's `tests/islands.cjs` does this.
+
+**Where a mismatch is caught.** Within one template, `hermet::template!` checks the `islands { … }` block against the template at compile time (`hermet check --full`), with the file and line: a name with no placeholder (a misspelling), a placeholder with no entry, a placeholder written twice, a name written twice; a placeholder only inside `<template>` is not one. An entry is a render function's path (a closure is refused), and a function of the wrong type is reported at its entry. A page and its layout with a placeholder of the same name stop `hermet build` (the check in `.layout`). A template with placeholders and no block does not compile either: the block is the only way to register a Server Island. One name registered twice on one page makes that page return 500: `.layout` stops a page and its layout with the same name at build time, but two documents composed one after the other (`.map(first).map(second)`) each add their own Islands, so the same name can still come twice. The Gate stops that page before the Renderer is called and before any Island starts, after the access decision (a guest still gets the login page, a member not allowed 403); other pages are not affected (the shop's `/checks/island-twice`, local-checks build only). A template with placeholders given to `Markup::of` or `Markup::each` (including a view put in the layout with `.map`), or returned by a Server Island's render function, is a compile error at that call or entry (`hermet check --full`; the type has no `EmbeddableTemplate`). **No placeholder inside another** (2026-11-27): an Island's fragment replaces its placeholder's content, so a placeholder inside another would be lost whichever arrives first. Within a template the macro stops it (the file and the inner one's line). Across the page and its layout, the page's HTML is a `PageMarkup` (from `main.into_markup()`), which the macro accepts only in a layout document, outside its placeholders: `<header data-island="header">{main}</header>` does not compile, and neither does a fragment with a `PageMarkup` field (it could be embedded anywhere). Everything else is caught by the Renderer entrypoint: it checks that the `data-island` attributes on start tags in the rendered HTML match the registered Islands one to one (the text `data-island="…"` inside body content does not count), and on a mismatch returns 500 and does not cache the response, so a page does not sit on "loading" forever.
+
+**Whole document or fragment.** A view that is a whole document (`hermet::template!` made it from a template with `<head>…</head>` and then `<body>`) goes to `Page::at` as it is, as a `load` or a `PageBody`: the page is that document, with the Islands its template wires. A view that is a fragment, meant for the site's shared layout, is put into it on the page side with `.layout(layout)` (`framed(…)` above); a `PageBody` of a fragment passed to `Page::at` without it is a compile error that says so. So is a `.map(f)` whose `f` returns a fragment or `Markup` (not a page with its `<head>`), a `PageBody` whose `load` returns rendered `Markup`, and a site's own `impl PageDocument` (only Hermet implements it). (Until 2026-11-26 a whole document needed `.plain()` first; that method is gone.)
+
+**A page whose view is a whole document can pass its `load` to `Page::at` as it is** (no `PageBody` at all); the Server Islands its template wires come with it. This is what `hermet new` writes:
+
+```rust
+// src/pages/home.rs
+pub struct HomeView { message: &'static str }
+hermet::template!(HomeView, "pages/home.html");   // home.html has <head>…</head> and <body>: a whole document
+
+pub async fn load() -> Result<HomeView> {
+    Ok(HomeView { message: "Running on Hermet." })
+}
+
+// src/manifest.rs
+.page(Page::at("/", home::load).until_deploy())
+```
+
+- **Arguments**: `Shared`, `RouteParams` and `Member`, in this order, each optional (eight shapes, from `load()` to `load(Shared, RouteParams, Member)`). They mean what they mean on a `PageBody`: a `load` that takes `Shared` cannot be `.until_deploy()`, and one that takes `Member` is rendered once per member type and needs `.only_for(…)` before the cache is chosen. The request, the session and `Deps` cannot be taken.
+- **Return value**: `Result<View>`, or `Result<Option<View>>` where `None` is a 404.
+- **The view must be a whole document.** `hermet::template!` marks a template that has `<head>…</head>` and then `<body>` (outside comments, `<template>`, `<style>`, `<script>` and attribute values) as a `DocumentTemplate`, and choosing the cache (`.cache()`, `.until_deploy()`, `.prerender()`) asks for one. A fragment meant for a shared layout, or a `load` that returns `Markup`, does not compile: put that page in the layout with a `PageBody` (`framed(PageBody::new(load))` in the samples, which uses `.layout`). This is decided by the template alone, so it holds on a site with no JS or CSS too.
+- **Server Islands** come with the view: its template's `islands { … }` (the product page above), never the manifest. A template with placeholders must have the block (there is no other way to register a Server Island, since 2026-11-27).
+
+### Templates
+
+Only Hermet can implement the types that may be interpolated into a template (`TextValue`, `AttrValue`). Convert your own types to `String` or a number before putting them in a view field. (If sites could implement these traits, they could interpolate unescaped values.)
+
+Templates are HTML files. `{field}` interpolates a field of the view type.
+
+- You can interpolate only into element content and quoted attribute values.
+- HTML comments must not contain `<script>`, `<style>`, or `<template>` tags (so that Hermet and the browser never parse the file differently). For the same reason, the comments a browser ends early are refused: `<!-->`, `<!--->`, and a comment with `--!>` in it.
+- You cannot interpolate directly after `<` or `&`. `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>`, `<plaintext>`, `<!…>` (other than `<!DOCTYPE>` and comments), `<?…>`, and attributes on end tags are not allowed either. Browsers parse all of these differently from Hermet (found by fuzzing and differential testing against browsers; see [Tests](#tests)).
+- `<title>` and `<textarea>` must not contain `<`. Values interpolated into them are escaped like attribute values (`Markup` and `TrustedHtml` cannot be interpolated there). `<noscript>` is not allowed.
+- `<script>` and `<style>` must be written in the ordinary form with an end tag (`<script/>` or a missing end tag is an error). `<script>` is not allowed inside `<template>`.
+- Create templates only with `hermet::template!`. A hand-written `impl Template` fails the build.
+- `href` and `src` accept only the validated `Url` type (as do `xlink:href`, `action`, `formaction`, `poster`, `cite`, `data`, and `ping`). The whole attribute value must be a single `{field}`.
+- You cannot interpolate into `srcset` or `imagesrcset` (URL lists) or into a `<meta>` with `http-equiv` (literal values are fine). A `<meta>` with `name`, such as `<meta name="description" content="{desc}">`, accepts interpolation.
+- SVG animation elements (`<set>`, `<animate>`, `<animateMotion>`, `<animateTransform>`) can change attributes such as link targets, so none of their attributes accept interpolation. Animations with literal values are fine.
+- Event-handler attributes such as `onclick`, and the `style` attribute, are not allowed.
+- **Branches and loops are Rust; a template only fills values.** The server renders the page either way, so the question is only where the decision is written, and Rust already has `match`, `if / else` and iterators, checked by the compiler. An element-level `if` in templates was built and taken out again (2026-11-28, `8fc6a45` and `4ede753`). Writing one screen both ways showed: the Rust did not get shorter; "shown" and "not shown" became two `bool` fields that can both be true or both false, and the side not shown still needed an empty value, where a `match` picks exactly one and the compiler finds a missing case; "none or one" had two ways to be written; and each further need (`else`, a value that may be absent) would have grown a second language beside Rust. What templates cost instead is small files, which the folders above keep with their owner.
+- Loops (`Markup::each(...)`) and embedding another template (`Markup::of(...)`) are done in Rust. Neither takes a template with a `data-island` placeholder, or a whole document: placeholders belong to a page's or a layout's template, which wires them (see [Pages](#pages)). A placeholder cannot be inside another.
+
+**Why templates are `.html` files bound with `hermet::template!`.**
+
+- Editors and GitHub treat them as HTML: highlighting, Emmet, and highlighting inside `<style>` and `<script>` work without a plugin.
+- The syntax is plain HTML plus `{field}` and `{hermet:head}` (no `if` or `for`), so it never breaks HTML's grammar. Templates live under `src/`; what is served is written to `.hermet/public/`.
+- `hermet::template!(View, "pages/home.html", …)` turns the file into `&'static str` pieces and `self.field` references at compile time, so a misspelled field or a non-`Url` value in `href` is a compile error and no template engine ships in the Wasm. It uses `include_str!`, so editing the HTML triggers a rebuild. The macro uses only the standard `proc_macro`; the HTML is parsed by Hermet's own `hermet-syntax`.
+- The path relative to `src/` (`"pages/home.html"`) is hashed with the same string by the macro (HTML) and the build (CSS), so the CSS scope names always match. One `.rs` can bind several `.html` files.
+- The macro generates escaping for each field's type and position. A template with `<head>` and `</head>` followed by a `<body>` start tag also implements `DocumentTemplate`, which is how registering a page tells a whole document from a fragment. Hand-written `Template` and `DocumentTemplate` impls stop the build.
+
+### Styles (CSS)
+
+Write styles in a `<style>` element in the HTML of the page or component they belong to. Put site-wide styles (resets, element rules, classes used by two or more files, color variables) in `src/global.css`.
+
+```html
+<!-- components/counter.html -->
+<x-counter class="counter" name="qty">
+  <button type="button" data-step="-1">−</button>
+  <output>1</output>
+  <button type="button" data-step="1">+</button>
+</x-counter>
+<style>
+  .counter { display: inline-flex; gap: 8px; }
+  .counter button { width: 2em; }
+</style>
+```
+
+- The build merges every `<style>` and `global.css` into one stylesheet, emitted as a single `<style>` in `{hermet:head}`. However many times a component is rendered, its CSS appears once.
+- Classes defined in a file's own CSS (local classes) are renamed per file, for example to `counter_1a2b3c`. The `class` attributes in the HTML are renamed to match, so they never collide with `.counter` in another file. Classes in `global.css` keep their names.
+- The cascade order is `@layer global, layout, components, pages`. Component and page rules beat `global.css` regardless of specificity. `!important` is allowed only in `global.css`.
+- Express state with `data-*` or `aria-*` and select on the attribute in CSS (`[data-open]`). Do not toggle classes from JS; the build renames them, so the selector would not match.
+- A `<style>` inside Declarative Shadow DOM (`<template shadowrootmode>`) is left as is.
+- `::highlight(name)` (CSS Custom Highlight API) is allowed in component CSS and in `global.css`. The name must match the one registered in `CSS.highlights` from JS, so it is not renamed like a local class. The parentheses take a single name. This lets you show highlights without rewriting the body HTML.
+
+The build fails on:
+
+- A selector that does not start with a class from the same file (`button { … }` belongs in `global.css`)
+- A class that appears in the CSS but in no `class` attribute in the same file
+- A local class with the same name as a class in `global.css`, or duplicate `@keyframes` names within the site
+- Attribute selectors on `class` (`[class~="x"]`), ID selectors, sibling combinators (`+`, `~`), functional pseudo-classes such as `:is()` (`:nth-child()` is allowed), CSS nesting, `url(…)`, and at-rules other than `@media` and `@keyframes`
+
+### Static files (images and fonts)
+
+Images and fonts placed under the site's `static/` directory are served from the same site (Cloudflare Static Assets).
+
+```
+static/
+  fonts/serif-0.woff2
+  img/logo.png
+```
+
+- **Only for files that are public without authentication.** A request that matches a file is answered without going through the Gate, so members-only images and private documents must not go here.
+- Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed. Anything that could act as a document on the same site, such as HTML, fails the build.
+- An SVG opened directly by URL is a document in which scripts can run on the site's origin (they do not run when the SVG is loaded through `<img>` or as a favicon). For that reason, when a site serves SVGs, Hermet adds one rule for them to `_headers`. SVGs under `static/` get the rule at build time; SVGs that static generation places in the site (such as `/favicon.svg`) get it when the output is applied. You do not write anything.
+  ```
+  /*.svg
+    Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox
+    X-Content-Type-Options: nosniff
+  ```
+  - With this rule, scripts (`<script>`, `onload=`, and so on) do not run even when the SVG is opened directly, and the document is isolated from the site's origin. `<style>` elements and `style` attributes inside the SVG still work.
+  - Use a lowercase `.svg` extension (rule URLs are case-sensitive).
+  - SVGs under `static/` are served with content-hashed names like every other static file. To serve one at a fixed URL such as `/favicon.svg`, place it with static generation.
+  - If you add your own rules to `_headers`, do not remove these two headers (`! Content-Security-Policy`) or set `X-Content-Type-Options` to another value in a rule that matches SVGs. The public-directory check (`hermet-check-public`, `hermet deploy`, including `--no-build`) verifies that the restriction applies to every SVG and stops if it does not (`public.svg`).
+  - If you produce the output without Hermet's build or static generation, add the rule above yourself.
+  - The verification record and the exact rules of the check are in [docs/verification.md](docs/verification.md#svg-rules).
+- Symbolic links are not allowed (including `static/` itself), because a link could expose a file outside `static/` without authentication. The build fails.
+- The build writes each file to `.hermet/public/` under a content-hashed name and has it cached for one year (`immutable`). Hermet serves `.hermet/public` itself (the configuration need not, and may not, name it).
+- In templates, use `hermet::static_url!("img/logo.png")`. It returns the content-hashed `Url`, and a missing file is a compile error.
+- Fonts can be referenced only inside a top-level `@font-face` in `global.css`, as a path relative to `static/`, for example `url("fonts/serif-0.woff2")`. The build rewrites it to the served path. `url()` is not allowed anywhere else.
+- If the site has images, the CSP gets `img-src 'self'`; if it has fonts, `font-src 'self'`. Images and fonts from other sites cannot be loaded.
+- Choose where the `@font-face` CSS goes with `[package.metadata.hermet] font_css` in Cargo.toml. Japanese fonts are split into many files, each with its own character range, so the CSS for one typeface approaches 100 KB (measured in `examples/law`).
+  - `"inline"` (default): included in each page's `<style>` with the rest of the CSS, so it is sent with every HTML response.
+  - `"external"`: only the `@font-face` rules go into a content-hashed `/static/fonts.<hash>.css`, which browsers cache for a long time. It is loaded with `<link rel="stylesheet">`, so on a first visit the first paint waits for this file. `'self'` is added to `style-src` in the CSP.
+  - `"deferred"`: the same file as `external`, loaded without blocking rendering (fetched with `<link rel="preload">`, then a small script allowed by hash adds the stylesheet; without JS, a `<link>` inside `<noscript>` is used). With `font-display: swap`, text is shown in a system font until the web font arrives. In a site where Hermet emits no JS, this loads the same way as `external`.
+- A page opened just before a deploy may request a file from the previous version and get a 404. For a font, the text is shown in a system font, and reloading fixes it.
+
+### Audio and video
+
+The CSP is `default-src 'none'`, so by default neither `<audio>` nor `new Audio()` can play anything. A site that plays media declares the allowed sources in Cargo.toml, which adds `media-src` to the CSP.
+
+```toml
+[package.metadata.hermet]
+media = ["self", "blob"]
+```
+
+- The only allowed values are `"self"` (URLs on the same site) and `"blob"` (`blob:` URLs created by page JS with `URL.createObjectURL()`). Other sites and `data:` are not allowed; any other value fails the build.
+- `"blob"` is for playing audio received from a POST API as a `blob:` URL. Only the page's own JS can create a `blob:` URL, scripts are allowed by hash only, and Trusted Types is enforced, so injected code has no way to create one.
+- Without the declaration, no `media-src` is added.
+- Serve the audio files themselves with `Download::public_file` (the same audio for everyone, cached) or `Download::private` (members-only audio). Both honor Range requests, so seeking works (see [Forms, APIs, and cache purge](#forms-apis-and-cache-purge)).
+
+### Web app manifest and icons
+
+A page that loads a web app manifest (`<link rel="manifest">`) or icons that the site places at fixed URLs (`/favicon.png`, `/icons/…`) declares it in Cargo.toml. The declaration adds `manifest-src 'self'` and `img-src 'self'` to the CSP. "Manifest" here means the Web App Manifest that browsers read, not Hermet's manifest (`src/manifest.rs`).
+
+```toml
+[package.metadata.hermet]
+manifest = ["self"]
+images = ["self"]
+```
+
+- The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without `manifest`, no `manifest-src` is added. Without `images`, `img-src 'self'` is still added whenever `static/` contains images, as before.
+- Both declarations apply to pages rendered by the Worker and to statically generated pages. (For other directives, a site using static generation can edit `_headers` itself, as in the Service Worker case below.) When static generation renders natively, write the declarations in the render package's Cargo.toml (`examples/guide/render/Cargo.toml`).
+- Placing the files and writing the `<link>` are your job. A site that uses static generation can place files at fixed URLs during generation. A site that does not has no way to place a file at a fixed URL yet (files under `static/` are served with content-hashed names). Images under `static/` get `img-src 'self'` without any declaration.
+- A page that registers a Service Worker also needs `worker-src` and a Trusted Types policy allowance. Hermet has no declaration for these yet; `examples/guide` edits `_headers` during generation.
+
+### Shared data
+
+A page's Load reads data through `Shared`, from a D1 database declared in the manifest. A site normally has one database, with a table for each kind of data (`articles`, `posts`, `carts`), and declares it here: the Renderer reads it, and forms, APIs, Server Islands and the scheduled job read and write the same database through `deps.bindings()`.
+
+```rust
+App::new(hermet::generated!()).shared_d1("DB")   // the D1 database the Renderer may read
+
+pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ProductView>> {
+    let row: Option<Row> = shared.first("DB", "SELECT * FROM products WHERE id = ?", &[id.into()]).await?;
+    …
+}
+```
+
+- `Shared` is read-only. It accepts a single statement that starts with `SELECT`.
+- Use `shared.first` for one row (`Option<Row>`) and `shared.all` for several (`Vec<Row>`; same arguments). `Row` is a `serde::Deserialize` type that you define.
+- Server Islands, forms, APIs, and middleware do not receive `Env`. They get their connections from `deps.bindings()` (`d1`, `kv`, `secret`, `var`): any D1 or KV of the site, the declared one included, to read and to write. A form can write what every visitor sees and purge its pages in the same request:
+  ```rust
+  let db = deps.bindings().d1("DB")?;
+  db.batch(vec![/* INSERT INTO articles …, UPDATE posts SET status = 'published' … */]).await?;   // one transaction
+  deps.purge(&[Purge::Tag("articles".into())]).await?;
+  ```
+  `bindings()` refuses two things only: the session KV (use `deps.sessions()`) and webhook signing secrets.
+- **What Hermet guards here, and what it leaves to the site.** A page's Load receives no session and can only `SELECT`: one visitor's data cannot get into HTML that is cached for everyone, and nothing is written while a page renders. Which tables a Load reads, and which entry points may write which data, are the site's code to decide and its tests to check, as in any application. (Until 2026-11-28 `bindings()` refused a declared D1 or KV, "so that code that handles user input cannot write data served to everyone", and only the scheduled job could write them. That forced two databases on every site, no transaction across them, and publishing through a job, to prevent what a site decides for itself. A site that wants its public data in a database of its own can still have two.)
+
+A Load can also read a KV namespace declared with `App::shared_kv`. `Shared` only reads it:
+
+```rust
+App::new(hermet::generated!()).shared_kv("NOTICES")   // a KV namespace for shared data
+
+pub async fn load(shared: Shared, _params: RouteParams) -> Result<Option<NoticeView>> {
+    let text: Option<String> = shared.kv_text("NOTICES", "banner").await?;
+    let notice: Option<Notice> = shared.kv_json("NOTICES", "maintenance").await?;   // Notice: serde::Deserialize
+    …
+}
+```
+
+- The four readers are `kv_text` (`Option<String>`), `kv_json::<T>` (`Option<T>`), `kv_bytes` (`Option<Vec<u8>>`), and `kv_html` (`Option<TrustedHtml>`: already-converted HTML, checked against the allowlist as `first_html` does for D1).
+- A key that is not there is `Ok(None)`: a normal case that the page handles. A KV that was not declared with `App::shared_kv`, JSON that does not fit `T`, and HTML that fails the check are `Err`: the page becomes a 500 and is not stored.
+- `Shared` has no way to write and does not hand out the `KvStore`. Forms, APIs, Server Islands, webhooks and the scheduled job read and write the same KV through `bindings().kv(…)`.
+- The session KV (`App::sessions`) cannot be declared as shared data: the manifest stops at startup, whichever of the two is written first. Two binding names for one namespace ID are stopped by the build check.
+- **D1 or KV**: in production, Cloudflare KV is eventually consistent. A purge removes the Renderer's cached pages, but a page rendered right after a write may still read the old value from KV and cache it again. Keep data that must change at once (stock, status) in D1, and data that may lag a little (notices, settings, guidance text) in KV.
+
+### Rendering and serving HTML
+
+Guidelines for where HTML is rendered, where it is served from, and when it is checked.
+
+- **Render at build time (static generation)**: pages are turned into finished HTML at build time, written outside the Wasm (to `.hermet/public`), and served by Static Assets. Even pages that read data have identical content in every location. A program of the site's renders them natively on the build machine (`hermet::write_prerendered`); `cloudflare.rs` chooses static generation for the mode and Cargo.toml names the program's package. **Static generation needs neither Node.js nor Wrangler.**
+
+  ```rust
+  .page(Page::at("/guide/{part}/{page}", pages::guide::page()).prerender(pages::guide::paths))  // paths: fn() -> Vec<String>
+
+  pub fn paths() -> Vec<String> { vec!["/guide/part3-handlers/3-6-connect-tcp/".into()] }
+  ```
+
+  ```rust
+  // cloudflare.rs: static generation for the mode (`hermet build` and `hermet deploy` run it)
+  Config::new().compatibility_date("2026-11-13").build(Build::prerender()).worker(Worker::new("my-site"))
+  ```
+
+  - `.prerender(…)` replaces `.cache(…)` and `.until_deploy()`; you do not choose a cache duration.
+  - A generated URL that ends with `/` is written to `<path>/index.html` (served at `/<path>/`; `/<path>` is redirected there with a 307). Otherwise it is written to `<path>.html` (served at `/<path>`).
+  - Static generation (in `hermet build` and `hermet deploy`) runs worker-build (which writes the static files, the Client Island JS and their `_headers` rules), then runs the render program (`cargo run --locked -p <native> -- <temporary directory>`), which writes the pages and their `_headers` rules (the same headers the Gate adds to pages). No Worker is started to render.
+  - A mode with static generation always serves `.hermet/public` (Hermet adds it to the configuration).
+  - Generated URLs may contain only alphanumerics, `-._~`, and `/`. `hermet::write_prerendered` rejects a URL whose file was already written in the run, and URLs under paths Hermet reserves (such as `/assets/`). Have the render program take its URLs from the same `paths` function the manifest's `Page::prerender` uses (as `examples/prerender-worker` does), so that the generated files and the pages the Gate answers 404 for agree.
+  - For site-specific post-processing, such as inserting body content, set `[package.metadata.hermet.prerender] assemble = ["<command>", "<arg>", …]` in Cargo.toml. (When rendering natively, you can do this inside the render program instead, as `examples/guide` does.) The rendered pages and `_headers` are in a temporary directory (the `HERMET_PRERENDER_OUT` environment variable), and the post-processing step edits them there. The build command can be changed with `build` (default `["worker-build", "--release"]`).
+  - After post-processing, the finished HTML that will actually be served is checked. If any check fails (including a rendering failure), generation fails.
+    - The `_headers` rule for the URL includes `content-security-policy`.
+    - Every `<script>` and `<style>` in the page is allowed by a hash in the CSP.
+    - Same-site files referenced by `<script src>`, `<link href>`, `<img src>`, and `<source src>` exist (references are resolved against the page URL; `../` works).
+    - `_headers` stays within its limits (2,000 characters per line, 100 rules).
+    - Nothing is placed at a path that hermet-build already wrote.
+    - If your post-processing adds rules to `_headers`, do not remove the CSP (`! Content-Security-Policy`) in a rule that matches a page. Generation stops even if another rule adds it back, because Cloudflare does not necessarily apply rules in the order they are written.
+  - **If generation or a check fails, the new output is not applied and the deploy is aborted. `.hermet/public` (including the HTML and `_headers` from the previous static generation) is restored to its state before the run.**
+    - The Worker build output (the folder of `main`, `build/`) is not restored. If the build succeeds and a later step (rendering, post-processing, checks) fails, the Worker is the new build and `.hermet/public` is the previous one.
+    - Generations of the same site run one at a time. A second run waits for the first (up to 30 minutes).
+    - `previous`, `rebuild-stamp`, `prerender.lock`, and `prerender-manifest` under `.hermet/` are Hermet's working files for this. Do not touch them.
+  - `_headers` is limited to 100 rules (a Cloudflare Static Assets limit). Static generation writes one rule per page, so a site with around 100 pages hits it. Only when the total exceeds 100, rules for pages that share a parent folder and have identical headers are collapsed into a single `/parent-folder/:p/` rule. At 100 or fewer, nothing is collapsed and responses are unchanged.
+    - Only rules for pages whose URL ends with `/`, carrying just the four headers Hermet adds to pages, are collapsed. Pages that overlap with rules you added to `_headers` or `_redirects` are not.
+    - **Collapsing changes exactly one thing**: the 307 redirect from a differently percent-encoded URL for a page (`/x/%61/`) to the canonical URL (`/x/a/`) also carries the four page headers.
+    - If the total still exceeds 100, generation stops and reports the rule count and the limit (nothing is applied).
+  - The exact rules of the checks, how restore works, the details of collapsing, and the production verification records are in [docs/verification.md](docs/verification.md).
+  - The same checks can be run on the whole folder before serving: `hermet-check-public [folder]` (default `.hermet/public`; install with `cargo install --path crates/hermet-build --bin hermet-check-public`). Use it when your own build places finished HTML without going through static generation, or as a last check before deploying. It exits with 0 if there are no problems and 1 otherwise. From Rust, `hermet_build::prerender::diagnose_public(folder)` returns the list of diagnostics.
+  - The whole flow from generation to applying the output is callable from Rust: `hermet_build::prerender::generate_resolved(site_dir, &Options { progress }, None, &resolved)`, with the resolved configuration of the mode (`hermet build` and `hermet deploy` call it). Static generation needs neither Node.js nor Wrangler. On failure it returns the step that failed (`Step`: configuration, build, render, post-processing, check, apply, and so on), the page URL when known, and a list of reasons. Progress lines are passed to `progress`, so the caller decides whether to print them.
+  - Only what static generation applied last time is removed (recorded in `.hermet/prerender-manifest`). Files written by hermet-build, such as `static/` files and their rules, are left alone.
+  - In production, Static Assets serves the finished HTML. If a request matching the page's path pattern reaches the Gate (for example, a URL that was not generated), the Gate returns 404 without calling Load. There is no fallback to dynamic rendering. The endpoint that lists URLs to generate also returns 404 in production.
+  - Pages with a Server Island, `only_for`, or `redirect_with` cannot be prerendered (neither the Gate nor the Renderer entrypoint runs for them in production). Passing one to the manifest stops the Worker at startup.
+  - Child processes started by static generation (the build, the render program, post-processing) do not receive environment variables starting with `CLOUDFLARE_`, nor `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY`, or `CF_EMAIL`. This keeps the deploy token out of reach of site commands (including `build.rs`). Rendering does not need them.
+  - A site that chooses static generation in `cloudflare.rs` and names no render package stops in `hermet check` and `hermet build` with `site.prerender_native_missing`, which says what to write where.
+- **The render program in the site's own package** (`examples/prerender-worker`): a `[[bin]]` of the site renders the pages with the same page code the Worker uses. The library is built twice, for the Worker (wasm32) and natively for the program.
+
+  ```toml
+  # my-site/Cargo.toml
+  [lib]
+  crate-type = ["cdylib", "rlib"]   # rlib: the program below uses the site's pages natively
+
+  [[bin]]
+  name = "render"
+  path = "src/bin/render.rs"
+
+  [package.metadata.hermet.prerender]
+  native = "my-site"                 # the site's own package name
+
+  [target.'cfg(target_arch = "wasm32")'.dependencies]
+  worker = { … }                     # only the Worker uses worker
+  ```
+
+  ```rust
+  // my-site/src/lib.rs: the Gate and the Renderer (and the manifest) only in the Worker build; the pages in both
+  pub mod pages;
+  #[cfg(target_arch = "wasm32")] mod manifest;     // .page(Page::at("/notes/{slug}", …).prerender(pages::note::paths))
+  #[cfg(not(target_arch = "wasm32"))]
+  pub fn prerender(out: &std::path::Path) -> Result<usize, String> {
+      let generated = hermet::generated!();
+      for path in pages::note::paths() {
+          hermet::write_prerendered(out, generated, &path, &pages::note::view())?;
+      }
+      Ok(pages::note::paths().len())
+  }
+  // my-site/src/bin/render.rs: main() calls my_site::prerender(<the directory in its first argument>)
+  ```
+
+  - Client Islands work as on any page: the Worker build writes their JS to `.hermet/public`, and the page loads it with the hash the page's CSP allows.
+  - The sample's `node tests/prerender.cjs` generates the page with `hermet build`, then serves it with `hermet dev --no-build` and checks the page, its Client Island's JS, the 404 for URLs that were not generated, and the rejection of pages that cannot be prerendered. It also runs in CI.
+- **The render program in a package of its own** (`examples/guide`): the code that renders the pages (Load, templates, CSS) is kept out of the production Worker's Wasm. The pages need not be in the production manifest. This is the form `examples/guide` uses (an index and three pages), and its shape is not final.
+
+  The minimal setup is the two files below. The render package belongs to the same Cargo workspace as the site (static generation runs `cargo run -p` in the site's folder). **The site (the production Worker) does not need the render package in its `[dependencies]`**; because it is not a dependency, the rendering code stays out of the production Wasm.
+
+  ```toml
+  # my-site/Cargo.toml (the production Worker): add two things to what hermet new wrote. [dependencies] stays hermet and worker
+  [package.metadata.hermet.prerender]
+  native = "my-site-render"     # only the name of the render package is allowed here (no commands or arguments)
+
+  # add the render package to the [workspace] that hermet new wrote
+  [workspace]
+  members = ["render"]
+  ```
+
+  ```toml
+  # my-site/render/Cargo.toml (the render package: an ordinary program that runs on the build machine)
+  [package]
+  name = "my-site-render"
+
+  [dependencies]
+  hermet = { … }
+
+  [build-dependencies]
+  hermet-build = { … }          # build.rs calls hermet_build::run_static()
+  ```
+
+  ```rust
+  // my-site/render/src/main.rs. Templates and CSS go under this package's src/
+  let out = std::path::PathBuf::from(std::env::args().nth(1).unwrap());       // temporary directory passed by static generation
+  hermet::write_prerendered(&out, hermet::generated!(), "/guide/a/", &frame)?;
+  ```
+
+  - If the package named in `native` is not in the workspace, Cargo reports `package(s) … not found in workspace` and generation fails (add the render package to the workspace `members`).
+  - To put the site inside a parent folder's workspace (as `examples/guide` is in this repository's workspace), list both the site and the render package in the parent's `members` and delete `[workspace]` from `my-site/Cargo.toml`. Otherwise Cargo finds `my-site`'s own `[workspace]` first and cannot see the render package listed in the parent (the same error as above).
+
+  - Static generation runs `cargo run --locked -p <name> -- <temporary directory>`. Post-processing (`assemble`), checks, and applying the output are the same in both forms.
+  - `hermet::write_prerendered` writes the same HTML and the same header rules (CSP and so on) as the Worker would answer the page with.
+  - Static Assets serves the generated URLs; for any other URL the Gate returns 404 because no route matches.
+  - `{hermet:head}` and the CSP are built from the render package's templates and CSS (`hermet_build::run_static()`; the package has no Cloudflare configuration). Server Island placeholders (`data-island`) are not allowed, since the Gate does not run. Client Islands do run on generated pages, but emitting their JS from the render package and `static/` files are not supported yet (the build fails).
+  - Files served at fixed URLs (`/sw.js`, `/favicon.svg`, `/manifest.webmanifest` and its icons, and so on) are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Any CSP directives the pages need for them (`img-src 'self'` for icons, `manifest-src 'self'` for the manifest, `worker-src 'self'` for a Service Worker) are also added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). `render/src/main.rs` in `examples/guide` is an example.
+  - In `examples/guide`, the production Wasm went from 703,467 to 678,510 bytes (241,315 to 234,523 bytes gzipped), and the template markers, the template's `<meta>`, and the CSS disappeared from the Wasm.
+  - The sample is `examples/guide` (the `render/` package renders the templates and inserts body content converted from Markdown with fhl; the content is three pages copied from the learn-workers-rs guide; no Node.js involved). It is configured in `cloudflare.rs`: generate it with `hermet build`.
+- **Place HTML your site has finished itself**: without `prerender`, HTML that your own build has finished can go to the same destination (`.hermet/public`). In static generation's post-processing step, write the HTML to `HERMET_PRERENDER_OUT` and add a rule for its URL (including `content-security-policy`) to `HERMET_PRERENDER_OUT/_headers`. Only output that passes the same checks as prerendered pages is applied. This path does not require conversion to `TrustedHtml`.
+  - Headers come only from `_headers` (the Gate does not run). Server Islands, sessions, middleware, and `only_for` have no effect on static pages.
+- **Render on request**: pages and Server Islands that Hermet renders on request use the site's templates and escape interpolated values according to context. Rendered output of shareable pages is cached as configured.
+- **HTML fragments from external sources**: to insert externally sourced data into a template as an HTML fragment, use the `TrustedHtml` check, for example when rendering article bodies imported into D1 as HTML (see [Trusted HTML](#trusted-html) below).
+- **What trust is based on**: who controls the input and the generation process, not where the output is stored. Markdown that the site maintains, and what its converter produces, need no check, because the site is responsible for that process. If you pass through raw HTML from external input, a check is required even at build time. A CSP can restrict script execution, but it does not guarantee that HTML contains only the links and forms you intended.
+- **What goes in the Wasm**: the Wasm holds logic such as rendering and checks; files to be served stay outside it as a rule (Client Island JS is also served by Static Assets). The exception is small fixed text such as `robots.txt` (read with `include_str!` and served with `Download::bundled` or similar).
+
+### Trusted HTML
+
+If the database holds pre-converted HTML (article or statute bodies), read it with `Shared::first_html`. The column is checked against an allowlist on every read and, if it passes, becomes `TrustedHtml`. It can be interpolated, unescaped, only in element-content position in a template.
+
+```rust
+let row: Option<(Row, TrustedHtml)> = shared.first_html("DB", "SELECT name, details_html FROM products WHERE id = ?", &[id.into()], "details_html").await?;
+```
+
+- Only body-content tags, and for each tag only its allowed attributes, pass. `href` must be a same-site path, an https URL, or `#c-…`, and `id` must start with `c-`. The only character reference allowed inside `href` is `&amp;` as a query separator (`?id=1&amp;art=2`). A same-site path may contain `:` (`/articles/2026:01`).
+- If the check fails, the page returns 500 and is not cached. To check content ahead of time from an import tool, use the `hermet-check-html` command.
+
+```sh
+cargo run -p hermet-syntax --bin hermet-check-html < body.html
+```
+
+### Islands
+
+| | What it holds | Examples from the shop |
+|---|---|---|
+| Server Island | Per-user data, streamed after the shared HTML | Recommendations, recently viewed products |
+| Client Island | Client-side JS (a custom element) | Quantity counter, table of contents, "Add to cart" |
+| Both | Both of the above. Not a new kind | Cart count (in the cart and the header) |
+
+Components and parts that are not registered as Islands (`badge.html`, `pages/product_list/row.html`, and so on) are simply part of whatever renders them: the page's shared HTML when its Load does. A component is a Server Island when a page's or a layout's template wires it in `islands { … }`; that, not the file name, is where to look for per-user data.
+
+### Server Islands
+
+```rust
+// What it returns is a fragment without placeholders of its own (nothing would wire them)
+pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<CartView> {
+    // session.user (who) and session.member (which member type), cookies, and so on may be used here
+}
+```
+
+Wire it in the declaration of the template that holds its placeholder (`data-island="cart"`), on the page or in the layout: `hermet::template!(ProductView, "pages/product.html", islands { "cart": cart::render });`. The manifest does not mention it.
+
+**GET entry points (Server Islands, `Api::get`, `Download::private`) receive `GetDeps`.** It is the type Hermet passes to GET entry points and offers only `bindings()`, `shared()`, `cookie()`, and `login_url()`. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms and `Api::post` get through `Deps`, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
+
+- Read the signed-in user from the argument (`Option<Session>` for Server Islands and `Api::get`, `Session` for `Download::private`).
+- Writes to D1 and KV are not blocked by types. **Recording that a page was opened (view history and the like) is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.**
+- A helper called from both POST and GET handlers should take the part it uses (for example `&Bindings` from `deps.bindings()`), not `&Deps`.
+
+Islands start running at the same moment the Gate requests the page from the Renderer entrypoint (they do not wait for it, so a cache miss does not delay them). As a result they also start when the page turns out to be a 404. Their output is discarded in that case, but any writes they perform still happen, so an Island that writes must check for itself that its target exists.
+
+When an Island returns an error or does not finish in time, "Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual. The timeout is 5 seconds from when the Gate starts that Island. You can change it for the whole app:
+
+```rust
+App::new(hermet::generated!()).island_timeout(std::time::Duration::from_secs(3))
+```
+
+- The log distinguishes the two cases: an error is logged as `island <name>: <error>`, and a timeout as `island <name>: timed out after <milliseconds> ms`.
+- **After a timeout, outbound requests and writes that the Island already issued may still complete** (they cannot be cancelled). Do not take the failure message to mean that no write happened.
+- If the shared HTML itself is slow, the failure message also arrives after it (the timeout bounds how long the Island's result is awaited).
+
+#### Passing the page's query to a Server Island (`with query(…)`)
+
+A page's HTML never depends on the query (`?sort=…`, `?page=…`): the Renderer gets the path alone, so one cached copy serves every query. A Server Island runs in the Gate, per request, and can receive the names of the query it declares:
+
+```rust
+// The page's template: the Island of data-island="articles" receives sort and page, and nothing else of the query
+hermet::template!(TagView, "pages/tag.html", islands {
+    "articles": crate::components::tag_listing::render with query("sort", "page"),
+});
+
+// A fourth argument, and an Option: None leaves the placeholder as the Renderer rendered it
+pub async fn render(deps: GetDeps, _session: Option<Session>, params: RouteParams, query: Query) -> Result<Option<TagListing>> {
+    let view = View::from_query(query.get("sort"), query.get("page"));   // anything not understood is the default
+    if view == View::DEFAULT {
+        return Ok(None);   // the default view is already in the page: cached, and there without JS
+    }
+    listing(&deps.shared(), params.require("tag")?, view).await
+}
+```
+
+- **Render the default view in the page, and let the Island replace it only when the query asks for something else.** Put the default content (first page, default order) inside the placeholder, from the page's Load: it is cached, costs no read on the most common visit, and is what a browser without JS (or a crawler that runs none) sees. A listing rendered only by the Island would be read from the database on every visit and be invisible without JS (an Island's HTML arrives hidden and Hermet's script moves it into place).
+- **The `Query` argument holds only the declared names.** `utm_source` and the like are not in it. (This is about that argument: `deps.login_url()`, which any Island of the page can call, carries the page's whole path and query in `?next=`, so that signing in returns to the same URL.) The query is read pair by pair: the value of an undeclared pair is never decoded, and a declared pair that is broken (bad `%xx`, not UTF-8) or whose value is over 2,048 bytes has no value (it is dropped, not cut). A query over 8,192 bytes is not read. Nothing here answers 400: an Island is part of a page, and the page still opens. The first pair of a repeated name decides, as `URLSearchParams.get` reads it: if that one is broken or too long, the name has no value.
+- **The query is available only inside that Island.** The rest of the page is the same whatever the query, so anything that shows the query (a heading with the search words, a form that keeps its value: `<input name="q" value="{q}">`) belongs in the HTML the Island returns. Values go through the template's escaping like any other.
+- **Build links with `Url::with_query`**: `Url::local("/tags/d1")?.with_query(&[("sort", "oldest"), ("page", "2")])` percent-encodes each name and value, so a value holding `&`, `=` or `#` stays one value. Leave default values out so the default view links to the plain path (the cached page, with no Island work).
+- Mistakes stop the build at the entry: `with query()` without names, a name twice, an empty name; a function with three arguments under `with query(…)`, or four without it.
+- **Which to use**: a path segment (`/tags/{tag}`) for what should be cached and shared; the query with a Server Island for results, orders, pages and filters that a URL names and a page load may show; an `Api::get` called from a Client Island to change what is shown without loading a page (search as you type, a panel read when opened). `examples/knowledge-base` has all three.
+
+### Client Islands
+
+A Client Island is a component (a file under `src/components/`) with HTML and a single `<script type="module">`. The JS is extracted as an asset and its hash is added to the CSP. Cloudflare Static Assets serves the JS ahead of the Gate, and Hermet adds the public directory to the configuration of a site with Client Islands (see [Serving the JS](#serving-the-js-one-file-per-client-island-default-or-a-single-bundle) below).
+
+- **Shadow DOM** (`<template shadowrootmode="open">`): styles inside do not leak into the page (example: `counter.html`).
+- **Light DOM** (no DSD): for Islands that work with other elements on the page, such as body headings or the selection. Styles apply page-wide, so scope them with the Island's element name (example: `toc.html`).
+
+**Placing a Client Island on a page**
+
+The HTML part of the component's file is a template. Write a view type in Rust, bind it with `hermet::template!`, and put it into the page's view as `Markup`. The page template gets a `{…}` placeholder for that `Markup`. "Add to cart" in `examples/shop` looks like this:
+
+```html
+<!-- src/components/buy.html: {id} and {counter} are interpolated like in any other template -->
+<x-buy>
+  <form method="post" action="/cart/add">
+    <input type="hidden" name="product_id" value="{id}">
+    {counter}
+    <button type="submit">Add to cart</button>
+  </form>
+</x-buy>
+<script type="module">
+customElements.define("x-buy", class extends HTMLElement {
+  connectedCallback() { /* on submit, fetch("/api/cart", …); without JS, the form submits normally */ }
+});
+</script>
+```
+
+```rust
+// src/components/mod.rs: the only Rust is the view type
+pub struct BuyForm {
+    pub id: String,
+    pub counter: hermet::Markup,   // another Client Island (the quantity counter) nested inside
+}
+hermet::template!(BuyForm, "components/buy.html");
+
+// src/pages/product.rs: put it into the page view as Markup (product.html contains {buy})
+let buy = Markup::of(&BuyForm { id: p.id.clone(), counter: Markup::of(&CounterView { label: "Quantity" }) });
+```
+
+- Unlike a Server Island, a Client Island is not registered anywhere: not in the manifest, not in a template's `islands { … }`. The Renderer entrypoint renders its HTML along with the page. (It becomes part of the cached HTML, so do not put per-user values in it; those are rendered by Server Islands.)
+- You choose both the element name (`x-buy`) and the file name (`buy.html`). The name passed to `customElements.define` must match the element name in the HTML.
+- The JS is included in `{hermet:head}` on every page (one file per Client Island, or a single bundle; see [Serving the JS](#serving-the-js-one-file-per-client-island-default-or-a-single-bundle) below). On pages without the element, it does nothing.
+- **A custom element is the recommended form; the build does not enforce it.** The build checks where a `<script>` may be and that it does not build HTML from strings. It does not check that the script defines a custom element. The reason to use one: the browser starts it for every such element, whenever the element enters the page. A script that runs once (`DOMContentLoaded` and `document.querySelector`) reaches only the elements that are there at that moment, so an element added later (for example one that another Client Island makes by cloning a `<template>`) gets no behavior. Server Island fragments are not such a case: they arrive in the same response, so they are in the page before `DOMContentLoaded`. A script with no element of its own (a keyboard shortcut for the whole page) can be written without a custom element.
+- A component's file may contain only a `<script>` and no HTML. The element is then rendered elsewhere. This form needs neither a view type nor `hermet::template!`.
+- The `<script>` may also sit in a Server Island's own file, after its HTML (`cart.html` in `examples/shop`: the per-user count and the behavior of its `<x-cart>` in one file). The script is still a public asset loaded on every page; only the HTML is per-user.
+
+Create elements by cloning a `<template>` rendered by the server, and set values through `textContent` or attributes.
+
+```js
+const item = template.content.firstElementChild.cloneNode(true);
+item.querySelector("a").textContent = heading.textContent;
+item.querySelector("a").setAttribute("href", "#" + heading.id);
+list.replaceChildren(item);
+```
+
+APIs that build HTML from strings are unavailable. With `require-trusted-types-for 'script'; trusted-types 'none'` in the CSP, supporting browsers throw on assignments to `innerHTML` and similar sinks. The loophole of site JS creating its own policy is closed as well.
+
+Client Islands are primarily for transient, on-screen state. They may also `fetch` your own site's APIs and update the display in place (insert received values through `textContent` or attributes). Whether to submit a form and reload the page (PRG) or call an API without reloading is up to you.
+
+#### Serving the JS: one file per Client Island (default) or a single bundle
+
+By default each Client Island is served as its own file (`/assets/<name>.<hash>.js`), and `{hermet:head}` contains one `<script type="module">` per Client Island. The files are served with a one-year `immutable` cache lifetime and `nosniff`, so a browser that has fetched one does not fetch it again until its content changes.
+
+The build writes the JS files to `.hermet/public/assets/`, and Cloudflare Static Assets serves them ahead of the Gate (the Gate never returns JS). This is the same mechanism as static files (`static/`): Hermet adds `.hermet/public` to the configuration it deploys. Put `.hermet/` in `.gitignore` (`hermet new` does).
+
+Requests for JS do not run the Worker, so they use no Gate CPU time (the measurements are in [docs/verification.md](docs/verification.md)).
+
+Using Static Assets adds an upload step when deploying to Cloudflare. In some environments only this step of `wrangler deploy` fails (for example, behind a proxy that rewrites the Authorization header in transit). The samples are deployed from GitHub Actions, triggered manually (`docs/ci-examples/deploy-shop.yml`, `deploy-law.yml`, `deploy-guide.yml`; the build job's artifacts are uploaded with `hermet deploy --no-build`).
+
+There is an **experimental feature** that bundles the site's Client Island JS into a single file (`/assets/islands.<hash>.js`): the hermet-build feature `experimental-island-bundle`. It is currently used in production by the shop sample. Whether it becomes officially supported will be decided when another site shows a concrete need, so keeping up with future JavaScript syntax and dependency updates is not promised. On a view that fetches the JS for the first time, the browser downloads one file instead of one per Client Island. In a comparison on a site with five Client Islands (2026-11-21), a fresh browser fetched 1 JS file instead of 5, and the JS transfer size went from 7,647 B to 3,425 B. There was no consistent difference in first contentful paint (FCP) or in the time until the Client Islands became usable.
+
+To enable it, add a feature to the site's `Cargo.toml` and pass it in the build in `cloudflare.rs` (`worker-build` forwards it to `cargo build`).
+
+```toml
+# Cargo.toml
+[features]
+island-bundle = ["hermet-build/experimental-island-bundle"]
+```
+
+```rust
+// cloudflare.rs
+Config::new().build(Build::worker_build().release().features(["island-bundle"]))
+```
+
+In the bundle, each Client Island is wrapped in an async function. Each one has its own variable scope, and while one is suspended in an `await`, the following ones can start initializing. A runtime exception stops only that Client Island and surfaces as an `error` event. Execution order, however, is not guaranteed to match separate files. For example, a task that an earlier Client Island schedules with `queueMicrotask()` runs before the next Client Island when they are separate files, but in the bundle the next Client Island's synchronous initialization runs first. A single syntax error would stop every Client Island, so the build checks both the original Client Islands and the bundle as ES modules (including early errors such as `let a; let a;`). The build also rejects constructs whose meaning would change when wrapped:
+
+- `import` and `export` declarations (`import` is blocked by the CSP even with separate files)
+- `import.meta` (its value would change from the Client Island's file URL to the bundle's URL)
+- A leading `#!` line
+
+Enabling the feature adds a JavaScript parser (oxc) to the build, which makes the first build from a clean state about 20 seconds longer (it runs only at build time and is not part of the site's Wasm). Line numbers in browser errors refer to positions in the bundle; the `// island: <name>` line before each Client Island tells you which one it is.
+
+### Combining a Server Island and a Client Island
+
+The Server Island renders the element, and a `<script>` defines the behavior of that same element. Both can be in the Server Island's own file (the HTML first, then one `<script>`), or the script can be in another component's file. The initial data is the server-rendered HTML itself (`data-*` attributes and text content).
+
+"Add to cart" in the shop submits without reloading the page and updates the counts in the cart and the header in place.
+
+```html
+<!-- components/cart.html: the per-user count (rendered in the Gate), then the behavior of x-cart (a public asset).
+     header.html renders the same x-cart -->
+<x-cart>
+  <p data-cart-count="{count}">In your cart: <span data-count-text>{count}</span> items</p>
+</x-cart>
+<script type="module">
+customElements.define("x-cart", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return; // register once: see the note below
+    this.dataset.ready = "1";
+    document.addEventListener("cart:changed", (event) => {
+      for (const el of this.querySelectorAll("[data-count-text]")) el.textContent = String(event.detail.count);
+    });
+  }
+});
+</script>
+```
+
+A Server Island's HTML arrives after the page and is then moved to its place in the page. When an element is moved, the browser may call its `connectedCallback` again, so register event listeners only once (the `data-ready` guard above). This comes from moving the fragment, not from where the `<script>` is written.
+
+```html
+<!-- components/buy.html: "Add to cart" (a Client Island inside the shared HTML) -->
+<x-buy>
+  <form method="post" action="/cart/add">…</form>
+</x-buy>
+<script type="module">
+customElements.define("x-buy", class extends HTMLElement {
+  connectedCallback() {
+    const form = this.querySelector("form");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const res = await fetch("/api/cart", { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ product_id: data.get("product_id"), qty: Number(data.get("qty") || 1) }) }).catch(() => null);
+      if (!res || !res.ok) { form.submit(); return; } // guests and the like fall back to the form (and go to the login page)
+      const { count } = await res.json();
+      document.dispatchEvent(new CustomEvent("cart:changed", { detail: { count } }));
+    });
+  }
+});
+</script>
+```
+
+- The `<form>` is kept, so without JS this works as PRG.
+- Changing a value from JS does not update other Islands that show the same value. Each Island that should stay in sync listens for the event.
+- Data that few visitors open (a list of notes, for example) would be read on every view if it were a Server Island, even for visitors who never open it. For such data, a Client Island can call a POST API when the panel is opened and insert the returned values, through `textContent`, into a clone of a server-rendered `<template>` (the same pattern as `x-buy` above). For read-only access, use an uncached GET API (`Api::get`; see [Forms, APIs, and cache purge](#forms-apis-and-cache-purge)).
+
+### Members-only pages
+
+```rust
+pub const REGULAR: Member = Member::new("regular");
+pub const VIP: Member = Member::new("vip");
+```
+
+Hermet provides the session machinery: unguessable IDs, an HttpOnly cookie with the `__Host-` prefix, storage and expiry in KV, a new ID on every login, and deletion on logout. Your site decides, at login, which member type a session has.
+
+**When checking a session, if a cookie in the expected format is present, Hermet reads three KV keys** (the session, the logout marker, and the user's revocation marker). It looks up the same three keys for any value in the right format, even one Hermet never issued. IDs are 128 random bits, so this does not lead to session hijacking, but it does consume read quota. KV counts reads of keys that do not exist.
+
+- On the Workers free plan, once KV reads exceed the daily limit they fail until the reset (00:00 UTC each day). During that time, session checks fail even for correctly signed-in users, and members-only pages and the like become unavailable.
+- On a paid plan, reads beyond the included amount are billed.
+- Limits and prices can change, so check [Workers KV pricing](https://developers.cloudflare.com/kv/platform/pricing/). If this is a concern, Cloudflare WAF rate limiting can throttle requests from the same source.
+
+```rust
+// Login handler
+let cookie = deps.sessions().start(User { id }, VIP, &[]).await?;
+Ok(Redirect::to(next).set_cookie(cookie))
+
+// Logout
+let cookie = deps.sessions().end().await?;
+```
+
+`Member` is a snapshot taken at login. When a user's member type changes or their contract ends, revoke all of that user's sessions. (This stores a revocation marker for the user meaning "sessions older than this time are invalid." It adds one KV read to every request from a signed-in user.)
+
+```rust
+deps.sessions().revoke_user(&User { id }).await?;
+```
+
+**How far you can rely on `revoke_user` succeeding**: with KV, older sessions may still be accepted after `revoke_user` succeeds, until the change propagates to every location. Also, if revocations for the same user overlap, the older revocation time can be stored last, leaving sessions issued between the two revocations valid. This applies equally when it is called from several paths, such as an admin action and a webhook. If `Reject::TooManyRequests` is returned, that call failed. For use cases that need immediate, guaranteed forced logout, the KV-based `revoke_user` alone is not sufficient.
+
+A login link can be built in a Server Island with `deps.login_url()` (`GetDeps`). It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::login`, in `Api::get` and `Download::private`, and on the login page itself; `Deps` for forms and `Api::post` does not have this method). Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
+
+```rust
+let login = deps.login_url().cloned().unwrap_or_else(|| Url::local("/login").unwrap());
+```
+
+A KV delete usually reaches the whole network in about 60 seconds, but there is no guaranteed upper bound. Until then, a deleted session may still be accepted in other data centers.
+
+A stored session records the version of the protection scheme. When a Hermet upgrade changes how sessions are protected, sessions from the previous version stop being accepted and users sign in again once.
+
+The session TTL (`ttl_days`) is at most 400 days. Logout markers and per-user revocation markers are kept for 400 days regardless of the TTL setting (so that changing the TTL later cannot revive an invalidated session).
+
+On logout, before the session is deleted, a logout marker meaning "this ID is finished" is stored under a separate key. Even if a settings write (`sessions().set`) runs concurrently with the logout and writes the deleted session back, an ID with a marker is not accepted. When KV does not show a session for the cookie's ID (it expired, or it was created at another location a moment ago and has not reached this one), the logout deletes the key and stores no marker: the deletion reaches that session like any later write, and a cookie with a made-up ID leaves nothing behind in KV. A KV deletion that fails (deletes have an allowance of their own) never fails a logout or a login: it is logged, and the cookie is deleted all the same. A logout fails only when the marker of a session KV showed cannot be stored, because that session would still be accepted.
+
+The cookie value is "user tag.session ID". The user tag is the leading part of the SHA-256 of the user ID; the user ID itself is never in the cookie. The Gate reads the session, the logout marker, and the user's revocation marker in parallel, in one step.
+
+For a page with `only_for([...])`, the Gate decides before requesting the page from the Renderer entrypoint. Guests get a 302 to the login page (401 if there is no `.login()`), and a user of the wrong member type gets 403.
+
+`.login()` accepts only a same-site path (the same check as `LocalUrl`) with no query and no `#` (Hermet appends `?next=` later). Anything else stops the Worker when the manifest is built.
+
+A page chooses one of two ways to render its shared HTML.
+
+| | `PageBody::new(load)` | `PageBody::per_member(load)` |
+|---|---|---|
+| What Load receives | `Shared`, `RouteParams` | `Shared`, `RouteParams`, `Member` |
+| Shared cache | One entry for everyone allowed in | One entry per member type (the Gate puts the type name in `ctx.props`) |
+| Use it when | Everyone allowed in sees the same content | Content differs by member type (offers, prices, and so on) |
+
+```rust
+// offers.html is a whole document; the page has no Server Island, so the manifest could also take `offers::load` directly
+pub fn page() -> MemberPageBody<OffersView> { PageBody::per_member(load) }
+
+pub async fn load(_shared: Shared, _params: RouteParams, member: Member) -> Result<Option<OffersView>> {
+    let list = match member {
+        m if m == VIP => Markup::of(&VipOffers),
+        _ => Markup::of(&RegularOffers),
+    };
+    Ok(Some(OffersView { list }))
+}
+```
+
+- `per_member` can be used only together with `only_for`. Write `Page::at(…).only_for([…]).cache(…)` in that order; without `only_for` you cannot reach `.cache()` (a compile error).
+- Only the member type name reaches the Renderer entrypoint, never the `User`. Per-user content goes in Server Islands.
+
+### Redirecting by user preference
+
+When links to a page sit inside HTML that is the same for everyone (a table of contents, references in body text, other sites), the links cannot be rewritten per user. To change the destination by a user's preference, add `redirect_with` to the page. The Gate calls it before requesting the page from the Renderer entrypoint (after the `only_for` check).
+
+```rust
+.page(Page::at("/products", pages::product_list::page()).cache(Cache::Ttl(300)).redirect_with(prefer_list))
+
+fn prefer_list(session: Option<&Session>, _params: &RouteParams) -> Go {
+    match session.and_then(|s| s.value("list")) {
+        Some("in-stock") => Go::to("/products/in-stock"),
+        _ => Go::Stay,
+    }
+}
+
+// The preference is changed in a form handler
+deps.sessions().set("list", "in-stock").await?;
+```
+
+- The function receives only the session and the path parameters (not `Deps`). Keep the preference in the session so that opening a page does not read the database.
+- It can return only `Go::Stay` or `Go::to(path)` (a same-site 302 with `cache-control: no-store`). It cannot return a body.
+- If the destination page also has `redirect_with`, the Gate follows the chain itself and redirects once, to the final destination. If the chain returns to a path already visited, exceeds 4 hops, or yields an invalid destination (one that fails the `LocalUrl` check, such as `//host`, an unencoded Japanese path, or a non-normalized path), the Gate logs it and does not redirect.
+- The destination must be a public page that anyone may see, so that no personal data ends up in shared HTML.
+- The preference is stored in the session (KV). It takes effect immediately in the data center that wrote it but can take about 60 seconds to reach the others.
+
+### Forms, APIs, and cache purge
+
+```rust
+pub async fn add(deps: Deps, session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+    let id = form.get("product_id").ok_or(Reject::BadRequest)?;
+    // … change data …
+    let _ = deps.purge(&[Purge::Tag(format!("product-{id}"))]).await?;  // purge the cached shared HTML (if rate-limited, wait for the TTL)
+    Ok(Redirect::to(LocalUrl::new(&format!("/products/{id}")).unwrap()))  // 303
+}
+```
+
+- A form that changed something returns a `Redirect` (303). For an input it did not accept, it may return the page instead (`Reject::Invalid`, 422, below); it has no other way to return HTML.
+- **The destination is normally a same-site path.** `Redirect::to` accepts only a `LocalUrl` (`LocalUrl::new("/products/1")`: starts with `/`, contains no `//host` or `\`, printable ASCII only; pass non-ASCII paths percent-encoded). For a user-supplied return destination such as the login `next`, use `form.get("next").and_then(LocalUrl::new)`. An external URL does not fit the type, so passing another site as the return destination is caught at compile time.
+- **To redirect to another site, use the differently named entry point**: `Redirect::external(ExternalUrl::https("https://pay.example/…")?)` (a checkout URL returned by a payment service, an identity provider configured by the site, and so on). `ExternalUrl` checks only that the URL is https. Whether the destination can be trusted is your decision. Never pass a user-supplied value straight through (that is an open redirect).
+- **Declare in Cargo.toml which external sites a form may redirect to.** The CSP `form-action` directive also applies to the redirect that follows a form submission, so without the declaration the browser blocks the 303 from `Redirect::external`.
+
+  ```toml
+  [package.metadata.hermet]
+  form_redirects = ["https://pay.example.com"]
+  ```
+
+  - Only HTTPS origins are allowed (`https://`, a host name, and a port if needed). Paths, queries, `#`, `*`, user names, and IP addresses (including forms like `0x7f.0x1`) fail the build. The build parses with the same URL parser as the runtime (the `url` crate): it lowercases, drops `:443` and a trailing `/`, and converts internationalized domain names to their `xn--` form.
+  - **The declaration goes into `form-action` on every page of the site.** There is one CSP for the whole site, so a form on any page can submit directly to a declared destination (this cannot be scoped per page).
+  - Hermet checks the origin of a form's 303 destination against the same list. For an undeclared external destination it returns 500 instead of redirecting and logs only the destination's origin (the path and query may contain payment IDs and the like).
+- `LocalUrl` is a different type from the `Url` used in links (`href`). To use the same destination in a link, convert it with `.to_url()`.
+- Paths for `Form::at` and `Api::post` must be fixed (a path containing `{id}` stops the Worker at startup). Send the target ID in the body. A GET to a path that has only a form or an API returns 405 (`Allow: POST`).
+- The Gate checks every POST before the handler runs. Using `Sec-Fetch-Site` (or `Origin` if it is absent), it rejects anything not from the same origin with 403.
+
+**JSON API (`Api::post`)**
+
+```rust
+// Manifest
+.api(Api::post("/api/cart", api::cart::add_json))
+
+#[derive(serde::Deserialize)]
+pub struct AddRequest { product_id: String, qty: Option<u32> }
+
+#[derive(serde::Serialize)]
+pub struct AddResponse { count: u32 }
+
+// POST /api/cart {"product_id":"1","qty":2} → {"count":3}
+pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Result<Json<AddResponse>, Reject> {
+    let s = session.ok_or(Reject::Login)?;       // guests get 401
+    let req: AddRequest = body.json()?;          // 400 if the body is not valid JSON for this type
+    let count = add_item(&deps, &s.user.id, &req.product_id, req.qty.unwrap_or(1)).await?;
+    Ok(Json::new(AddResponse { count }))         // 200, application/json
+}
+```
+
+- The body is received as `application/json`; `body.json()` deserializes it into a `serde::Deserialize` type that you define.
+- Return `Json::new(value)`, where the value is a `serde::Serialize` type. `.set_cookie(…)` can attach a cookie. The response carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json`.
+- To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `Internal(e)` 500 (the reason goes only to the log). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
+- **An input the form does not accept: `Reject::Invalid`, the page again, 422.** A form that saved something answers 303, so that a reload does not send it twice. A form that saved nothing has no such reason, and a redirect would lose what was typed. Its handler may answer with the page itself, the form holding the input and the reasons:
+
+  ```rust
+  pub async fn receive(_deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+      let (name, message) = (form.get("name").unwrap_or_default(), form.get("message").unwrap_or_default());
+      if let Err(problem) = check(Some(name), Some(message)) {
+          let page = HomeView::with(ContactFormView::refused(name, message, problem));   // the page's own view, other values
+          return Err(Reject::Invalid(InvalidPage::of(&page)));
+      }
+      // … save, then
+      Ok(Redirect::to(LocalUrl::new("/thanks").ok_or(Reject::BadRequest)?))
+  }
+  ```
+
+  - `InvalidPage::of(&document)` takes a view that is a whole document; `InvalidPage::in_layout(view, layout)` puts a view in the site's layout, as `PageBody::layout` does for a page (the same `layout` function).
+  - The Gate renders it for this one response: status 422, `Cache-Control: private, no-store`, the site's CSP. The Renderer and its cache are not involved, so the HTML may hold what this visitor sent. The view is an ordinary template: the input is escaped like any other value. The checks a page from the Renderer gets run here too (placeholders against the wired Islands, the place of `{hermet:head}`).
+  - The form is in the HTML as rendered, so it is there **without JS**: forms already worked without JS on the way in (PRG), and this is the same on the way back. The document's Server Islands (a header that shows who is signed in) run and arrive as on any page: they still need JS, so with JS off the header of a 422 page is the guest's.
+  - **This is the only place the Gate renders a page**, and it is closed by the types: only the `Err` side of a form's handler reaches it, the status is always 422, and nothing of it is a route of the manifest (no GET, nothing cached). Saving something and then returning it would let a reload save twice: return it only for an input that changed nothing. Hermet cannot check that; the 303 on success is still the rule.
+  - **The page's Islands get no path values.** A form's path is fixed (no `{param}`), so `RouteParams` is empty for the Islands of the page shown. That fits the form's own page, or a page whose Islands read no `{param}`. It does not fit a page of another path whose Islands read its values: a product page (`/products/{id}`) shown by a form at `/cart/add` would have Islands that do not know the product. The shop's form does not use it for that reason, and because there is no typed text to keep there: when a product turns out to be sold out it purges the stale pages and answers the usual 303 (`examples/shop/src/api/cart.rs`).
+  - From an API it is a bare 422 (an API answers data, not pages; `tests/only-for.py` of the knowledge base checks it). A site can still show errors in place with a Client Island and `Api::post`; the two do not exclude each other.
+  - `examples/min-form` (no login) and the knowledge base's posting form (in the layout, with the header Island) use it. The knowledge base first kept a refused input in a table and showed it on a second page through a Server Island, because a form could answer only 303: 184 lines of the sample went away with this.
+- **Only some member types (`.only_for([…])`).** `Form::at(…)`, `Api::post(…)` and `Api::get(…)` take the same `.only_for([…])` as a page: the Gate decides right after the Origin check, before it looks at the body's size or type or at the query, and the handler is not called for anyone else. Another member type gets 403 (logged with the member type). A guest who sends a form is sent to the login page with a 303, `?next=` being the page the form was sent from (its Referer, when that is this site; otherwise `/`): this also covers a session that ended between opening the page and sending, and a Client Island that falls back to submitting the form. What was typed is not kept. On a site without `App::login`, and for an API, a guest gets 401. Without `only_for`, the handler is called for everyone, guests included, and the session is an `Option` it decides on. An `only_for` that can let no one in (no `App::sessions`, an empty list, or member types that are not in `Sessions::members`) answers 500 with the reason in the log, on a page, a form, an API or a private download alike (2026-11-28; before, a form could only refuse inside its handler, and with no 403 it answered 404).
+  ```rust
+  .page(Page::at("/review", pages::review::page()).until_deploy().only_for([EDITOR]))
+  .form(Form::at("/review/approve", api::review::approve).only_for([EDITOR]))
+  ```
+- A Client Island that submits without reloading can fall back to submitting the form when the API rejects it (guests then go to the login page), which gives the same flow as without JS (see `buy.html` in `examples/shop`).
+- As with forms, the Gate checks Origin and more first (see above). This entry point may change state.
+
+**Read-only GET API (`Api::get`)**
+
+```rust
+// Manifest
+.api(Api::get("/api/favorites", api::favorites::list))
+
+// GET /api/favorites?slug=kenpo → {"slug":"kenpo","nums":["7"]}
+pub async fn list(deps: GetDeps, session: Option<Session>, query: Query) -> Result<Favorites, Reject> {
+    let slug = query.get("slug").ok_or(Reject::BadRequest)?;
+    let s = session.ok_or(Reject::Login)?;  // guests get 401
+    Ok(Favorites { slug: slug.to_string(), nums: nums(deps.bindings(), &s.user.id, slug).await? })
+}
+```
+
+- The returned value is serialized to JSON. The response always carries `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json` (rejections are also `private, no-store`).
+- It runs only in the Gate and never goes through the Renderer entrypoint, so it is not cached. A read right after a change returns the new value.
+- Like POST, it can be called only from the same origin. Requests with `Sec-Fetch-Site` of `same-origin` or `none` (opened from the address bar) pass; everything else (including `same-site`) gets 403. No CORS headers are sent.
+- The path must be fixed. Values arrive in the query (`Query`). A malformed query gets 400.
+- A GET can be triggered by a link, a prefetch, or a browser retry. **Recording a view is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.** The handler returns only a value, so it cannot set cookies. It receives the same `GetDeps` as a Server Island and cannot call session operations or purge (Server Islands also run on every GET, so the same rule applies).
+- One path can have one GET API and one POST API. A POST to a path with only a GET API gets 405 (`Allow: GET, HEAD`). HEAD is answered with the same checks and headers and no body.
+
+**Public text (`robots.txt`, `sitemap.xml`, RSS, public JSON)**
+
+```rust
+// Manifest
+.download(Download::bundled("/robots.txt", feeds::robots).until_deploy())
+.download(Download::public("/sitemap.xml", feeds::sitemap).cache(Cache::Ttl(3600)).tags(|_| vec!["laws".to_string()]))
+
+pub async fn sitemap(shared: Shared, _params: RouteParams) -> Result<Option<Text>> {
+    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
+    // … append values through escape_text (element content) or escape_attr (attribute values) …
+    xml.push_str("</urlset>\n");
+    Ok(Some(Text::xml(xml)))  // Ok(None) is a 404
+}
+```
+
+- This entry point returns only text that is the same for everyone. As with pages, the Gate requests it from the Renderer entrypoint and that response is cached. You must choose `.cache(…)` or `.until_deploy()` (`.until_deploy()` only for `Download::bundled`, which does not take `Shared`). Entries can be purged with `.tags(…)` and `Purge`.
+- The handler receives only `Shared` and the path parameters: no session, cookies, query, headers, or host. (Using the host could leave URLs for someone else's host in the cache.) The site's own URL for the sitemap is a constant in your code.
+- The only kinds you can return are `Text::plain`, `Text::xml`, `Text::rss`, `Text::atom`, and `Text::json`. HTML, CSS, SVG, JS, `text/xml`, and `application/xhtml+xml` cannot be returned.
+- Hermet sets the headers; site code cannot. Every kind gets `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a `<script>` inside XML does not run when the XML is opened directly in a browser (RSS readers and crawlers ignore the CSP, so they are unaffected). Browsers get `Cache-Control: no-cache`; caching happens in Workers Cache, in front of the Renderer entrypoint.
+- The query is ignored (`/sitemap.xml?x=1` returns the same content). POST and other methods get 405 (`Allow: GET, HEAD`).
+- Adding a public text route with a `{param}`, such as `/docs/{slug}`, does not hide a page at a fixed path such as `/docs/search` (see the matching rule under [Pages](#pages)). The body is streamed through from the Renderer entrypoint, so even a large sitemap is not buffered.
+
+**Public files (shared audio and the like)**
+
+```rust
+// Manifest
+App::new(hermet::generated!()).shared_r2("AUDIO", "shared/")   // the R2 location (bucket and key prefix) that public entry points may read
+.download(Download::public_file("/audio-shared/{slug}/{num}", api::audio::shared).cache(Cache::Ttl(86400)).tags(law_tags))
+
+pub async fn shared(shared: Shared, params: RouteParams) -> Result<Option<File>> {
+    // … check that the target exists; otherwise Ok(None) (404) …
+    Ok(Some(File::r2(FileKind::Mpeg, "AUDIO", &format!("shared/{slug}/{num}.mp3"))))
+}
+```
+
+- As with public text, the Gate requests it from the Renderer entrypoint and that response (the whole file) is cached. The handler receives only `Shared` and the path parameters. You must choose `.cache(Cache::Ttl(…))` (files live outside the deploy, so there is no `.until_deploy()`). Entries can be purged with `.tags(…)` and `Purge`.
+- **Only locations declared with `App::shared_r2(bucket, key_prefix)` can be read from R2.** If the handler returns a key outside them, Hermet returns 500 without reading it (the reason is logged). So even if a handler forgets the key prefix, a members-only file cannot end up in the public cache. Keep members-only files outside the declared locations. A prefix of `""` means the whole bucket (a public-only bucket). The prefix is compared as a plain string from the start, so to separate by folder, end it with `/` (`"shared"` would also match `shared-old/…` and `sharedx`).
+- Range requests are honored (206 with `Content-Range`; 416 when out of range). The cache does the slicing; the Renderer entrypoint reads the whole file once. Multiple ranges, and a Range with `If-Range`, get the whole file with 200. HEAD ignores Range and reports the full size. When the cache is not in the path (local `wrangler dev`), the Gate does the slicing.
+- Browsers get `Cache-Control: public, max-age=` set to the shorter of the **remaining lifetime** of the cache entry in Workers Cache and one hour. A browser never keeps a stale file past that entry's expiry. **Purge affects only Workers Cache.** A file the browser has already received is used until its own expiry (at most one hour). For a file that must be replaced immediately, change its key and URL.
+- Hermet sets the headers: the type from the `FileKind` allowlist, `Content-Security-Policy: default-src 'none'; sandbox`, `X-Content-Type-Options: nosniff`, and `Accept-Ranges: bytes`. Cookies are neither read nor set. Pages on other sites can fetch the file (it may be played in someone else's `<audio>`).
+- A 404 for a missing target is cached for `.not_found_ttl(seconds)` (60 seconds by default).
+
+**Per-user files (audio, exports)**
+
+```rust
+// Manifest
+.download(Download::private("/audio/{slug}/{num}", api::audio::article).only_for([READER]))
+
+pub async fn article(deps: GetDeps, _session: Session, params: RouteParams) -> Result<Option<File>, Reject> {
+    // … check that the target exists …
+    Ok(Some(File::r2(FileKind::Mpeg, "AUDIO", &format!("{slug}/{num}.mp3"))))   // R2 bucket (binding) and key
+}
+```
+
+- It runs only in the Gate and is never cached. Responses, including rejections, carry `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, and `Content-Security-Policy: default-src 'none'; sandbox`.
+- **Login is required (by default).** Without a session, Hermet returns 401 without calling the handler. `.only_for(…)` narrows access further to certain member types (without it, any signed-in user is allowed). The handler receives a `Session`.
+- **The session and `only_for` are checked on every Range request.** The playback URL does not change. A logout or a revoked permission takes effect from the next Range request (what the browser has already fetched keeps playing locally). Guests get 401 and disallowed member types get 403; there is no redirect to the login page (an `<audio>` element could not come back from it).
+- Range requests are honored (206 with `Content-Range`; 416 when out of range). Without Range, the response is 200 with the whole file. HEAD ignores Range and returns 200 with the full `Content-Length` (HTTP defines Range handling only for GET). A Range with `If-Range` is not honored; the whole file is returned with 200 (no ETag is issued yet). R2 files are streamed without being loaded into Wasm memory, with `Content-Length` set. R2 is read once per Range request (the range and the size come from the same read, so replacing the file mid-stream cannot mix a range with content from a different version). Only when the range falls outside the file is there a second read, to learn the size.
+- Same origin only (as with `Api::get`). A page on another site gets 403 even with cookies.
+- The handler returns a `File`: `File::r2(kind, bucket, key)` or `File::bytes(kind, bytes)`. `.download_as("name.csv")` makes it a file to save (`Content-Disposition: attachment`). Audio and images are `inline` by default; everything else is `attachment`.
+- The only kinds you can return are those on the `FileKind` allowlist (mp3, ogg, wav, png, jpeg, webp, pdf, csv, json, zip, octet-stream). HTML, CSS, SVG, JS, and XML cannot be returned.
+- Failures are status codes only (`<audio>` cannot tell 404 from 403). To show a reason on the page, check first with a POST API.
+- A page that plays audio declares `media = ["self"]` in Cargo.toml (see [Audio and video](#audio-and-video)).
+- `deps.purge` accepts `Purge::Page` (that page only), `Purge::Tag`, `Purge::Prefix` (starts with `/`, no `?` or `#`), and `Purge::Everything`. If you pass 101 or more items, Hermet sends them in batches of 100. The result is a `PurgeOutcome` (`Done`, `Queued`, `RateLimited`, `Skipped`). Purge is limited to 5 calls per minute (with a burst allowance of 25), and being rate-limited does not fail the handler. A purge can also take from a few seconds to over ten seconds to reach every data center. So that pages with any path or tag can be purged, Hermet hashes the path, and also hashes tags that are not valid as written (the same transformation when tagging and when purging).
+
+### Webhooks
+
+A webhook is an entry point where another service (a payment provider, for example) reports events by POST. The sender is not a user, so it is authenticated by **signature**, not by Origin and session.
+
+```rust
+// Manifest. The secret is passed by the name of a Workers secret (wrangler secret put STRIPE_WEBHOOK_SECRET)
+.webhook(Webhook::at("/webhooks/stripe", Verify::stripe("STRIPE_WEBHOOK_SECRET"), billing::stripe))
+
+pub async fn stripe(deps: WebhookDeps, body: WebhookBody) -> Result<(), Reject> {
+    let e: Event = body.json()?;                       // 400 if it cannot be parsed. e.subscription_id is the subscription that changed
+    let db = deps.bindings().d1("USERS")?;
+    if seen(&db, &e.id).await? { return Ok(()); }      // already processed: succeed without doing anything (the sender stops retrying)
+
+    // 1. One at a time per subscription: take a lock for the subscription, with a random token and an expiry. If it is taken, return 429 (the sender retries later)
+    let key = format!("sub:{}", e.subscription_id);
+    let mine = random_token();
+    let now = worker::Date::now().as_millis() as f64;
+    let took = db.prepare("INSERT INTO webhook_locks (key, token, until) VALUES (?1, ?2, ?3) \
+                           ON CONFLICT(key) DO UPDATE SET token = excluded.token, until = excluded.until \
+                           WHERE webhook_locks.until < ?4")
+        .bind(&[key.as_str().into(), mine.as_str().into(), (now + 30_000.0).into(), now.into()])?
+        .run().await?.meta()?.and_then(|m| m.changes).unwrap_or(0);
+    if took != 1 { return Err(Reject::TooManyRequests); }
+    // The same event may have been processed while we waited for the lock. If so, release the lock and succeed
+    if seen(&db, &e.id).await? {
+        db.prepare("DELETE FROM webhook_locks WHERE key = ?1 AND token = ?2").bind(&[key.as_str().into(), mine.as_str().into()])?.run().await?;
+        return Ok(());
+    }
+
+    // 2. Fetch the subscription's current state from the sender instead of trusting the event payload
+    let sub = stripe_api::subscription(&deps, &e.subscription_id).await?;   // your own call to the Stripe API
+
+    // 3. If the token is still ours, commit the event record, the per-subscription state, and the lock release in one transaction
+    let held = "EXISTS (SELECT 1 FROM webhook_locks WHERE key = ?1 AND token = ?2)";
+    let results = db.batch(vec![
+        db.prepare(format!("INSERT INTO webhook_events (id, received_at) SELECT ?3, ?4 WHERE {held}"))
+            .bind(&[key.as_str().into(), mine.as_str().into(), e.id.as_str().into(), now.into()])?,
+        db.prepare(format!("INSERT INTO subscriptions (subscription_id, user_id, status, updated_at) SELECT ?3, ?4, ?5, ?6 WHERE {held} \
+                            ON CONFLICT(subscription_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at"))
+            .bind(&[key.as_str().into(), mine.as_str().into(), sub.id.as_str().into(), sub.user_id.as_str().into(), sub.status.as_str().into(), now.into()])?,
+        db.prepare("DELETE FROM webhook_locks WHERE key = ?1 AND token = ?2").bind(&[key.as_str().into(), mine.as_str().into()])?,
+    ]).await?;
+    // If the lock expired and another run took it, nothing was written. The retry will try again
+    if results[0].meta()?.and_then(|m| m.changes) != Some(1) { return Err(Reject::TooManyRequests); }
+    Ok(())                                              // 200 (no body)
+}
+```
+
+Entitlements are decided **at read time, from the user's active subscriptions**, not at write time (with several subscriptions, any one active subscription grants access).
+
+```sql
+SELECT EXISTS (SELECT 1 FROM subscriptions WHERE user_id = ?1 AND status IN ('active', 'trialing')) AS active
+```
+
+- The handler is called only **after the signature is verified**. Site code cannot skip this. You choose one of two verification schemes that Hermet provides (you cannot write your own).
+  - `Verify::stripe(secret)`: `Stripe-Signature: t=timestamp,v1=signature`. Requests whose timestamp is more than 5 minutes from now are rejected.
+  - `Verify::hmac_sha256(header, secret)`: the header carries the HMAC-SHA256 of the body (hex or Base64, optionally prefixed with `sha256=`). There is no timestamp, so this does not prevent replay attacks.
+  - `.or(secret)` also accepts an old secret while you rotate. **The first secret is required**: if it is not configured, every request is rejected with 500 and logged (so that a missing new secret is not masked by the old one). List the new secret first and put the old one in `.or`. The `.or` secret may be absent.
+- **Site code cannot read signing secrets (the secret names given to `Verify`, including `.or`).** Passing one to `secret()`, `var()`, and so on of `Bindings` is rejected (in ordinary handlers, middleware, scheduled jobs, and the webhook handler itself). Only Hermet reads them, when verifying a signature. `Bindings` protects the names registered in the `App` passed to each entrypoint, so pass the same `manifest::app()` to both the fetch and scheduled entrypoints (a different `App` without the webhook registered would let its `Bindings` read them). The protection is by name: if you store the same value in a secret with another name, that one is readable. The `worker::Env` received by the `#[event(fetch)]` entrypoint is outside Hermet, so do not read secrets there.
+- Responses are status codes only: 200 on success, 400 if the signature fails (the reason is logged, not returned), and 500 for `Reject::Internal` (the sender retries). If the secret is not configured, everything is rejected with 500.
+- POST only, at a fixed path. The body is limited to 1 MiB (413 beyond that).
+- A request from a browser (one with `Sec-Fetch-Site`) gets 403 even with a valid signature. `Origin` alone is not grounds for rejection.
+- The handler receives the verified raw body (`WebhookBody`) and `WebhookDeps` (the site's D1 and KV through `bindings()`, reads through `shared()`, `purge`, and `revoke_user`). It receives no session or cookies.
+- **The same event arrives more than once** (a sender retries whenever it cannot tell whether delivery succeeded). As in the example above, commit the event-ID record and the data update in the same D1 transaction (`batch`). If you record the ID first and the following update fails, the retry is discarded as "already processed". Keep the records longer than the sender's retry window (Stripe: up to 3 days automatically, up to 30 days for manual resends).
+- **Notifications for the same subscription can also arrive concurrently.** If another notification slips in between fetching the current state and writing it, the older state fetched first gets written last (for example, "paid", fetched before a cancellation, overwrites "canceled", written after it). Both events are recorded, so a retry does not fix it. As in the example above, process **one notification per subscription at a time**: keep a per-subscription lock in D1 (random token plus expiry) and return 429 if it is taken, so the sender retries. Make every write conditional on "the token is still ours"; if the lock expired and another run took it, write nothing and return 429. The lock expiry must be longer than the timeout of your call to the sender. Different subscriptions may be processed concurrently. After taking the lock, check "already processed?" again (so that when the same event arrives concurrently, the second run does not fail trying to insert an ID that is already recorded).
+- **Keep state per subscription and decide entitlements at read time.** When one user has several subscription IDs (after re-subscribing, for example), a single status row per user lets a late cancellation of the old subscription wipe out the entitlement of the new one (both events are recorded, so a retry does not fix it). A per-user lock does not help either if the old subscription's notification simply arrives later. `src/api/billing.rs` and `tests/webhook.cjs` in the law sample test interleaving, lock expiry, and re-subscription (and reproduce the stale state both without one-at-a-time processing and with a single row per user).
+- **Different events can arrive out of order.** The reliable approach is to treat an event as a signal that something changed and **fetch the current state from the sender** before writing (as in the example above; recommended for Stripe). Comparing event timestamps and writing only the newer one works only when timestamps never collide (a sequence number or sufficiently fine-grained time). Stripe's `created` is in whole seconds, so for two events in the same second you cannot tell which is later, and the one that arrives second is lost (its ID is recorded, so a retry does not fix it).
+
+### Middleware
+
+Middleware runs first in the Gate, before the App. A site works without any. It has no way to produce a body (HTML), so that no content can be served without going through the manifest.
+
+```rust
+// src/lib.rs
+hermet::gate_with(middleware::middleware(), manifest::app(), req, env, ctx).await
+
+// src/middleware.rs
+pub fn middleware() -> Middleware {
+    Middleware::new()
+        .before(block_scanners)     // returns Flow::Next / Flow::Deny(Status) / Flow::Redirect(LocalUrl) / Flow::RedirectExternal(ExternalUrl)
+        .after(security_headers)    // returns the headers to add (ExtraHeaders)
+}
+
+async fn block_scanners(req: Incoming, _env: Bindings) -> Result<Flow> {
+    if req.path().ends_with(".php") { return Ok(Flow::Deny(Status::NotFound)); }
+    Ok(Flow::Next)
+}
+
+async fn security_headers(_req: Incoming) -> Result<ExtraHeaders> {
+    let mut headers = ExtraHeaders::new();
+    headers.add("permissions-policy", "camera=()")?;   // only headers on the allowlist can be added
+    Ok(headers)
+}
+```
+
+Redirecting to a fixed destination can also be done in middleware. You do not need a page or template just to redirect.
+
+```rust
+// Send visitors who open the top page to the product list (GET and HEAD only)
+async fn home(req: Incoming, _env: Bindings) -> Result<Flow> {
+    if req.path() == "/" && matches!(req.method(), "GET" | "HEAD") {
+        return Ok(Flow::Redirect(LocalUrl::new("/products").unwrap()));   // 302
+    }
+    Ok(Flow::Next)
+}
+```
+
+`Flow::Redirect` returns 302 for GET and HEAD (permanent redirects, 301 and 308, are not available). `before` functions run in the order written, so put anything that must take effect first, such as a maintenance redirect, earlier.
+
+- The destination of `Flow::Redirect` must be a same-site path (`LocalUrl`). To redirect to another site, use `Flow::RedirectExternal(ExternalUrl)`; the status code is chosen the same way. When it answers a form submission with 303, it redirects only to destinations declared in `form_redirects`, as `Redirect::external` does (500 if undeclared). A 302 for GET or HEAD is not checked against the list (it cannot be told apart from following a link). However, **when a GET form (`<form method="get">`) is redirected to another site, the browser's CSP `form-action` still applies**. Declare the destination in `form_redirects` in that case too (without it, Hermet returns the 302 but the browser blocks it).
+- When a request is denied, Hermet decides the body. For a screen you want to show (maintenance, for example), declare it as a page in the manifest and send visitors there with `Flow::Redirect`.
+- `Flow::Redirect` returns 302 for GET and HEAD and 303 for form submissions. For writes that are not navigations, such as `fetch()` or API calls, it returns 503 instead of redirecting (so that the destination's HTML is not mistaken for success).
+- On the way out, middleware does not receive the response. It cannot replace it or change headers that Hermet set.
+- The headers you can add are fixed by an allowlist: `Permissions-Policy`, `Strict-Transport-Security`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `X-Frame-Options`, `Server-Timing`, `Reporting-Endpoints`, `NEL`, `X-Robots-Tag`, and site-specific headers starting with `x-`. Headers related to CORS or caching cannot be added.
+
+### D1 migrations (`hermet d1 migrate`)
+
+`hermet d1 migrate <BINDING>` applies numbered SQL files to a D1 database that already exists, through the Cloudflare API (no Wrangler, no Node.js). The database is the one `cloudflare.rs` binds to `<BINDING>` in the mode (`--mode`, `default` without it); creating it is not Hermet's (do it once, in the dashboard or with the API).
+
+```sh
+CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB --plan      # the database it resolves to, and the files not applied yet; writes nothing
+CLOUDFLARE_API_TOKEN=… hermet d1 migrate DB             # applies db/migrations/DB/*.sql that are not applied yet
+```
+
+- Files are `db/migrations/<BINDING>/NNNN_name.sql` (`--from <folder>` for another folder): four digits or more, `_`, then lowercase letters, digits, `_` and `-`, applied in number order. Another `.sql` name in the folder, or two files with one number, stops before any API call.
+- Each file is sent as one D1 batch of two elements, its SQL and its record in the table `hermet_d1_migrations` (name, SHA-256, time). D1 applies a batch together or not at all, so a file that fails leaves neither the change nor the record, and the files after it are not sent (checked on a real D1: a failing statement in the file, a failing record, and a file ending in an unclosed `/*` all leave nothing). After each file the record is read back.
+- D1 also refuses a file whose text after its last `;` is only a comment ("SQL code did not contain a statement"); nothing is applied. Put closing comments before the last statement.
+- If the answer to a batch is an error or never arrives, the history is read again: the file's name and SHA-256 there mean it was applied. No record means it was not applied only when D1 answered and refused it. With no answer (or a 5xx, or an answer that is not D1's), D1 may still be applying it, so the result is unknown, as it is when the history cannot be read: the command says so and stops, and `--plan` tells later (a record that shows up means it was applied).
+- A file already recorded is skipped. If its content changed since, the command stops before writing anything: put the change in a new numbered file instead of editing an applied one.
+- A file not applied yet whose number is below an applied file's stops the command before writing anything (also with `--plan`): here it would run after that file, in a new database before it. Give it a number after the last file. This happens when a branch with `0002` is merged after `0003` was applied.
+- `--plan` (also `--dry-run`) writes nothing, not even the history table.
+- `--check` is `--plan` with an exit status: 1 while a file is not applied yet, 0 when none is. A deploy job runs it before `hermet deploy` and stops, so that a Worker is not deployed before the table it reads exists (`deploy-knowledge-base.yml`, `deploy-status.yml`). It writes nothing: applying stays a decision someone makes. A migration that must follow the deploy (one that drops a table the Worker deployed now still uses) is the exception: those workflows have an input to pass over the check.
+- A local-only D1 ID (one that is not a UUID, such as a `local-checks` mode's) is refused before any API call. The checks are those of `hermet check --deploy` for the mode.
+- A database that already has Wrangler's history (`d1_migrations`) and not Hermet's is refused by the ordinary command and by `--check`: its files would run twice. `--mark-applied` (next item) is the way onto it.
+- **A database whose tables were made some other way** (by hand, with `wrangler d1 execute`) from the same SQL: `hermet d1 migrate <BINDING> --mark-applied` records the files as applied **without running them**. Before it writes a record it compares every `CREATE TABLE` and `CREATE INDEX` of the files with the database's own definitions (`sqlite_master`; whitespace outside quotes, comments, `IF NOT EXISTS` and quotes around the name are not differences, anything else is: a default `'a, b'` is not `'a,b'`). One that is missing or different stops everything, and nothing is written. The database is compared as it is now, which is what all the files leave. Every file is compared, the ones recorded already too: what a later file does to a table is checked from the file that made it. What a later statement drops (a table, an index, the indexes of a dropped table) must be gone, and so must every name a table had before a rename, unless a later statement makes the name again. A table that a later statement alters must still be in the database, under its last name if it was renamed, with each column the later statements add or rename to and without each column they drop; only its definition is not compared (a table that is only renamed is compared under its new name; an index whose table or column is renamed is looked for, not compared, because SQLite rewrites it). So a database on which the files were only partly run gets nothing recorded: the test runs the comparison against what a real SQLite holds after every prefix of 20 sets of files, the samples' own among them. What else cannot be compared (rows a file inserts, an `ALTER`) is reported as not checked: that those ran is yours to know. `--mark-applied --plan` shows the comparison and writes nothing (`--check` with `--mark-applied` is refused). It is also the way onto a database that has Wrangler's migration history (`d1_migrations`) and none of Hermet's, where the ordinary command and `--check` stop: nothing is run, and Wrangler's table is left as it is. The shop and the law sample were brought over this way (their tables predate `hermet d1 migrate`).
+- The token needs D1 edit permission. The account is chosen as for `hermet deploy`.
+- `examples/status`, `examples/knowledge-base`, `examples/shop` and `examples/law` keep their tables this way (`db/migrations/<BINDING>/`), and their deploy workflows run `--check` first.
+
+### Scheduled jobs and the purge queue
+
+With `App::purge_queue` declared, a purge that is rate-limited goes into a queue (`PurgeOutcome::Queued`) and a scheduled job purges it later. The queue is the table `hermet_purge_queue` in the D1 named there, so external import tools can also record what to purge in the same transaction as their data update. A queue entry is deleted only after the purge has been accepted.
+
+```rust
+// src/lib.rs
+#[event(scheduled)]
+async fn scheduled(_event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
+    if let Err(e) = hermet::scheduled(manifest::app(), env, ctx).await { console_error!("{e}"); }
+}
+
+// src/manifest.rs
+App::new(hermet::generated!())
+    .shared_d1("DB")
+    .purge_queue("DB")
+    .cron(|deps: CronDeps| async move {   // import data from outside, and so on
+        deps.shared_d1("DB")?.prepare("UPDATE …").run().await?;
+        deps.purge_later(&[Purge::Tag("catalog".into())]).await
+    })
+```
+
+The job writes a shared-data KV the same way: `deps.shared_kv("NOTICES")?` is the `KvStore` (only for a KV declared with `App::shared_kv`). In production a value written to KV can take a while to be read everywhere, so a purge right after the write may store the old value again (see Shared data).
+
+```sql
+-- An external tool: in the same transaction as the data update
+INSERT INTO hermet_purge_queue (kind, value) VALUES ('page', '/products/1');   -- kind is page, tag, prefix, or everything (value empty)
+```
+
+Add the cron to the mode's Worker in `cloudflare.rs`: `Worker::new("my-site").crons(["* * * * *"])`.
+
+### Mistakes the build catches
+
+The build fails on mistakes like these:
+
+- A misspelled template field, a string in `href`, `onclick`, interpolation into an unquoted attribute value
+- A tag inside an HTML comment, a hand-written `impl Template`
+- A page without `.cache()`
+- Adding the Request to Load's arguments (including adding `Member` to a Load that is not `per_member`)
+- `.until_deploy()` on a page whose Load takes `Shared`
+- A `load` passed to `Page::at` that takes something other than `Shared`, `RouteParams`, `Member`, or a `load` or `PageBody` whose view is not a whole document (a fragment without the site's layout, or a `load` returning `Markup`); `.map(f)` or `.layout(f)` whose `f` does not return a whole document; a hand-written `impl DocumentTemplate` or `impl EmbeddableTemplate`, or a site's `impl PageDocument`; `Markup::of`, `Markup::each` or a Server Island's render function given a template with a `data-island` placeholder (or a whole document); a template with a `data-island` placeholder and no `islands { … }`; a placeholder inside another; the page's HTML (`PageMarkup`) inside a placeholder or in a fragment
+- In a template's `islands { … }`: a name with no `data-island` outside `<template>`, a placeholder with no entry, a placeholder or a name written twice, an entry that is not a function's path, a function of the wrong type (`hermet check --full`); a page and its layout with the same placeholder name (`hermet build`)
+- A CSP header larger than 8 KB (there is one CSP for the whole site; hashes for other pages are allowed on every page)
+- `<script>` in a page's HTML (`src/pages/`), more than one `<script>` in a component, HTML outside `src/pages/` and `src/components/`, an old role suffix in a file name, a template that is not a `.html` file, and two components whose `<script>` would be served under the same name
+- APIs that build HTML from strings in Client Island JS (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `setHTMLUnsafe`, `DOMParser`, `document.write`, `eval`, and so on). This is a plain text search (`eval(` and `Function(` count only as those names, not as the end of a longer one such as `isFunction(`), so it also triggers on comments and can be evaded by writing the code differently. The real defense is Trusted Types in the CSP
+- `disable_ctx_exports` in `compatibility_flags`, or a compatibility date before 2025-11-17 (checked for every mode)
+- Two bindings (D1, KV, R2) in the same mode that point to the same storage. Hermet's protections (what a Load may read, the session KV, webhook secrets) are keyed by binding name, so an alias would bypass them. What is caught is **an alias within one mode that can be determined from the configuration**.
+- A value in `form_redirects` that is not an HTTPS origin
+- A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
+- With Client Island bundling enabled (`experimental-island-bundle`): a Client Island that does not parse as an ES module, `import`/`export` declarations, `import.meta`, or a leading `#!` line
+
+The following mistakes stop the Worker when the manifest is built. (If, like the shop, the entrypoint builds `manifest::app()` on every request, every request returns 500 and the reason is logged.)
+
+- The same route shape declared twice (`/products/{id}` and `/products/{slug}` have the same shape; forms and APIs are both POST, so they are checked together)
+- A page, form, or API under `/assets/` or `/__hermet/` (paths reserved by Hermet)
+- An unreachable route or a broken `{param}`: a trailing `/` (other than `/` itself) or `//`, `?` or `#`, non-normalized spellings such as `%41` (the Gate redirects to the normalized path with 308, so the route is never reached), an unclosed `{` or `}`, an empty or duplicate `{param}` name
+- `{param}` in a form or API path
+- `.prerender(…)` on a page with a Server Island, `only_for`, or `redirect_with`
+
+The following mistake is caught neither by the build nor by the manifest and fails only at run time:
+
+- **Passing a `u64` or `i64` to D1's `bind`.** A Rust `u64` or `i64` becomes a BigInt when converted to a JS value. D1 does not accept BigInt, so the statement fails when executed (`D1_TYPE_ERROR: Type 'bigint' not supported`) and the handler returns 500 (this happened in the favorites feature of `examples/law`, which passed a timestamp in milliseconds). Convert to `f64`, or to an integer type no wider than `i32`/`u32`, before binding (`(worker::Date::now().as_millis() as f64).into()`). An `f64` represents integers exactly only up to 2^53; pass larger IDs as strings. This is workers-rs and D1 behavior, not Hermet's.
+
+## Testing and deploying
+
+Tool setup, creating a minimal site, and the development workflow (with or without Wrangler) are covered in [Getting started](#getting-started) above.
+
+### Tests
+
+These are the tests for Hermet itself (this repository). Run them from the repository root. To test a site, run `cargo test` in the site's folder.
+
+```sh
+cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
+node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions() and purge() cannot be called from GetDeps (compiled for wasm32; also runs in CI)
+```
+
+To compare template parsing and escaping against how a browser (Chromium) parses the output:
+
+```sh
+HERMET_V11_CASES=100000 HERMET_V11_OUT=/tmp/v11.jsonl cargo test -p hermet --test v11_fuzz
+node crates/hermet/tests/v11_browser.cjs /tmp/v11.jsonl   # requires Playwright
+```
+
+### Samples
+
+Each sample's README explains how to run, test, and deploy it. The tables below go from a feature to the code that implements it and to the check that shows it works, and say where that check runs, so you can pick one you can repeat:
+
+- **CI, every push**: the `test` job of `.github/workflows/ci.yml`, when the workflow starts: a push that changes only documentation (`*.md`, such as this README) does not start it. `cargo test` there covers `crates/*` and the CLI.
+- **CI, manual and PR**: the `shop` and `guide` jobs of the same workflow, on manual runs (`workflow_dispatch`) and pull requests only (not on pushes, to save Actions minutes).
+- **Deploy workflow**: the manual `deploy-*.yml` of that sample, which runs the sample's tests and build before deploying.
+- **Local**: by hand on your machine (`cargo test`, or Node.js and Playwright against `hermet dev` or `wrangler dev`). Browser tests of the shop and the law sample also take a deployed URL.
+- **Production, by hand**: run once against the deployed Worker (dates are when it was done).
+
+On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample's `cloudflare.rs` (the configuration each one deploys with).
+
+#### `examples/shop`: a shop (product list, product pages, cart, members-only pages, offers by member type, login)
+
+[examples/shop/README.md](examples/shop/README.md). Production: https://hermet-shop-step1.zushi323.workers.dev
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| Builds as in production (templates pass the macro and build checks; Client Island JS in one bundle) | the whole site, `cloudflare.rs` | `hermet build` | CI, manual and PR; deploy workflow (`deploy-shop.yml`) |
+| Product list and product pages from the `products` table of the shop's D1, cached | `src/catalog.rs`, `src/pages/product_list.rs`, `src/pages/product.rs`, `src/manifest.rs` | `tests/shop.cjs`, `tests/pages.cjs` | Local |
+| Server Islands (header, cart count, recommendations, recently viewed), each once per page | `src/components/{header,cart,recommend,recent}.rs`, `islands { … }` in `src/components/mod.rs` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1); local |
+| A slow Island shows "Could not load." and the rest of the page arrives | `src/pages/island_timeout.rs` | `tests/island-timeout.cjs` | Local |
+| Client Islands (quantity counter in DSD, contents in light DOM), CSP, Trusted Types | `src/components/counter.html`, `src/components/toc.html` | `tests/browser.cjs` | Local |
+| Cart: forms (PRG), the JSON API, "Add to cart" without reloading, Origin checks, the body limit, HEAD | `src/api/cart.rs`, `src/components/buy.html`, `src/components/cart.html` | `tests/forms.cjs`, `tests/body-limit.cjs`, `tests/head.cjs` | Local |
+| Login and sessions (forged cookies, ID rotation, logout, revoking, TTL, returning to the page) | `src/session.rs`, `src/api/auth.rs`, `src/pages/login.rs` | `tests/session.cjs`, `tests/session-race.cjs`, `tests/session-ttl.cjs`, `tests/relogin.cjs`, `tests/login-next.cjs` | Local |
+| Members-only pages (`only_for`) | `src/members.rs`, `src/pages/members.rs` | `tests/members.cjs` | Local |
+| Shared HTML per member type (`per_member`), its caching and purge | `src/pages/offers.rs` | `tests/offers.cjs` | Production, by hand (caching and purge exist only there) |
+| Cache purge from an admin form | `src/api/admin.rs` | `tests/pages.cjs` (in production, also a path containing `,`) | Local; production, by hand |
+| Middleware (deny, add headers) and redirecting by preference (`redirect_with`) | `src/middleware.rs`, `src/api/settings.rs`, `src/pages/product_list.rs` | `tests/middleware.cjs`, `tests/redirect.cjs` | Local |
+
+#### `examples/law`: a statute reader (shared data, favorites, audio, public text, webhooks, fonts)
+
+[examples/law/README.md](examples/law/README.md). Production: https://hermet-law.zushi323.workers.dev
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| Statute pages from the statute tables of the site's D1, cached with a TTL and tags | `src/laws.rs`, `src/pages/{law_list,law_index,article}.rs`, `src/manifest.rs` | `tests/law.cjs`, `tests/law-big.cjs` (the Civil Code) | Local |
+| Server Islands (header, favorite, my favorites), each once per page, for a guest and a reader | `src/components/{header,favorite,my_favorites}.rs` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1); local |
+| Favorites: a form, and a read-only GET API (`Api::get`) | `src/api/favorites.rs` | `tests/law.cjs`, `tests/api-get.cjs` | Local |
+| Per-user files with Range (`Download::private`, members only) | `src/api/audio.rs` | `tests/audio.cjs`; `tests/audio-playback.cjs` (plays through real HTTPS) | Local; production, by hand |
+| The same file for everyone from a shared R2 location (`Download::public_file`) | `src/api/audio.rs`, `shared_r2` in `src/manifest.rs` | `tests/audio-shared.cjs` | Local |
+| Public text (`/robots.txt`, `/sitemap.xml`) | `src/feeds.rs` | `tests/text.cjs` | Local |
+| Webhooks (`Webhook::at`, `Verify::stripe`) and entitlements decided at read time | `src/api/billing.rs` | `tests/webhook.cjs`, `tests/webhook-or-only.cjs` (build `--mode local-checks`) | Local |
+| Form redirects to another site (`form_redirects`, `Redirect::external`) | `src/api/auth.rs`, `[package.metadata.hermet]` in `Cargo.toml` | `tests/form-redirect.cjs` | Local |
+| Fonts from `static/` | `static/fonts/` (`tools/fonts.sh`) | `tests/fonts.cjs`, `tests/fonts-timing.cjs` (measurement) | Local |
+
+#### `examples/guide`: static generation, rendered natively
+
+No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as the worked example.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| Pages rendered at build time by the site's render program (Markdown bodies converted with fhl), Service Worker, web app manifest | `render/src/main.rs`, `src/manifest.rs`, `content/` | `cargo test -p hermet-guide-render`, `hermet check --deploy`, `hermet build`, `hermet-check-public` | CI, manual and PR (`guide` job); deploy workflow (`deploy-guide.yml`) |
+
+#### `examples/min-form`: the smallest form site, the step after `hermet new`
+
+[examples/min-form/README.md](examples/min-form/README.md). Production: https://hermet-min-form.zushi323.workers.dev
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| Two pages registered with `Page::at(path, load)`, cached until the next deploy | `src/manifest.rs`, `src/pages/` | `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-min-form.yml`) |
+| The form's checks (blank, too long, at the limits) match the HTML's `maxlength` | `src/contact.rs`, `src/components/contact_form.html` | `cargo test -p hermet-min-form` (4 tests) | CI, manual and PR; deploy workflow |
+| `Form::at`: 303 to `/thanks`, 403 for a POST from another site; an input that is not accepted answers 422 with the contact page, the text and the reason in it (`Reject::Invalid`), also without JS | `src/contact.rs`, `src/components/mod.rs`, `src/manifest.rs` | `tests/refused.py` (curl); Playwright (Chromium, JS off and on) by hand | `hermet dev`: CI, local (2026-11-29; before, `wrangler dev`) |
+| The review step (a Client Island), "Send" going through once, and Back from the back-forward cache (input kept, Review needed again) | `src/components/contact_form.html` | Playwright (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
+
+#### `examples/status`: a Hermet demo on Cloudflare's public status data
+
+Not a status page: it is updated once a week; for Cloudflare's actual status see [cloudflarestatus.com](https://www.cloudflarestatus.com/). [examples/status/README.md](examples/status/README.md)
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| Pages rendered at build time (`/help/…`, `Page::prerender`) and on request (`/status` cached and purged, `/status/live` with `Cache::None`) in one site | `src/manifest.rs`, `src/pages/`, `src/bin/render.rs` | `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-status.yml`) |
+| Reading Cloudflare's status JSON | `src/source.rs` | `cargo test -p hermet-status` (on a saved copy in `tests/fixtures/`) | CI, manual and PR; deploy workflow |
+| The weekly job (`App::cron`): 10 snapshots in the shared-data D1 (the eleventh overwrites the oldest), notices in the shared-data KV, purge of `/status` | `src/job.rs` | the job's SQL run 12 times in SQLite; the job on Cloudflare, every minute for a few minutes | Local; production, by hand (2026-11-27) |
+| Its tables, created with `hermet d1 migrate` | `db/migrations/STATUS_DB/` | `crates/hermet-cli/tests/d1_migrate.rs` (a mock API); `--plan` before and after applying to the production D1 | CI, every push; production, by hand (2026-11-27) |
+
+#### `examples/knowledge-base`: a knowledge base (articles, tag pages, search, your posts as CSV)
+
+[examples/knowledge-base/README.md](examples/knowledge-base/README.md). Production: https://hermet-knowledge-base.zushi323.workers.dev
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), and the checks of a post as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs` | `cargo test -p hermet-knowledge-base` (17 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
+| Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/http.py` | Production, by hand (2026-11-28) |
+| Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/http.py` | Production, by hand (2026-11-28) |
+| The search Island: results, `?q=` kept across a reload, typed markup as text, a failed search leaving no earlier results, hidden without JS | `src/components/search.html` | `tests/browser.cjs` (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
+| Each user's posts as CSV (`Download::private`, `File::bytes(FileKind::Csv, …)`): 401 for a guest, only one's own rows, the formula guard, 403 from another site | `src/api/posts.rs`, `src/csv.rs` | `tests/http.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
+| A tag's pages (`/tags/{tag}`): the default view cached by the Renderer; a Server Island `with query("sort", "page")` renders other orders and pages; undeclared and broken query values change nothing | `src/pages/tag.rs`, `src/components/tag_listing.rs`, `src/tags.rs` | `tests/http.py`, `tests/browser.cjs` (Chromium); `crates/hermet-cli/tests/check_rust.rs` for the macro and type errors | Production, by hand (2026-11-28); CI, every push (the framework's tests) |
+| Demo login and the header Server Island (name, CSV link) | `src/api/auth.rs`, `src/components/header.rs` | `tests/http.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
+| Posting, review and publishing: a writer's form (an input that fails comes back with its text and reasons), the editor's approval that writes the article and purges the cached pages, `only_for` on the pages and the forms | `src/api/posting.rs`, `src/api/review.rs`, `src/components/post_form.rs`, `src/components/review.rs`, `src/manifest.rs` | `tests/posting.py`, `tests/publishing.py`, `tests/posting-browser.cjs` (Chromium), through `tests/local.sh` | `hermet dev` with local storage (2026-11-29; the cached page and the purge on its stand-in): CI (the first two), local. Cloudflare's own cache HIT and purge: a deployed Worker, by hand (2026-11-28) |
+| `.only_for` on a POST API and a GET API: 401 for a guest, 403 for another member type, the handler not called, decided before the body and the query are looked at | `src/api/only_for_check.rs` (checks build only), `crates/hermet/src/runtime.rs` | `tests/only-for.py` (build `--mode local-checks`), through `tests/local.sh` | `hermet dev` with local storage: CI, local (2026-11-29) |
+| Its tables and sample data, with `hermet d1 migrate` | `db/migrations/DB/` | `--plan` before and after applying | Production, by hand (2026-11-28) |
+
+#### Check-only sites
+
+| Site | Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|---|
+| `examples/prerender-worker` | `Page::prerender` with the render program in the site's own package: one page with a Client Island (JS and CSP), and 404 for URLs that were not generated | `src/pages/note.rs`, `src/bin/render.rs`, `src/components/greet.html` | `tests/prerender.cjs` (`hermet build`, then `hermet dev`); `crates/hermet-build/tests/generate.rs` (the generator called as a function) | CI, manual and PR; local |
+| `examples/prerender-refusals` | Pages that cannot be prerendered (a Server Island, `only_for`) stop the build | `src/lib.rs`, `src/pages/note.rs` | `tests/prerender.cjs` of `examples/prerender-worker` | CI, manual and PR; local |
+| `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
+
+### Local vs. production
+
+`hermet dev` and `wrangler dev` behave differently from production in the following ways. Verify Cloudflare's own caching and purge, streaming, and overlapping `_headers` rules after deploying.
+
+| | `hermet dev` | `wrangler dev` | Production |
+|---|---|---|---|
+| Workers Cache | A stand-in in memory (MISS, then HIT; no eviction, one place) | Not active (the Renderer entrypoint runs every time) | Active |
+| purge | Removes what it names from the stand-in at once; no rate limit | Does nothing | Works (rate limited; takes seconds to reach every data center) |
+| D1, KV, R2 | Stand-ins on workerd's SQLite; limits and replication are not there, and R2 has no multipart uploads | Miniflare's simulators | The services |
+| Cron triggers | Not fired on their schedule; `hermet dev cron` runs the scheduled job once | Not fired on their schedule; a local URL runs the job once | Fired on their schedule |
+| Compression (gzip, br) | Not compressed | Island fragments are buffered until the end. Use `Accept-Encoding: identity` to see streaming | Streamed chunk by chunk |
+| Several `_headers` rules matching the same URL | Applied in the order written | Applied in the order written | Not necessarily in the order written (with `/x/a/` and `/x/*`, the wildcard's value came first). Do not write rules that depend on order |
+| A `_redirects` source containing `..` (`/g/x/../old/`) | Collapsed (to `/g/old/`) and redirected, as in `wrangler dev` | Collapsed (to `/g/old/`) and redirected | Not redirected |
+
+### CLI (`hermet new`, `hermet check`, `hermet build`, `hermet dev`, `hermet deploy`)
+
+```sh
+cargo install --path crates/hermet-cli      # installs hermet (run from the root of this repository)
+hermet new my-site --hermet-path <path to this repository>   # creates a minimal project (see "Create a minimal site" above)
+cd my-site
+hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)
+hermet check --deploy                       # also checks that hermet deploy can deploy mode default (--mode <name> for that mode)
+hermet check --format json                  # for each problem: a stable error code, the file, the config key, and how to fix it
+hermet check --full                         # then runs cargo check as well (also catches mistakes that the macros reject)
+```
+
+- `check` calls the same diagnostics (`hermet-build`) as the build (`build.rs`). Everything under [Mistakes the build catches](#mistakes-the-build-catches) is found without compiling, except what the macros reject (misspelled template fields, Load arguments, and so on). It reports all problems rather than stopping at the first.
+- Exit codes: 0 for no problems, 1 for problems found, 2 for invalid arguments and the like.
+- `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build]` serves a mode's build on this machine with workerd alone: see workflow B under [Development workflow](#development-workflow-with-or-without-wrangler).
+- With `--deploy` (or `--mode <name>`), it also checks that `hermet deploy` can create a Worker that matches the configuration of that mode (`default` without `--mode`). It stops on any of: an unusable Worker name; a placeholder value left as is (`<…>`); an unsupported setting. The `worker-build` version (0.9.0) and where it was installed from are checked in this mode, and by `hermet build` and `hermet deploy` (when it builds); plain `hermet check` does not need `worker-build`.
+- Before anything else, `check` (and `build`, `deploy`, `secret put`) stops when the site has no `cloudflare.rs` (`config.missing`) or has `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` next to it (`config.wrangler_file`, with that file's name). `.hermet/wrangler/<mode>.json`, which the build writes for `wrangler dev`, is not at the site root and is fine.
+- Hermet is not published yet. `--hermet-path` takes the checkout you installed the `hermet` command from, so the generated site builds with the same version of Hermet. Without it, `hermet new` writes dependencies on this repository's git URL (its default branch).
+
+### hermet deploy
+
+Deploys the Worker through the Cloudflare REST API, as configured in `cloudflare.rs`. The target is mode `default`, or the mode given with `--mode <name>`. Which mode to deploy, and whether from CI or by hand, is up to you.
+
+Neither building nor uploading uses Node.js or Wrangler (static generation renders with a program of the site's, natively).
+
+Sites with public files (static files, Client Island JS, generated pages) can be deployed too. `hermet deploy` builds with worker-build (with the features in `cloudflare.rs`) or runs static generation; a site that builds any other way builds itself and deploys with `--no-build` (below). The samples (shop, law, guide) are deployed from GitHub Actions with a `hermet build` job and a separate `hermet deploy --no-build` job. Routes are not supported yet. The record of verifying that the result matches a pinned Wrangler is in [docs/verification.md](docs/verification.md#hermet-deploy).
+
+```sh
+export CLOUDFLARE_API_TOKEN=…  CLOUDFLARE_ACCOUNT_ID=…   # the token is required; for the account ID, see below
+cd examples/shop
+hermet check --deploy                   # can mode default be deployed with hermet deploy? (makes no API calls)
+hermet deploy                           # builds and deploys mode default's Worker; prints the workers.dev URL on success
+printf '%s' "$VALUE" | hermet secret put ADMIN_NAME   # set secrets after the first deploy
+
+# Deploying another mode: mode dev in examples/shop/cloudflare.rs (a developer's own copy)
+sh tools/dev-env.sh alice          # once only (name: lowercase letters, digits, and -, up to 32 characters): creates one D1 database (loaded with the files of db/migrations/DB) and a KV namespace through the API
+#  → it prints the export lines for the variables mode dev reads (SHOP_DEV_NAME and the IDs); run them
+hermet deploy --mode dev
+
+# Building and deploying separately (CI): hermet build in the build job (no token), then hand over build/, .hermet/public and
+# .hermet/build-record.json and deploy them as they are. The mode is chosen the same way (default without --mode)
+hermet build --mode dev
+hermet deploy --mode dev --no-build
+```
+
+- The account is chosen in the same order as the pinned Wrangler (4.162.0): `Config::account_id` in `cloudflare.rs` → the `CLOUDFLARE_ACCOUNT_ID` environment variable → the account visible to the token, if there is exactly one. With two or more, none, or a list that cannot be read to the end, it stops without choosing. It prints which source was used at the start. GitHub Actions Variables (`vars.…`) become environment variables only if you list them under `env:` in the workflow (for example `CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}`).
+- Before writing anything to Cloudflare, both `deploy` and `secret put` run the same checks as `hermet check --deploy` (for that mode) and write nothing if there is a problem. (Only when the account is looked up from the token is a GET that lists accounts sent first; a missing `cloudflare.rs` or a Wrangler configuration file next to it stops even before that.) `secret put` and `deploy --no-build`, which do not build, skip the build-related checks.
+- The steps are: build → (with public files) public-directory check → static file upload → Worker upload (JS and Wasm as separate modules, not bundled) → cron triggers → `workers.dev` and preview URL settings.
+- **To build and deploy in separate jobs, use `hermet build` and then `hermet deploy --no-build`.** `--no-build` neither builds nor runs static generation. It takes the artifacts `hermet build` left (the folder of `main` (`build/`), `.hermet/public`, and the build record `.hermet/build-record.json`), checks that they are what the record describes for that mode and its configuration, runs the same checks (configuration, public directory, presence of the Worker files), and deploys them. If something is missing or does not match, it stops before calling the API. In the deploy job, none of the site's build code (`build.rs` and so on) runs, and neither worker-build nor Node.js is needed.
+  - Hermet cannot know which commit the artifacts were built from. Hand over the `build/`, `.hermet/public` and `.hermet/build-record.json` of one `hermet build` together.
+  - By default, GitHub Actions `upload-artifact` excludes folders whose names start with `.` (`.hermet/public`). Set `include-hidden-files: true` or pack both folders into a tar file.
+- Observability settings (`Config::observability`) are included as is in the Worker upload settings, the same as Wrangler 4.162.0.
+- How the build runs depends on the site's configuration.
+  - No public files: `worker-build` is started directly, with its arguments passed as a list (no command interpreter in between).
+  - Public files without static generation (sites like `examples/shop` that serve Client Island JS from Static Assets): `worker-build` writes to `.hermet/public`, and its contents go through the same checks as static generation (the same as `hermet-check-public`).
+  - Static generation (`Build::prerender()`): the generation function (`hermet_build::prerender::generate_resolved`) is called (the build happens inside it, then the render program runs). The whole of `.hermet/public` after applying goes through the same checks.
+  - If the build, generation, or a check fails, nothing is written to Cloudflare. (Only when the account is looked up from the token is a GET that lists accounts sent before the build.)
+- Static files are uploaded with the same procedure as the pinned Wrangler (4.162.0): send the file manifest (each name is the first 32 hex digits of the BLAKE3 of the base64 content plus the extension), then upload only the files Cloudflare does not have yet, in the buckets it returns (authenticated with the JWT received when the manifest was sent). The completion token received at the end, and the contents of `_headers` and `_redirects` from `.hermet/public`, go into the Worker upload settings (files such as `_headers` are not uploaded themselves). If the upload fails, the Worker is not uploaded (no new version is published). Failed buckets are not retried (running the same command again uploads only the files still missing).
+- The public directory is always `.hermet/public`; of its settings, `binding`, `html_handling` and `not_found_handling` can be set (`Config::assets`). `.assetsignore` is not supported yet.
+- Content types are determined with the same table as the pinned Wrangler (1,239 mappings generated from the mime table bundled with Wrangler; `crates/hermet-cli/tools/gen-mime.cjs`). An extension not in the table is sent without a type, as Wrangler does.
+- If `.hermet/public` contains a Pages `_worker.js` at its top level (file or folder), it stops before starting the upload (so that server-side code is not served as a static file; Wrangler stops in the same case). If `_headers` or `_redirects` cannot be read (not UTF-8, for example), it also stops before writing to Cloudflare. If only a later step fails, it prints which steps were applied and which failed and exits with code 1. Running the same command again completes the deploy.
+- `workers_dev` and `preview_urls` are resolved by Wrangler's rules: `workers_dev`, if unset, is `true` when there are no active routes; `preview_urls`, if unset, equals the resolved `workers_dev`.
+- Redeploying does not delete existing secrets. On success, the names of the Worker's secrets are listed.
+- HTTP is built into `hermet` (no external `curl` or similar is needed). Proxies follow the environment (`HTTPS_PROXY`), and trusted CAs follow the OS certificate store (plus `SSL_CERT_FILE` on Linux).
+- Child processes started by `hermet` (the build in `build` and `deploy`, `cargo check` in `check --full`, the `worker-build` version check) do not receive environment variables starting with `CLOUDFLARE_`, nor `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY`, or `CF_EMAIL` (so the site's `build.rs` cannot read them; `hermet_build::credentials`). On Linux, `hermet` also makes itself non-dumpable at start (`prctl(PR_SET_DUMPABLE, 0)`): otherwise a child of the same user could read the token from `/proc/<hermet's pid>/environ` (2026-11-28, review; checked with a child run as an ordinary user, which read the token before and got "Permission denied" after). Root, or a process with `CAP_SYS_PTRACE`, can still read it: the token is as safe as the account that runs `hermet`.
+- `tools/dev-env.sh`, which creates the storage, is a setup tool for the sample and uses `curl`, `sed`, and `awk` (the token is passed to `curl` on standard input, not as an argument). If storage with the same name already exists, it stops without creating anything.
+
+### Deployment settings
+
+Run `hermet deploy` (above) in the site's folder (where `cloudflare.rs` is). Where you run it from (CI or by hand) is up to you.
+
+A browser that received HTML just before a deploy may request the JS right after it; the new version does not have that JS, so the request can return 404. Only that page's Client Islands stop working (forms still work), and reloading the page fixes it, so Hermet has no mechanism to prevent this. Whether the previous version's JS remains available for a while after the next deploy has not been verified yet.
+
+Hermet writes the settings it needs into every mode's configuration: the cache disabled for the Gate and enabled for the Renderer, `main`, and (with public files) `.hermet/public`. A mode's function returns the rest of its configuration (Worker name, compatibility date, storage, vars, cron); nothing is inherited between modes, so what modes share is ordinary Rust (a function that more than one mode calls).
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `crates/hermet` | The Gate and Renderer entrypoints, middleware, pages and caching, members-only pages, forms and APIs, Origin checks, purge, escaping, and `Url` |
+| `crates/hermet-macros` | `hermet::template!` (reads the HTML file and checks it against the view type) |
+| `crates/hermet-syntax` | Template parsing, SHA-256 for CSP hashes, checks for finished HTML and `_headers` |
+| `crates/hermet-build` | Called from the site's `build.rs`: CSP hashes, extraction of Client Island JS, checks of the configuration of the mode being built, and the file for `wrangler dev` (`.hermet/wrangler/<mode>.json`). Also static generation and the public-directory check `hermet-check-public` |
+| `crates/hermet-cli` | The `hermet` CLI: project scaffolding (`new`), checks without compiling (`check`), the build (`build`), running a site locally on workerd (`dev`), deploying to Cloudflare (`deploy`), setting secrets (`secret put`), and D1 migrations (`d1 migrate`). The checks call the same diagnostics as `hermet-build` |
+| `examples/shop` | Sample shop (product list, product pages, cart, members-only pages, offers by member type, login) |
+| `examples/law` | Sample site for reading statutes (static files, audio, webhooks, and more) |
+| `examples/guide` | Static generation sample (render program in a package of its own) |
+| `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
+| `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
+| `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
+| `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
+| `docs/verification.md` | Verification records and edge-case rules |
+| `docs/ci-examples/` | The workflows the samples are deployed with (`hermet deploy --no-build` across two jobs), as examples to copy: they are not run from this repository |
+| `scripts/` | Dependency allowlist check (`check-deps.cjs`), running a command against a site served by `hermet dev` (`with-hermet-dev.sh`), and other scripts |
+
+The only external dependencies that end up in a site's Wasm are workers-rs and crates it already uses (serde, wasm-bindgen, url, and so on). `hermet-build`, which runs only at build time, uses `toml` and `url` (plus `oxc` only when the experimental JS bundling feature is enabled). `hermet-cli`, which runs on your machine, uses `reqwest` and `blake3`. All of them are managed by the allowlist in `scripts/check-deps.cjs`.
+
+## License
+
+MIT. See [LICENSE](LICENSE). What Hermet follows or uses from other projects (the stand-ins of `hermet dev` follow Wrangler and Miniflare; the table of file types comes from mime) is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

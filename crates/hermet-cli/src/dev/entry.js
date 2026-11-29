@@ -1,0 +1,126 @@
+// hermet dev: the main module of the site's Worker on a local workerd (written by the hermet CLI; not part of a deploy).
+//
+// In production the Renderer entrypoint has Cloudflare's cache in front of it. A local workerd has none, so this module
+// stands in for it: it wraps the Worker the build made and hands the Gate a ctx whose exports.Renderer goes through a
+// cache kept in this isolate's memory. The site's code and Hermet's runtime are the built ones, unchanged.
+//
+// What the stand-in follows (the same rules Hermet relies on in production):
+// - Only GET without a Range header is stored, and only when the Renderer's Cache-Control is public with a max-age
+//   (s-maxage first) above 0, with no private, no-store or no-cache, no Set-Cookie, and a status below 500 other than 206.
+// - One entry per Renderer props (ctx.exports.Renderer({ props })) and URL (path and query).
+// - POST /__hermet/purge (the body of cache.purge()) removes entries by Cache-Tag (tags), by path prefix (pathPrefixes),
+//   or all of them (purgeEverything), and answers what cache.purge() answers on success.
+// What it does not have: Cloudflare's purge rate limit, the delay until a purge reaches every data center, and eviction.
+import { WorkerEntrypoint } from "cloudflare:workers";
+import Gate from "__MAIN__";
+export * from "__MAIN__";
+
+const store = new Map(); // key -> { status, headers, body, tags, path, expires }
+
+function ttl(cacheControl) {
+  const cc = (cacheControl || "").toLowerCase();
+  if (!/(^|[\s,])public($|[\s,])/.test(cc) || /(^|[\s,])(private|no-store|no-cache)($|[\s,=])/.test(cc)) return 0;
+  const m = /(^|[\s,])s-maxage=(\d+)/.exec(cc) || /(^|[\s,])max-age=(\d+)/.exec(cc);
+  return m ? Number(m[2]) : 0;
+}
+
+function purge(options) {
+  const tags = Array.isArray(options.tags) ? options.tags : [];
+  const prefixes = Array.isArray(options.pathPrefixes) ? options.pathPrefixes : [];
+  for (const [key, entry] of store) {
+    if (options.purgeEverything === true || tags.some((t) => entry.tags.includes(t)) || prefixes.some((p) => entry.path.startsWith(p))) {
+      store.delete(key);
+    }
+  }
+}
+
+const propsKey = (props) => JSON.stringify(props, (_, v) => (v instanceof Map ? Object.fromEntries(v) : v)) ?? "null";
+
+// A stand-in for ctx.exports.Renderer: callable with { props } like the real one, and fetch() goes through the cache.
+function renderer(real, props) {
+  const stub = (options) => renderer(real(options), propsKey(options?.props));
+  stub.fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    if (request.method === "POST" && url.pathname === "/__hermet/purge") {
+      let options;
+      try {
+        options = await request.json();
+      } catch {
+        return Response.json({ success: false, errors: [{ message: "the purge body is not JSON" }] }, { status: 400, headers: { "cache-control": "no-store" } });
+      }
+      purge(options);
+      return Response.json({ success: true, errors: [] }, { headers: { "cache-control": "no-store" } });
+    }
+    if (request.method !== "GET" || request.headers.has("range")) return real.fetch(request);
+    const key = props + "\n" + url.pathname + url.search;
+    const entry = store.get(key);
+    if (entry && entry.expires > Date.now()) {
+      const headers = new Headers(entry.headers);
+      headers.set("cf-cache-status", "HIT");
+      return new Response(entry.body, { status: entry.status, headers });
+    }
+    store.delete(key);
+    const response = await real.fetch(request);
+    const seconds = ttl(response.headers.get("cache-control"));
+    if (seconds === 0 || response.status >= 500 || response.status === 206 || response.headers.has("set-cookie")) return response;
+    const body = await response.arrayBuffer();
+    const tags = (response.headers.get("cache-tag") || "").split(",").map((t) => t.trim()).filter(Boolean);
+    store.set(key, { status: response.status, headers: [...response.headers], body, tags, path: url.pathname, expires: Date.now() + seconds * 1000 });
+    const headers = new Headers(response.headers);
+    headers.set("cf-cache-status", "MISS");
+    return new Response(body, { status: response.status, headers });
+  };
+  return stub;
+}
+
+// The ctx the Gate gets: the real one, with exports.Renderer replaced.
+function local(ctx) {
+  return {
+    waitUntil: (promise) => ctx.waitUntil(promise),
+    passThroughOnException: () => {},
+    get props() {
+      return ctx.props;
+    },
+    exports: new Proxy(ctx.exports, { get: (target, name) => (name === "Renderer" ? renderer(target.Renderer, "null") : target[name]) }),
+  };
+}
+
+// Every handler the built Gate has (fetch, scheduled, ...) runs as built, with the ctx above.
+class Local extends WorkerEntrypoint {}
+for (const name of Object.getOwnPropertyNames(Gate.prototype)) {
+  if (name === "constructor" || typeof Gate.prototype[name] !== "function") continue;
+  Local.prototype[name] = function (...args) {
+    return Gate.prototype[name].apply({ env: this.env, ctx: local(this.ctx) }, args);
+  };
+}
+export default Local;
+
+// hermet dev cron: runs the built Gate's scheduled handler once, with the ctx above, as a cron trigger would.
+// Only the admin door is bound to this entrypoint (the public port reaches the default one), so a page cannot start it.
+// POST with the JSON body { cron }: answers { cron, outcome }:
+// - "ok": the handler returned, and so did everything it handed to ctx.waitUntil (waited for here, so that what the
+//   job writes is there when hermet dev cron returns)
+// - "exception": the handler, or something it handed to ctx.waitUntil, threw (a panic included); the error is logged
+// - "no scheduled handler": the site's Worker has none
+// A job that reports its own failure and returns (Hermet's App::cron returning Err is logged, and the handler returns)
+// is "ok", as it is for Cloudflare.
+export class HermetDevCron extends WorkerEntrypoint {
+  async fetch(request) {
+    const { cron } = await request.json();
+    if (typeof Gate.prototype.scheduled !== "function") return Response.json({ cron, outcome: "no scheduled handler" });
+    const controller = { cron, scheduledTime: Date.now(), type: "scheduled", noRetry() {} };
+    const waits = [];
+    const ctx = local(this.ctx);
+    const waiting = { ...ctx, exports: ctx.exports, props: ctx.props, waitUntil: (promise) => (waits.push(Promise.resolve(promise)), ctx.waitUntil(promise)) };
+    try {
+      await Gate.prototype.scheduled.call({ env: this.env, ctx: waiting }, controller);
+      // What was handed over while waiting is waited for too
+      for (let i = 0; i < waits.length; i++) await waits[i];
+      return Response.json({ cron, outcome: "ok" });
+    } catch (error) {
+      console.error("hermet dev cron: the scheduled job failed:", error);
+      return Response.json({ cron, outcome: "exception" });
+    }
+  }
+}

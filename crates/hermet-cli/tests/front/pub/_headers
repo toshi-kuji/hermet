@@ -1,0 +1,22 @@
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+/assets/x.js
+  cache-control: no-transform
+  ! X-Content-Type-Options
+/dir/
+  X-Page: dir
+/user/:id/*
+  X-User: :id
+/*
+  X-All: yes
+/old
+  X-Old: 1
+/proxy
+  X-Proxy: 1
+/h/:id/:id2
+  X-H: :id-:id2
+/hh/*/*
+  X-HH: 1
+/h1/:id/x
+  X-H: one-:id

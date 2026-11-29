@@ -1,0 +1,6 @@
+<table>
+  <thead><tr><th>Product</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Subtotal</th><th></th></tr></thead>
+  <tbody>{rows}</tbody>
+  <tfoot><tr><th>Total</th><td></td><td class="num">{count}</td><td class="num" data-cart-total="{total_raw}">¥{total}</td><td></td></tr></tfoot>
+</table>
+<form method="post" action="/cart/clear"><button type="submit">Empty the cart</button></form>

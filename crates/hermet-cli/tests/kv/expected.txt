@@ -1,0 +1,136 @@
+put text -> undefined
+put empty value -> undefined
+put bytes -> undefined
+put stream -> undefined
+put json -> undefined
+put with metadata -> undefined
+put with ttl 60 -> undefined
+put with ttl 3600 and metadata -> undefined
+put with expiration -> undefined
+put with expiration and ttl -> undefined
+put refused or not: ttl 59 -> ERROR KV PUT failed: 400 Invalid expiration_ttl of 59. Expiration TTL must be at least 60.
+put refused or not: ttl 0 -> ERROR KV PUT failed: 400 Invalid expiration_ttl of 0. Please specify integer greater than 0.
+put refused or not: ttl -1 -> ERROR KV PUT failed: 400 Invalid expiration_ttl of -1. Please specify integer greater than 0.
+put refused or not: ttl 1.5 -> ERROR KV PUT failed: 400 Invalid expiration_ttl of 1. Expiration TTL must be at least 60.
+put refused or not: ttl text -> ERROR KV PUT failed: 400 Invalid expiration_ttl of 0. Please specify integer greater than 0.
+put refused or not: expiration in the past -> ERROR KV PUT failed: 400 Invalid expiration of 1000. Please specify integer greater than the current number of seconds since the UNIX epoch.
+put refused or not: expiration in 30 s -> ERROR KV PUT failed: 400 Invalid expiration of <a time>. Expiration times must be at least 60 seconds in the future.
+put refused or not: metadata of 1025 bytes -> ERROR KV PUT failed: 413 Metadata length of 1025 exceeds limit of 1024.
+put refused or not: metadata of 1024 bytes -> undefined
+put key "dir/b" -> undefined
+put key "dir/c" -> undefined
+put key "dir/sub/d" -> undefined
+put key "sp ace" -> undefined
+put key "per%cent" -> undefined
+put key "q?x=1&y" -> undefined
+put key "hash#tag" -> undefined
+put key "plus+sign" -> undefined
+put key "é/ü" -> undefined
+put key "～" -> undefined
+put key "😀" -> undefined
+put key "a\nb" -> undefined
+put key "." -> ERROR "." is not allowed as a key name.
+put key ".." -> ERROR ".." is not allowed as a key name.
+put key "..." -> undefined
+put key "x × 512" -> undefined
+put key of 513 bytes -> ERROR KV PUT failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.
+put key of 512 bytes in 256 characters -> undefined
+put key of 514 bytes in 257 characters -> ERROR KV PUT failed: 414 UTF-8 encoded length of 514 exceeds key length limit of 512.
+put empty key -> ERROR Key name cannot be empty.
+put undefined value -> undefined
+put null value -> undefined
+put number value -> undefined
+put object value -> ERROR KV put() accepts only strings, ArrayBuffers, ArrayBufferViews, and ReadableStreams as values.
+get text -> "hello"
+get missing -> null
+get empty value -> ""
+get empty key -> ERROR Key name cannot be empty.
+get key "sp ace" -> "value of sp ace"
+get key "per%cent" -> "value of per%cent"
+get key "q?x=1&y" -> "value of q?x=1&y"
+get key "hash#tag" -> "value of hash#tag"
+get key "plus+sign" -> "value of plus+sign"
+get key "é/ü" -> "value of é/ü"
+get key "～" -> "value of ～"
+get key "😀" -> "value of 😀"
+get key "a\nb" -> "value of a\nb"
+get key "." -> ERROR "." is not allowed as a key name.
+get key ".." -> ERROR ".." is not allowed as a key name.
+get key "..." -> "value of ..."
+get key "r" -> "v"
+get key "both" -> "t"
+get key "undef" -> "undefined"
+get key "null" -> "null"
+get key "number" -> "42"
+get key "object" -> null
+get 512 x -> "value of xxxxxxxxxxxxxxxxxxxx"
+get 513 x -> ERROR KV GET failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512.
+get as text -> "hello"
+get as json -> {"a":[1,2],"b":"é"}
+get text as json -> ERROR Unexpected token 'h', "hello" is not valid JSON
+get as arrayBuffer -> 000102ff80
+get as stream -> from a stream
+get with type in options -> 000102ff80
+get with cacheTtl 30 -> "hello"
+get as an unknown type -> ERROR Unknown response type. Possible types are "text", "arrayBuffer", "json", and "stream".
+get missing as json -> null
+get missing as arrayBuffer -> null
+get many -> [["a","hello"],["missing",null],["json","{\"a\":[1,2],\"b\":\"é\"}"],["sp ace","value of sp ace"]]
+get many as json -> [["json",{"a":[1,2],"b":"é"}],["missing",null]]
+get many, one not json -> ERROR KV GET_BULK failed: 400 At least one of the requested keys corresponds to a non-json value
+get many, none -> ERROR KV GET_BULK failed: 400 You must request a minimum of 1 key
+put the JSON null, with metadata -> undefined
+put a key named __proto__ -> undefined
+get many with an empty value -> [["empty",""],["a","hello"]]
+get many as json with an empty value -> ERROR KV GET_BULK failed: 400 At least one of the requested keys corresponds to a non-json value
+get many as json, the JSON null -> [["json-null",null],["json",{"a":[1,2],"b":"é"}]]
+get many, a key named __proto__ -> [["a","hello"]]
+getWithMetadata many with an empty value -> [["empty",{"value":"","metadata":null}],["meta",{"value":"m","metadata":{"n":1,"s":"é","o":{"deep":true}}}]]
+getWithMetadata many as json, the JSON null -> ERROR KV GET_BULK failed: 400 At least one of the requested keys corresponds to a non-json value
+getWithMetadata many, a key named __proto__ -> [["meta",{"value":"m","metadata":{"n":1,"s":"é","o":{"deep":true}}}]]
+get one, the JSON null -> {"value":null,"metadata":{"a":1},"cacheStatus":null}
+get 101 keys -> ERROR KV GET_BULK failed: 400 You can request a maximum of 100 keys
+getWithMetadata plain -> {"value":"hello","metadata":null,"cacheStatus":null}
+getWithMetadata metadata -> {"value":"m","metadata":{"n":1,"s":"é","o":{"deep":true}},"cacheStatus":null}
+getWithMetadata string metadata -> {"value":"t","metadata":"just a string","cacheStatus":null}
+getWithMetadata missing -> {"value":null,"metadata":null,"cacheStatus":null}
+getWithMetadata as arrayBuffer -> {"value":"000102ff80","metadata":null,"cacheStatus":null}
+getWithMetadata 1024 bytes of metadata -> {"value":"v","metadata":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","cacheStatus":null}
+getWithMetadata many -> [["meta",{"value":"m","metadata":{"n":1,"s":"é","o":{"deep":true}}}],["a",{"value":"hello","metadata":null}],["missing",null]]
+put a value of 2096128 bytes -> undefined
+get a value of 2096128 bytes -> 2096128 bytes, the last is 7
+put a value of 2097153 bytes -> undefined
+get a value of 2097153 bytes -> 2097153 bytes, the last is 7
+put a value of 5242883 bytes -> undefined
+get a value of 5242883 bytes -> 5242883 bytes, the last is 7
+put a value of 26214400 bytes -> undefined
+get a value of 26214400 bytes -> 26214400 bytes, the last is 7
+put a value of 25 MiB + 1 -> ERROR KV PUT failed: 413 Value length of 26214401 exceeds limit of 26214400.
+delete the large value -> undefined
+list all -> {"keys":[{"name":"..."},{"name":"__proto__","metadata":{"p":1}},{"name":"a"},{"name":"a\nb"},{"name":"at","expiration":"now+600"},{"name":"both","expiration":"now+1200"},{"name":"bytes"},{"name":"dir/b"},{"name":"dir/c"},{"name":"dir/sub/d"},{"name":"empty"},{"name":"hash#tag"},{"name":"json"},{"name":"json-null","metadata":{"a":1}},{"name":"meta","metadata":{"n":1,"s":"é","o":{"deep":true}}},{"name":"null"},{"name":"number"},{"name":"per%cent"},{"name":"plus+sign"},{"name":"q?x=1&y"},{"name":"r","metadata":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},{"name":"sp ace"},{"name":"stream"},{"name":"ttl3600","expiration":"now+3600","metadata":"just a string"},{"name":"ttl60","expiration":"now+60"},{"name":"undef"},{"name":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},{"name":"é/ü"},{"name":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},{"name":"～"},{"name":"😀"}],"list_complete":true,"cacheStatus":null}
+list prefix dir/ -> {"keys":[{"name":"dir/b"},{"name":"dir/c"},{"name":"dir/sub/d"}],"list_complete":true,"cacheStatus":null}
+list prefix dir/sub -> {"keys":[{"name":"dir/sub/d"}],"list_complete":true,"cacheStatus":null}
+list prefix nothing -> {"keys":[],"list_complete":true,"cacheStatus":null}
+list prefix é -> {"keys":[{"name":"é/ü"},{"name":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"}],"list_complete":true,"cacheStatus":null}
+list prefix with a percent -> {"keys":[{"name":"per%cent"}],"list_complete":true,"cacheStatus":null}
+list limit 3 -> {"keys":[{"name":"..."},{"name":"__proto__","metadata":{"p":1}},{"name":"a"}],"list_complete":false,"cursor":"string","cacheStatus":null}
+list limit 0 -> {"keys":[{"name":"dir/b"},{"name":"dir/c"},{"name":"dir/sub/d"}],"list_complete":true,"cacheStatus":null}
+list limit -1 -> {"keys":[{"name":"dir/b"},{"name":"dir/c"},{"name":"dir/sub/d"}],"list_complete":true,"cacheStatus":null}
+list limit 1.5 -> {"keys":[{"name":"dir/b"}],"list_complete":false,"cursor":"string","cacheStatus":null}
+list limit 1000 -> {"keys":[{"name":"dir/b"},{"name":"dir/c"},{"name":"dir/sub/d"}],"list_complete":true,"cacheStatus":null}
+list limit 1001 -> ERROR KV GET failed: 400 Invalid key_count_limit of 1001. Please specify an integer less than 1000.
+list limit "abc" -> {"keys":[{"name":"dir/b"},{"name":"dir/c"},{"name":"dir/sub/d"}],"list_complete":true,"cacheStatus":null}
+list limit null -> {"keys":[{"name":"dir/b"},{"name":"dir/c"},{"name":"dir/sub/d"}],"list_complete":true,"cacheStatus":null}
+list in pages of 4 -> {"pages":8,"names":["...","__proto__","a","a\nb","at","both","bytes","dir/b","dir/c","dir/sub/d","empty","hash#tag","json","json-null","meta","null","number","per%cent","plus+sign","q?x=1&y","r","sp ace","stream","ttl3600","ttl60","undef","(512)","é/ü","(256)","～","😀"]}
+list a cursor that is not one -> {"keys":[{"name":"😀"}],"list_complete":true,"cacheStatus":null}
+list an empty cursor -> {"keys":[{"name":"..."},{"name":"__proto__","metadata":{"p":1}},{"name":"a"},{"name":"a\nb"},{"name":"at","expiration":"now+600"},{"name":"both","expiration":"now+1200"},{"name":"bytes"},{"name":"dir/b"},{"name":"dir/c"},{"name":"dir/sub/d"},{"name":"empty"},{"name":"hash#tag"},{"name":"json"},{"name":"json-null","metadata":{"a":1}},{"name":"meta","metadata":{"n":1,"s":"é","o":{"deep":true}}},{"name":"null"},{"name":"number"},{"name":"per%cent"},{"name":"plus+sign"},{"name":"q?x=1&y"},{"name":"r","metadata":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},{"name":"sp ace"},{"name":"stream"},{"name":"ttl3600","expiration":"now+3600","metadata":"just a string"},{"name":"ttl60","expiration":"now+60"},{"name":"undef"},{"name":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"},{"name":"é/ü"},{"name":"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"},{"name":"～"},{"name":"😀"}],"list_complete":true,"cacheStatus":null}
+delete -> undefined
+get after delete -> null
+delete missing -> undefined
+delete empty key -> ERROR Key name cannot be empty.
+put overwrite keeps no metadata -> undefined
+getWithMetadata after overwrite -> {"value":"m2","metadata":null,"cacheStatus":null}
+put overwrite drops the ttl -> undefined
+list after overwrites -> {"keys":[{"name":"ttl3600","expiration":"now+3600","metadata":"just a string"},{"name":"ttl60"}],"list_complete":true,"cacheStatus":null}
+list after overwrites -> {"keys":[{"name":"meta"}],"list_complete":true,"cacheStatus":null}
+list after deleting all -> {"keys":[],"list_complete":true,"cacheStatus":null}

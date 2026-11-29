@@ -1,0 +1,77 @@
+//! The App manifest (plan 5.4): the pages, the forms, the search API and the CSV download.
+
+use hermet::{Api, App, Cache, Download, Form, Page, Sessions};
+
+use crate::{api, articles, members::WRITER, pages, session};
+
+/// How long article pages stay in the Renderer cache (seconds). Publishing (stage 2) purges by the tag instead of waiting
+const ARTICLE_TTL: u32 = 3600;
+
+fn article_tags(p: &hermet::RouteParams) -> Vec<String> {
+    vec![articles::TAG.to_string(), format!("article-{}", p.get("slug").unwrap_or_default())]
+}
+
+pub fn app() -> App {
+    let app = App::new(hermet::generated!())
+        // The site's one database, declared so that pages' Loads may read it (SELECT only). The articles and the posts
+        // are tables in it; the search API, the CSV download and the forms use it through bindings()
+        .shared_d1(articles::DB)
+        // The purge queue, a table of the same database: a purge the approval could not do at once (the rate limit, a
+        // failure) is done by the scheduled job
+        .purge_queue(articles::DB)
+        // Sessions: the cookie holds only the ID; the contents are in KV (plan 7.3, D9)
+        .sessions(Sessions::kv(session::KV).ttl_days(7).members(members()))
+        .login("/login")
+        // The same HTML for everyone, cached; the header (login state) is a Server Island in the layout
+        .page(Page::at("/", pages::home::page()).cache(Cache::Ttl(ARTICLE_TTL)).tags(|_| vec![articles::TAG.to_string()]))
+        .page(Page::at("/articles/{slug}", pages::article::page()).cache(Cache::Ttl(ARTICLE_TTL)).tags(article_tags).not_found_ttl(60))
+        // A tag's articles. The cached HTML is the default view; ?sort= and ?page= reach only the page's Server Island
+        .page(Page::at("/tags/{tag}", pages::tag::page()).cache(Cache::Ttl(ARTICLE_TTL)).tags(|_| vec![articles::TAG.to_string()]).not_found_ttl(60))
+        .page(Page::at("/login", pages::login::page()).until_deploy())
+        .form(Form::at("/login", api::auth::login))
+        .form(Form::at("/logout", api::auth::logout))
+        // The keyword search: it receives the query (?q=), so it is an API, not a page. Never cached
+        .api(Api::get("/api/search", api::search::search))
+        // The signed-in user's posts as a CSV file. Without a session: 401, and the handler is not called
+        .download(Download::private("/my/posts.csv", api::posts::csv));
+    local_checks(posting(app))
+}
+
+/// Writers (a browser's own author ID), the read-only sample authors, and the editor
+fn members() -> Vec<hermet::Member> {
+    vec![WRITER, crate::members::DEMO, crate::members::EDITOR]
+}
+
+/// Posting, review and publishing (stage 2). Writers get the form and its pages, the editor the review page and the
+/// approval form; for anyone else the pages and the forms send a guest to log in and answer 403, without calling
+/// the handler. The approval form publishes at once: it writes the article and marks the post in one
+/// transaction, then purges the "articles" tag.
+fn posting(app: App) -> App {
+    use crate::members::EDITOR;
+    app.page(Page::at("/posts/new", pages::post_new::page()).until_deploy().only_for([WRITER]))
+        .page(Page::at("/posts/saved", pages::post_saved::page()).until_deploy().only_for([WRITER]))
+        .form(Form::at("/posts/new", api::posting::save).only_for([WRITER]))
+        .page(Page::at("/review", pages::review::page()).until_deploy().only_for([EDITOR]))
+        .form(Form::at("/review/approve", api::review::approve).only_for([EDITOR]))
+}
+
+/// For checks, only in the build for checks (feature local-checks): the production build has none of these routes.
+/// - A page whose load requires a name its route does not have, so it always answers 500 (`RouteParams::require`;
+///   tests/http.py with KB_CHECKS=1)
+/// - A POST API and a GET API for the editor alone, and the count of their handlers' calls (`.only_for` on APIs;
+///   tests/only-for.py)
+/// - A POST API whose handler returns `Reject::Invalid` with a page: an API answers a bare 422, never the page
+#[cfg(feature = "local-checks")]
+fn local_checks(app: App) -> App {
+    use crate::{api::only_for_check, members::EDITOR};
+    app.page(Page::at("/checks/route-param/{id}", pages::route_check::page()).until_deploy())
+        .api(Api::post("/checks/only-for/post", only_for_check::post).only_for([EDITOR]))
+        .api(Api::get("/checks/only-for/get", only_for_check::get).only_for([EDITOR]))
+        .api(Api::get("/checks/only-for/calls", only_for_check::count))
+        .api(Api::post("/checks/invalid-from-api", only_for_check::invalid))
+}
+
+#[cfg(not(feature = "local-checks"))]
+fn local_checks(app: App) -> App {
+    app
+}

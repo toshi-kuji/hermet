@@ -1,0 +1,25 @@
+[package]
+name = "hermet-guide"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Static generation sample: renders a few pages of the learn-workers-rs guide natively at build time (body converted by fhl) into finished HTML, served from Static Assets"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }
+
+# Settings for static generation (plan 5.8). cloudflare.rs chooses it as the build (Build::prerender()); `hermet build` and
+# `hermet deploy` run it
+[package.metadata.hermet.prerender]
+# Pages are rendered natively by the render/ package (only a package name can go here).
+# The same program also converts the Markdown body (fhl)
+native = "hermet-guide-render"

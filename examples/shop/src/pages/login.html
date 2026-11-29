@@ -1,0 +1,8 @@
+<h1>Log in</h1>
+<p>This is a demo. Enter any name to log in (the name vip makes you a VIP member).</p>
+<form method="post" action="/login">
+  <label>Name <input type="text" name="name" required maxlength="32" pattern="[A-Za-z0-9_\-]+" autocomplete="username"></label>
+  {next_field}
+  <label><input type="checkbox" name="logout_others" value="1"> Log out of other devices</label>
+  <button type="submit">Log in</button>
+</form>

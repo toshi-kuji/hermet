@@ -1,0 +1,189 @@
+//! The build record of a site configured in Rust (`cloudflare.rs`): what `hermet build` (and the build inside `hermet deploy`)
+//! writes when everything it builds is in place, and what `hermet deploy --no-build` checks before it calls any API.
+//!
+//! `--no-build` sends artifacts that are already in the site folder. Nothing else says which mode they were built for, or
+//! that the Worker and the public files come from the same build: a Worker built for `dev` could be sent to `default`'s
+//! target, and after a failed static generation a new Worker sits beside the previous pages. The record ties them together:
+//!
+//! - `mode`: the mode the build evaluated
+//! - `config`: a hash of that mode's resolved configuration (keys in a fixed order). The configuration itself is not copied
+//!   into the record: values read with `ctx.require_env` stay out of it
+//! - `worker`: every file of the Worker (the main module and what it imports), by name, with a hash of its contents
+//! - `public`: every public file by path with its hash and size, and `_headers` / `_redirects` with a hash of their contents;
+//!   `null` when the site has no public files
+//!
+//! The record is one file in `.hermet/` (outside the public directory, so it is never served). A build job passes it on
+//! together with the Worker's folder and the public directory. A build removes it when it starts and writes it only when the
+//! build, the static generation and the checks of their output have all passed, so a failed build leaves no record.
+//! `--no-build` stops when there is no record or anything in it differs from what it is about to send.
+
+use std::{collections::BTreeMap, fs, path::Path};
+
+use hermet_build::{diag::json_string, json::Json, target::Resolved};
+
+use crate::assets::Entry;
+
+/// Where the record is, relative to the site folder.
+pub(crate) const FILE: &str = ".hermet/build-record.json";
+
+const VERSION: i64 = 1;
+
+/// What a deploy sends, as the record describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Record {
+    mode: String,
+    config: String,
+    worker: BTreeMap<String, String>,
+    public: Option<BTreeMap<String, String>>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+impl Record {
+    /// The record of what was read from the site folder: the Worker's files (`modules`: name and contents) and the public files
+    /// (`public`: the list, and the contents of `_headers` and `_redirects`), built for `mode` with the configuration `me`.
+    pub(crate) fn of(mode: &str, me: &Resolved, modules: &BTreeMap<String, crate::deploy::Module>, public: Option<(&[Entry], Option<&str>, Option<&str>)>) -> Record {
+        // The Worker's contents are the ones already read (and the ones a deploy sends); no file is read here
+        let worker = modules.iter().map(|(name, module)| (name.clone(), hex(&module.bytes))).collect();
+        let public = public.map(|(entries, headers, redirects)| {
+            // Public files are listed by their URL path (starting with /); the two rule files by their bare name
+            let mut files: BTreeMap<String, String> = entries.iter().map(|e| (e.path.clone(), format!("{}:{}", e.hash, e.size))).collect();
+            for (name, text) in [("_headers", headers), ("_redirects", redirects)] {
+                if let Some(text) = text {
+                    files.insert(name.to_string(), hex(text.as_bytes()));
+                }
+            }
+            files
+        });
+        // The resolved configuration is written with its keys in order (a sorted table), so the same configuration gives the same text
+        Record { mode: mode.to_string(), config: hex(me.wrangler_json().as_bytes()), worker, public }
+    }
+
+    fn to_json(&self) -> String {
+        let map = |m: &BTreeMap<String, String>| format!("{{{}}}", m.iter().map(|(k, v)| format!("{}:{}", json_string(k), json_string(v))).collect::<Vec<_>>().join(","));
+        let public = self.public.as_ref().map(map).unwrap_or_else(|| "null".to_string());
+        format!("{{\"version\":{VERSION},\"mode\":{},\"config\":{},\"worker\":{},\"public\":{public}}}\n", json_string(&self.mode), json_string(&self.config), map(&self.worker))
+    }
+
+    fn from_json(text: &str) -> Result<Record, String> {
+        let json = Json::parse(text.trim_end()).ok_or("it is not JSON")?;
+        if !matches!(json.get("version"), Some(Json::Int(VERSION))) {
+            return Err(format!("it is not a version {VERSION} record"));
+        }
+        let text_of = |key: &str| json.get(key).and_then(|v| v.str()).map(str::to_string).ok_or(format!("it has no {key}"));
+        let map = |value: &Json, key: &str| -> Result<BTreeMap<String, String>, String> {
+            let Json::Obj(fields) = value else { return Err(format!("{key} is not an object")) };
+            fields.iter().map(|(k, v)| v.str().map(|v| (k.clone(), v.to_string())).ok_or(format!("{key} holds something other than text"))).collect()
+        };
+        let worker = map(json.get("worker").ok_or("it has no worker")?, "worker")?;
+        let public = match json.get("public") {
+            None => return Err("it has no public".to_string()),
+            Some(Json::Null) => None,
+            Some(files) => Some(map(files, "public")?),
+        };
+        Ok(Record { mode: text_of("mode")?, config: text_of("config")?, worker, public })
+    }
+
+    /// The first difference between what was built (`self`) and what is about to be sent (`now`), in words; `None` if there is none.
+    fn difference(&self, now: &Record) -> Option<String> {
+        if self.mode != now.mode {
+            return Some(format!("the artifacts were built for mode {}, and this deploy is for mode {}", self.mode, now.mode));
+        }
+        if self.config != now.config {
+            return Some(format!("the configuration of mode {} is not the one the artifacts were built with (cloudflare.rs, or an environment variable it reads, changed since the build)", now.mode));
+        }
+        let files = |what: &str, built: &BTreeMap<String, String>, now: &BTreeMap<String, String>| -> Option<String> {
+            if let Some(name) = built.iter().find(|(k, v)| now.get(*k).is_some_and(|n| n != *v)).map(|(k, _)| k) {
+                return Some(format!("{what} {name} is not the one that was built (its contents changed since the build)"));
+            }
+            if let Some(name) = now.keys().find(|k| !built.contains_key(*k)) {
+                return Some(format!("{what} {name} was not there when the build finished"));
+            }
+            built.keys().find(|k| !now.contains_key(*k)).map(|name| format!("{what} {name} was built and is no longer there"))
+        };
+        if let Some(d) = files("the Worker file", &self.worker, &now.worker) {
+            return Some(d);
+        }
+        match (&self.public, &now.public) {
+            (None, None) => None,
+            (Some(built), Some(now)) => files("the public file", built, now),
+            (None, Some(_)) => Some("the site has public files now, and had none when it was built".to_string()),
+            (Some(_), None) => Some("the site was built with public files, and has none now".to_string()),
+        }
+    }
+
+    /// Writes the record into the site folder `dir`.
+    pub(crate) fn write(&self, dir: &Path) -> Result<(), String> {
+        let file = dir.join(FILE);
+        fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, self.to_json())).map_err(|e| format!("cannot write {}: {e}", file.display()))
+    }
+
+    /// Checks that `self` (what is about to be sent) is what the record in `dir` says was built. `Err` says why not.
+    pub(crate) fn check(&self, dir: &Path) -> Result<(), String> {
+        let file = dir.join(FILE);
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("there is no build record ({FILE}). It is written when a build has finished completely; a build that failed, or artifacts made some other way, have none"))
+            }
+            Err(e) => return Err(format!("cannot read the build record {FILE}: {e}")),
+        };
+        let built = Record::from_json(&text).map_err(|e| format!("cannot use the build record {FILE}: {e}"))?;
+        match built.difference(self) {
+            Some(d) => Err(format!("the artifacts in place do not match the build record ({FILE}): {d}")),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Removes the record (a build is starting: until it finishes, what is in the site folder is not one build's output).
+pub(crate) fn remove(dir: &Path) -> Result<(), String> {
+    match fs::remove_file(dir.join(FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("cannot remove the build record {FILE}: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(mode: &str, config: &str, worker: &[(&str, &str)], public: Option<&[(&str, &str)]>) -> Record {
+        let map = |m: &[(&str, &str)]| m.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Record { mode: mode.to_string(), config: config.to_string(), worker: map(worker), public: public.map(map) }
+    }
+
+    #[test]
+    fn a_record_reads_back_as_written() {
+        for r in [record("dev", "c", &[("index.js", "1"), ("a\"b.wasm", "2")], Some(&[("/x.html", "h:3"), ("_headers", "4")])), record("default", "c", &[("index.js", "1")], None)] {
+            assert_eq!(Record::from_json(&r.to_json()).unwrap(), r);
+        }
+        for bad in ["", "[]", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{},\"public\":null}", "{\"version\":1,\"mode\":\"a\",\"config\":\"c\",\"worker\":{}}", "{\"version\":1,\"mode\":\"a\",\"config\":\"c\",\"worker\":{\"x\":1},\"public\":null}"] {
+            assert!(Record::from_json(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn every_kind_of_difference_is_found() {
+        let built = record("dev", "c", &[("index.js", "1"), ("index.wasm", "2")], Some(&[("/a.html", "h:1"), ("_headers", "9")]));
+        assert_eq!(built.difference(&built.clone()), None);
+        let cases: [(Record, &str); 9] = [
+            (record("default", "c", &[("index.js", "1"), ("index.wasm", "2")], Some(&[("/a.html", "h:1"), ("_headers", "9")])), "built for mode dev"),
+            (record("dev", "d", &[("index.js", "1"), ("index.wasm", "2")], Some(&[("/a.html", "h:1"), ("_headers", "9")])), "configuration of mode dev"),
+            (record("dev", "c", &[("index.js", "1"), ("index.wasm", "3")], Some(&[("/a.html", "h:1"), ("_headers", "9")])), "the Worker file index.wasm is not the one"),
+            (record("dev", "c", &[("index.js", "1"), ("index.wasm", "2"), ("x.js", "1")], Some(&[("/a.html", "h:1"), ("_headers", "9")])), "the Worker file x.js was not there"),
+            (record("dev", "c", &[("index.js", "1")], Some(&[("/a.html", "h:1"), ("_headers", "9")])), "the Worker file index.wasm was built and is no longer there"),
+            (record("dev", "c", &[("index.js", "1"), ("index.wasm", "2")], Some(&[("/a.html", "h:2"), ("_headers", "9")])), "the public file /a.html is not the one"),
+            (record("dev", "c", &[("index.js", "1"), ("index.wasm", "2")], Some(&[("/a.html", "h:1"), ("_headers", "8")])), "the public file _headers is not the one"),
+            (record("dev", "c", &[("index.js", "1"), ("index.wasm", "2")], Some(&[("/a.html", "h:1")])), "the public file _headers was built and is no longer there"),
+            (record("dev", "c", &[("index.js", "1"), ("index.wasm", "2")], None), "has none now"),
+        ];
+        for (now, expected) in cases {
+            let d = built.difference(&now).unwrap_or_default();
+            assert!(d.contains(expected), "{expected}: {d}");
+        }
+    }
+}

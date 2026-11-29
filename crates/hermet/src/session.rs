@@ -1,0 +1,222 @@
+//! Session rules (plan 7.3, D9, D28). They also run outside Workers, so they are tested natively.
+//!
+//! A session ID is an unguessable random value (128 bits). The contents live in KV.
+//! The cookie holds "user tag.session ID". The user tag is the first 16 bytes of the SHA-256 of the user ID;
+//! the user ID string itself is not put in the cookie (but it is not a secret; see `user_tag`). With the tag, the Gate can read the session, the logout marker, and the marker that revoked that user,
+//! all three in parallel at once (plan 7.3).
+
+/// The session cookie name. With `__Host-`, the browser accepts it only with Secure, Path=/, and no Domain
+/// (other subdomains cannot overwrite it).
+pub const SESSION_COOKIE: &str = "__Host-hermet-session";
+
+/// Limit on the total size of settings in a session (`Session::value`) (bytes). It is read every time a page opens, so keep it small.
+pub const SESSION_VALUES_LIMIT: usize = 2048;
+
+/// Turns 16 random bytes into an ID string (base64url, 22 characters).
+pub fn session_id_from(bytes: &[u8; 16]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(22);
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for &b in bytes {
+        acc = (acc << 8) | b as u32;
+        bits += 8;
+        while bits >= 6 {
+            bits -= 6;
+            out.push(T[((acc >> bits) & 63) as usize] as char);
+        }
+    }
+    if bits > 0 {
+        out.push(T[((acc << (6 - bits)) & 63) as usize] as char);
+    }
+    out
+}
+
+/// Whether an ID from a cookie has the form Hermet creates (22 base64url characters). If not, KV is not read.
+pub fn valid_session_id(id: &str) -> bool {
+    id.len() == 22 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// The version of how sessions are protected (plan 7.3). Written into stored sessions; the Gate does not accept anything older than the current version.
+///
+/// Raise it when the way sessions or markers are protected changes (for example, how long markers are kept, how expiry is decided, how cookies map to KV).
+/// Sessions and markers of a previous version left in KV do not get the new protection, so raising the version makes all previous-version sessions fail
+/// (users sign in once more after the version is raised).
+/// - 1: the form without a version (until 2026-11-18). Revocation and logout markers expired with the TTL in effect at the time
+/// - 2: markers are kept for the TTL limit (400 days) (2026-11-18)
+pub const SESSION_FORMAT_VERSION: u32 = 2;
+
+/// Whether to accept the version of a stored session. The earlier form without a version (0) is refused as an old version too.
+pub fn session_version_ok(version: u32) -> bool {
+    version == SESSION_FORMAT_VERSION
+}
+
+/// The session TTL limit (days). `Sessions::ttl_days` cannot be longer than this.
+pub const SESSION_TTL_MAX_DAYS: u32 = 400;
+
+/// How long revocation markers (`revoked:`) and logout markers (`ended:`) are kept (seconds). The limit, not the currently configured TTL.
+/// When markers were kept for the current TTL, shortening the TTL, revoking, and then lengthening the TTL again after the marker expired
+/// brought the revoked session back to life (fixed 2026-11-18 after a review comment). No session lives longer than the limit, so
+/// a session created before a marker always expires before the marker, however the settings change.
+pub fn marker_ttl_secs() -> u64 {
+    SESSION_TTL_MAX_DAYS as u64 * 24 * 3600
+}
+
+/// Whether a session has expired (plan 7.3, D37).
+///
+/// It expires at the earlier of the stored expiry (`expires`, Unix seconds, set by the TTL at creation) and "creation time + currently configured TTL".
+/// If the configured TTL is shortened, sessions created earlier also expire after that length.
+/// Revocation markers are kept for the limit (`marker_ttl_secs`), so however the TTL changes, an old session never passes after its marker is gone.
+/// If `expires` or `created` is 0, it is treated as expired (sessions without expiry are never created. Before, 0 was accepted as "no expiry".
+/// Now that there is a protection version, there is no reason to read the old form. 2026-11-18).
+pub fn session_expired(expires_secs: u64, created_ms: u64, ttl_secs: u64, now_secs: u64) -> bool {
+    if expires_secs == 0 || created_ms == 0 {
+        return true;
+    }
+    expires_secs.min(created_ms / 1000 + ttl_secs) <= now_secs
+}
+
+/// The user tag (the first 16 bytes of the SHA-256 of the user ID, as 22 base64url characters).
+/// Put in the cookie, and also used as the key of the marker that revokes that user (`revoked:<tag>`). The user ID string itself is not in the cookie, but
+/// this is an unkeyed hash, so it is not a secret: if IDs are sequential numbers or email addresses, anyone who can see the cookie can recover them by brute force
+/// (the cookie is HttpOnly, so only the user or someone who can observe the traffic can see it). If it must be secret, use an HMAC with a secret.
+pub fn user_tag(user_id: &str) -> String {
+    let digest = hermet_syntax::sha256(format!("hermet-user:{user_id}").as_bytes());
+    let mut head = [0u8; 16];
+    head.copy_from_slice(&digest[..16]);
+    session_id_from(&head)
+}
+
+/// The cookie value (`user tag.session ID`).
+pub fn session_cookie_value(tag: &str, id: &str) -> String {
+    format!("{tag}.{id}")
+}
+
+/// Splits a cookie value into the user tag and the session ID. `None` if the form is wrong (KV is not read).
+pub fn parse_session_cookie(value: &str) -> Option<(&str, &str)> {
+    let (tag, id) = value.split_once('.')?;
+    (valid_session_id(tag) && valid_session_id(id)).then_some((tag, id))
+}
+
+/// Whether the marker that revoked the user (the `revoked:` value: the revocation time in Unix milliseconds) refuses this session.
+/// Sessions created before the marker (including the same time) are refused. Also refused if the marker value cannot be read as a time
+/// (a broken marker must not let a revoked user through. Fixed 2026-11-18 after a review comment).
+/// When it cannot be read, `Err(())` is returned so the caller can log it.
+pub fn revoked_by(marker: &str, created_ms: u64) -> Result<bool, ()> {
+    marker.trim().parse::<u64>().map(|at| created_ms <= at).map_err(|_| ())
+}
+
+/// The KV key of the marker that revoked all of a user's sessions (`revoke_user`; plan 7.3, D37).
+pub fn revoked_key(tag: &str) -> String {
+    format!("revoked:{tag}")
+}
+
+/// The KV key.
+pub fn session_key(id: &str) -> String {
+    format!("session:{id}")
+}
+
+/// The KV key of the marker for an ID that was logged out (or discarded on signing in again) (plan 7.3).
+///
+/// Kept under a key separate from the stored session (`session:<ID>`). KV has no conditional writes, so
+/// if saving settings (read, then write back) overlaps with a logout, the deleted session can be written back.
+/// The marker is under a separate key, so a write-back does not erase it, and an ID with a marker is not accepted.
+pub fn ended_key(id: &str) -> String {
+    format!("ended:{id}")
+}
+
+/// Whether setting keys and values are within the rules (keys are alphanumerics and `- _ : .`, up to 64 characters; up to 2 KB total).
+pub fn session_values_ok(values: &[(String, String)]) -> bool {
+    let key_ok = |k: &str| !k.is_empty() && k.len() <= 64 && k.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c));
+    let size: usize = values.iter().map(|(k, v)| k.len() + v.len()).sum();
+    size <= SESSION_VALUES_LIMIT && values.iter().all(|(k, _)| key_ok(k))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_revoke_marker_rejects() {
+        // A valid marker: sessions created before it (including the same time) are refused, those created after pass
+        assert_eq!(revoked_by("1000", 999), Ok(true));
+        assert_eq!(revoked_by("1000", 1000), Ok(true));
+        assert_eq!(revoked_by(" 1000\n", 1001), Ok(false));
+        // An unreadable marker is Err (the caller refuses). It must not pass through
+        for bad in ["", " ", "abc", "-1", "1.5", "1e3", "１０００", "18446744073709551616", "1000 2000"] {
+            assert_eq!(revoked_by(bad, 1), Err(()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn ids() {
+        let id = session_id_from(&[0u8; 16]);
+        assert_eq!(id, "AAAAAAAAAAAAAAAAAAAAAA");
+        assert!(valid_session_id(&id));
+        let id = session_id_from(&[255u8; 16]);
+        assert_eq!(id.len(), 22);
+        assert!(valid_session_id(&id));
+        assert_ne!(session_id_from(&[1u8; 16]), session_id_from(&[2u8; 16]));
+        for bad in ["", "short", "AAAAAAAAAAAAAAAAAAAAA=", "AAAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAA/A", "a b"] {
+            assert!(!valid_session_id(bad), "{bad}");
+        }
+        assert_eq!(session_key("abc"), "session:abc");
+        // Protection version: only the current version is accepted. The earlier form without a version (0) and the previous version (1) are refused
+        assert!(session_version_ok(SESSION_FORMAT_VERSION));
+        assert!(!session_version_ok(0));
+        assert!(!session_version_ok(1));
+        assert!(!session_version_ok(SESSION_FORMAT_VERSION + 1));
+        // Shortened TTL: created with 30 days, setting changed to 7 days the next day. Expires 7 days after creation, before the stored expiry (30 days later)
+        let day = 24 * 3600;
+        let created = 1_000_000u64;
+        let expires = created + 30 * day;
+        assert!(!session_expired(expires, created * 1000, 7 * day, created + 6 * day));
+        assert!(session_expired(expires, created * 1000, 7 * day, created + 7 * day));
+        assert!(session_expired(expires, created * 1000, 7 * day, created + 8 * day));
+        // Lengthening the TTL does not let it live past the stored expiry
+        assert!(session_expired(created + 7 * day, created * 1000, 30 * day, created + 8 * day));
+        // A session with expires or created set to 0 is treated as expired (never passes as having no expiry)
+        assert!(session_expired(expires, 0, 7 * day, created + day));
+        assert!(session_expired(0, created * 1000, 7 * day, created + day));
+        assert!(session_expired(0, 0, 7 * day, 0));
+        // Revocation markers outlive every session. Even if the TTL is shortened, the user revoked, and the TTL lengthened again before or after the marker expires:
+        // the marker is kept for the limit, so when it expires, every session created before it has expired, for any combination of TTLs
+        let max = SESSION_TTL_MAX_DAYS as u64;
+        for issued_ttl in [1, 7, 30, max] {
+            for ttl_after_revoke in [1, 7, 30, max] {
+                for revoke_after in [0, 1, 3, 6, 29] {
+                    let r = created + revoke_after * day;
+                    let marker_gone = r + marker_ttl_secs();
+                    // The TTL at check time is the value changed after revocation (shortened, then lengthened again, etc.)
+                    assert!(
+                        session_expired(created + issued_ttl * day, created * 1000, ttl_after_revoke * day, marker_gone),
+                        "issued {issued_ttl} / later {ttl_after_revoke} / revoke after {revoke_after}"
+                    );
+                }
+            }
+        }
+        // The sequence from the review: issued with 30 days -> on day 1, set to 7 days and revoke -> on day 9, set back to 30 days.
+        // Before, the marker disappeared on day 8 and the session passed on days 9–30. Now the marker stays until day 401, so the marker refuses it
+        let r = created + day;
+        assert!(r + marker_ttl_secs() > created + 30 * day);
+        // The cookie is "user tag.ID". The tag has a fixed length, and the user ID cannot be read from it
+        let tag = user_tag("alice");
+        assert_eq!(tag, user_tag("alice"));
+        assert_ne!(tag, user_tag("bob"));
+        assert!(valid_session_id(&tag) && !tag.contains("alice"));
+        let value = session_cookie_value(&tag, &id);
+        assert_eq!(parse_session_cookie(&value), Some((tag.as_str(), id.as_str())));
+        for bad in ["", "AAAAAAAAAAAAAAAAAAAAAA", "x.AAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAA.", "AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA.x"] {
+            assert!(parse_session_cookie(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn values() {
+        assert!(session_values_ok(&[("default_rev:minpo".into(), "2026-04".into())]));
+        assert!(session_values_ok(&[]));
+        assert!(!session_values_ok(&[("a b".into(), "x".into())]));
+        assert!(!session_values_ok(&[("".into(), "x".into())]));
+        assert!(!session_values_ok(&[("k".into(), "x".repeat(SESSION_VALUES_LIMIT))]));
+    }
+}

@@ -1,0 +1,94 @@
+<x-contact-form>
+<form method="post" action="/">
+<div data-editor>
+{notice}
+<div class="text-field">
+<input id="name" name="name" value="{name}" required maxlength="100" autocomplete="name" placeholder=" " aria-invalid="{name_invalid}" aria-describedby="name-error">
+<label for="name">Name</label>
+</div>
+{name_error}
+<div class="text-field">
+<textarea id="message" name="message" required maxlength="2000" rows="6" placeholder=" " aria-invalid="{message_invalid}" aria-describedby="message-error">{message}</textarea>
+<label for="message">Message</label>
+</div>
+{message_error}
+<p class="actions"><button class="button filled" type="submit" data-first>Send</button></p>
+</div>
+<section class="card" data-review hidden aria-labelledby="review-title">
+<h2 id="review-title" tabindex="-1">Check your message</h2>
+<p class="supporting">Nothing has been sent yet.</p>
+<dl>
+<dt>Name</dt>
+<dd data-show="name"></dd>
+<dt>Message</dt>
+<dd data-show="message"></dd>
+</dl>
+<p class="actions"><button class="button outlined" type="button" data-edit>Edit</button> <button class="button filled" type="submit" data-send>Send</button></p>
+</section>
+</form>
+</x-contact-form>
+<script type="module">
+// The review step of the contact form (a Client Island). It runs only in the browser and sends nothing itself: the review
+// shows what was typed with textContent (never as HTML), and "Send" submits the same form, which the server checks again.
+// "Send" goes through once: later submits (a double click, Enter again) are cancelled until the page is shown anew.
+// Back to this page from the browser's history, the fields are shown again as they were: from /thanks, sending the
+// same message again takes "Review" and "Send", not one click; after a failed request, nothing typed is lost.
+// (This script cannot tell which of the two it was: a page shown again is all pageshow says.)
+customElements.define("x-contact-form", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    const form = this.querySelector("form");
+    const editor = this.querySelector("[data-editor]");
+    const review = this.querySelector("[data-review]");
+    const fields = [form.elements.name, form.elements.message];
+    const send = this.querySelector("[data-send]");
+    const edit = this.querySelector("[data-edit]");
+    let sending = false;
+    // With JS the first button reviews; without JS it stays "Send" and the form is sent directly
+    this.querySelector("[data-first]").textContent = "Review";
+    for (const field of fields) field.addEventListener("input", () => field.setCustomValidity(""));
+    form.addEventListener("submit", (event) => {
+      // The review is showing: this is "Send", a normal POST, once
+      if (!review.hidden) {
+        if (sending) {
+          event.preventDefault();
+          return;
+        }
+        sending = true;
+        // Disabled after this submit has started, so this one still goes out with the form
+        // Edit too: going back to the fields while the form is on its way would leave a form that cannot be sent
+        setTimeout(() => {
+          send.disabled = true;
+          edit.disabled = true;
+          send.textContent = "Sending…";
+        });
+        return;
+      }
+      event.preventDefault();
+      // As the server does: spaces alone count as empty (the browser's required lets them through)
+      for (const field of fields) field.setCustomValidity(field.value.trim() ? "" : "Please enter more than spaces.");
+      if (!form.reportValidity()) return;
+      for (const field of fields) this.querySelector(`[data-show="${field.name}"]`).textContent = field.value.trim();
+      editor.hidden = true;
+      review.hidden = false;
+      this.querySelector("#review-title").focus();
+    });
+    // Back to this page from the browser's history (back-forward cache): the fields again, with what was typed
+    window.addEventListener("pageshow", (event) => {
+      if (!event.persisted) return;
+      sending = false;
+      send.disabled = false;
+      edit.disabled = false;
+      send.textContent = "Send";
+      review.hidden = true;
+      editor.hidden = false;
+    });
+    edit.addEventListener("click", () => {
+      review.hidden = true;
+      editor.hidden = false;
+      fields[0].focus();
+    });
+  }
+});
+</script>

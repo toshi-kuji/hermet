@@ -1,0 +1,105 @@
+# Deploys the knowledge base (examples/knowledge-base, stage 1) to the Worker hermet-knowledge-base (manual runs only):
+# https://hermet-knowledge-base.zushi323.workers.dev. Uses neither Node.js nor Wrangler:
+#   1. build: the sample's tests, then hermet build (no API token, no API calls): the checks of hermet check --deploy ->
+#      worker-build -> the build record (.hermet/build-record.json) -> save the outputs
+#   2. deploy: upload the outputs of 1 with hermet deploy --no-build (the API token is passed to this job only). It sends
+#      only what the build record describes
+#
+# The Worker connects to one D1 database (DB: the articles and the posts are tables in it) and a KV namespace (SESSIONS), which
+# exist outside this workflow (cloudflare.rs has their IDs). Their tables come from db/migrations/ with
+# `hermet d1 migrate <BINDING>`, run by hand: this workflow writes to no database. Before the deploy it checks that every
+# migration file is applied (`--check`) and stops if one is not. Its public files are the JS of its
+# Client Islands (the search, and the login's return page). The commit used and the result of hermet deploy are recorded
+# in the run's Summary.
+#
+# The Worker needs the Secret EDITOR_NAME (the name whose login is the editor's), set once with `hermet secret put`.
+#
+# Required settings (same as the other samples): Secret CLOUDFLARE_API_TOKEN, Variable CLOUDFLARE_ACCOUNT_ID
+name: Deploy knowledge-base sample
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_before_migrations:
+        description: "Deploy although some migration files are not applied yet. Only for a migration that must follow the deploy (one that drops a table the Worker deployed now still uses): apply it right after"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-knowledge-base
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check examples/knowledge-base
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: examples/knowledge-base
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hermet-tools
+      - run: cargo test --locked -p hermet-knowledge-base
+      # The checks, the build in cloudflare.rs, and the build record, No token
+      - run: hermet build
+      - run: hermet-check-public
+      - uses: actions/upload-artifact@v4
+        with:
+          name: knowledge-base-build
+          # The Worker's folder, the public directory (the Client Islands' JS), and the build record that describes the two:
+          # hermet deploy --no-build refuses to send them unless all three are there and match. .hermet starts with ".", so
+          # include-hidden-files is needed
+          path: |
+            examples/knowledge-base/build
+            examples/knowledge-base/.hermet/public
+            examples/knowledge-base/.hermet/build-record.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Deploy examples/knowledge-base
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: examples/knowledge-base
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hermet-tools
+        with:
+          tools: deploy
+      - uses: actions/download-artifact@v4
+        with:
+          name: knowledge-base-build
+          path: examples/knowledge-base
+      # Before the deploy: every migration file must be applied already. A Worker deployed before the table it reads exists
+      # fails where it reads it (2026-11-28: the knowledge base's scheduled job logged "no such table" every minute until
+      # the migration was applied). This only reads the database's history and writes nothing: applying stays a decision
+      # someone makes (hermet d1 migrate DB). The input deploy_before_migrations passes over it
+      - name: Every migration is applied (hermet d1 migrate DB --check; writes nothing)
+        if: ${{ !inputs.deploy_before_migrations }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: hermet d1 migrate DB --check
+      - name: hermet deploy --no-build
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          hermet deploy --no-build 2>&1 | tee "$RUNNER_TEMP/deploy.log"
+          {
+            echo "Commit: $GITHUB_SHA"
+            grep -E "Account: |Uploaded public files|Deployed: |workers.dev URL" "$RUNNER_TEMP/deploy.log" || true
+          } >> "$GITHUB_STEP_SUMMARY"

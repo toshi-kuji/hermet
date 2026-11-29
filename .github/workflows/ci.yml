@@ -1,0 +1,283 @@
+# Checks run on every push (plan chapter 17, step 3 item 4; V11).
+# - cargo test: templates, escaping, Origin, session IDs, V11's fixed tests and 20,000 fuzzing cases, and more
+# - Differential tests against a browser: templates that passed fuzzing and trusted HTML are fed to Chromium's DOMParser and compared with how Hermet parses them
+# - Build of the shop sample: do the templates pass the macro and build checks (with Client Island JS bundled into one file, as in production)
+# - Static generation sample with the render program in the site's own package (examples/prerender-worker): generates one page
+#   natively with hermet build, serves it with hermet dev, and checks it (plan 5.8, 6.1)
+# - Static generation sample (examples/guide): render unit tests, hermet build (static generation; body converted with fhl),
+#   through hermet-check-public (plan 5.8, 6.1), then served by hermet dev and asked for (tests/dev.cjs; Node.js runs that
+#   script only). Deploys are in deploy-guide.yml (manual runs)
+#
+# Duration (measured 2026-11-23; before is #327, after is #330; #330 had a warm cache):
+# - Total of the 3 jobs: 17 min 25 s -> 10 min 59 s. From push to result (jobs run in parallel): 12 min 34 s -> 7 min 39 s
+# - Generator tests: 6 min 9 s -> 1 min 42 s (target shared by the builds of the sample copies). CLI tests: 68 s -> 6 s (CLI target cached)
+# - Mock API test step (#330): 2 min 36 s, of which compiling is 1 min 6 s and the tests themselves 89.76 s (builds 4 site copies with production settings)
+name: CI
+
+# When it runs (2026-11-23, to cut usage time): not on pushes or PRs that change only files unrelated to these checks.
+# Unrelated: docs (README.md and so on; but the body text in examples/guide/content is input to the guide's generation, so it counts),
+# and other workflows (ci.yml itself and .github/actions count).
+# Manual runs (workflow_dispatch) always run everything.
+on:
+  push:
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "examples/guide/content/**"
+      - "!.github/workflows/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    # Same list as push
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "examples/guide/content/**"
+      - "!.github/workflows/**"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+    inputs:
+      shop_islands_build:
+        description: "The build the shop's tests/islands.cjs is told it runs against (BUILD). The job builds the default build, so local-checks must make the job fail: run with it to see a failing end-to-end check fail CI"
+        type: choice
+        options: [default, local-checks]
+        default: default
+
+permissions:
+  contents: read
+
+# When a new push arrives on the same branch, cancel in-progress push runs on that branch (checks of the latest commit come first.
+# 2026-11-23. With pushes every few minutes, up to 4 runs for older commits were running side by side). Only pushes cancel each other:
+# manual runs and PR runs each get their own group and run to the end.
+# If you need the result for a cancelled commit, rerun that run by hand.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'push' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  PLAYWRIGHT_VERSION: 1.63.0
+
+# Which jobs run on push (2026-11-26, to fit the monthly Actions allowance): only `test` (about 3 billed minutes).
+# `shop` and `guide` (about 8 and 2 billed minutes; 13 in all per push before) run on manual runs (workflow_dispatch) and
+# pull requests. Before pushing, run the same checks locally; run CI by hand before merging or deploying.
+jobs:
+  test:
+    name: cargo test and differential tests against a browser (V11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust (stable)
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      # The CLI is a separate workspace (crates/hermet-cli/target). Cache that too (2026-11-23. Before, it was not cached, the CLI's dependencies
+      # (HTTP and TLS) were rebuilt every time, and the CLI tests took about 68 s)
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+            crates/hermet-cli/target
+          key: test-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+      - name: cargo test
+        run: cargo test --locked
+      - name: cargo test (CLI, separate workspace)
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
+      - name: cargo test (hermet-build with the experimental feature experimental-island-bundle; used by the shop in production; plan 9.2)
+        run: cargo test --locked -p hermet-build --features experimental-island-bundle
+      - name: Fuzzing (20,000 cases) and inputs for the differential tests against a browser
+        run: HERMET_V11_CASES=20000 HERMET_V11_OUT="$RUNNER_TEMP/v11.jsonl" cargo test --locked -p hermet --test v11_fuzz -- --nocapture
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Dependency allowlist (plan 3.3)
+        run: node scripts/check-deps.cjs
+      - name: Build the public directory check command hermet-check-public (plan 5.8)
+        run: cargo build --locked -p hermet-build --bin hermet-check-public
+      - name: Playwright and Chromium
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Differential tests against a browser
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet/tests/v11_browser.cjs "$RUNNER_TEMP/v11.jsonl"
+      - name: Fuzzing of the trusted HTML check (D29) and differential tests against a browser
+        run: |
+          HERMET_TRUSTED_CASES=60000 HERMET_TRUSTED_OUT="$RUNNER_TEMP/trusted.jsonl" cargo test --locked -p hermet-syntax --test trusted_fuzz -- --nocapture
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-syntax/tests/trusted_browser.cjs "$RUNNER_TEMP/trusted.jsonl"
+
+  guide:
+    name: Static generation sample (examples/guide) - generation and checks (Rust, fhl, and Hermet only)
+    # Not on push (see "Which jobs run on push" above): manual runs and pull requests only
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: examples/guide
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hermet-tools
+        with:
+          fhl: "true"
+      # Unit tests for render (link rewriting, adding to the CSP, extracting fhl output)
+      - run: cargo test --locked -p hermet-guide-render
+      # Configuration checks (can it be deployed with hermet deploy? No API calls)
+      - run: hermet check --deploy
+      # Build and static generation for mode default (worker-build, render converts the body with fhl, checks, applies to
+      # .hermet/public). The sample is configured in cloudflare.rs; no API token and no API calls
+      - run: hermet build
+      # Check the whole folder before serving it (CSP, hashes, referenced files, _headers limits)
+      - run: hermet-check-public
+      # Serve what was generated with hermet dev (workerd alone; no Wrangler) and ask for it (2026-11-29): every page and
+      # public file answers 200 with the file's bytes and the headers of its _headers rules (the CSP among them) and does
+      # not pass through the Worker; a page's URL without the trailing / and with index.html get a 307 to it; the links in
+      # the pages lead somewhere; URLs that were not generated are 404. Node.js runs the test script only
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The generated guide on hermet dev (tests/dev.cjs)
+        run: sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.cjs http://127.0.0.1:8786
+
+  shop:
+    name: Build the shop sample and the static generation sample with its render program in the site's package (macro and build checks; Server Islands of the shop and law samples and the shared KV checks in hermet dev)
+    # Not on push (see "Which jobs run on push" above): manual runs and pull requests only
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Rust, worker-build and hermet-check-public (on PATH), and hermet. fhl is used by the generator test
+      # (generate.rs) to generate a copy of the guide sample
+      - uses: ./.github/actions/hermet-tools
+        with:
+          fhl: "true"
+      # The shop is configured in cloudflare.rs: hermet build runs the checks and the build written there (worker-build
+      # --release --features island-bundle), the same as the deploy workflow. No token
+      - name: Build (same as production)
+        working-directory: examples/shop
+        run: hermet build
+      # End-to-end check of Page::prerender: hermet build generates one page natively (the sample's own render program; no Worker is
+      # started to render), and hermet dev serves it (workerd alone; 2026-11-29). Also checks the Client Island's JS and CSP, the 404 for
+      # ungenerated URLs, and rejection of pages that cannot be prerendered (Server Island, only_for). Node.js runs the test script only.
+      # Needs no external repository or browser
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The sample is configured in cloudflare.rs (no wrangler.toml): the test generates with `hermet build` and serves with
+      # `hermet dev --no-build`. hermet is on PATH (hermet-tools)
+      - name: Static generation sample (examples/prerender-worker) - generate one page natively, serve it, and check it
+        working-directory: examples/prerender-worker
+        run: node tests/prerender.cjs
+      # How hermet dev answers public files (crates/hermet-cli/src/dev/front.js: _redirects, a page's index.html under its
+      # folder's URL, _headers), against the answers Wrangler 4.162.0 gave for the same files: 97 URLs, GET, HEAD and POST.
+      # Uses the workerd the step above made hermet dev download; no Wrangler here (its answers are recorded in the folder)
+      - name: hermet dev's answers for public files, as Wrangler gave them (crates/hermet-cli/tests/front/run.sh)
+        run: bash crates/hermet-cli/tests/front/run.sh
+      # With the same sample, call the generator itself (hermet_build::prerender::generate_resolved) as a function (the same way the CLI calls it)
+      - name: Call the static generator as a function (crates/hermet-build/tests/generate.rs; success, a render failure, URL of a page that fails the checks)
+        env:
+          HERMET_GENERATE_TEST: "1"
+          # Builds of the sample copies (each its own workspace) use this workspace's target (no rebuilding of dependencies.
+          # 2026-11-23. Before, each copy was built from scratch and this step took about 6 min. Locally, about 2 min with this setting)
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo test --locked -p hermet-build --test generate -- --nocapture
+      # Public files in hermet deploy: against a local mock Cloudflare API (127.0.0.1), checks 3 setups (no public files,
+      # public files, and static generation) and the order on failure (if checks or generation stop, no API calls; if the upload fails, the Worker is not sent)
+      - name: Run hermet deploy against the mock API (crates/hermet-cli/tests/deploy_mock.rs; nothing is sent to a real account)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_mock -- --nocapture
+      - name: Type of the GET handler entry (GetDeps cannot call sessions() or purge())
+        run: node scripts/check-get-deps.cjs
+      # End-to-end checks of Server Islands in a running Worker (2026-11-27), on the shop built above (default build, as in
+      # production) and the law sample, with local test data (nothing reaches Cloudflare); tests/islands.cjs counts each
+      # Island's fragment per page. The shop runs on hermet dev (workerd alone; 2026-11-29): scripts/with-hermet-dev.sh starts
+      # it with empty local storage (the migrations are applied by hermet dev), stops it and returns the test's exit status,
+      # so a failing check fails this job. The test reads the local D1 with `hermet dev d1`
+      - name: Shop - Server Islands in a running Worker (tests/islands.cjs; each Island once, the check route 404 in the default build)
+        working-directory: examples/shop
+        env:
+          BUILD: ${{ inputs.shop_islands_build || 'default' }}
+          # hermet dev below serves the default build: count rows in its local D1 whatever BUILD expects
+          HERMET_DEV_MODE: default
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/islands.cjs http://127.0.0.1:8788
+      # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; the tarball is cached as in deploy-law.yml)
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/fonts
+          key: law-fonts-${{ hashFiles('examples/law/tools/fonts.sh') }}
+      - name: Law - Server Islands in a running Worker (tests/islands.cjs; article, contents and list pages, guest and reader)
+        working-directory: examples/law
+        run: |
+          sh tools/fonts.sh "$RUNNER_TEMP/fonts/noto-serif-jp.tgz"
+          hermet build
+          # hermet dev (workerd alone; 2026-11-29: it has a stand-in for the sample's R2 bucket). The statute's data goes in
+          # with hermet dev d1 --file once it is up. The probe is /login, a page without the data: a page of the data asked
+          # for before the data is there would stay in the Renderer's cache stand-in
+          sh ../../scripts/with-hermet-dev.sh 8789 /login default sh -c 'hermet dev d1 DB --file db/law-kenpo.sql && node tests/islands.cjs http://127.0.0.1:8789'
+      # hermet dev's R2 stand-in (crates/hermet-cli/src/dev/r2.js) against what Wrangler 4.162.0's local R2 gave for the same
+      # calls: puts, gets with ranges and conditions, lists, deletes; values of 0 bytes, 1 MiB and 2.5 MiB. No Wrangler here
+      - name: hermet dev's R2 stand-in, as Wrangler's local R2 answered (crates/hermet-cli/tests/r2/run.sh)
+        run: bash crates/hermet-cli/tests/r2/run.sh
+      # The same for the D1 and KV stand-ins (src/dev/d1.js, kv.js): the calls of a Worker on each binding (the value
+      # types, the limits, the refusals and their words) against what Wrangler 4.162.0's local D1 and KV gave. No Wrangler here
+      - name: hermet dev's D1 stand-in, as Wrangler's local D1 answered (crates/hermet-cli/tests/d1/run.sh)
+        run: bash crates/hermet-cli/tests/d1/run.sh
+      - name: hermet dev's KV stand-in, as Wrangler's local KV answered (crates/hermet-cli/tests/kv/run.sh)
+        run: bash crates/hermet-cli/tests/kv/run.sh
+
+      # The read and write boundary of a shared-data KV (App::shared_kv; 2026-11-27), in the test site
+      # examples/shared-kv-checks, on hermet dev (workerd alone; 2026-11-29): tests/shared-kv.cjs starts and stops hermet dev
+      # itself, seeds local KV with hermet dev kv and runs the scheduled job with hermet dev cron (three
+      # times: the site, and the two orders of declaring the session KV as shared data, which must stop at startup)
+      - name: Shared KV - read-only from Shared, refused in the Gate, written by the scheduled job (tests/shared-kv.cjs)
+        working-directory: examples/shared-kv-checks
+        run: node tests/shared-kv.cjs
+      # The status demo (examples/status): its tests on a saved copy of the status JSON, and the build (the Worker and the
+      # help pages rendered natively). No Worker is run here: the demo is checked on Cloudflare (deploy-status.yml, mode check)
+      - name: Status demo - tests and hermet build (static generation and pages rendered on request in one site)
+        working-directory: examples/status
+        run: |
+          cargo test --locked -p hermet-status
+          hermet build
+          hermet-check-public
+      # The smallest form site (examples/min-form): the checks of its input, the build, and its HTTP answers against
+      # hermet dev (tests/refused.py: the 303 to /thanks, the 422 with the page for an input that is not accepted, Hermet's
+      # refusal of a POST from another site). It stores nothing. No Node.js and no Wrangler (2026-11-29; before, wrangler dev)
+      - name: Smallest form site - tests, hermet build, and the form's 422 answer in a running Worker (tests/refused.py)
+        working-directory: examples/min-form
+        run: |
+          cargo test --locked -p hermet-min-form
+          hermet build
+          hermet-check-public
+          sh ../../scripts/with-hermet-dev.sh 8791 / default python3 tests/refused.py
+      # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
+      # them back): the version from before answers while the change is built, a build that passes takes its place, a
+      # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind
+      - name: Smallest form site - hermet dev builds and serves a change (tests/watch.cjs)
+        working-directory: examples/min-form
+        run: node tests/watch.cjs
+      # The same with a new version that cannot start: a migration file that fails is added to the shop while hermet dev
+      # runs. Nothing is served and hermet dev says so; the file made right is built, migrated and served
+      - name: Shop - hermet dev, a rebuild whose new version cannot start (tests/watch-migration.cjs)
+        working-directory: examples/shop
+        run: node tests/watch-migration.cjs
+      # The knowledge base (examples/knowledge-base): the search words and the CSV as plain Rust, and the build. The checks
+      # that write (posting, review and publishing) run here against hermet dev with local storage (tests/local.sh;
+      # nothing reaches Cloudflare): workerd alone, no Node.js and no Wrangler, with local stand-ins for D1, KV and the
+      # Renderer's cache and purge, so the checks of a cached page and of the purge run here too. hermet dev downloads the
+      # pinned workerd once (SHA-256 checked). The checks that only read (tests/http.py, tests/browser.cjs) run on the deployed demo
+      - name: Knowledge base - tests, hermet build, and posting, review and publishing in a running Worker (hermet dev, local storage)
+        working-directory: examples/knowledge-base
+        run: |
+          cargo test --locked -p hermet-knowledge-base
+          hermet build
+          hermet-check-public
+          sh tests/local.sh sh -c 'python3 tests/posting.py "$KB_BASE" && python3 tests/publishing.py "$KB_BASE"'
+          # .only_for on a POST API and a GET API (tests/only-for.py), on the checks build, which has those two APIs
+          hermet build --mode local-checks
+          KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py

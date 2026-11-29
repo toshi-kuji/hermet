@@ -1,0 +1,54 @@
+// The return path after login (deps.login_url(); plan 7.3).
+//  1. When a guest opens /products?sort=price, the header's login link puts the current page (path and query) in next
+//  2. Logging in from that link returns to /products?sort=price, not the default /members
+//  3. A next that is not same-site (//evil.example and so on) is ignored, and the user goes to the default /members
+// The header is a Server Island, so JS is required (plan 8.3).
+//
+// Usage: node tests/login-next.cjs [http://127.0.0.1:8788]
+const browserName = process.env.HERMET_BROWSER || "chromium";
+const browserType = require("playwright")[browserName];
+
+const base = (process.argv[2] || "http://127.0.0.1:8788").replace(/\/$/, "");
+
+(async () => {
+  const local = base.startsWith("http://127.0.0.1");
+  const proxy = !local && process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined;
+  const browser = await browserType.launch(proxy ? { proxy } : {});
+  const results = [];
+  const check = (label, ok, detail) => { results.push(ok); console.log(`${ok ? "OK  " : "NG  "} ${label}${detail ? "  " + JSON.stringify(detail) : ""}`); };
+  const newPage = async () => {
+    const context = await browser.newContext(proxy ? { ignoreHTTPSErrors: true } : {});
+    if (local) await context.setExtraHTTPHeaders({ "accept-encoding": "identity" });
+    return context.newPage();
+  };
+  const login = async (page) => {
+    await page.fill('input[name="name"]', `next-${Date.now().toString(36)}`);
+    await Promise.all([page.waitForURL((u) => !u.pathname.startsWith("/login")), page.click('form[action="/login"] button[type="submit"]')]);
+    return new URL(page.url());
+  };
+
+  // 1 and 2: from the header link
+  {
+    const page = await newPage();
+    await page.goto(base + "/products?sort=price");
+    const link = page.locator('[data-island="header"] a', { hasText: "Log in" });
+    await link.waitFor({ timeout: 10000 });
+    const href = await link.getAttribute("href");
+    check("The header's login link puts the current page (path and query) in next", href === "/login?next=/products%3Fsort%3Dprice", { href });
+    await Promise.all([page.waitForURL(/\/login/), link.click()]);
+    const after = await login(page);
+    check("Logging in from that link returns to /products?sort=price, not the default /members", after.pathname + after.search === "/products?sort=price", { url: after.pathname + after.search });
+    await page.context().close();
+  }
+  // 3: a next that is not same-site
+  for (const bad of ["//evil.example/x", "https://evil.example/x", "/\\evil.example"]) {
+    const page = await newPage();
+    await page.goto(base + "/login?next=" + encodeURIComponent(bad));
+    const after = await login(page);
+    check(`A next that is not same-site (${bad}) is ignored, and the user goes to the default /members`, after.origin === new URL(base).origin && after.pathname === "/members", { url: after.href });
+    await page.context().close();
+  }
+  await browser.close();
+  console.log(`url: ${base}  browser: ${browserName}`);
+  process.exit(results.every(Boolean) ? 0 : 1);
+})().catch((e) => { console.error(e); process.exit(2); });

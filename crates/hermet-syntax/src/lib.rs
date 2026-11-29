@@ -1,0 +1,1701 @@
+//! Hermet template parsing (plan chapter 10) and SHA-256 for CSP hashes.
+//!
+//! A template is an HTML file, and the only interpolation is `{field}`. Interpolation is allowed only in element text
+//! and in quoted attribute values (plan 10.3). Writing it anywhere else is an error.
+
+mod html;
+mod trusted;
+pub mod prerender;
+pub mod css;
+pub use css::{layer_of, local_class_name, scope_file, site_css, Scoped};
+pub use trusted::{check_trusted_html, trusted_href_ok};
+
+/// A template split into parts that are output as is and parts where a value is interpolated.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Output as is
+    Lit(String),
+    /// Interpolated into element text (text escaping)
+    Text(String),
+    /// Interpolated into a quoted attribute value (attribute escaping)
+    Attr(String),
+    /// The value of an attribute that takes a URL. Only accepts the validated Url type
+    Url(String),
+    /// `{hermet:head}`. Where the `<script>` decided at build time goes
+    Head,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SyntaxError {
+    pub line: usize,
+    pub msg: String,
+}
+
+/// Attributes that take a URL. The whole value must be one `{field}`, and its type must be Url.
+/// `xlink:href` is the old SVG form (`<svg><a xlink:href>`) and is a navigation target like href (2026-11-21, added after review).
+const URL_ATTRS: &[&str] = &["href", "xlink:href", "src", "action", "formaction", "poster", "cite", "data", "ping"];
+
+/// Attributes that take a list of URLs (`url 2x, url 640w`). A single Url type cannot validate it, so no value can be interpolated (2026-11-21).
+const URL_LIST_ATTRS: &[&str] = &["srcset", "imagesrcset"];
+
+fn err<T>(src: &str, at: usize, msg: &str) -> Result<T, SyntaxError> {
+    let line = src[..at.min(src.len())].matches('\n').count() + 1;
+    Err(SyntaxError { line, msg: msg.to_string() })
+}
+
+fn flush(lit: &mut String, parts: &mut Vec<Part>) {
+    if !lit.is_empty() {
+        parts.push(Part::Lit(std::mem::take(lit)));
+    }
+}
+
+/// When `at` is `{`, if it starts `{field}` or `{hermet:head}`, returns the content and the position after the closing brace.
+fn placeholder(src: &str, at: usize) -> Option<(&str, usize)> {
+    let rest = &src[at..];
+    if !rest.starts_with('{') {
+        return None;
+    }
+    let close = rest.find('}')?;
+    let inner = &rest[1..close];
+    let mut chars = inner.chars();
+    let first = chars.next()?;
+    let is_ident = (first.is_ascii_lowercase() || first == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    (is_ident || inner == "hermet:head").then_some((inner, at + close + 1))
+}
+
+fn has_placeholder(s: &str) -> bool {
+    s.char_indices().any(|(i, c)| c == '{' && placeholder(s, i).is_some())
+}
+
+/// Kinds of public files that can be put in the site's `static/` (2026-11-18. plan 11.2).
+/// Only images and fonts, served without authentication. Nothing that could become a document running on the same origin, such as HTML or JS.
+/// SVG is allowed as an image (2026-11-23). Opened directly, it can run script, so Hermet adds an SVG CSP rule to `_headers`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaticKind {
+    Font,
+    Image,
+}
+
+/// Decides the kind and Content-Type from the extension of a path relative to `static/`. `None` if the kind is not allowed.
+pub fn static_kind(rel: &str) -> Option<(StaticKind, &'static str)> {
+    let ext = rel.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "woff2" => (StaticKind::Font, "font/woff2"),
+        "woff" => (StaticKind::Font, "font/woff"),
+        "png" => (StaticKind::Image, "image/png"),
+        "jpg" | "jpeg" => (StaticKind::Image, "image/jpeg"),
+        "webp" => (StaticKind::Image, "image/webp"),
+        "avif" => (StaticKind::Image, "image/avif"),
+        "gif" => (StaticKind::Image, "image/gif"),
+        "ico" => (StaticKind::Image, "image/x-icon"),
+        // SVG is a document that can run script when opened directly. When serving it, Hermet adds an SVG CSP in _headers
+        // (prerender::svg_rule. Allowed since 2026-11-23)
+        "svg" => (StaticKind::Image, "image/svg+xml"),
+        _ => return None,
+    })
+}
+
+/// Whether this is a valid path relative to `static/` (`fonts/serif-1.woff2`). Segments use only alphanumerics and `- _ .`, and do not start with `.`.
+pub fn static_rel_ok(rel: &str) -> bool {
+    !rel.is_empty()
+        && rel.len() <= 200
+        && rel.split('/').all(|seg| {
+            !seg.is_empty() && !seg.starts_with('.') && seg.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+        })
+}
+
+/// The serving path. The content hash is part of the name (`/static/fonts/serif-1.3fa9c1e20b7d4a55.woff2`), so the name changes when the content changes.
+pub fn static_url(rel: &str, bytes: &[u8]) -> String {
+    let (stem, ext) = rel.rsplit_once('.').unwrap_or((rel, ""));
+    format!("/static/{stem}.{}.{}", &hex(&sha256(bytes))[..16], ext.to_ascii_lowercase())
+}
+
+/// Whether the characters are allowed in an asset name (the name part of `/assets/<name>.<hash>.js`, made from the Client Island file name).
+/// Lowercase letters, digits, `-`, and `_` only. Both the build (when it makes the name) and the Gate (when it serves old assets from KV) check with this function.
+pub fn asset_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+}
+
+/// Returns the Server Island placeholders (`data-island` attributes) in the rendered HTML, in order of appearance.
+///
+/// It reads the HTML after rendering, so it picks up placeholders written anywhere: templates, components, or the shared layout.
+/// It only looks at attributes inside start tags. It ignores text outside tags (body text and interpolated values; text escaping does
+/// not change `"`, so a value may contain ` data-island="x"`), comments, and the content of `<style>` and `<script>`
+/// (fixed 2026-11-18. Before that it searched the string, returned 500 on body text, and missed single quotes and uppercase attributes).
+/// Attribute names are case-insensitive, and values may be double-quoted, single-quoted, or unquoted (it picks up everything a browser's
+/// `[data-island="…"]` matches).
+pub fn data_islands(html: &str) -> Vec<&str> {
+    // Do not count inside <template> (the browser's querySelector does not search there, so no fragment arrives)
+    let masked = mask_html(html, false, true);
+    let b = masked.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        // Look at bytes (i may be in the middle of a character). A < is always at a character boundary, so the string can be sliced from there
+        if b[i..].starts_with(b"<!--") {
+            i = masked[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            continue;
+        }
+        if b[i] != b'<' || !b.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            i += 1;
+            continue;
+        }
+        // Skip the tag name
+        i += 1;
+        while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' && b[i] != b'/' {
+            i += 1;
+        }
+        // Read the attributes
+        loop {
+            while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'/') {
+                i += 1;
+            }
+            if i >= b.len() || b[i] == b'>' {
+                i += 1;
+                break;
+            }
+            let name_start = i;
+            while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
+                i += 1;
+            }
+            let name = &masked[name_start..i];
+            let mut j = i;
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= b.len() || b[j] != b'=' {
+                continue;
+            }
+            j += 1;
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let (value_start, value_end, next) = if j < b.len() && (b[j] == b'"' || b[j] == b'\'') {
+                let q = b[j];
+                let end = masked[j + 1..].find(q as char).map_or(b.len(), |e| j + 1 + e);
+                (j + 1, end, (end + 1).min(b.len()))
+            } else {
+                let mut e = j;
+                while e < b.len() && !b[e].is_ascii_whitespace() && b[e] != b'>' {
+                    e += 1;
+                }
+                (j, e, e)
+            };
+            if name.eq_ignore_ascii_case("data-island") {
+                found.push(&html[value_start..value_end]);
+            }
+            i = next;
+        }
+    }
+    found
+}
+
+/// Whether the string rendered for `{hermet:head}` (the `hermet-patch` `<script>`, etc.) appears exactly once where the browser runs it (plan 8.1).
+///
+/// Finding the string is not enough: inside an ordinary `<template>` or `<noscript>` the string is there but the script does not run,
+/// and the Island fragments are not moved in. So check that it appears exactly once between `<head>` and `</head>`, with no unclosed
+/// `<template>` or `<noscript>` before it.
+pub fn check_head_placement(html: &str, head: &str) -> Result<(), String> {
+    if head.is_empty() {
+        return Ok(());
+    }
+    let positions: Vec<usize> = html.match_indices(head).map(|(i, _)| i).collect();
+    let at = match positions.as_slice() {
+        [] => return Err("{hermet:head} is missing. Write {hermet:head} inside <head>".into()),
+        [one] => *one,
+        _ => return Err(format!("{{hermet:head}} appears {} times. Write it exactly once inside <head>", positions.len())),
+    };
+    // Do not count </head> etc. inside attribute values as tags
+    let lower = mask_html(html, true, false).to_ascii_lowercase();
+    let start_tag = |name: &str, from: usize| find_tag(&lower, &format!("<{name}"), from);
+    // End tags too must have the name end there (do not count </header> as </head>. 2026-11-18, fixed after review feedback)
+    let end_tag = |name: &str, from: usize| find_tag(&lower, &format!("</{name}"), from);
+    let Some(head_open) = start_tag("head", 0) else {
+        return Err("<head> is missing. Write {hermet:head} inside <head>".into());
+    };
+    // </head> must not be omitted. If it is, the browser closes <head> where <body> etc. appears, so reading it as
+    // "no </head> means <head> runs to the end" would mistake things inside <body> for things in <head> (2026-11-18, fixed after review feedback)
+    let Some(head_close) = end_tag("head", head_open) else {
+        return Err("</head> is missing. Close <head> with </head> before <body>".into());
+    };
+    if start_tag("body", head_open).is_some_and(|body| body < head_close) {
+        return Err("<body> appears inside <head>. Close <head> with </head> before <body>".into());
+    }
+    if !(head_open < at && at < head_close) {
+        return Err("{hermet:head} is outside <head>. Write it inside <head>".into());
+    }
+    // Whether there is an unclosed <template> or <noscript> between the start of <head> and {hermet:head}
+    for name in ["template", "noscript"] {
+        let opens = {
+            let mut n = 0;
+            let mut i = 0;
+            while let Some(p) = start_tag(name, head_open + i).filter(|p| *p < at) {
+                n += 1;
+                i = p - head_open + 1;
+            }
+            n
+        };
+        let closes = {
+            let mut n = 0;
+            let mut i = head_open;
+            while let Some(p) = end_tag(name, i).filter(|p| *p < at) {
+                n += 1;
+                i = p + 1;
+            }
+            n
+        };
+        if opens > closes {
+            return Err(format!("{{hermet:head}} is inside <{name}>. Scripts do not run there, so write it directly under <head>"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether a template is a whole HTML document: `<head>…</head>` and then `<body>`, in that order. `hermet::template!` asks
+/// this of every template, and only a whole document becomes a `DocumentTemplate`, the kind of view a page may return as
+/// it is. A fragment (a page body meant for the site's layout) is not one.
+///
+/// Read with the same rules as the checks on rendered HTML: comments, the inside of `<style>`, `<script>` and `<template>`,
+/// and attribute values are not counted, and the name must end there (`<header>` is not `<head>`). It is its own function
+/// and not [`check_head_placement`], which passes anything when the site has no JS or CSS (the head string is empty): a site
+/// with neither must still tell a document from a fragment.
+pub fn is_document(html: &str) -> bool {
+    let lower = mask_html(html, true, true).to_ascii_lowercase();
+    let Some(head_open) = find_tag(&lower, "<head", 0) else { return false };
+    let Some(head_close) = find_tag(&lower, "</head", head_open) else { return false };
+    find_tag(&lower, "<body", head_close).is_some()
+}
+
+/// Checks the Renderer runs before returning the rendered page (plan 8.1, 8.4). Returns what is actually sent (cut after the last `</body>`).
+///
+/// The Gate streams the end tags after the Island fragments (D1), so the checks run on the cut HTML (anything placed after `</body>`
+/// is not sent, so it is not counted). In order: placeholders against registrations, then placement of `{hermet:head}`. If either fails, the Renderer returns 500 without caching.
+/// `head` is the string rendered for `{hermet:head}`. It is empty if the build produced no JS, and then placement is not checked.
+pub fn check_rendered_html<'a>(html: &'a str, registered: &[&str], head: &str) -> Result<&'a str, String> {
+    // Find the last </body>, including uppercase or with whitespace (</BODY>, </body >). Do not cut at text inside <style>, <script>, comments, or attribute values
+    let html = match rfind_tag(&mask_html(html, true, false).to_ascii_lowercase(), "</body") {
+        Some(at) => &html[..at],
+        None => html,
+    };
+    check_islands(html, registered).map_err(|p| format!("Server Island placeholders and registrations do not match: {p}"))?;
+    check_head_placement(html, head).map_err(|p| format!("the Hermet head ({{hermet:head}}: JS and CSS) is not where it can take effect: {p}"))?;
+    Ok(html)
+}
+
+/// Characters allowed after a tag name (`>`, whitespace, `/`). Checked so `<header>` is not taken for `<head>`, nor `</header>` for `</head>`.
+fn name_ends(b: Option<&u8>) -> bool {
+    matches!(b, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/'))
+}
+
+/// In `lower` (the lowercased HTML), the position of the first `<name` or `</name` (passed as `pat`) at or after `from` where the name ends.
+fn find_tag(lower: &str, pat: &str, from: usize) -> Option<usize> {
+    let mut i = from;
+    while let Some(found) = lower.get(i..)?.find(pat) {
+        let p = i + found;
+        if name_ends(lower.as_bytes().get(p + pat.len())) {
+            return Some(p);
+        }
+        i = p + pat.len();
+    }
+    None
+}
+
+/// Position of the last `</name` (where the name ends there).
+fn rfind_tag(lower: &str, pat: &str) -> Option<usize> {
+    let mut end = lower.len();
+    while let Some(p) = lower[..end].rfind(pat) {
+        if name_ends(lower.as_bytes().get(p + pat.len())) {
+            return Some(p);
+        }
+        end = p;
+    }
+    None
+}
+
+/// A copy for the checks to count tags in. Blanked with the same number of bytes of spaces, so positions match the original HTML.
+///
+/// One forward pass, with the same boundaries as a browser: comments (`<!--` to `-->`) and the content of `<style>` and `<script>` are always blanked.
+/// Start tags are read attribute by attribute, so a `>` inside quotes is not taken as the end of the tag.
+/// - `attrs`: also blank attribute values, so the value of `<meta content="… </head> …">` is not counted as an end tag (head check and `</body>` cut)
+/// - `templates`: blank the inside of `<template>`. `document.querySelector` does not search inside `<template>` (including declarative Shadow DOM),
+///   so placeholder matching does not count it either (so a placeholder no fragment can reach is not accepted and cached with 200)
+/// Both added 2026-11-18 after review feedback.
+fn mask_html(html: &str, attrs: bool, templates: bool) -> String {
+    let lower = html.to_ascii_lowercase();
+    let lb = lower.as_bytes();
+    let n = lb.len();
+    let mut out = html.as_bytes().to_vec();
+    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+        for b in &mut out[from..to.max(from)] {
+            *b = b' ';
+        }
+    };
+    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c');
+    let mut depth = 0usize;
+    let mut template_body = 0usize;
+    let mut i = 0;
+    while i < n {
+        if lb[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if lb[i..].starts_with(b"<!--") {
+            let body = i + 4;
+            let end = lower[body..].find("-->").map_or(n, |e| body + e);
+            blank(&mut out, body, end);
+            i = (end + 3).min(n);
+            continue;
+        }
+        if lb[i..].starts_with(b"</") {
+            if templates && depth > 0 && lb[i + 2..].starts_with(b"template") && name_ends(lb.get(i + 10)) {
+                depth -= 1;
+                if depth == 0 {
+                    blank(&mut out, template_body, i);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if !lb.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            i += 1;
+            continue;
+        }
+        // Start tag: name
+        let name_start = i + 1;
+        let mut j = name_start;
+        while j < n && !ws(lb[j]) && lb[j] != b'>' && lb[j] != b'/' {
+            j += 1;
+        }
+        let name = &lower[name_start..j];
+        // Attributes
+        loop {
+            while j < n && (ws(lb[j]) || lb[j] == b'/') {
+                j += 1;
+            }
+            if j >= n {
+                break;
+            }
+            if lb[j] == b'>' {
+                j += 1;
+                break;
+            }
+            let attr_start = j;
+            while j < n && !ws(lb[j]) && !matches!(lb[j], b'>' | b'/') && !(lb[j] == b'=' && j > attr_start) {
+                j += 1;
+            }
+            let mut k = j;
+            while k < n && ws(lb[k]) {
+                k += 1;
+            }
+            if k >= n || lb[k] != b'=' {
+                continue;
+            }
+            k += 1;
+            while k < n && ws(lb[k]) {
+                k += 1;
+            }
+            if k < n && (lb[k] == b'"' || lb[k] == b'\'') {
+                let q = lb[k] as char;
+                let end = lower[k + 1..].find(q).map_or(n, |e| k + 1 + e);
+                if attrs {
+                    blank(&mut out, k + 1, end);
+                }
+                j = (end + 1).min(n);
+            } else {
+                let mut e = k;
+                while e < n && !ws(lb[e]) && lb[e] != b'>' {
+                    e += 1;
+                }
+                if attrs {
+                    blank(&mut out, k, e);
+                }
+                j = e;
+            }
+        }
+        if name == "script" || name == "style" {
+            let end = find_tag(&lower, &format!("</{name}"), j).unwrap_or(n);
+            blank(&mut out, j, end);
+            i = end.max(j);
+            continue;
+        }
+        if templates && name == "template" {
+            if depth == 0 {
+                template_body = j;
+            }
+            depth += 1;
+        }
+        i = j.max(i + 1);
+    }
+    if templates && depth > 0 {
+        blank(&mut out, template_body, n);
+    }
+    // Only bytes between ASCII delimiters were blanked, so it is still valid UTF-8
+    String::from_utf8(out).unwrap_or_else(|_| html.to_string())
+}
+
+/// Where a template's Server Island placeholders sit among its elements (2026-11-27): a placeholder inside another one, and
+/// the fields interpolated as element content inside a placeholder.
+///
+/// A placeholder's content is replaced when its Island arrives (`hermet-patch` replaces the element's children), so a
+/// placeholder inside another is lost: if the inner fragment arrives first, the outer one removes what it showed; if it
+/// arrives later, its element is already gone. And a field inside a placeholder is replaced the same way, so the page's own
+/// HTML must not go there (the macro checks the type of each such field).
+#[derive(Debug, Default, PartialEq)]
+pub struct PlaceholderNesting {
+    /// The first placeholder found inside another: (outer, inner, line of the inner one)
+    pub nested: Option<(String, String, usize)>,
+    /// The fields interpolated as element content (`{field}`) inside a placeholder, in order, without repeats
+    pub fields_in_placeholders: Vec<String>,
+}
+
+/// Reads a parsed template's elements with a stack (start and end tags; void elements, `/>`, and the end tags a browser
+/// implies for `p`, `li`, `dt`, `dd`, `option`, `tr`, `td`, `th`). Comments, the content of `<script>` and `<style>`, and
+/// `<template>` are not read (a placeholder inside `<template>` is not one, as for [`data_islands`]).
+pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
+    // The template as one string, each element-content field as one marker character (a private-use one), and the other
+    // interpolations as a plain letter (they are inside attribute values)
+    const MARK: char = '\u{E000}';
+    let mut text = String::new();
+    // Each field with the byte offset of its marker: looked up by position, not by order, since a marker inside <template>
+    // is blanked with the rest of it and is not read (2026-11-27, review: by order, the fields after one inside <template>
+    // were matched to the wrong markers)
+    let mut fields: Vec<(usize, &str)> = Vec::new();
+    for part in parts {
+        match part {
+            Part::Lit(s) => text.push_str(s),
+            Part::Text(f) => {
+                fields.push((text.len(), f));
+                text.push(MARK);
+            }
+            Part::Attr(_) | Part::Url(_) => text.push('x'),
+            Part::Head => {}
+        }
+    }
+    let masked = mask_html(&text, false, true);
+    let b = masked.as_bytes();
+    let line = |at: usize| text[..at].matches('\n').count() + 1;
+    const VOID: [&str; 13] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+    // The start tags before which a browser closes an open <p> (the HTML standard's "in body" rules; 2026-11-27, review:
+    // ul, li and others were missing, so a <p> placeholder followed by a <ul> one was taken for its parent)
+    const CLOSES_P: [&str; 40] = [
+        "address", "article", "aside", "blockquote", "center", "dd", "details", "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer",
+        "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "li", "listing", "main", "menu", "nav", "ol", "p", "plaintext", "pre", "search",
+        "section", "summary", "ul", "xmp",
+    ];
+    // <table> closes it too, but not in quirks mode (2026-11-27, review): only when this template is a document that starts
+    // with <!doctype html>. A fragment does not know the document it will be in, and a document without that doctype is in
+    // quirks mode, so there the <p> stays open and a placeholder on the <table> is inside it. Both conditions (2026-11-27,
+    // review): a fragment that starts with <!doctype html> is still a fragment; its doctype does not set the mode of the
+    // document it is put in
+    let table_closes_p = is_document(&text) && starts_with_html5_doctype(&text);
+    // (element name, its placeholder)
+    let mut stack: Vec<(String, Option<String>)> = Vec::new();
+    let mut out = PlaceholderNesting::default();
+    let mut i = 0;
+    while i < b.len() {
+        // Bytes are compared: i may be inside a character (it moves one byte at a time outside tags)
+        if b[i..].starts_with(MARK.encode_utf8(&mut [0; 4]).as_bytes()) {
+            let field = fields.iter().find(|(at, _)| *at == i).map(|(_, f)| *f);
+            if let Some(field) = field {
+                if stack.iter().any(|(_, placeholder)| placeholder.is_some()) && !out.fields_in_placeholders.iter().any(|f| f == field) {
+                    out.fields_in_placeholders.push(field.to_string());
+                }
+            }
+            i += MARK.len_utf8();
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
+            i = masked[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            continue;
+        }
+        let end_tag = b[i] == b'<' && b.get(i + 1) == Some(&b'/');
+        let name_at = if end_tag { i + 2 } else { i + 1 };
+        if b[i] != b'<' || !b.get(name_at).is_some_and(|c| c.is_ascii_alphabetic()) {
+            i += 1;
+            continue;
+        }
+        let tag_start = i;
+        let mut j = name_at;
+        while j < b.len() && !b[j].is_ascii_whitespace() && b[j] != b'>' && b[j] != b'/' {
+            j += 1;
+        }
+        let name = masked[name_at..j].to_ascii_lowercase();
+        // The rest of the tag: its attributes (quoted values may hold > ), up to >
+        let mut placeholder = None;
+        let mut self_closing = false;
+        loop {
+            while j < b.len() && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= b.len() {
+                break;
+            }
+            if b[j] == b'>' {
+                j += 1;
+                break;
+            }
+            if b[j] == b'/' {
+                self_closing = b.get(j + 1) == Some(&b'>');
+                j += 1;
+                continue;
+            }
+            let attr_start = j;
+            while j < b.len() && !b[j].is_ascii_whitespace() && !matches!(b[j], b'=' | b'>' | b'/') {
+                j += 1;
+            }
+            let attr = &masked[attr_start..j];
+            let mut k = j;
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k >= b.len() || b[k] != b'=' {
+                continue;
+            }
+            k += 1;
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            let (value_start, value_end, next) = if k < b.len() && (b[k] == b'"' || b[k] == b'\'') {
+                let q = b[k];
+                let end = masked[k + 1..].find(q as char).map_or(b.len(), |e| k + 1 + e);
+                (k + 1, end, (end + 1).min(b.len()))
+            } else {
+                let mut e = k;
+                while e < b.len() && !b[e].is_ascii_whitespace() && b[e] != b'>' {
+                    e += 1;
+                }
+                (k, e, e)
+            };
+            if attr.eq_ignore_ascii_case("data-island") {
+                placeholder = Some(text[value_start..value_end].to_string());
+            }
+            j = next;
+        }
+        i = j;
+        if end_tag {
+            if let Some(at) = stack.iter().rposition(|(n, _)| *n == name) {
+                stack.truncate(at);
+            }
+            continue;
+        }
+        // The end tags a browser implies before this start tag
+        if CLOSES_P.contains(&name.as_str()) || (name == "table" && table_closes_p) {
+            if let Some(at) = stack.iter().rposition(|(n, _)| n == "p") {
+                stack.truncate(at);
+            }
+        }
+        let same_kind = |n: &str| match name.as_str() {
+            "li" | "option" | "tr" | "p" => n == name,
+            "dt" | "dd" => n == "dt" || n == "dd",
+            "td" | "th" => n == "td" || n == "th",
+            _ => false,
+        };
+        if stack.last().is_some_and(|(n, _)| same_kind(n)) {
+            stack.pop();
+        }
+        if let Some(inner) = &placeholder {
+            if out.nested.is_none() {
+                if let Some((_, Some(outer))) = stack.iter().rev().find(|(_, s)| s.is_some()) {
+                    out.nested = Some((outer.clone(), inner.clone(), line(tag_start)));
+                }
+            }
+        }
+        if !self_closing && !VOID.contains(&name.as_str()) {
+            stack.push((name, placeholder));
+        }
+    }
+    out
+}
+
+/// Whether a template starts with `<!doctype html>` (any case; after whitespace and comments; `SYSTEM "about:legacy-compat"`
+/// allowed): the doctype that puts a browser in no-quirks mode. Any other doctype, or none, is read as quirks mode.
+fn starts_with_html5_doctype(html: &str) -> bool {
+    let mut rest = html.trim_start_matches('\u{feff}');
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        match rest.strip_prefix("<!--") {
+            Some(after) => match after.find("-->") {
+                Some(end) => rest = &after[end + 3..],
+                None => return false,
+            },
+            None => break,
+        }
+    }
+    let Some(end) = rest.find('>') else { return false };
+    let words: Vec<String> = rest[..end].split_ascii_whitespace().map(|w| w.to_ascii_lowercase()).collect();
+    let legacy = |w: &[String]| w.len() == 2 && w[0] == "system" && (w[1] == "\"about:legacy-compat\"" || w[1] == "'about:legacy-compat'");
+    words.first().is_some_and(|w| w == "<!doctype") && words.get(1).is_some_and(|w| w == "html") && (words.len() == 2 || legacy(&words[2..]))
+}
+
+/// Checks that the Islands registered for the page and the placeholders in the rendered HTML match exactly one to one (plan 8.4).
+/// If not, returns a message saying what is missing, extra, or duplicated.
+pub fn check_islands(html: &str, registered: &[&str]) -> Result<(), String> {
+    let found = data_islands(html);
+    let mut problems = Vec::new();
+    for name in &found {
+        if !registered.contains(name) {
+            problems.push(format!("placeholder data-island=\"{name}\" has no registered Island (a template whose Islands were not wired when the page was put together)"));
+        }
+        if found.iter().filter(|s| *s == name).count() > 1 && !problems.iter().any(|p| p.contains(&format!("data-island=\"{name}\" appears more than once"))) {
+            problems.push(format!("placeholder data-island=\"{name}\" appears more than once"));
+        }
+    }
+    for name in registered {
+        if !found.contains(name) {
+            problems.push(format!("registered Island \"{name}\" has no placeholder (data-island=\"{name}\") in the HTML"));
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
+/// Checks how `<script>` and `<style>` are written (plan 10.3, chapter 11). Hermet finds the content of both by string search, so
+/// it rejects forms that browsers read differently (2026-11-18, added after review feedback).
+/// - Self-closed with `/>` (inside SVG the browser closes it in place, but Hermet skips up to the end tag as content)
+/// - No end tag
+/// - `<script>` inside `<template>` (it is not extracted and does not pass the build's checks)
+/// End tags with whitespace (`</script >`) are also recognized.
+pub fn check_scripts(src: &str) -> Result<(), SyntaxError> {
+    // Read tags with html::start_tag (<script> inside an attribute value is text. The name runs to its boundary. 2026-11-18, fixed after review feedback)
+    let lower = src.to_ascii_lowercase();
+    let line = |at: usize| src[..at].matches('\n').count() + 1;
+    let b = lower.as_bytes();
+    let mut template_depth = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        // Only look at < (i may be in the middle of a character, so if it is not <, advance one byte)
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
+            i = lower[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            continue;
+        }
+        if html::is_end_tag(&lower, i, "template") {
+            template_depth = template_depth.saturating_sub(1);
+            i = html::end_tag_end(&lower, i);
+            continue;
+        }
+        let Some(tag) = html::start_tag(&lower, i) else {
+            i += 1;
+            continue;
+        };
+        match tag.name {
+            "template" => template_depth += 1,
+            name @ ("script" | "style") => {
+                if tag.end == b.len() && !lower.ends_with('>') {
+                    return Err(SyntaxError { line: line(i), msg: format!("the <{name}> tag is not closed") });
+                }
+                if tag.self_closing {
+                    return Err(SyntaxError { line: line(i), msg: format!("<{name}/> is not allowed (inside SVG the browser closes it immediately, which differs from how Hermet reads it). Write <{name}>…</{name}>") });
+                }
+                if name == "script" && template_depth > 0 {
+                    return Err(SyntaxError { line: line(i), msg: "<script> is not allowed inside <template> (it would escape extraction and the build checks). Write it at the top level of the component's file".into() });
+                }
+                let Some(close) = html::find_end_tag(&lower, name, tag.end) else {
+                    return Err(SyntaxError { line: line(i), msg: format!("<{name}> has no end tag </{name}>") });
+                };
+                let Some(end) = html::plain_end_tag_end(&lower, close, name) else {
+                    return Err(SyntaxError { line: line(close), msg: html::broken_end_tag(name) });
+                };
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        i = tag.end;
+    }
+    Ok(())
+}
+
+/// Comments a browser ends earlier than a search for the next `-->` after `<!--` does. `rest` starts at `<!--`.
+/// A browser ends `<!-->` and `<!--->` right there. Hermet's functions that skip comments (`data_islands`, `mask_html`, the
+/// script and style searches) would read on to the next `-->`, so a real element after it would not be counted. Instead of
+/// teaching every function the browser's rule, the forms are refused (plan 10.3, V11): one place, `check_comments` and
+/// `parse_template`.
+fn comment_start_mistake(rest: &str) -> Option<&'static str> {
+    (rest.starts_with("<!-->") || rest.starts_with("<!--->"))
+        .then_some("browsers end the comment at <!--> and <!--->. Write comments as <!-- … -->")
+}
+
+/// A browser also ends a comment at `--!>`.
+const COMMENT_BANG_END: &str = "browsers end a comment at --!>. Do not write --!> inside a comment";
+
+/// Checks that HTML comments do not contain `<script>`, `<style>`, or `<template>` tags, and that every comment ends where a browser ends it.
+///
+/// Hermet finds `<script>` and `<style>` by string search (extract_scripts, styles). It does not parse comments,
+/// so it would pick up tags inside a comment as real. To stay consistent with how browsers read it, instead of parsing comments
+/// it rejects the confusing form itself (plan 10.3, V11). Unclosed comments are rejected too.
+pub fn check_comments(src: &str) -> Result<(), SyntaxError> {
+    const TAGS: [&str; 6] = ["<script", "</script", "<style", "</style", "<template", "</template"];
+    let lower = src.to_ascii_lowercase();
+    let line = |at: usize| src[..at].matches('\n').count() + 1;
+    let b = lower.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
+            if let Some(msg) = comment_start_mistake(&lower[i..]) {
+                return Err(SyntaxError { line: line(i), msg: msg.into() });
+            }
+            let Some(len) = lower[i + 4..].find("-->") else {
+                return Err(SyntaxError { line: line(i), msg: "unclosed HTML comment (no --> for <!--)".into() });
+            };
+            let body = &lower[i + 4..i + 4 + len];
+            if body.contains("--!>") {
+                return Err(SyntaxError { line: line(i), msg: COMMENT_BANG_END.into() });
+            }
+            if let Some(tag) = TAGS.iter().find(|t| body.contains(*t)) {
+                return Err(SyntaxError { line: line(i), msg: format!("{tag}> is not allowed inside an HTML comment (it cannot be told apart from a real tag)") });
+            }
+            i += 4 + len + 3;
+            continue;
+        }
+        // Skip the whole start tag, including attribute values (<!-- inside an attribute value is not a comment. 2026-11-18)
+        match html::start_tag(&lower, i) {
+            Some(tag) => i = tag.end,
+            None => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Parses a template.
+pub fn parse_template(src: &str) -> Result<Vec<Part>, SyntaxError> {
+    check_scripts(src)?;
+    let b = src.as_bytes();
+    let lower = src.to_ascii_lowercase();
+    let mut parts = Vec::new();
+    let mut lit = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if src[i..].starts_with("<!--") {
+            if let Some(msg) = comment_start_mistake(&src[i..]) {
+                return err(src, i, msg);
+            }
+            let end = src[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            // From after the opening <!--, as check_comments does: its two dashes are not part of a --!> (<!--!> --> is one ordinary comment)
+            if src[i + 4..end].contains("--!>") {
+                return err(src, i, COMMENT_BANG_END);
+            }
+            lit.push_str(&src[i..end]);
+            i = end;
+            continue;
+        }
+        // Forms browsers read as a comment rather than as text (plan 10.3, V11). Hermet rejects them instead of parsing them
+        if src[i..].starts_with("<!") && !lower[i..].starts_with("<!doctype") {
+            return err(src, i, "browsers read <!…> as a comment (including <![CDATA[). Write comments as <!-- … -->");
+        }
+        if src[i..].starts_with("<?") {
+            return err(src, i, "browsers read <?…> as a comment");
+        }
+        if src[i..].starts_with("</") && !src[i + 2..].starts_with('>') && !b.get(i + 2).is_some_and(|c| c.is_ascii_alphabetic()) {
+            return err(src, i, "browsers read </ followed by a non-letter as a comment. Write < as &lt;");
+        }
+        if b[i] == b'<' && i + 1 < b.len() && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'/') {
+            let (end, name, closing) = parse_tag(src, &lower, i, &mut lit, &mut parts)?;
+            i = end;
+            // Elements whose content browsers do not read as HTML. The escaping of an interpolated value would show as is, so they are not allowed
+            // Browsers with scripting enabled do not read <noscript> content as HTML; browsers without scripting (and DOMParser) do.
+            // It cannot match both, so it is not allowed (added 2026-11-18)
+            if !closing && matches!(name.as_str(), "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" | "noscript") {
+                return err(src, i, &format!("<{name}> is not allowed (browsers do not parse its content as HTML)"));
+            }
+            // Inside <title> and <textarea> (RCDATA), browsers read up to the end tag as text and do not recognize <!-- or tags.
+            // Hermet reads up to there as one unit too. < is not allowed inside (write &lt;), and interpolation uses attribute escaping
+            // (only attribute types are accepted, so Markup and TrustedHtml cannot be passed). 2026-11-18, added after review feedback
+            if !closing && (name == "title" || name == "textarea") {
+                // An end tag only counts if the name ends there (</title-x> and </titles> are not end tags, as in browsers. 2026-11-20, fixed after review)
+                let Some(end) = html::find_end_tag(&lower, &name, i) else {
+                    return err(src, i, &format!("<{name}> has no end tag </{name}>"));
+                };
+                if html::plain_end_tag_end(&lower, end, &name).is_none() {
+                    return err(src, end, &html::broken_end_tag(&name));
+                }
+                let body = &src[i..end];
+                if let Some(lt) = body.find('<') {
+                    return err(src, i + lt, &format!("< is not allowed inside <{name}> (browsers read it as text, which differs from how Hermet reads it). Write &lt;"));
+                }
+                let mut k = 0;
+                while k < body.len() {
+                    if let Some((inner, after)) = placeholder(body, k) {
+                        if inner == "hermet:head" {
+                            return err(src, i + k, &format!("{{hermet:head}} is not allowed inside <{name}>"));
+                        }
+                        if lit.ends_with('&') {
+                            return err(src, i + k, "a value cannot be interpolated directly after & (together they would form a character reference). Write & as &amp;");
+                        }
+                        flush(&mut lit, &mut parts);
+                        parts.push(Part::Attr(inner.to_string()));
+                        k = after;
+                    } else {
+                        let ch = body[k..].chars().next().unwrap();
+                        lit.push(ch);
+                        k += ch.len_utf8();
+                    }
+                }
+                i = end;
+                continue;
+            }
+            // The content of <script> and <style> is output as is. Interpolation syntax is not interpreted (check_scripts rejects ones without an end tag)
+            if !closing && (name == "script" || name == "style") {
+                let end = html::find_end_tag(&lower, &name, i).unwrap_or(b.len());
+                if end < b.len() && html::plain_end_tag_end(&lower, end, &name).is_none() {
+                    return err(src, end, &html::broken_end_tag(&name));
+                }
+                lit.push_str(&src[i..end]);
+                i = end;
+            }
+            continue;
+        }
+        if b[i] == b'{' {
+            if let Some((inner, end)) = placeholder(src, i) {
+                // Right after <, the interpolated value would become a tag name or attribute. Right after &, it would join the value into a character reference
+                if lit.ends_with('<') {
+                    return err(src, i, "a value cannot be interpolated directly after < (it would become a tag name)");
+                }
+                if lit.ends_with('&') {
+                    return err(src, i, "a value cannot be interpolated directly after & (together they would form a character reference). Write & as &amp;");
+                }
+                flush(&mut lit, &mut parts);
+                parts.push(if inner == "hermet:head" { Part::Head } else { Part::Text(inner.to_string()) });
+                i = end;
+                continue;
+            }
+        }
+        let ch = src[i..].chars().next().unwrap();
+        lit.push(ch);
+        i += ch.len_utf8();
+    }
+    flush(&mut lit, &mut parts);
+    Ok(parts)
+}
+
+/// Reads from `<` to `>`. Returns the next position, the lowercase tag name, and whether it is an end tag.
+fn parse_tag(
+    src: &str,
+    lower: &str,
+    start: usize,
+    lit: &mut String,
+    parts: &mut Vec<Part>,
+) -> Result<(usize, String, bool), SyntaxError> {
+    let b = src.as_bytes();
+    let mut i = start + 1;
+    let closing = b[i] == b'/';
+    if closing {
+        i += 1;
+    }
+    let name_start = i;
+    while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'-') {
+        i += 1;
+    }
+    let name = src[name_start..i].to_ascii_lowercase();
+    // For <meta> with http-equiv, content controls page behavior (refresh target, CSP, cookies, etc.), so no attribute can take an interpolated value.
+    // The content of a <meta> with name (description, etc.) can still be interpolated as before (2026-11-21, added after review)
+    // Read the lowercased full text directly (do not copy the rest of the text for each tag)
+    let meta_equiv = !closing && name == "meta" && html::start_tag(lower, start).is_some_and(|t| t.attr("http-equiv").is_some());
+    // SVG animation elements can change the values of other attributes, including the link target (href). Both the target (attributeName) and the values (to, values, etc.)
+    // are attributes, so these 4 elements cannot take an interpolated value in any attribute. Animations with fixed values are allowed (2026-11-21, added after review)
+    let svg_animation = !closing && matches!(name.as_str(), "set" | "animate" | "animatemotion" | "animatetransform");
+    lit.push_str(&src[start..i]);
+    loop {
+        let ws = i;
+        while i < b.len() && b[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        lit.push_str(&src[ws..i]);
+        if i >= b.len() {
+            return err(src, start, "the tag is not closed");
+        }
+        if b[i] == b'>' {
+            lit.push('>');
+            return Ok((i + 1, name, closing));
+        }
+        if b[i] == b'/' {
+            lit.push('/');
+            i += 1;
+            continue;
+        }
+        if closing {
+            return err(src, i, "attributes are not allowed on end tags (browsers discard them)");
+        }
+        let attr_start = i;
+        while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
+            i += 1;
+        }
+        let attr = &src[attr_start..i];
+        if attr.contains('{') {
+            return err(src, attr_start, "a value cannot be interpolated into an attribute name");
+        }
+        let attr_lower = attr.to_ascii_lowercase();
+        if attr_lower.starts_with("on") {
+            return err(src, attr_start, "event-handler attributes (on…) are not allowed");
+        }
+        if attr_lower == "style" {
+            return err(src, attr_start, "the style attribute is not allowed. Use <style>");
+        }
+        // Island placeholders are limited to one form so that matching and hermet-patch agree (plan 8.4. 2026-11-18)
+        if attr_lower == "data-island" {
+            let rest = &src[i..];
+            let ok = attr == "data-island" && rest.starts_with("=\"") && rest[2..].find('"').is_some_and(|e| !has_placeholder(&rest[2..2 + e]) && e > 0);
+            if !ok {
+                return err(src, attr_start, "data-island must be lowercase with a double-quoted name (no interpolation): data-island=\"name\"");
+            }
+        }
+        lit.push_str(attr);
+        let mut j = i;
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j >= b.len() || b[j] != b'=' {
+            continue; // attribute with no value
+        }
+        j += 1;
+        while j < b.len() && b[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        lit.push_str(&src[i..j]);
+        i = j;
+        if i < b.len() && (b[i] == b'"' || b[i] == b'\'') {
+            let quote = b[i] as char;
+            let value_start = i + 1;
+            let Some(len) = src[value_start..].find(quote) else {
+                return err(src, i, "the attribute value quote is not closed");
+            };
+            let value = &src[value_start..value_start + len];
+            lit.push(quote);
+            if URL_LIST_ATTRS.contains(&attr_lower.as_str()) && has_placeholder(value) {
+                return err(src, value_start, &format!("a value cannot be interpolated into {attr_lower} (a URL list cannot be validated by the Url type). To interpolate, use src with {{field}} (of type Url)"));
+            }
+            if svg_animation && has_placeholder(value) {
+                return err(src, value_start, &format!("a value cannot be interpolated into <{name}> (an SVG animation element; it could change attributes such as link targets without the Url check)"));
+            }
+            if (meta_equiv || attr_lower == "http-equiv") && has_placeholder(value) {
+                return err(src, value_start, "a value cannot be interpolated into a <meta> with http-equiv (content could become a redirect target or a CSP)");
+            }
+            if URL_ATTRS.contains(&attr_lower.as_str()) {
+                match placeholder(value, 0) {
+                    Some((inner, end)) if end == value.len() && inner != "hermet:head" => {
+                        flush(lit, parts);
+                        parts.push(Part::Url(inner.to_string()));
+                    }
+                    _ if has_placeholder(value) => {
+                        return err(src, value_start, "for an attribute that takes a URL, the whole value must be a single {field} (of type Url)");
+                    }
+                    _ => lit.push_str(value),
+                }
+            } else {
+                let mut k = 0;
+                while k < value.len() {
+                    if let Some((inner, end)) = placeholder(value, k) {
+                        if inner == "hermet:head" {
+                            return err(src, value_start, "{hermet:head} is not allowed in an attribute value");
+                        }
+                        if value[..k].ends_with('&') {
+                            return err(src, value_start, "a value cannot be interpolated directly after & (together they would form a character reference). Write & as &amp;");
+                        }
+                        flush(lit, parts);
+                        parts.push(Part::Attr(inner.to_string()));
+                        k = end;
+                    } else {
+                        let ch = value[k..].chars().next().unwrap();
+                        lit.push(ch);
+                        k += ch.len_utf8();
+                    }
+                }
+            }
+            lit.push(quote);
+            i = value_start + len + 1;
+        } else {
+            let value_start = i;
+            while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' {
+                i += 1;
+            }
+            if has_placeholder(&src[value_start..i]) {
+                return err(src, value_start, "a value cannot be interpolated into an unquoted attribute value");
+            }
+            lit.push_str(&src[value_start..i]);
+        }
+    }
+}
+
+/// Extracts `<script>` elements outside `<template>`. Returns the HTML with them removed, and the script contents.
+pub fn extract_scripts(src: &str) -> (String, Vec<String>) {
+    let e = extract_scripts_mapped(src);
+    (e.html, e.scripts)
+}
+
+/// The result of extracting `<script>`, plus where they were removed. Removing them shifts lines up, so this maps line numbers of
+/// errors found in the stripped HTML back to line numbers in the original file (`original_line`. 2026-11-18).
+#[derive(Debug, Clone)]
+pub struct Extracted {
+    pub html: String,
+    pub scripts: Vec<String>,
+    /// Where each removal happened (position in the stripped HTML) and how many newlines were removed there
+    removed: Vec<(usize, usize)>,
+}
+
+impl Extracted {
+    /// Maps a line number (from 1) in the stripped HTML back to the line number in the original file.
+    /// An error in the part that follows `</script>` on the same line cannot be told apart from the part before `<script>`, so it is counted as before.
+    pub fn original_line(&self, line: usize) -> usize {
+        let shift: usize = self
+            .removed
+            .iter()
+            .filter(|(at, _)| 1 + self.html[..*at].matches('\n').count() < line)
+            .map(|(_, n)| n)
+            .sum();
+        line + shift
+    }
+}
+
+/// Same as `extract_scripts`, but also returns where things were removed.
+pub fn extract_scripts_mapped(src: &str) -> Extracted {
+    // Read tags with html::start_tag (<script> or <template> inside an attribute value is text. <script-loader> is not <script>. 2026-11-18)
+    let lower = src.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let mut out = String::new();
+    let mut scripts = Vec::new();
+    let mut removed = Vec::new();
+    let mut depth = 0usize;
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
+            i = lower[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            continue;
+        }
+        if html::is_end_tag(&lower, i, "template") {
+            depth = depth.saturating_sub(1);
+            i = html::end_tag_end(&lower, i);
+            continue;
+        }
+        let Some(tag) = html::start_tag(&lower, i) else {
+            i += 1;
+            continue;
+        };
+        match tag.name {
+            "template" => depth += 1,
+            "script" if depth == 0 => {
+                // The end tag can be </script> or </script > with whitespace
+                if let Some(close) = html::find_end_tag(&lower, "script", tag.end) {
+                    out.push_str(&src[last..i]);
+                    scripts.push(src[tag.end..close].to_string());
+                    let end = html::end_tag_end(&lower, close);
+                    removed.push((out.len(), src[i..end].matches('\n').count()));
+                    i = end;
+                    last = i;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        i = tag.end;
+    }
+    out.push_str(&src[last..]);
+    Extracted { html: out, scripts, removed }
+}
+
+/// The content of every `<style>` (including inside `<template>`). These are hashed for CSP.
+pub fn styles(src: &str) -> Vec<String> {
+    let lower = src.to_ascii_lowercase();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while let Some(open) = lower[i..].find("<style") {
+        let open = i + open;
+        // Skip elements with other names like <style-x>. End tags too only count where the name ends (2026-11-20, fixed after review)
+        let Some(tag) = html::start_tag(&lower, open).filter(|t| t.name == "style") else {
+            i = open + 1;
+            continue;
+        };
+        let body = tag.end;
+        let Some(close) = html::find_end_tag(&lower, "style", body) else { break };
+        found.push(src[body..close].to_string());
+        i = close;
+    }
+    found
+}
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+/// SHA-256. Used only at build time (not included in the Wasm).
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for (i, word) in chunk.chunks(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let mut v = h;
+        for i in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            let t2 = s0.wrapping_add(maj);
+            v = [t1.wrapping_add(t2), v[0], v[1], v[2], v[3].wrapping_add(t1), v[4], v[5], v[6]];
+        }
+        for i in 0..8 {
+            h[i] = h[i].wrapping_add(v[i]);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+pub fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+pub fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    /// Only a whole document is a document: `<head>…</head>` then `<body>`, outside comments, <template>, <style>, <script>
+    /// and attribute values. The site's JS and CSS play no part (unlike check_head_placement, which needs the head string)
+    #[test]
+    fn a_whole_document_is_told_from_a_fragment() {
+        for whole in [
+            "<!doctype html><html><head><title>t</title></head><body><p>{x}</p></body></html>",
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n{hermet:head}\n</head>\n<body>\n<main>{main}</main>\n</body>\n</html>",
+            "<HTML><HEAD></HEAD><BODY class=\"a\"></BODY></HTML>",
+            "<head ></head ><body\n></body>",
+        ] {
+            assert!(is_document(whole), "{whole}");
+        }
+        for fragment in [
+            "<h1>{name}</h1><p>{price}</p>",
+            "",
+            // Only inside a comment, a <template>, a <style>, a <script> or an attribute value
+            "<!-- <head></head><body> --><p>x</p>",
+            "<template><head></head><body></body></template><p>x</p>",
+            "<style>/* <head></head><body> */</style><p>x</p>",
+            "<script>const s = \"<head></head><body>\";</script><p>x</p>",
+            "<p title=\"<head></head><body>\">x</p>",
+            // <header> is not <head>
+            "<header></header><body></body>",
+            // Not in order, or not closed
+            "<body></body><head></head>",
+            "<head><body></body>",
+            "<head></head><p>no body</p>",
+        ] {
+            assert!(!is_document(fragment), "{fragment}");
+        }
+    }
+
+
+    #[test]
+    fn line_numbers_after_scripts_point_at_the_file() {
+        use super::{extract_scripts_mapped, parse_template};
+        // Removing <script> shifts lines up. Map the line of an error found in the stripped HTML back to the original file (2026-11-18)
+        let src = "<x-a>\n<script type=\"module\">\na();\nb();\n</script>\n<p>{ok}</p>\n<script>\nc();\n</script>\n<noscript>x</noscript>\n";
+        let e = extract_scripts_mapped(src);
+        let err = parse_template(&e.html).unwrap_err();
+        let want = src.lines().position(|l| l.contains("<noscript>")).unwrap() + 1;
+        assert_eq!(e.original_line(err.line), want, "line after stripping {}", err.line);
+        // Lines before the script stay the same
+        assert_eq!(e.original_line(1), 1);
+        // With no script, lines stay the same
+        let e = extract_scripts_mapped("<p>\n<noscript>x</noscript>");
+        assert_eq!(e.original_line(2), 2);
+    }
+
+    #[test]
+    fn script_text_inside_attribute_values_is_not_a_script() {
+        use super::extract_scripts;
+        // <script> and <template> inside attribute values are text to an HTML parser (2026-11-18, the same pattern as the CSS review feedback)
+        let (html, scripts) = extract_scripts("<p title=\"<script>alert(1)</script>\">x</p><script>real()</script>");
+        assert_eq!(scripts, vec!["real()".to_string()]);
+        assert!(html.contains("title=\"<script>alert(1)</script>\""), "{html}");
+        let (_, scripts) = extract_scripts("<p title='<template>'></p><script>a()</script>");
+        assert_eq!(scripts, vec!["a()".to_string()], "<template> in an attribute value does not change the depth");
+    }
+
+    #[test]
+    fn tags_are_read_like_html() {
+        use super::{check_comments, check_scripts, extract_scripts, scope_file};
+        // A ' inside an unquoted value is an ordinary character. The <style> and <script> after it are read (2026-11-18, fixed after review feedback)
+        let s = scope_file("pages/A.html", "<img alt=Bob's><style>.a{color:red}</style><p class=\"a\">").unwrap();
+        assert!(s.css.contains("color:red") && !s.html.contains("<style"), "{s:?}");
+        assert_eq!(extract_scripts("<img alt=Bob's><script>customElements.define()</script>").1, vec!["customElements.define()".to_string()]);
+        // <template>, <script>, and <!-- inside attribute values are text for the checks too
+        assert!(check_scripts("<p title='<template>'></p><script>a()</script>").is_ok());
+        assert!(check_scripts("<p title=\"<script>\"></p>").is_ok());
+        assert!(check_comments("<p title=\"<!--\"></p>").is_ok());
+        // Names run to their boundary: <script-loader> and <template-row> are not <script> and <template>
+        assert_eq!(extract_scripts("<script-loader>hi</script-loader>").1, Vec::<String>::new());
+        assert!(check_scripts("<template-row><script>a()</script></template-row>").is_ok());
+        assert_eq!(extract_scripts("<template-row><script>a()</script></template-row>").1, vec!["a()".to_string()]);
+        // For a script inside a real template, both behave the same (the check rejects it, extraction does not take it)
+        assert!(check_scripts("<template><script>a()</script></template>").is_err());
+        assert!(extract_scripts("<template><script>a()</script></template>").1.is_empty());
+    }
+
+    #[test]
+    fn data_islands_only_from_attributes() {
+        // Text in the body or in comments is not picked up; single-quoted, uppercase, and unquoted attributes are (what a browser's [data-island="…"] matches)
+        let html = "<p>body text that says data-island=\"cart\"</p><!-- <div data-island=\"c\"> --><div data-island='a'></div><div DATA-ISLAND=\"b\"></div><div class=\"x\" data-island=d></div>";
+        assert_eq!(data_islands(html), vec!["a", "b", "d"]);
+        assert_eq!(data_islands("<div title=\" data-island=&quot;x&quot;\" data-island=\"y\"></div>"), vec!["y"]);
+    }
+
+    #[test]
+    fn rcdata_and_noscript() {
+        // Comments inside <textarea> or <title> cannot make text and attributes be read differently
+        for bad in [
+            "<textarea><!--</textarea><p title=\"-->{x}\"></p>",
+            "<title><!--</title><p title=\"-->{x}\"></p>",
+            "<noscript><!--</noscript><p title=\"-->{x}\"></p>",
+            "<noscript>x</noscript>",
+            "<textarea>{x}",
+            "<title>a <b>b</b></title>",
+            "<title>{hermet:head}</title>",
+        ] {
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+        // Interpolation inside uses attribute escaping (Markup and TrustedHtml are rejected by type)
+        assert_eq!(
+            parse_template("<title>{t} | shop</title><textarea name=\"m\">{body}</textarea>").unwrap(),
+            vec![Part::Lit("<title>".into()), Part::Attr("t".into()), Part::Lit(" | shop</title><textarea name=\"m\">".into()), Part::Attr("body".into()), Part::Lit("</textarea>".into())]
+        );
+        assert!(parse_template("<title>a &amp; b</title>").is_ok());
+    }
+
+    #[test]
+    fn script_and_style_forms() {
+        for bad in [
+            "<svg><script/><p>{a}</p></svg>",
+            "<svg><style /><p>{a}</p></svg>",
+            "<script>x",
+            "<style>a{}",
+            "<template shadowrootmode=\"open\"><script>alert(1)</script></template>",
+        ] {
+            assert!(check_scripts(bad).is_err(), "{bad}");
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+        // End tags with whitespace can also be extracted (in a file under pages/, the build counts them and stops)
+        let (_, scripts) = extract_scripts("<p>a</p><script>x</script ><p>b</p>");
+        assert_eq!(scripts, vec!["x".to_string()]);
+        assert!(check_scripts("<template shadowrootmode=\"open\"><style>a{}</style></template><script type=\"module\">x</script>").is_ok());
+    }
+
+    #[test]
+    fn data_island_attribute_form() {
+        assert!(parse_template("<div data-island=\"cart\">…</div>").is_ok());
+        for bad in ["<div data-island='cart'></div>", "<div DATA-ISLAND=\"cart\"></div>", "<div data-island=\"{name}\"></div>", "<div data-island=cart></div>", "<div data-island=\"\"></div>"] {
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+    }
+
+
+    #[test]
+    fn head_placement() {
+        let head = "<script>HP</script>";
+        let ok = |h: &str| check_head_placement(h, head);
+        assert!(ok("<!doctype html><html><head><meta charset=\"utf-8\"><script>HP</script></head><body></body></html>").is_ok());
+        assert!(ok("<html><HEAD lang=\"ja\"><style>a{}</style><script>HP</script></HEAD><body></body></html>").is_ok());
+        // Inside <head>, it runs once the <template> is closed
+        assert!(ok("<head><template><p>x</p></template><script>HP</script></head>").is_ok());
+        // Do not count </header> as </head>, or </template-card> as </template> (check the name boundary)
+        assert!(ok("<head><template id=\"t\"><header>Logo</header></template><script>HP</script></head><body></body>").is_ok());
+        // </head> inside an attribute value is not an end tag
+        assert!(ok("<head><meta name=\"description\" content=\"explaining </head> in HTML\"><script>HP</script></head><body></body>").is_ok());
+        assert!(ok("<head><meta content='<template>'><script>HP</script></head><body></body>").is_ok());
+        // Tags inside comments are not counted (a template that kept an old <head> in a comment)
+        assert!(ok("<!-- <head><title>old</title></head> --><head><!-- </head> --><script>HP</script></head><body></body>").is_ok());
+        for (bad, why) in [
+            ("<head></head><body><p>x</p></body>", "missing"),
+            ("<head><template><script>HP</script></template></head>", "inside <template>"),
+            ("<head><noscript><script>HP</script></noscript></head>", "inside <noscript>"),
+            ("<head></head><body><script>HP</script></body>", "outside <head>"),
+            ("<body><script>HP</script></body>", "no <head>"),
+            ("<head><script>HP</script><script>HP</script></head>", "twice"),
+            ("<head><style>.x::after{content:\"<head>\"}</style></head><body><script>HP</script></body>", "<head> inside <style> is not counted"),
+            // If </head> is omitted, the browser closes <head> at <body>. It is not read as <head> to the end
+            ("<head><meta charset=\"utf-8\"><body><script>HP</script></body>", "no </head>"),
+            ("<head><meta charset=\"utf-8\"><body><script>HP</script></head></body>", "</head> after <body>"),
+            ("<head><header><script>HP</script></header>", "</header> is not </head>"),
+            ("<head><template><x-card></template-card><script>HP</script></template></head>", "</template-card> is not </template>"),
+            ("<head><!-- </head> --></head><body><script>HP</script></body>", "</head> inside a comment is not counted"),
+        ] {
+            assert!(ok(bad).is_err(), "{why}: {bad}");
+        }
+        // If the string to place is empty (the build produces no JS), do not check
+        assert!(check_head_placement("<p>x</p>", "").is_ok());
+    }
+
+    #[test]
+    fn renderer_html_checks() {
+        let head = "<script>HP</script>";
+        let page = |head_part: &str, body: &str| format!("<!doctype html><html><head>{head_part}</head><body>{body}</body></html>");
+        // What is returned stops just before the last </body>
+        assert_eq!(check_rendered_html(&page(head, "<p>x</p>"), &[], head), Ok("<!doctype html><html><head><script>HP</script></head><body><p>x</p>"));
+        // Even a page with 0 Server Islands checks {hermet:head} if there is JS (before, only pages with registered Islands were checked)
+        let e = check_rendered_html(&page("", "<p>x</p>"), &[], head).unwrap_err();
+        assert!(e.contains("{hermet:head}"), "{e}");
+        // Anything after </body> is not sent, so it is not counted
+        let after = format!("<!doctype html><html><head></head><body><p>x</p></body>{head}</html>");
+        assert!(check_rendered_html(&after, &[], head).is_err());
+        let placeholder_after = format!("<!doctype html><html><head>{head}</head><body></body><div data-island=\"cart\"></div>");
+        assert!(check_rendered_html(&placeholder_after, &["cart"], head).unwrap_err().contains("placeholder"));
+        // Placeholders and registrations
+        assert!(check_rendered_html(&page(head, "<div data-island=\"cart\"></div>"), &["cart"], head).is_ok());
+        assert!(check_rendered_html(&page(head, "<div data-island=\"cart\"></div>"), &[], head).is_err());
+        // A site without JS (empty head) does not require {hermet:head}
+        assert!(check_rendered_html(&page("", "<p>x</p>"), &[], "").is_ok());
+        // Placeholders inside <template> are not counted (querySelector does not search there, so no fragment arrives). If registered, it is "missing placeholder"
+        let in_template = page(head, "<template><div data-island=\"cart\"></div></template>");
+        assert!(check_rendered_html(&in_template, &["cart"], head).unwrap_err().contains("placeholder"));
+        assert!(check_rendered_html(&in_template, &[], head).is_ok());
+        let in_shadow = page(head, "<x-box><template shadowrootmode=\"open\"><div data-island=\"cart\"></div></template></x-box>");
+        assert!(check_rendered_html(&in_shadow, &["cart"], head).is_err());
+        // Placeholders after a closed nested <template> are counted
+        assert!(check_rendered_html(&page(head, "<template><template></template></template><div data-island=\"cart\"></div>"), &["cart"], head).is_ok());
+        // On a page that omits </body>, do not cut at the text </body> inside an attribute value
+        let attr_body = format!("<html><head>{head}</head><body><a title=\"</body>\" href=\"/x\">x</a>");
+        assert_eq!(check_rendered_html(&attr_body, &[], head), Ok(attr_body.as_str()));
+        // The last </body> is cut even in uppercase or with whitespace. Do not cut at the text </body> inside <style>
+        let upper = format!("<html><head>{head}</head><body><p>x</p></BODY ></html>");
+        assert_eq!(check_rendered_html(&upper, &[], head), Ok(&upper[..upper.find("</BODY").unwrap()]));
+        let in_style = format!("<html><head>{head}<style>p::after{{content:\"</body>\"}}</style></head><body><p>x</p>");
+        assert_eq!(check_rendered_html(&in_style, &[], head), Ok(in_style.as_str()));
+    }
+
+
+    #[test]
+    fn data_islands_skip_style_and_script() {
+        let html = concat!(
+            "<style>.x::after { content: \" data-island=\\\"fake\\\"\"; }</style>",
+            "<script>document.querySelector(' data-island=\"also-fake\"')</script>",
+            "<STYLE media=\"all\"> data-island=\"upper\" </STYLE>",
+            "<div data-island=\"cart\">…</div><styles data-island=\"real\"></styles>",
+            "<p>日本語 data-island=\"text\"</p>"
+        );
+        // Nothing inside <style> or <script> is picked up. <styles> is a different name, so its attribute is picked up.
+        // Body text (inside <p>) is not picked up (text escaping does not change ", so a value may contain it. Fixed 2026-11-18)
+        assert_eq!(data_islands(html), vec!["cart", "real"]);
+        assert_eq!(data_islands("<head><script>const a = '[data-island=\"' + n;</script></head><main data-island=\"x\"></main>"), vec!["x"]);
+    }
+
+    use super::*;
+
+    fn lit(s: &str) -> Part {
+        Part::Lit(s.to_string())
+    }
+
+    #[test]
+    fn text_and_attr() {
+        let parts = parse_template(r#"<p class="a {kind}">{name}</p>"#).unwrap();
+        assert_eq!(
+            parts,
+            vec![lit(r#"<p class="a "#), Part::Attr("kind".into()), lit(r#"">"#), Part::Text("name".into()), lit("</p>")]
+        );
+    }
+
+    #[test]
+    fn url_attr_takes_whole_value() {
+        let parts = parse_template(r#"<a href="{back}">x</a>"#).unwrap();
+        assert_eq!(parts, vec![lit(r#"<a href=""#), Part::Url("back".into()), lit(r#"">x</a>"#)]);
+        assert!(parse_template(r#"<a href="/p/{id}">x</a>"#).is_err());
+        assert_eq!(parse_template(r#"<a href="/fixed">x</a>"#).unwrap(), vec![lit(r#"<a href="/fixed">x</a>"#)]);
+    }
+
+    /// xlink:href is a URL; srcset and <meta> with http-equiv cannot be interpolated (2026-11-21, review feedback)
+    #[test]
+    fn url_lists_and_meta_refresh() {
+        let parts = parse_template(r#"<svg><a xlink:href="{back}">x</a></svg>"#).unwrap();
+        assert_eq!(parts, vec![lit(r#"<svg><a xlink:href=""#), Part::Url("back".into()), lit(r#"">x</a></svg>"#)]);
+        assert!(parse_template(r#"<svg><a XLINK:HREF="/p/{id}">x</a></svg>"#).is_err());
+        for bad in [
+            r#"<img srcset="{a}">"#,
+            r#"<img srcset="/a.png 1x, {b} 2x">"#,
+            r#"<source SRCSET='{a}'>"#,
+            r#"<link rel="preload" as="image" imagesrcset="{a}">"#,
+            r#"<meta http-equiv="refresh" content="0;url={to}">"#,
+            r#"<meta content="0;url={to}" http-equiv="refresh">"#,
+            r#"<meta HTTP-EQUIV="refresh" content="{s}">"#,
+            r#"<meta http-equiv="{h}" content="x">"#,
+        ] {
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+        // SVG animation (set, animate, animateMotion, animateTransform) cannot take interpolation in any attribute
+        for bad in [
+            r#"<svg><a href="/a"><set attributeName="{attr}" to="/b"/></a></svg>"#,
+            r#"<svg><a href="/a"><set attributeName="href" to="{to}"/></a></svg>"#,
+            r#"<svg><a href="/a"><animate attributeName="href" values="/a;{to}" dur="1s"/></a></svg>"#,
+            r#"<svg><a href="/a"><animate attributeName="href" from="{f}" by="x"/></a></svg>"#,
+            r#"<svg><path d="M0 0"><animateMotion path="{p}" dur="1s"/></path></svg>"#,
+            r#"<svg><g><animateTransform attributeName="transform" type="rotate" to="{deg}"/></g></svg>"#,
+            r#"<svg><a href="/a"><SET ATTRIBUTENAME="href" TO="{to}"/></a></svg>"#,
+        ] {
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+        // Fixed-value srcset and http-equiv, interpolation into content of <meta> with name, and fixed-value animation are allowed
+        for ok in [
+            r#"<img src="{a}" srcset="/a.png 1x, /a@2x.png 2x" alt="">"#,
+            r#"<meta http-equiv="content-language" content="ja">"#,
+            r#"<meta name="description" content="{desc}">"#,
+            r#"<svg><a href="{to}"><set attributeName="fill" to="red" begin="mouseover"/><animate attributeName="opacity" values="0;1" dur="1s"/></a></svg>"#,
+        ] {
+            assert!(parse_template(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn rejects_what_browsers_read_differently() {
+        // Forms found by the V11 fuzzing and differential testing against browsers (plan 10.3)
+        for bad in [
+            "<{tag}>",
+            "</{tag}>",
+            "a<{x}",
+            "&{x}",
+            "<p title=\"&{x}\">",
+            "<![CDATA[{x}]]>",
+            "<!x>",
+            "<?xml?>",
+            "</ x>",
+            "</1>",
+            "<xmp>{x}</xmp>",
+            "<iframe>{x}</iframe>",
+            "<noembed>x</noembed>",
+            "<noframes>x</noframes>",
+            "<plaintext>",
+            "</p title=\"{x}\">",
+            "</p x>",
+        ] {
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+        for ok in ["<!DOCTYPE html><p>{x}</p>", "<!doctype html>", "</>", "a &amp; {x}", "a & b {x}", "<p>&lt;{x}</p>", "1 < 2"] {
+            assert!(parse_template(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_places() {
+        for bad in [
+            "<p class={kind}>x</p>",
+            "<p {kind}>x</p>",
+            r#"<p onclick="go()">x</p>"#,
+            r#"<p style="color:red">x</p>"#,
+            r#"<p title="{hermet:head}">x</p>"#,
+            "<p title=\"x>",
+        ] {
+            assert!(parse_template(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn placeholder_nesting_finds_a_placeholder_inside_another_and_the_fields_inside_placeholders() {
+        let read = |src: &str| super::placeholder_nesting(&super::parse_template(src).unwrap());
+        // Side by side: nothing
+        assert_eq!(read("<div data-island=\"a\"><p>x</p></div>\n<div data-island=\"b\"></div>"), super::PlaceholderNesting::default());
+        // Inside: the outer, the inner and the inner's line
+        let nested = read("<main>\n<div data-island=\"outer\">\n  <span data-island=\"inner\"></span>\n</div>\n</main>");
+        assert_eq!(nested.nested, Some(("outer".into(), "inner".into(), 3)));
+        // A <p> a browser closes before the next block, and an unclosed <li>, are not parents
+        assert_eq!(read("<p data-island=\"a\">x\n<div data-island=\"b\"></div>").nested, None);
+        assert_eq!(read("<ul><li data-island=\"a\">x<li data-island=\"b\">y</ul>").nested, None);
+        // Void elements and /> do not open
+        assert_eq!(read("<img data-island=\"a\" alt=\"\"><div data-island=\"b\"></div>").nested, None);
+        assert_eq!(read("<svg><g data-island=\"a\"/><g data-island=\"b\"/></svg>").nested, None);
+        // Not read inside <template>, comments and <script>
+        assert_eq!(read("<div data-island=\"a\"><template><i data-island=\"b\"></i></template><!-- <i data-island=\"c\"> --></div>").nested, None);
+        // Fields as element content inside a placeholder; one inside an attribute, or outside, is not listed
+        let fields = read("<header data-island=\"h\"><p>{loading}</p></header>\n<main title=\"{title}\">{main}</main>\n<div data-island=\"d\"><a class=\"{cls}\">{loading}</a></div>");
+        assert_eq!(fields.fields_in_placeholders, vec!["loading".to_string()]);
+        assert_eq!(fields.nested, None);
+        // A field inside <template> is not read, and the ones after it keep their own names (review, 2026-11-27)
+        let after = read("<template>{label}</template>\n<div data-island=\"header\">{main}</div>");
+        assert_eq!(after.fields_in_placeholders, vec!["main".to_string()]);
+        // A browser closes a <p> before <ul>, <table>, <li> and the like: side by side, not nested (review, 2026-11-27)
+        assert_eq!(read("<p data-island=\"intro\">a\n<ul data-island=\"items\"><li>b</li></ul>").nested, None);
+        // <table> closes it only in no-quirks mode: a document with <!doctype html> (review, 2026-11-27). Without it (a
+        // fragment, or a document in quirks mode, or another doctype) the <p> stays open and the <table> is inside it
+        let table = "<p data-island=\"intro\">a\n<table data-island=\"t\"><tr><td>b</td></tr></table>";
+        for doctype in ["<!doctype html>\n", "<!DOCTYPE HTML>\n", "<!-- c -->\n<!doctype html>\n", "<!doctype html system \"about:legacy-compat\">\n"] {
+            let doc = format!("{doctype}<html><head><title>t</title></head><body>{table}</body></html>");
+            assert_eq!(read(&doc).nested, None, "{doctype}");
+        }
+        for quirks in ["", "<html>", "<!doctype html public \"-//W3C//DTD HTML 4.01 Transitional//EN\">\n"] {
+            let doc = format!("{quirks}<html><head><title>t</title></head><body>{table}</body></html>");
+            assert_eq!(read(&doc).nested.map(|(o, i, _)| (o, i)), Some(("intro".into(), "t".into())), "{quirks:?}");
+        }
+        assert_eq!(read(table).nested.map(|(o, i, _)| (o, i)), Some(("intro".into(), "t".into())));
+        // A fragment that starts with <!doctype html> is still a fragment: nested (review, 2026-11-27)
+        assert_eq!(read(&format!("<!doctype html>\n{table}")).nested.map(|(o, i, _)| (o, i)), Some(("intro".into(), "t".into())));
+        // But a placeholder inside an element that does not close it still is
+        assert_eq!(read("<p data-island=\"intro\">a <span data-island=\"s\">b</span></p>").nested, Some(("intro".into(), "s".into(), 1)));
+        // Text with characters of more than one byte before, between and inside placeholders
+        let wide = read("<p>条文・前文…</p>\n<div data-island=\"a\">読み込み中…{x}</div>\n<div data-island=\"b\">…</div>");
+        assert_eq!((wide.nested, wide.fields_in_placeholders), (None, vec!["x".to_string()]));
+    }
+
+    #[test]
+    fn data_islands_match_registration() {
+        let html = r#"<header><span class="a" data-island="header">…</span></header><main><div data-island="cart">…</div><p data-island-x="no">x</p><p>data-island="text"</p></main>"#;
+        assert_eq!(data_islands(html), vec!["header", "cart"]);
+        assert!(check_islands(html, &["header", "cart"]).is_ok());
+        assert!(check_islands(html, &["cart", "header"]).is_ok());
+        let missing = check_islands(html, &["cart"]).unwrap_err();
+        assert!(missing.contains("header") && missing.contains("has no registered Island"), "{missing}");
+        let typo = check_islands(html, &["header", "cart", "cartt"]).unwrap_err();
+        assert!(typo.contains("cartt"), "{typo}");
+        let dup = check_islands(r#"<i data-island="a"></i><i data-island="a"></i>"#, &["a"]).unwrap_err();
+        assert!(dup.contains("more than once"), "{dup}");
+        assert!(check_islands("<p>none</p>", &[]).is_ok());
+    }
+
+    #[test]
+    fn comments_must_not_hide_tags() {
+        assert!(check_comments("<p>a</p><!-- an ordinary comment --><p>b</p>").is_ok());
+        assert!(check_comments("<style>a{}</style><script>x()</script>").is_ok());
+        for bad in [
+            "<!-- <script>alert(1)</script> -->",
+            "<!-- example: <SCRIPT src=x> -->",
+            "<p>\n</p><!-- <style>p{}</style> -->",
+            "<!-- <template shadowrootmode=open> -->",
+            "<!-- </script> -->",
+            "<p>a</p><!-- not closed",
+        ] {
+            assert!(check_comments(bad).is_err(), "{bad}");
+        }
+        assert_eq!(check_comments("<p>\n</p>\n<!-- <style> -->").unwrap_err().line, 3);
+    }
+
+    #[test]
+    fn script_and_style_are_literal() {
+        let src = "<style>:host{display:block}</style><script>const {a} = b;</script>";
+        assert_eq!(parse_template(src).unwrap(), vec![lit(src)]);
+    }
+
+    #[test]
+    fn braces_that_are_not_placeholders() {
+        let src = "<p>{ not } {Not} {a-b} {}</p><!-- {skipped} -->";
+        assert_eq!(parse_template(src).unwrap(), vec![lit(src)]);
+    }
+
+    #[test]
+    fn comments_a_browser_ends_early_are_refused() {
+        // A browser ends these comments before the next `-->`, so the div would be a real element that the Island count skips
+        for src in [
+            "<!--><div data-island=\"cart\"></div><!-- x -->",
+            "<!---><div data-island=\"cart\"></div><!-- x -->",
+            "<!-- a --!><div data-island=\"cart\"></div><!-- x -->",
+            "<p>\n</p><!--> -->",
+        ] {
+            assert!(parse_template(src).is_err(), "parse_template: {src}");
+            assert!(check_comments(src).is_err(), "check_comments: {src}");
+        }
+        assert_eq!(check_comments("<p>\n</p><!--> -->").unwrap_err().line, 2);
+        assert!(parse_template("<!----!><div data-island=\"cart\"></div><!-- x -->").is_err() && check_comments("<!----!><i></i><!-- x -->").is_err());
+        for src in ["<!----><p>x</p>", "<!-- a - b -- c --><p>x</p>", "<!-- ! > --><p>x</p>", "<p title=\"<!-->\"></p>", "<!--!> --><p>x</p>", "<!--!--><p>x</p>"] {
+            assert!(parse_template(src).is_ok(), "parse_template: {src}");
+            assert!(check_comments(src).is_ok(), "check_comments: {src}");
+        }
+    }
+
+    #[test]
+    fn head_directive_and_error_line() {
+        assert_eq!(parse_template("<head>{hermet:head}</head>").unwrap()[1], Part::Head);
+        assert_eq!(parse_template("<p>\n<i>\n<b {x}>").unwrap_err().line, 3);
+    }
+
+    #[test]
+    fn scripts_outside_template_are_extracted() {
+        let src = "<x-a><template shadowrootmode=\"open\"><style>a{}</style><script>in</script></template></x-a>\n<script type=\"module\">out</script>\n";
+        let (html, scripts) = extract_scripts(src);
+        assert_eq!(scripts, vec!["out".to_string()]);
+        assert!(html.contains("<script>in</script>") && !html.contains("out"));
+        assert_eq!(styles(src), vec!["a{}".to_string()]);
+        // End tags followed by more name characters (</style-x>, </styles>) do not close. <style-x> is not <style>
+        assert_eq!(styles("<style>a{}</style-x>b{}</style><style-x>c</style-x>"), vec!["a{}</style-x>b{}".to_string()]);
+    }
+
+    /// Reads RCDATA (title, textarea) and script/style end tags to the end of the name, as browsers do (2026-11-20, review feedback)
+    #[test]
+    fn end_tags_need_the_whole_name() {
+        // </title-x> is not an end tag, so the < after it is rejected as content (before, it was read as closed at </title-x> and got out of sync)
+        assert!(parse_template("<title>a</title-x><b>{x}</b></title>").is_err());
+        assert!(parse_template("<textarea>a</textareas><p>{x}</p></textarea>").is_err());
+        // Content with no end tag is rejected
+        assert!(parse_template("<title>a</title-x>").is_err());
+        // End tags with whitespace or in uppercase are end tags
+        assert_eq!(
+            parse_template("<title>{t}</TITLE ><p>{x}</p>").unwrap(),
+            vec![Part::Lit("<title>".into()), Part::Attr("t".into()), Part::Lit("</TITLE ><p>".into()), Part::Text("x".into()), Part::Lit("</p>".into())]
+        );
+        // An end tag with the right name but not closed by >, or with attributes after the name, is rejected (2026-11-21, added after review)
+        for bad in ["<title>a</title", "<title>a</title x>", "<textarea>a</textarea\n<p>{x}</p>", "<style>a{}</style x>", "<script>a()</script\n<p>"] {
+            assert!(parse_template(bad).is_err(), "{bad:?}");
+        }
+        for bad in ["<script>a()</script", "<script>a()</script\n<p>x</p>", "<style>a{}</style x>", "<script>a()</script/>"] {
+            assert!(check_scripts(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_scripts("<script>a()</SCRIPT \n><style>a{}</style>").is_ok());
+        // CSS extraction (scope_file) works the same way
+        assert!(scope_file("pages/A.html", "<style>.a{color:red}</style x><p class=\"a\">x</p>").is_err());
+        assert!(scope_file("pages/A.html", "<style>.a{color:red}</style\n<p class=\"a\">x</p>").is_err());
+        assert!(scope_file("pages/A.html", "<style>.a{color:red}</STYLE ><p class=\"a\">x</p>").is_ok());
+        // </style-x> inside <style> is content. Interpolation syntax after it is not interpreted
+        assert_eq!(
+            parse_template("<style>a{}</style-x>{x}</style>").unwrap(),
+            vec![Part::Lit("<style>a{}</style-x>{x}</style>".into())]
+        );
+    }
+
+    #[test]
+    fn sha256_known_vectors() {
+        assert_eq!(hex(&sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(hex(&sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        let long = vec![b'a'; 1000];
+        assert_eq!(hex(&sha256(&long)), "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3");
+        assert_eq!(base64(&sha256(b"abc")), "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+    }
+}

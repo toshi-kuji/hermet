@@ -1,0 +1,138 @@
+# Verification records and edge-case details
+
+The [README](../README.md) covers only what a site author needs to decide how to write a site today. This document holds what was left out of the README:
+
+- How things were verified (when, with what, and with what result)
+- Detailed rules at the edges of checks and decisions
+- When things took their current form
+
+You can write a site without reading it. Read it when you want details on why a check stopped, or when you build the output without going through Hermet.
+
+## SVG rules
+
+As described under "Static files" in the README, Hermet adds one `_headers` rule for SVG (since 2026-11-23).
+
+```
+/*.svg
+  Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox
+  X-Content-Type-Options: nosniff
+```
+
+### What was verified
+
+- In a local Chromium, we compared with and without this rule. With the rule, opening an SVG directly does not run scripts (`<script>`, `onload=`, and so on), and the SVG is isolated from the origin. `<style>` and `style` attributes inside the SVG still apply.
+- We also verified it on real Cloudflare delivery with a test Worker (2026-11-23, Wrangler 4.162.0). SVGs at the root and in deep folders got these 2 headers, and non-SVG files (PNG) did not.
+
+### How the check (`public.svg`) decides
+
+The public directory check (`hermet-check-public`, `hermet deploy`, including `--no-build`) verifies that this restriction applies to each SVG, and stops if it does not.
+
+- The check uses the headers that Wrangler and Cloudflare delivery actually add.
+- Like Wrangler, `_headers` is read with leading and trailing whitespace stripped from each line, and rule URLs are normalized (everything from `?` and `#` on is dropped, `..` is collapsed, and spaces and the like are percent-encoded).
+- Rules that Wrangler or delivery discards do not count as adding headers: two or more `*`, two or more `:name` with the same name, and `http://` or hosts with a port.
+- If a later rule has the same normalized URL, only the later one is used.
+- If the site's own rules remove either of the 2 headers (`! Content-Security-Policy`), the check stops. A removing line counts whether or not it is indented, and a rule with a host (`https://host/path`) counts too, as one that may match on any host.
+- If another rule adds `X-Content-Type-Options` earlier with a different value, the browser sees only the first value, so the check stops. It passes only when every value is `nosniff` (because the order in which Cloudflare applies rules is not fixed; see "Order in which rules apply" below).
+- The URL matched against the rules is the URL at which Static Assets returns the file (encodeURIComponent per segment; `#` in a file name becomes `%23`). Other spellings of the URL redirect to that URL.
+- The cleanup that removes the rules of the previous static generation identifies rules with the same delimiters.
+- Before static generation output is applied, both the SVGs being placed and the SVGs already in the public directory (those from `static/`) are checked against the merged `_headers`.
+
+## Checks on finished HTML (the page CSP)
+
+After the post-processing of static generation, and in the public directory check, the page CSP is also checked against the headers that are actually added at that URL.
+
+- If any rule that may match removes the page CSP (`! Content-Security-Policy`), the check stops, even if another rule adds it back.
+- Rules with a host are checked per host. A CSP removed for one host is not treated as restored by a rule for another host. The decision is made for each host's response separately (policies from another host's response are not mixed in).
+- When several CSPs apply, each policy is checked with the directive that actually applies to the element: for `<script>`, the first of `script-src-elem`, `script-src`, `default-src`; for `<style>`, the first of `style-src-elem`, `style-src`, `default-src`.
+- Policies that do not restrict the element, such as a policy with only `frame-ancestors`, are not counted. An inline `<script>` or `<style>` that no policy restricts makes the check stop.
+- References (`<script src>`, `<link href>`, `<img src>`, `<source src>`) are resolved against the page URL. `../` works too. Differences in how HTML is written, such as letter case in tag and attribute names or whether quotes are used, are handled.
+
+### Order in which rules apply
+
+The order in which Cloudflare applies `_headers` rules is not necessarily the order in which they are written. Verified in production on 2026-11-23: when both `/x/a/` and `/x/*` add a CSP, a local `wrangler dev` applied them in written order, while production put the wildcard's value first.
+
+So Hermet's checks make decisions that do not depend on the order (stop if any removing rule may match; pass the SVG `X-Content-Type-Options` only when every value is `nosniff`).
+
+## Recovery when static generation fails
+
+If generation or a check fails, `.hermet/public` (including the HTML and `_headers` of the previous static generation) and the previous manifest return to a state byte-for-byte identical to before the run (since 2026-11-23; before, the previous HTML and header rules were removed when the build started).
+
+- **Copy**: generation first copies `.hermet/public` to `.hermet/previous`, and discards the copy on success. If a stopped run left it behind, the next generation restores that state first. If there is no copy, generation stops without touching `.hermet/public`.
+- **Stamp**: after restoring, the time of `.hermet/rebuild-stamp` is set to now. The build script of the Worker build watches it, so on the next build cargo always reruns the build script and rewrites the public files (images in `static/`, Client Island JS, `_headers`) from the current sources. This keeps a retry after a failed run that changed images in `static/` from passing with the restored old images.
+- **Lock**: generation for the same site runs one at a time (an OS file lock on `.hermet/prerender.lock`). If runs overlap, the later one waits. It waits up to 30 minutes; on timeout it stops without touching `.hermet/public` or the manifest.
+- **Handing the lock to child processes**: the lock is also inherited by child processes that can write files during generation (the site build, the native render package, assembly). So even if only the generation process is killed, the next generation does not restore the previous pages until the surviving build finishes.
+  - Unix only. The guarantee covers descendants that keep the lock FD open. cargo, rustc, build scripts, worker-build and sh were confirmed to keep it.
+  - There is no such guarantee on Windows, or with build commands that close FDs themselves.
+- **Not restored**: the Worker build output (the folder of `main`, `build/`) is not restored. If a run stops in rendering, assembly or checks after the build succeeded, the Worker is the new build and `.hermet/public` is the previous one.
+
+## The `_headers` rule limit and merging
+
+### Why 100
+
+`_headers` can have up to 100 rules. This is the Cloudflare Static Assets limit, and Wrangler 4.162.0 has the same value (`MAX_HEADER_RULES = 100`). Beyond it, it warns and ignores the remaining rules. A local `wrangler dev` was confirmed to use rules up to the 101st and to ignore them from the 102nd.
+
+Static generation writes one rule per page, so a site hits this limit at around 100 pages. So, only when there are more than 100 rules, the rules of pages in the same parent folder that add the same headers are merged into one rule `/parent-folder/:p/` (since 2026-11-23). `:p` matches exactly one segment that contains no `/`. With 100 rules or fewer, nothing is merged (the served responses do not change at all).
+
+### Conditions for merging
+
+- Merged rules are those for pages ending in `/` (`<URL>index.html`) that match exactly the page URL and add only the 4 headers Hermet adds to pages (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, `Cache-Control`).
+- Rules with other headers (such as a `Permissions-Policy` added by middleware) or removing lines (`!`), and pages that other rules match, are not merged. The order in which Cloudflare applies rules is not fixed, so overlaps can change the order of values.
+- The response headers of every URL that Static Assets answers are compared before and after merging, including values and order; if even one differs, that group keeps its individual rules. The compared URLs are every file, redirects to pages (`/x/a`, `/x/a/index.html`, `/x/a//`, `/x//a/`, and so on), and the sources of `_redirects`. URLs without a static file are answered by the Worker and get no `_headers` (verified in production).
+- If `_redirects` has a source with a wildcard (`*`), a `:name`, or a host, nothing is merged (because it cannot be known which URLs are redirected).
+- Fixed-URL redirect sources are normalized the same way as Wrangler and added to the compared URLs: a `/` is added, everything from `?` and `#` on is dropped, and `.` and `..` are collapsed (`/g/x/../old/` becomes `/g/old/`). Encodings such as `%2F` are not decoded (delivery matches `/g/old%2F/` against rules as a single-segment URL). A group whose merge would also add headers to that redirect is not merged.
+- On sites whose `[assets] not_found_handling` is anything other than `none` (Static Assets also answers URLs without a static file), nothing is merged.
+- If there are still more than 100 rules, generation stops and reports the number of rules and the limit (nothing is applied).
+
+### The one thing that changes when rules are merged
+
+A URL that points to a page with a different `%` spelling (`/x/%61/`) gets a 307 from Static Assets to the correct URL (`/x/a/`). That 307 also gets the 4 page headers (it is a redirect response with no body).
+
+### Verified in production
+
+How `/parent-folder/:p/` matches was also verified on production Cloudflare (2026-11-23, 11 URLs on a test Worker).
+
+- It was added to the page's 200.
+- It was not added to the 307s of `/x/a`, `/x/a//` and `/x//a/`.
+- It was added to the 307 of `/x/%61/`.
+- It was not added to a `_redirects` 302 in another location, and was added to a `_redirects` 302 in the same folder.
+- For a redirect source containing `..` (`/g/x/../old/`), a local `wrangler dev` collapsed it and redirected `/g/old/`, while production did not redirect. Hermet compares the collapsed form (erring on the side of not merging), so the served responses do not change either way.
+
+## Serving Client Island JS from Static Assets
+
+- On 2026-11-21, on the sample shop, we counted 10 openings of a product page in a new browser. The 10 JS fetches were recorded under Static Assets, and Worker executions were only the 10 for the pages (before, the Gate also ran for the JS).
+- As far as we saw on this account that day, the free plan's daily limit counter matched the number of Worker executions and did not include Static Assets delivery. How it is counted for paid-plan billing was not checked.
+- Whether the previous version's JS can still be fetched after the next deploy has not been checked yet (to be checked at the next deploy that changes the JS content).
+
+## `hermet deploy`
+
+### What was verified
+
+- Deploying `[assets]` (static files; since 2026-11-22) was verified on a real Cloudflare account from a CI job that deploys the same site with `hermet deploy` and with the pinned Wrangler and compares the two (run 45021680602 of the working repository). The static file upload (sent in buckets), the served bodies and Content-Type, and the empty listing were the same as with the pinned Wrangler 4.162.0 (record: `compare/parity-assets-2026-11-22.json`).
+- The one-at-a-time upload mode was not chosen by the real API, so it has been verified only against a local mock API.
+- `hermet deploy --no-build` (since 2026-11-22) is in real use for the 3 samples (shop, law, guide), split into a build job and a deploy job in GitHub Actions (`docs/ci-examples/deploy-*.yml`). Sites built with a command other than `worker-build` have not been verified yet.
+- `[observability]` is sent in the same shape as Wrangler 4.162.0 (since 2026-11-22). Verified against the real API from the parity CI (2026-11-23, run 45234998931): with `enabled = true`, `head_sampling_rate = 0.25`, and `logs` (`enabled = true`, `invocation_logs = false`), the settings read back from both Workers had exactly those values and were identical, for the pinned Wrangler 4.162.0 and for the latest version. Afterwards CI turns logs off on both test Workers; the API then reads back no observability setting, the same as before.
+
+### Details of choosing the account
+
+The accounts visible to a token are those in `/accounts` that are also in `/memberships`. Only when the code of the first error from `/memberships` is 9106 or 10000 (a token that cannot read it) is the account chosen from `/accounts` alone; any other failure stops. If a list cannot be read through to the last page, it also stops without choosing (since 2026-11-22; before, only environment variables were read).
+
+### Telling worker-build builds apart
+
+worker-build 0.9.0 from crates.io does not write the Renderer entrypoint (named `Shell` until 2026-11-25), even though the version number is the same. It is told apart by linking the `worker-build` that actually runs (the first one found on PATH) to cargo's install records (`cargo install --list --root <that root>`) and looking at where it was installed from (since 2026-11-22). When they cannot be linked (for example, it was placed by something other than `cargo install`), only a warning is printed.
+
+## When things took their current form
+
+The list of "since when" items left out of the README.
+
+| Date | Change |
+|---|---|
+| 2026-11-21 | Client Island JS is served from Static Assets instead of the Gate |
+| 2026-11-22 | CSP declarations `manifest` and `images` (`manifest-src 'self'`, `img-src 'self'`) |
+| 2026-11-22 | Static generation with native rendering (experimental). `examples/guide` converts the body with fhl, without Node.js |
+| 2026-11-22 | `hermet_build::run()` writes to `.hermet/public` only for the Worker (wasm32) build (before, every build of the generation binary or of a native `cargo test` removed the pages just generated) |
+| 2026-11-22 | `hermet deploy` supports `[assets]`, `--no-build`, `[observability]`, and choosing the account from `account_id` and the token. `secret put` ignores `[build] command` |
+| 2026-11-22 | Detects and stops on the incompatible worker-build (0.9.0 from crates.io) |
+| 2026-11-23 | The `_headers` rule for SVG, and its check |
+| 2026-11-23 | Restores `.hermet/public` when static generation fails. Generation for the same site runs one at a time |
+| 2026-11-23 | Merges page rules when `_headers` has more than 100 rules |
+| 2026-11-23 | `[observability]` verified against the real API in the parity CI |

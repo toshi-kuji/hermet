@@ -1,0 +1,22 @@
+<x-cart>
+  <p><strong>{greeting}</strong></p>
+  <p data-cart-count="{count}" data-v12="cart">In your cart: <span data-count-text>{count}</span> items (page of product {product_id})</p>
+</x-cart>
+<script type="module">
+// Behavior of the cart-count component (plan 9.1). Server Islands (Cart, Header) render the element (x-cart).
+// On cart:changed, it updates the text of [data-count-text] inside it and the data-cart-count / data-header-count values.
+// It writes only textContent and attributes (D36).
+customElements.define("x-cart", class extends HTMLElement {
+  connectedCallback() {
+    // Island fragments are moved into their slots after they arrive, so this is called on every reconnect. Register only once
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    document.addEventListener("cart:changed", (event) => {
+      const count = String(event.detail.count);
+      for (const el of this.querySelectorAll("[data-count-text]")) el.textContent = count;
+      for (const el of this.querySelectorAll("[data-cart-count]")) el.dataset.cartCount = count;
+      for (const el of this.querySelectorAll("[data-header-count]")) el.dataset.headerCount = count;
+    });
+  }
+});
+</script>

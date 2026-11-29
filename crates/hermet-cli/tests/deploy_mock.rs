@@ -1,0 +1,599 @@
+//! Runs `hermet deploy` against a local mock Cloudflare API (127.0.0.1) ([assets] support, 2026-11-22).
+//! Nothing is sent to a real account (the HERMET_TEST_API_BASE environment variable can point the API base only at local addresses).
+//!
+//! Needs worker-build (0.9.0) and the wasm32 target (no Node.js or Wrangler), so it runs only when the environment variable
+//! HERMET_DEPLOY_MOCK_TEST=1 is set. Each site is a sample (configured in cloudflare.rs) copied to a temporary directory.
+//! Deploy targets are both mode default (no --mode) and the shop's mode dev.
+//!
+//! 1. No public files (a site made by hermet new, mode default): no public file API calls; the existing order (Worker -> cron -> workers.dev)
+//! 2. Public files without static generation (examples/shop): checks the public directory, then upload session -> upload per batch
+//!    (authenticated with the JWT from the session) -> Worker (metadata holds the completion token and the _headers contents) -> cron -> workers.dev
+//! 3. After 2, an HTML file without a CSP rule is left in the public directory: the checks stop, and the API is never called.
+//!    The same holds for a Pages _worker.js (file or folder) and an unreadable _redirects: the API is never called.
+//!    A readable _redirects goes into the Worker metadata, and a .vtt the site puts there is sent with the same type as Wrangler
+//! 4. Static generation (examples/prerender-worker, mode default; rendered natively by the sample's own program): calls the generator and sends the generated pages too. _headers has the rule for that page
+//! 5. In 4, the assemble step adds a <script> not in the CSP: generation (its checks) stops, and the API is never called
+//! 6. The public file upload fails (the mock API returns 500): the Worker is not sent (the new Worker is not published)
+#![cfg(unix)]
+
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex},
+};
+
+const TOKEN: &str = "hermet-test-account-token";
+const UPLOAD_JWT: &str = "h.e30.s";
+/// A JWT whose payload is {"wrangler_single_asset_uploads":true} (Cloudflare's signal to send files one at a time)
+const SINGLE_JWT: &str = "h.eyJ3cmFuZ2xlcl9zaW5nbGVfYXNzZXRfdXBsb2FkcyI6dHJ1ZX0.s";
+const COMPLETION_JWT: &str = "completion-jwt";
+
+#[derive(Debug, Clone)]
+struct Req {
+    method: String,
+    path: String,
+    auth: String,
+    body: Vec<u8>,
+}
+
+impl Req {
+    /// What follows `/accounts/<id>`
+    fn route(&self) -> String {
+        format!("{} {}", self.method, self.path.split_once("/accounts/acct123").map(|(_, r)| r).unwrap_or(&self.path))
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).to_string()
+    }
+}
+
+/// The mock API's account lists (GET /accounts and GET /memberships)
+#[derive(Clone, Copy)]
+struct Accounts {
+    list: &'static [&'static str],
+    /// Accounts returned by /memberships. `Err((HTTP status, error codes))` returns a failure
+    members: Result<&'static [&'static str], (u16, &'static [i64])>,
+    /// Items per page
+    page_size: usize,
+}
+
+/// The mock Cloudflare API. With `fail_uploads`, public file uploads get a 500
+struct Mock {
+    base: String,
+    log: Arc<Mutex<Vec<Req>>>,
+}
+
+impl Mock {
+    fn start(fail_uploads: bool) -> Mock {
+        Mock::start_with(fail_uploads, UPLOAD_JWT)
+    }
+    fn start_with(fail_uploads: bool, session_jwt: &'static str) -> Mock {
+        Mock::start_full(fail_uploads, session_jwt, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 })
+    }
+    fn start_accounts(accounts: Accounts) -> Mock {
+        Mock::start_full(false, UPLOAD_JWT, accounts)
+    }
+    fn start_full(fail_uploads: bool, session_jwt: &'static str, accounts: Accounts) -> Mock {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let shared = log.clone();
+        std::thread::spawn(move || {
+            let mut uploads_left = 0usize;
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let Some(req) = read_request(&mut stream) else { continue };
+                let route = req.route();
+                // A list page: returns only the ?page=N slice; result_info has page, per_page, and total_count, as Cloudflare does
+                // (no total_pages, to check that "more pages" is decided by page × per_page < total_count)
+                let page = |list: &[&str], wrap: bool| {
+                    let n: usize = req.path.split("page=").nth(1).and_then(|p| p.split('&').next()).and_then(|p| p.parse().ok()).unwrap_or(1);
+                    let size = accounts.page_size;
+                    let items: Vec<String> = list.iter().skip((n - 1) * size).take(size).map(|id| if wrap { format!("{{\"account\":{{\"id\":\"{id}\"}}}}") } else { format!("{{\"id\":\"{id}\"}}") }).collect();
+                    format!("{{\"success\":true,\"errors\":[],\"result\":[{}],\"result_info\":{{\"page\":{n},\"per_page\":{size},\"total_count\":{}}}}}", items.join(","), list.len())
+                };
+                let (status, body) = if req.method == "GET" && req.path.starts_with("/accounts?") {
+                    (200, page(accounts.list, false))
+                } else if req.method == "GET" && req.path.starts_with("/memberships?") {
+                    match accounts.members {
+                        Ok(m) => (200, page(m, true)),
+                        Err((status, codes)) => {
+                            let errors: Vec<String> = codes.iter().map(|c| format!("{{\"code\":{c},\"message\":\"mock failure\"}}")).collect();
+                            (status, format!("{{\"success\":false,\"errors\":[{}],\"result\":null}}", errors.join(",")))
+                        }
+                    }
+                } else if route.ends_with("/assets-upload-session") {
+                    // Split the hashes from the list into two batches and report them as missing
+                    let text = req.text();
+                    let hashes: Vec<String> = text.match_indices("\"hash\":\"").map(|(i, m)| text[i + m.len()..i + m.len() + 32].to_string()).collect();
+                    let half = hashes.len().div_ceil(2);
+                    let buckets: Vec<String> = hashes.chunks(half.max(1)).map(|c| format!("[{}]", c.iter().map(|h| format!("\"{h}\"")).collect::<Vec<_>>().join(","))).collect();
+                    // With the one-at-a-time signal, one request arrives per file
+                    uploads_left = if session_jwt == SINGLE_JWT { hashes.len() } else { buckets.len() };
+                    (200, format!("{{\"success\":true,\"errors\":[],\"result\":{{\"jwt\":\"{session_jwt}\",\"buckets\":[{}]}}}}", buckets.join(",")))
+                } else if route.starts_with("POST /workers/assets/upload") {
+                    if fail_uploads {
+                        (500, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"mock failure\"}],\"result\":null}".to_string())
+                    } else {
+                        uploads_left = uploads_left.saturating_sub(1);
+                        let jwt = if uploads_left == 0 { format!("{{\"jwt\":\"{COMPLETION_JWT}\"}}") } else { "{}".to_string() };
+                        (201, format!("{{\"success\":true,\"errors\":[],\"result\":{jwt}}}"))
+                    }
+                } else if route == "GET /workers/subdomain" {
+                    (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
+                } else if route.ends_with("/secrets") {
+                    (200, "{\"success\":true,\"errors\":[],\"result\":[]}".to_string())
+                } else {
+                    (200, "{\"success\":true,\"errors\":[],\"result\":{}}".to_string())
+                };
+                shared.lock().unwrap().push(req);
+                let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        Mock { base, log }
+    }
+    fn routes(&self) -> Vec<String> {
+        self.log.lock().unwrap().iter().map(Req::route).collect()
+    }
+    fn find(&self, prefix: &str) -> Vec<Req> {
+        self.log.lock().unwrap().iter().filter(|r| r.route().starts_with(prefix)).cloned().collect()
+    }
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<Req> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 65536];
+    let head_end = loop {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.split(' ');
+    let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
+    let header = |name: &str| head.split("\r\n").find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+    let mut body = buf[head_end + 4..].to_vec();
+    if let Some(len) = header("content-length").and_then(|l| l.parse::<usize>().ok()) {
+        while body.len() < len {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+    } else if header("transfer-encoding").is_some_and(|t| t.contains("chunked")) {
+        while !body.ends_with(b"0\r\n\r\n") {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body = dechunk(&body);
+    }
+    Some(Req { method, path, auth: header("authorization").unwrap_or_default(), body })
+}
+
+fn dechunk(mut data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(p) = data.windows(2).position(|w| w == b"\r\n") {
+        let size = usize::from_str_radix(String::from_utf8_lossy(&data[..p]).trim(), 16).unwrap_or(0);
+        data = &data[p + 2..];
+        if size == 0 || data.len() < size {
+            break;
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[(size + 2).min(data.len())..];
+    }
+    out
+}
+
+/// The metadata part of the Worker upload (multipart)
+fn metadata(req: &Req) -> String {
+    let text = req.text();
+    let at = text.find("name=\"metadata\"").expect("no metadata part");
+    let start = at + text[at..].find("\r\n\r\n").unwrap() + 4;
+    let end = start + text[start..].find("\r\n--").unwrap();
+    text[start..end].to_string()
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+fn copy(from: &Path, to: &Path) {
+    if from.is_dir() {
+        fs::create_dir_all(to).unwrap();
+        for e in fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            copy(&e.path(), &to.join(e.file_name()));
+        }
+    } else {
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// Copies a sample (configured in cloudflare.rs) to a temporary directory and makes it a workspace of its own
+fn site(sample: &str, tag: &str, cargo_extra: &str) -> PathBuf {
+    let repo = repo();
+    let from = repo.join("examples").join(sample);
+    let dir = std::env::temp_dir().join(format!("hermet-deploy-mock-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for f in ["build.rs", "cloudflare.rs", "src", "static", "db"] {
+        if from.join(f).exists() {
+            copy(&from.join(f), &dir.join(f));
+        }
+    }
+    if from.join("node_modules").exists() {
+        std::os::unix::fs::symlink(from.join("node_modules"), dir.join("node_modules")).unwrap();
+    }
+    fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    let root_toml = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
+    let crates = repo.join("crates").to_string_lossy().to_string();
+    let mut toml = fs::read_to_string(from.join("Cargo.toml")).unwrap().replace("path = \"../../crates/", &format!("path = \"{crates}/"));
+    for dep in ["worker", "futures-util", "serde", "serde_json"] {
+        if let Some(line) = root_toml.lines().find(|l| l.starts_with(&format!("{dep} = "))) {
+            toml = toml.replace(&format!("{dep} = {{ workspace = true }}"), line);
+        }
+    }
+    // Settings of a table the sample already has go into that table (TOML does not allow the same table twice)
+    let table = "[package.metadata.hermet.prerender]\n";
+    match cargo_extra.trim_start().strip_prefix(table) {
+        Some(lines) if toml.contains(table) => toml = toml.replacen(table, &format!("{table}{lines}"), 1),
+        _ => toml.push_str(cargo_extra),
+    }
+    toml.push_str("\n[workspace]\n\n");
+    toml.push_str(&root_toml[root_toml.find("[profile.release]").unwrap()..]);
+    fs::write(dir.join("Cargo.toml"), toml).unwrap();
+    dir
+}
+
+/// The values the shop's mode dev reads from the environment (anything works with the mock API)
+const SHOP_DEV: [(&str, &str); 3] = [("SHOP_DEV_NAME", "alice"), ("SHOP_DEV_DB_ID", "dev-db"), ("SHOP_DEV_SESSIONS_ID", "dev-sessions")];
+
+/// Runs `hermet deploy [--mode <mode>]` against the mock API. Returns (success, output)
+fn deploy(dir: &Path, env: Option<&str>, mock: &Mock) -> (bool, String) {
+    deploy_with(dir, env, &[], mock)
+}
+
+/// `deploy` with extra arguments (`--no-build`)
+fn deploy_with(dir: &Path, env: Option<&str>, extra: &[&str], mock: &Mock) -> (bool, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hermet"));
+    command.arg("deploy");
+    if let Some(e) = env {
+        command.args(["--mode", e]);
+    }
+    command.envs(SHOP_DEV);
+    let out = command
+        .args(extra)
+        .arg("--dir")
+        .arg(dir)
+        .env("CLOUDFLARE_API_TOKEN", TOKEN)
+        .env("CLOUDFLARE_ACCOUNT_ID", "acct123")
+        .env("HERMET_TEST_API_BASE", &mock.base)
+        .env("CARGO_TARGET_DIR", repo().join("target"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+#[test]
+fn deploy_with_and_without_assets_against_a_mock_api() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
+        return;
+    }
+
+    // 1. No public files (the hermet new template). No --mode; mode default
+    let base = std::env::temp_dir().join(format!("hermet-deploy-mock-new-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "plain", "--hermet-path"]).arg(repo()).current_dir(&base).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let plain = base.join("plain");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&plain, None, &mock);
+    assert!(ok, "{out}");
+    assert!(out.contains("Target: plain (mode default)"), "{out}");
+    let routes = mock.routes();
+    assert_eq!(routes[..3], ["PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
+    assert!(!routes.iter().any(|r| r.contains("assets")), "the public file API is not called: {routes:?}");
+    assert!(!metadata(&mock.find("PUT /workers/scripts/plain")[0]).contains("\"assets\""));
+    let _ = fs::remove_dir_all(&base);
+
+    // 2. Public files without static generation (the shop: Client Island JS served from Static Assets). Deployed to the shop's mode dev
+    let shop = site("shop", "shop", "");
+    let dev = Some("dev");
+    // Put an empty static/ in place (hermet-build watches static/. Without it, cargo runs the build script every time and rewrites the public directory.
+    // With it, runs with unchanged sources skip the build script and leave the public directory alone. The "leftover file" in 3 happens on such a skipped run)
+    fs::create_dir_all(shop.join("static")).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    let name = "hermet-shop-dev-alice";
+    let routes = mock.routes();
+    let session = routes.iter().position(|r| r == &format!("POST /workers/scripts/{name}/assets-upload-session")).expect("upload session");
+    let uploads: Vec<usize> = routes.iter().enumerate().filter(|(_, r)| r.starts_with("POST /workers/assets/upload")).map(|(i, _)| i).collect();
+    let script = routes.iter().position(|r| r == &format!("PUT /workers/scripts/{name}")).expect("Worker upload");
+    // The mock API splits the files into 2 batches if there are 2 or more, 1 batch if there is one
+    let files = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().matches("\"hash\":").count();
+    assert!(files >= 1, "{routes:?}");
+    assert!(session == 0 && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "session -> upload per batch -> Worker: {routes:?}");
+    // Uploads authenticate with the JWT from the session; everything else uses the account token
+    for r in mock.log.lock().unwrap().iter() {
+        let want = if r.route().starts_with("POST /workers/assets/upload") { UPLOAD_JWT } else { TOKEN };
+        assert_eq!(r.auth, format!("Bearer {want}"), "{}", r.route());
+    }
+    // The list: files in the public directory (without _headers)
+    let public = shop.join(".hermet/public");
+    let session_body = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text();
+    assert!(session_body.starts_with("{\"manifest\":{\"/assets/") && !session_body.contains("_headers"), "{session_body}");
+    // Batch body: part name is the hash, content is base64, type is JS
+    let upload = mock.find("POST /workers/assets/upload")[0].text();
+    assert!(upload.contains("Content-Type: text/javascript; charset=utf-8") && upload.contains("filename=\""), "{}", &upload[..upload.len().min(600)]);
+    // Worker metadata: the completion token and the _headers contents (serving rules)
+    let meta = metadata(&mock.find(&format!("PUT /workers/scripts/{name}"))[0]);
+    let headers = fs::read_to_string(public.join("_headers")).unwrap();
+    let headers_json = format!("\"_headers\":{}", serde_like(&headers));
+    assert!(meta.contains(&format!("\"assets\":{{\"jwt\":\"{COMPLETION_JWT}\",\"config\":{{{headers_json}}}}}")), "{meta}");
+    assert!(headers.contains("/assets/*"), "{headers}");
+
+    // 3. An HTML file without a CSP rule is left in the public directory (a run where the build script does not run and the public directory is not cleared): the checks stop
+    fs::write(public.join("stale.html"), "<p>stale</p>").unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(!ok && out.contains("public.page") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), Vec::<String>::new(), "the API is never called");
+    fs::remove_file(public.join("stale.html")).unwrap();
+
+    // 3b. Review (2026-11-22): a Pages _worker.js (file or folder) at the top of the public directory:
+    //     to avoid publishing server-side code, building the list stops, and the API is never called
+    for as_dir in [false, true] {
+        let worker_js = public.join("_worker.js");
+        if as_dir {
+            fs::create_dir_all(&worker_js).unwrap();
+            fs::write(worker_js.join("index.js"), "export default {}").unwrap();
+        } else {
+            fs::write(&worker_js, "export default {}").unwrap();
+        }
+        let mock = Mock::start(false);
+        let (ok, out) = deploy(&shop, dev, &mock);
+        assert!(!ok && out.contains("_worker.js") && out.contains("Nothing was written to Cloudflare"), "{out}");
+        assert_eq!(mock.routes(), Vec::<String>::new(), "_worker.js (folder: {as_dir}): the API is never called");
+        if as_dir { fs::remove_dir_all(&worker_js).unwrap() } else { fs::remove_file(&worker_js).unwrap() }
+    }
+
+    // 3c. An unreadable _redirects (not UTF-8): it is not treated as "not set"; the deploy stops, and the API is never called
+    fs::write(public.join("_redirects"), [0xff, 0xfe, b'/', b'a']).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(!ok && out.contains("_redirects (") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), Vec::<String>::new(), "unreadable _redirects: the API is never called");
+
+    // 3d. A readable _redirects and captions (.vtt) placed by the site: the _redirects contents go into the Worker metadata (not sent as a file),
+    //     and the .vtt is sent with the same type as Wrangler (text/vtt; charset=utf-8)
+    fs::write(public.join("_redirects"), "/old /new 301\n").unwrap();
+    fs::create_dir_all(public.join("captions")).unwrap();
+    fs::write(public.join("captions/ja.vtt"), "WEBVTT\n").unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    let session_body = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text();
+    assert!(session_body.contains("\"/captions/ja.vtt\"") && !session_body.contains("_redirects") && !session_body.contains("_headers"), "{session_body}");
+    let uploads: String = mock.find("POST /workers/assets/upload").iter().map(Req::text).collect();
+    assert!(uploads.contains("Content-Type: text/vtt; charset=utf-8"), "{}", &uploads[..uploads.len().min(800)]);
+    let meta = metadata(&mock.find(&format!("PUT /workers/scripts/{name}"))[0]);
+    assert!(meta.contains("\"_redirects\":\"/old /new 301\\n\"") && meta.contains("\"_headers\":"), "{meta}");
+    assert!(out.contains("mode: multipart (per bucket, base64)"), "{out}");
+
+    // 3e. Cloudflare asks for one at a time (wrangler_single_asset_uploads in the JWT): each file is sent raw
+    //     to /workers/assets/upload/<hash>, with its type in the Content-Type header. The completion token from the last response goes into the Worker
+    let mock = Mock::start_with(false, SINGLE_JWT);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok && out.contains("mode: one at a time (raw)"), "{out}");
+    let singles = mock.find("POST /workers/assets/upload/");
+    let files = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().matches("\"hash\":").count();
+    assert_eq!(singles.len(), files, "{:?}", mock.routes());
+    assert!(singles.iter().any(|r| r.body == b"WEBVTT\n") && singles.iter().all(|r| r.auth == format!("Bearer {SINGLE_JWT}")), "sent raw, with the session JWT");
+    assert!(metadata(&mock.find(&format!("PUT /workers/scripts/{name}"))[0]).contains(&format!("\"jwt\":\"{COMPLETION_JWT}\"")));
+
+    // 3f. Zero public files (an empty public directory, no _headers or _redirects): sends an empty list, uses the JWT from the session response
+    //     as the completion token, and sends the Worker (Wrangler also sends the empty list as is)
+    fs::remove_file(public.join("_redirects")).unwrap();
+    fs::remove_dir_all(public.join("captions")).unwrap();
+    let keep = shop.join("public-keep");
+    fs::rename(&public, &keep).unwrap();
+    fs::create_dir_all(&public).unwrap();
+    // The shop writes Client Island JS, so deploy with the public directory still empty on a run where the build script does not run (unchanged sources)
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok && out.contains("Public files: 0 files") && out.contains("sent 0 (the manifest has 0"), "{out}");
+    assert_eq!(mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text(), "{\"manifest\":{}}");
+    assert!(!mock.routes().iter().any(|r| r.starts_with("POST /workers/assets/upload")), "{:?}", mock.routes());
+    assert!(metadata(&mock.find(&format!("PUT /workers/scripts/{name}"))[0]).contains(&format!("\"assets\":{{\"jwt\":\"{UPLOAD_JWT}\",\"config\":{{}}}}")));
+    fs::remove_dir_all(&public).unwrap();
+    fs::rename(&keep, &public).unwrap();
+
+    // 6. The public file upload fails: the Worker is not sent
+    let mock = Mock::start(true);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(!ok && out.contains("no new Worker was published") && out.contains("mock failure"), "{out}");
+    let routes = mock.routes();
+    assert!(routes.iter().any(|r| r.starts_with("POST /workers/assets/upload")), "{routes:?}");
+    assert!(!routes.iter().any(|r| r.starts_with(&format!("PUT /workers/scripts/{name}"))), "the Worker is not sent: {routes:?}");
+    let _ = fs::remove_dir_all(&shop);
+
+    // 4. Static generation (rendered by a Worker; no prerender settings in Cargo.toml). Mode default
+    let pre = site("prerender-worker", "prerender", "");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&pre, None, &mock);
+    assert!(ok, "{out}");
+    assert!(out.contains("Static generation") && out.contains("static generation: 5-6. checks passed"), "{out}");
+    let session_body = mock.find("POST /workers/scripts/hermet-prerender-worker/assets-upload-session")[0].text();
+    assert!(session_body.contains("\"/notes/hello/index.html\""), "{session_body}");
+    let meta = metadata(&mock.find("PUT /workers/scripts/hermet-prerender-worker")[0]);
+    // (the sample's Client Island JS has its /assets/* rule first)
+    assert!(meta.contains("\"_headers\":\"/assets/*\\n") && meta.contains("\\n/notes/hello/\\n  content-security-policy:"), "{meta}");
+
+    // 4b. --no-build: publish the outputs from 4 (build/, .hermet/public and the build record the deploy left) without
+    //     building or generating. As proof that nothing is built, the Worker's files and the generated page keep their times
+    let stamp = |p: &Path| fs::metadata(p).unwrap().modified().unwrap();
+    let (wasm, page) = (pre.join("build/index_bg.wasm"), pre.join(".hermet/public/notes/hello/index.html"));
+    let before = (stamp(&wasm), stamp(&page));
+    let mock = Mock::start(false);
+    let (ok, out) = deploy_with(&pre, None, &["--no-build"], &mock);
+    assert!(ok, "{out}");
+    assert!(out.contains("--no-build: skipping the build and static generation") && !out.contains("Static generation") && !out.contains("Build: worker-build"), "{out}");
+    assert_eq!((stamp(&wasm), stamp(&page)), before, "nothing was built or generated");
+    let session_body = mock.find("POST /workers/scripts/hermet-prerender-worker/assets-upload-session")[0].text();
+    assert!(session_body.contains("\"/notes/hello/index.html\""), "{session_body}");
+    assert!(metadata(&mock.find("PUT /workers/scripts/hermet-prerender-worker")[0]).contains("\\n/notes/hello/\\n  content-security-policy:"));
+    // The output checks are the same with --no-build: an HTML file without a CSP rule stops it
+    fs::write(pre.join(".hermet/public/stale.html"), "<p>stale</p>").unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy_with(&pre, None, &["--no-build"], &mock);
+    assert!(!ok && out.contains("public.page") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), Vec::<String>::new());
+    fs::remove_file(pre.join(".hermet/public/stale.html")).unwrap();
+    // Missing outputs: no Worker files (build/) -> stops before calling the API
+    fs::rename(pre.join("build"), pre.join("build-keep")).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy_with(&pre, None, &["--no-build"], &mock);
+    assert!(!ok && out.contains("cannot collect the Worker files") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), Vec::<String>::new(), "no build/: the API is never called");
+    fs::rename(pre.join("build-keep"), pre.join("build")).unwrap();
+    // No public directory -> stops before calling the API (does not publish it empty)
+    fs::rename(pre.join(".hermet/public"), pre.join(".hermet/public-keep")).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy_with(&pre, None, &["--no-build"], &mock);
+    assert!(!ok && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), Vec::<String>::new(), "no .hermet/public: the API is never called");
+    fs::rename(pre.join(".hermet/public-keep"), pre.join(".hermet/public")).unwrap();
+    let _ = fs::remove_dir_all(&pre);
+
+    // 5. The static generation assemble step adds a <script> not in the CSP: generation stops, and the API is not called
+    let bad = r#"["sh", "-c", "printf '<script>alert(1)</script>' >> \"$HERMET_PRERENDER_OUT/notes/hello/index.html\""]"#;
+    let pre = site("prerender-worker", "prerender-bad", &format!("\n[package.metadata.hermet.prerender]\nassemble = {bad}\n"));
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&pre, None, &mock);
+    assert!(!ok && out.contains("Failed: static generation") && out.contains("/notes/hello/: the content of <script>"), "{out}");
+    assert_eq!(mock.routes(), Vec::<String>::new(), "the API is never called");
+    assert!(!pre.join(".hermet/public/notes/hello/index.html").exists());
+    let _ = fs::remove_dir_all(&pre);
+}
+
+/// How the account is chosen (same order as Wrangler 4.162.0): Config::account_id in cloudflare.rs -> the CLOUDFLARE_ACCOUNT_ID environment variable ->
+/// the single account visible to the token (those in /accounts that are also in /memberships; /accounts alone if /memberships gives 9106 or 10000;
+/// any other failure, or failing to read to the last page, stops).
+/// Checked with `secret put`, which needs no build, so this runs without worker-build
+#[test]
+fn account_is_chosen_like_wrangler() {
+    let base = std::env::temp_dir().join(format!("hermet-account-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "acc", "--hermet-path"]).arg(repo()).current_dir(&base).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let site = base.join("acc");
+    let config = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
+    let with_account = |id: &str| config.replace("Config::new()", &format!("Config::new().account_id({id:?})"));
+    let put = |mock: &Mock, env_account: Option<&str>| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hermet"));
+        c.args(["secret", "put", "K", "--dir"]).arg(&site).env("CLOUDFLARE_API_TOKEN", TOKEN).env("HERMET_TEST_API_BASE", &mock.base).env_remove("CLOUDFLARE_ACCOUNT_ID");
+        if let Some(a) = env_account {
+            c.env("CLOUDFLARE_ACCOUNT_ID", a);
+        }
+        let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        // A command that stops before it reads standard input closes it
+        let _ = child.stdin.take().unwrap().write_all(b"v");
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let puts = |mock: &Mock| mock.log.lock().unwrap().iter().filter(|r| r.method == "PUT").map(|r| r.path.clone()).collect::<Vec<_>>();
+
+    // Environment variable only
+    let mock = Mock::start(false);
+    let (code, out) = put(&mock, Some("envacct"));
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Account: the CLOUDFLARE_ACCOUNT_ID environment variable"), "{out}");
+    assert_eq!(puts(&mock), ["/accounts/envacct/workers/scripts/acc/secrets"]);
+
+    // The account ID in cloudflare.rs wins over the environment variable (same as Wrangler)
+    fs::write(site.join("cloudflare.rs"), with_account("cfgacct")).unwrap();
+    let mock = Mock::start(false);
+    let (code, out) = put(&mock, Some("envacct"));
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Account: the account ID in cloudflare.rs (Config::account_id)"), "{out}");
+    assert_eq!(puts(&mock), ["/accounts/cfgacct/workers/scripts/acc/secrets"]);
+    // A malformed account ID stops at the checks, and the API is not called
+    fs::write(site.join("cloudflare.rs"), with_account("a/b")).unwrap();
+    let mock = Mock::start(false);
+    let (code, out) = put(&mock, None);
+    assert!(code == Some(1) && out.contains("deploy.account_id_invalid"), "{out}");
+    assert_eq!(mock.routes(), Vec::<String>::new());
+    fs::write(site.join("cloudflare.rs"), &config).unwrap();
+
+    // Neither is set: if exactly one account is visible to the token, use it
+    let mock = Mock::start_accounts(Accounts { list: &["only1", "other"], members: Ok(&["only1"]), page_size: 50 });
+    let (code, out) = put(&mock, None);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Account: the only account visible to the token"), "{out}");
+    assert_eq!(puts(&mock), ["/accounts/only1/workers/scripts/acc/secrets"]);
+    // A token that cannot read /memberships (error code 9106 or 10000): decide from /accounts alone (same as Wrangler 4.162.0)
+    for code in [&[9106][..], &[10000], &[9106, 9999]] {
+        let mock = Mock::start_accounts(Accounts { list: &["solo"], members: Err((403, code)), page_size: 50 });
+        let (exit, out) = put(&mock, None);
+        assert_eq!(exit, Some(0), "{code:?}: {out}");
+        assert_eq!(puts(&mock), ["/accounts/solo/workers/scripts/acc/secrets"]);
+    }
+    // Review (2026-11-22): any other /memberships failure (such as a transient 500) stops without skipping the cross-check, and nothing is written.
+    // Only the first error code counts (same as Wrangler): [9999, 9106] stops even though 9106 comes later
+    for (status, code) in [(500, &[10013][..]), (403, &[9109]), (500, &[9999, 9106])] {
+        let mock = Mock::start_accounts(Accounts { list: &["solo"], members: Err((status, code)), page_size: 50 });
+        let (exit, out) = put(&mock, None);
+        assert!(exit == Some(1) && out.contains("/memberships, used to confirm"), "{status} {code:?}: {out}");
+        assert_eq!(puts(&mock), Vec::<String>::new(), "{status} {code:?}: nothing is written");
+    }
+    // Review (2026-11-22): another account on page 2 (1 per page, 2 in total): reads to the end and stops with two
+    let mock = Mock::start_accounts(Accounts { list: &["p1", "p2"], members: Ok(&["p1", "p2"]), page_size: 1 });
+    let (code, out) = put(&mock, None);
+    assert!(code == Some(1) && out.contains("can see 2 accounts"), "{out}");
+    assert_eq!(puts(&mock), Vec::<String>::new());
+    assert!(mock.log.lock().unwrap().iter().any(|r| r.path.starts_with("/accounts?page=2")), "page 2 was read");
+    // Across pages, one is still chosen (only page 2 of /accounts has an account that is also in /memberships)
+    let mock = Mock::start_accounts(Accounts { list: &["x1", "x2"], members: Ok(&["x2"]), page_size: 1 });
+    let (code, out) = put(&mock, None);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(puts(&mock), ["/accounts/x2/workers/scripts/acc/secrets"]);
+    // Not finished by the limit (20 pages): do not decide from a partial list
+    const MANY: [&str; 21] = ["m"; 21];
+    let mock = Mock::start_accounts(Accounts { list: &MANY, members: Ok(&MANY), page_size: 1 });
+    let (code, out) = put(&mock, None);
+    assert!(code == Some(1) && out.contains("the list did not end after 20 pages"), "{out}");
+    assert_eq!(puts(&mock), Vec::<String>::new());
+    // Two visible: stops without choosing, and no API that changes the Worker is called. Shows a hint about GitHub Actions Variables
+    let mock = Mock::start_accounts(Accounts { list: &["a1", "a2"], members: Ok(&["a1", "a2"]), page_size: 50 });
+    let (code, out) = put(&mock, None);
+    assert!(code == Some(1) && out.contains("can see 2 accounts") && out.contains("only when listed under env:"), "{out}");
+    assert_eq!(puts(&mock), Vec::<String>::new());
+    // Zero is the same
+    let mock = Mock::start_accounts(Accounts { list: &[], members: Ok(&[]), page_size: 50 });
+    let (code, out) = put(&mock, None);
+    assert!(code == Some(1) && out.contains("can see 0 accounts"), "{out}");
+    assert_eq!(puts(&mock), Vec::<String>::new());
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// A JSON string (only newlines and quotes; for comparing _headers contents)
+fn serde_like(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+}

@@ -1,0 +1,82 @@
+# Installs the tools used to build and deploy the samples (used from ci.yml and deploy-*.yml). Uses neither Node.js nor npm.
+# Same shape as .github/actions/setup in learn-workers-rs. The difference is that Hermet's tools are built from this repository's source
+# (cargo build with target/ cached, not cargo install, so a commit that changes Hermet gets the new tools directly).
+name: hermet-tools
+description: Installs Rust and the Hermet tools. With tools set to build, also worker-build and hermet-check-public. fhl only when fhl is true
+inputs:
+  tools:
+    description: "build (all build and check tools) or deploy (hermet only, for hermet deploy --no-build)"
+    required: false
+    default: build
+  fhl:
+    description: "if true, also install fhl (a Markdown -> HTML CLI, called by the guide sample's render)"
+    required: false
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # fhl: download the release executable, verify its SHA-256, and install it. The hash is the
+    # fhl_v0.7.2_linux_amd64.tar.gz line of the release's SHA256SUMS (same version as learn-workers-rs)
+    - name: Install fhl
+      if: inputs.fhl == 'true'
+      shell: bash
+      env:
+        FHL_VERSION: v0.7.2
+        FHL_SHA256: 87e5e5c7ec6803cb3fdc78ac4627ea4bd7323b00cc1ae92a77441307e7326b72
+      run: |
+        dir="$RUNNER_TEMP/fhl"
+        mkdir -p "$dir"
+        curl -fsSL --retry 3 -o "$dir/fhl.tar.gz" "https://github.com/toshi-kuji/fasthighlight/releases/download/${FHL_VERSION}/fhl_${FHL_VERSION}_linux_amd64.tar.gz"
+        echo "${FHL_SHA256}  $dir/fhl.tar.gz" | sha256sum -c -
+        tar -xzf "$dir/fhl.tar.gz" -C "$dir"
+        echo "$dir/fhl_${FHL_VERSION}_linux_amd64" >> "$GITHUB_PATH"
+
+    - name: Rust (stable) and wasm32
+      shell: bash
+      run: |
+        rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+        rustup default stable
+
+    - name: Cache (build)
+      if: inputs.tools == 'build'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ~/.cargo/bin/worker-build
+          target
+          crates/hermet-cli/target
+        key: hermet-build-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
+        restore-keys: |
+          hermet-build-${{ runner.os }}-
+
+    - name: Cache (deploy, hermet only)
+      if: inputs.tools == 'deploy'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          crates/hermet-cli/target
+        key: hermet-cli-${{ runner.os }}-${{ hashFiles('crates/hermet-cli/Cargo.lock') }}
+        restore-keys: |
+          hermet-cli-${{ runner.os }}-
+
+    # Head of workers-rs PR #1079, which Hermet relies on. worker-build 0.9.0 from crates.io does not emit the Renderer entrypoint,
+    # so always install from this commit (same as worker in [workspace.dependencies] of Cargo.toml)
+    - name: worker-build and the static generation and check tools
+      if: inputs.tools == 'build'
+      shell: bash
+      run: |
+        command -v worker-build || cargo install --git https://github.com/cloudflare/workers-rs \
+          --rev 123b3a7023db1cea8768c93561eb459d6f273bf0 worker-build --locked
+        cargo build --locked -p hermet-build --bin hermet-check-public
+        echo "$GITHUB_WORKSPACE/target/debug" >> "$GITHUB_PATH"
+
+    # The Hermet CLI (the hermet command, for check and deploy). A separate workspace
+    - name: hermet
+      shell: bash
+      run: |
+        cargo build --locked --release --manifest-path crates/hermet-cli/Cargo.toml
+        echo "$GITHUB_WORKSPACE/crates/hermet-cli/target/release" >> "$GITHUB_PATH"

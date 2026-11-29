@@ -1,0 +1,23 @@
+[package]
+name = "hermet"
+version = "0.1.0"
+license = "MIT"
+edition = "2021"
+publish = false
+
+[dependencies]
+hermet-macros = { path = "../hermet-macros" }
+# Used for the Cache-Tag hash (SHA-256). A crate inside Hermet
+hermet-syntax = { path = "../hermet-syntax" }
+# Validates external URLs (Url::https). workers-rs already uses it (within the allow list of plan 3.3)
+url = "2"
+
+# The Gate and Renderer runtime only runs on Workers. Escaping and routes are tested natively.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+futures-util = { workspace = true }
+# For the JSON API and the cache import from cloudflare:workers. workers-rs already uses all of these (within the allow list of plan 3.3)
+serde = "1"
+serde_json = "1"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"

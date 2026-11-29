@@ -1,0 +1,35 @@
+<x-toc>
+  <nav class="toc" aria-label="Contents of the details" hidden>
+    <p>Contents</p>
+    <ol></ol>
+  </nav>
+  <template><li><a></a></li></template>
+</x-toc>
+<style>
+  .toc { border-left: 3px solid #b4540a; padding: 4px 12px; margin: 12px 0; }
+  .toc p { margin: 0; font-weight: bold; }
+  .toc ol { margin: 4px 0 0; padding-left: 1.5em; }
+</style>
+<script type="module">
+// A Light DOM Client Island (plan chapter 9, D35). It refers to headings in the body by ID, so it does not use Shadow DOM.
+// It builds elements by cloning the <template> the server rendered, and sets values with textContent and attributes (D36).
+// The trusted-HTML check lets through only heading IDs that start with c- (10.3).
+customElements.define("x-toc", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    const template = this.querySelector("template");
+    const headings = document.querySelectorAll(".details h2[id^='c-'], .details h3[id^='c-']");
+    const items = [...headings].map((heading) => {
+      const item = template.content.firstElementChild.cloneNode(true);
+      const link = item.querySelector("a");
+      link.textContent = heading.textContent;
+      link.setAttribute("href", "#" + heading.id);
+      return item;
+    });
+    if (items.length === 0) return;
+    this.querySelector("ol").replaceChildren(...items);
+    this.querySelector("nav").hidden = false;
+  }
+});
+</script>

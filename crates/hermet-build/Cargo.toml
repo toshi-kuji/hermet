@@ -1,0 +1,27 @@
+[package]
+name = "hermet-build"
+version = "0.1.0"
+license = "MIT"
+edition = "2021"
+publish = false
+description = "Called from a site's build.rs: CSP hashes, JS extraction, wrangler.toml checks"
+
+[dependencies]
+hermet-syntax = { path = "../hermet-syntax" }
+# Read wrangler.toml and Cargo.toml structurally, as TOML (comparing line by line as strings let dotted keys and quoted keys
+# slip past the checks. 2026-11-20). Runs only at build time and does not end up in the site's Wasm
+# The site's configuration as Rust (cloudflare.rs): run_site takes it, evaluated, as one resolved environment. No external dependencies
+hermet-config = { path = "../hermet-config" }
+toml = "1.2"
+# Normalize form_redirects origins with the same URL parser as at runtime (hermet's url) (2026-11-20). Runs only at build time
+url = "2"
+# Experiment (2026-11-21): bundle the site's Client Island JS into one external JS file (follow-up to V9 in the plan; reduces the
+# JS the browser fetches from the network on a first view that needs JS). Not the default. It is currently an experimental feature used in production by the shop; official support will be decided once another site has a concrete need (plan 9.2). Only when enabled,
+# oxc's syntax and semantic checks are used to check both the original Client Islands and the bundle as ES Modules. Runs only at build time
+oxc_allocator = { version = "0.159", optional = true }
+oxc_parser = { version = "0.159", optional = true }
+oxc_semantic = { version = "0.159", optional = true }
+oxc_span = { version = "0.159", optional = true }
+
+[features]
+experimental-island-bundle = ["dep:oxc_allocator", "dep:oxc_parser", "dep:oxc_semantic", "dep:oxc_span"]

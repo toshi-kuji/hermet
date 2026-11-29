@@ -1,0 +1,55 @@
+exec drop and create -> {"count":4,"duration":"number"}
+insert one -> {"success":true,"results":[],"meta":{"changes":1,"last_row_id":1,"changed_db":true,"rows_read":0,"rows_written":2,"duration":"number"}}
+insert numbered params -> {"success":true,"results":[],"meta":{"changes":1,"last_row_id":2,"changed_db":true,"rows_read":0,"rows_written":2,"duration":"number"}}
+insert null and unicode -> {"success":true,"results":[],"meta":{"changes":1,"last_row_id":3,"changed_db":true,"rows_read":0,"rows_written":2,"duration":"number"}}
+insert returning -> {"success":true,"results":[{"id":4,"name":"c"},{"id":5,"name":"d"}],"meta":{"changes":2,"last_row_id":5,"changed_db":true,"rows_read":4,"rows_written":4,"duration":"number"}}
+select all -> {"success":true,"results":[{"id":1,"name":"a","n":1,"x":1.5,"b":[0,1,2,255]},{"id":2,"name":"b","n":2,"x":2,"b":null},{"id":3,"name":"é😀","n":null,"x":null,"b":null},{"id":4,"name":"c","n":3,"x":null,"b":null},{"id":5,"name":"d","n":4,"x":null,"b":null}],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":5,"rows_written":0,"duration":"number"}}
+select none -> {"success":true,"results":[],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":1,"rows_written":0,"duration":"number"}}
+select types -> {"success":true,"results":[{"i":1,"whole_real":1,"r":0.5,"s":"x","z":null,"blob":[1,2],"max_safe":9007199254740991,"past_safe":9007199254740992,"big":1e+300,"negative_zero":0}],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":0,"rows_written":0,"duration":"number"}}
+true and false params -> {"success":true,"results":[{"t":1,"f":0}],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":0,"rows_written":0,"duration":"number"}}
+same column name twice -> {"success":true,"results":[{"a":2,"b":3}],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":0,"rows_written":0,"duration":"number"}}
+pragma table_info -> {"success":true,"results":[{"cid":0,"name":"id","type":"INTEGER","notnull":0,"dflt_value":null,"pk":1},{"cid":1,"name":"name","type":"TEXT","notnull":1,"dflt_value":null,"pk":0},{"cid":2,"name":"n","type":"INTEGER","notnull":0,"dflt_value":null,"pk":0},{"cid":3,"name":"x","type":"REAL","notnull":0,"dflt_value":null,"pk":0},{"cid":4,"name":"b","type":"BLOB","notnull":0,"dflt_value":null,"pk":0}],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":0,"rows_written":0,"duration":"number"}}
+update -> {"success":true,"results":[],"meta":{"changes":2,"last_row_id":5,"changed_db":true,"rows_read":5,"rows_written":2,"duration":"number"}}
+delete -> {"success":true,"results":[],"meta":{"changes":1,"last_row_id":5,"changed_db":true,"rows_read":2,"rows_written":1,"duration":"number"}}
+comment only -> ERROR D1_ERROR: No SQL statements detected.
+run a select -> {"success":true,"results":[{"id":1},{"id":2},{"id":3},{"id":4}],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":4,"rows_written":0,"duration":"number"}}
+first row -> {"id":1,"name":"a"}
+first column -> "a"
+first missing column -> ERROR D1_COLUMN_NOTFOUND: Column not found (nope)
+first of none -> null
+first column of none -> null
+raw -> [[1,"a",[0,1,2,255]],[2,"b",null],[3,"é😀",null],[4,"c",null]]
+raw with column names -> [["id","name"],[1,"a"],[2,"b"],[3,"é😀"],[4,"c"]]
+raw same column name twice -> [["a","a"],[1,2]]
+raw of none with column names -> [["id","name"]]
+syntax error -> ERROR D1_ERROR: near "SELEC": syntax error at offset 0: SQLITE_ERROR
+no such table -> ERROR D1_ERROR: no such table: nope: SQLITE_ERROR
+no such column -> ERROR D1_ERROR: no such column: nope at offset 7: SQLITE_ERROR
+unique broken -> ERROR D1_ERROR: UNIQUE constraint failed: t.name: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)
+not null broken -> ERROR D1_ERROR: NOT NULL constraint failed: t.name: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_NOTNULL)
+foreign key broken -> ERROR D1_ERROR: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)
+too few params -> ERROR D1_ERROR: Wrong number of parameter bindings for SQL query.
+too many params -> ERROR D1_ERROR: Wrong number of parameter bindings for SQL query.
+undefined param -> ERROR D1_TYPE_ERROR: Type 'undefined' not supported for value 'undefined'
+object param -> ERROR D1_TYPE_ERROR: Type 'object' not supported for value '[object Object]'
+two statements in one prepare -> {"success":true,"results":[{"b":2}],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":0,"rows_written":0,"duration":"number"}}
+begin -> ERROR D1_ERROR: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.
+savepoint -> ERROR D1_ERROR: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing.
+empty -> ERROR D1_ERROR: No SQL statements detected.
+batch -> {"success":true,"results":[],"meta":{"changes":1,"last_row_id":5,"changed_db":true,"rows_read":0,"rows_written":2,"duration":"number"}} ; {"success":true,"results":[{"n":5}],"meta":{"changes":0,"last_row_id":5,"changed_db":false,"rows_read":5,"rows_written":0,"duration":"number"}} ; {"success":true,"results":[],"meta":{"changes":1,"last_row_id":5,"changed_db":true,"rows_read":1,"rows_written":1,"duration":"number"}}
+batch that fails at the second -> ERROR D1_ERROR: UNIQUE constraint failed: t.name: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)
+after the failed batch (f and g are not there) -> {"success":true,"results":[{"name":"a"},{"name":"b"},{"name":"é😀"},{"name":"c"},{"name":"e"}],"meta":{"changes":0,"last_row_id":6,"changed_db":false,"rows_read":5,"rows_written":0,"duration":"number"}}
+empty batch -> ERROR D1_ERROR: No SQL statements detected.
+exec two inserts -> {"count":2}
+exec that fails at the second line -> ERROR D1_EXEC_ERROR: Error in line 1: INSERT INTO t (name) VALUES ('j'): UNIQUE constraint failed: t.name: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE)
+after the failed exec -> {"success":true,"results":[{"name":"a"},{"name":"b"},{"name":"é😀"},{"name":"c"},{"name":"e"},{"name":"h"},{"name":"i"}],"meta":{"changes":0,"last_row_id":8,"changed_db":false,"rows_read":7,"rows_written":0,"duration":"number"}}
+foreign key kept -> {"success":true,"results":[],"meta":{"changes":1,"last_row_id":1,"changed_db":true,"rows_read":1,"rows_written":1,"duration":"number"}}
+delete a row that is referred to -> ERROR D1_ERROR: FOREIGN KEY constraint failed: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_FOREIGNKEY)
+pragma foreign_keys -> {"success":true,"results":[{"foreign_keys":1}],"meta":{"changes":0,"last_row_id":1,"changed_db":false,"rows_read":0,"rows_written":0,"duration":"number"}}
+json functions -> {"success":true,"results":[{"v":2,"names":"[\"a\",\"b\"]"}],"meta":{"changes":0,"last_row_id":1,"changed_db":false,"rows_read":2,"rows_written":0,"duration":"number"}}
+fts5 and math -> ERROR D1_ERROR: not authorized to use function: sqlite_version at offset 32: SQLITE_ERROR
+like is case-insensitive -> {"success":true,"results":[{"l":1,"e":0}],"meta":{"changes":0,"last_row_id":1,"changed_db":false,"rows_read":0,"rows_written":0,"duration":"number"}}
+a table without rowid -> {"success":true,"results":[],"meta":{"changes":0,"last_row_id":1,"changed_db":true,"rows_read":1,"rows_written":2,"duration":"number"}}
+upsert -> {"success":true,"results":[{"v":"1"}],"meta":{"changes":1,"last_row_id":1,"changed_db":true,"rows_read":1,"rows_written":1,"duration":"number"}}
+upsert again -> {"success":true,"results":[{"v":"12"}],"meta":{"changes":1,"last_row_id":1,"changed_db":true,"rows_read":1,"rows_written":1,"duration":"number"}}
+drop -> {"count":3}

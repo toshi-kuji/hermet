@@ -1,0 +1,66 @@
+// hermet dev, a rebuild whose new version cannot start (2026-11-29): the build passes, the version from before is
+// stopped, and then a migration file fails. Nothing is served, hermet dev says so and keeps running; the next change
+// (the file made right) is built, migrated and served, and stopping leaves nothing behind.
+// The test adds db/migrations/DB/9999_watch_test.sql and removes it at the end; the local storage is --fresh.
+// Usage (in examples/shop; hermet, worker-build and hermet-check-public on PATH): node tests/watch-migration.cjs
+const { spawn, spawnSync } = require("child_process");
+const fs = require("fs");
+const path = require("path");
+
+const root = path.join(__dirname, "..");
+const PORT = 8784;
+const base = `http://127.0.0.1:${PORT}`;
+const file = path.join(root, "db/migrations/DB/9999_watch_test.sql");
+const admin = path.join(root, ".hermet/dev/default/admin.json");
+const windows = process.platform === "win32";
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + (typeof detail === "string" ? detail : JSON.stringify(detail))}`); };
+const get = async () => { try { const res = await fetch(base + "/products"); await res.text(); return res.status; } catch { return 0; } };
+
+(async () => {
+  fs.rmSync(file, { force: true });
+  const dev = spawn("hermet", ["dev", "--fresh", "--port", String(PORT)], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  dev.stdout.on("data", (d) => (log += d));
+  dev.stderr.on("data", (d) => (log += d));
+  const gone = () => dev.exitCode !== null || dev.signalCode !== null;
+  const until = async (what, test, seconds) => { for (let i = 0; i < seconds * 4; i++) { if (await test()) return true; if (gone()) break; await wait(250); } console.log(`timed out: ${what}\n${log.slice(-3000)}`); return false; };
+  try {
+    check("hermet dev starts (the migrations of the repository applied) and watches", await until("Ready", () => /^Ready/m.test(log) && /Watching /.test(log), 900));
+    check("the product list answers 200", (await get()) === 200);
+
+    // 1. A migration file that fails: the build is the same Worker, so the new version is started, and stops at the file
+    const bad = log.length;
+    fs.writeFileSync(file, "CREATE TABLE watch_test (id INTEGER PRIMARY KEY);\nTHIS IS NOT SQL;\n");
+    check("the failing migration is reported, and hermet dev says nothing is served now", await until("the failed start", () => /Nothing is served now/.test(log.slice(bad)), 900), (log.slice(bad).match(/^Failed: .*/m) || [""])[0].slice(0, 200));
+    check("the failure names the migration", /9999_watch_test\.sql|migrating the local DB/.test(log.slice(bad)));
+    check("hermet dev itself keeps running", !gone());
+    check("nothing answers on the port", (await get()) === 0);
+    check("admin.json is not there while nothing is served", !fs.existsSync(admin));
+
+    // 2. The file made right: built, migrated, served. The first statement of the failed file left nothing behind
+    const fixed = log.length;
+    fs.writeFileSync(file, "CREATE TABLE watch_test (id INTEGER PRIMARY KEY, note TEXT);\n");
+    check("once the file is right, the site is served again", await until("the start after the fix", async () => /^Ready/m.test(log.slice(fixed)) && (await get()) === 200, 900));
+    const columns = spawnSync("hermet", ["dev", "d1", "DB", "SELECT name FROM pragma_table_info('watch_test') ORDER BY cid"], { cwd: root, encoding: "utf8" });
+    check("the table is the one of the corrected file (the failed file was applied as a whole or not at all)", /"name":"id"/.test(columns.stdout) && /"name":"note"/.test(columns.stdout), columns.stdout.trim().slice(0, 200) || columns.stderr.trim().slice(0, 200));
+    const before = spawnSync("hermet", ["dev", "d1", "DB", "SELECT count(*) AS n FROM products"], { cwd: root, encoding: "utf8" });
+    check("the data from before is still there (the storage is not emptied by a rebuild)", /"n":[1-9]/.test(before.stdout), before.stdout.trim().slice(0, 120));
+
+    // 3. Stopping it
+    if (windows) {
+      // No stop signal on Windows: end hermet dev and the workerd it started, as closing its console would
+      spawnSync("taskkill", ["/T", "/F", "/PID", String(dev.pid)]);
+    } else dev.kill("SIGTERM");
+    await until("hermet dev ends", gone, 30);
+    check("hermet dev ends when told to", gone());
+    check("the port no longer answers", (await get()) === 0);
+    if (!windows) check("admin.json is gone", !fs.existsSync(admin));
+  } finally {
+    fs.rmSync(file, { force: true });
+    if (!gone()) { if (windows) spawnSync("taskkill", ["/T", "/F", "/PID", String(dev.pid)]); else dev.kill("SIGKILL"); }
+  }
+  console.log(`${failed === 0 ? "passed" : "FAILED"}: ${failed} NG`);
+  process.exit(failed === 0 ? 0 : 1);
+})().catch((e) => { fs.rmSync(file, { force: true }); console.error(e); process.exit(1); });

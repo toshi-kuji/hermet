@@ -1,0 +1,31 @@
+[package]
+name = "hermet-prerender-worker"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Static generation sample with the render program in the site's own package: one Page::prerender page (with a Client Island) becomes finished HTML at build time, served from Static Assets"
+
+[lib]
+# cdylib: the Worker (worker-build). rlib: the render program below uses the same pages natively
+crate-type = ["cdylib", "rlib"]
+
+# The render program static generation runs natively (`cargo run --locked -p hermet-prerender-worker -- <dir>`)
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+
+# Static generation (cloudflare.rs chooses it with Build::prerender()): the pages are rendered by this package's render program
+[package.metadata.hermet.prerender]
+native = "hermet-prerender-worker"
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+
+# Only the Worker build uses worker (the render program does not)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

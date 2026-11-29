@@ -1,0 +1,4 @@
+# Text files are checked out with LF on every operating system. The repository's tests compare bytes and hashes
+# (migration files, the recorded answers of crates/hermet-cli/tests/front and tests/r2), and a Windows checkout that
+# turns LF into CRLF changes them (seen on the first Windows run, 2026-11-29).
+* text=auto eol=lf

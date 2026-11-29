@@ -1,0 +1,420 @@
+//! Static generation program for the guide sample (examples/guide) (plan 5.8, 6.1). Static generation (`hermet build`)
+//! reads `[package.metadata.hermet.prerender] native = "hermet-guide-render"` in the parent Cargo.toml and runs
+//! `cargo run --locked -p hermet-guide-render -- <temp dir>`. It runs on the local machine (natively) at build time and is
+//! not part of the production Worker Wasm. No Node.js (same approach as site-render in learn-workers-rs, 2026-11-22).
+//!
+//! 1. Build the list of pages from the Markdown body files (`../content/guide/**/*.md`). The URL is `/<path without .md>/`
+//! 2. Render the template for each page and for the index page (`/`) (`hermet::write_prerendered`: Hermet's head and CSP).
+//!    The title and body slots hold fixed markers (uppercase ASCII letters and _ only)
+//! 3. Call fhl (a Markdown-to-HTML CLI that also highlights code) once to convert all the Markdown
+//! 4. Replace the markers with fhl's title and body. Relative links between Markdown files become the served URLs. Links to
+//!    pages not copied into the sample (other chapters of learn-workers-rs) are unlinked, keeping only the text
+//! 5. Add the icon and manifest links and the Service Worker registration (`pwa/sw-register.js`) to each page's head,
+//!    and fix that page's CSP (`_headers`) (Hermet adds the icon and manifest parts from the declaration in Cargo.toml). Place `/sw.js` and the icons and manifest (`pwa/`)
+//!
+//! Static generation then checks the finished HTML and `_headers` and applies them to `.hermet/public` (if a check fails, no
+//! page is applied). The body is output of Markdown and a converter that the site controls, so it does not go through Hermet's D29.
+//!
+//! The body is 3 pages copied from `guide/part3-handlers/` of learn-workers-rs (the workers-rs guide) (2026-11-22,
+//! commit 3c4b2f0). The icons and manifest were copied from `site/tools/pwa/` in the same repository.
+//! Environment variable: `FHL` (the fhl executable; default: fhl on PATH)
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+
+use hermet_syntax::{base64, sha256};
+
+/// Title marker. Goes into {title} in pages/guide.html
+const TITLE_MARK: &str = "HERMET_GUIDE_TITLE_MARK";
+/// Body marker. Goes into {body} in pages/guide.html
+const BODY_MARK: &str = "HERMET_GUIDE_BODY_MARK";
+const SW_REGISTER: &str = include_str!("../pwa/sw-register.js");
+const SW_SOURCE: &str = include_str!("../pwa/sw.js");
+/// Icon and manifest links. The manifest uses crossorigin="use-credentials" (it sits behind Cloudflare Access and must be fetched with cookies)
+const PWA_HEAD: &str = concat!(
+    "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"apple-touch-icon\" href=\"/icons/apple-touch-icon.png\">\n",
+    "<link rel=\"manifest\" href=\"/manifest.webmanifest\" crossorigin=\"use-credentials\">\n",
+);
+/// Icons and manifest (public path, content)
+const PWA_FILES: [(&str, &[u8]); 6] = [
+    ("manifest.webmanifest", include_bytes!("../pwa/manifest.webmanifest")),
+    ("favicon.svg", include_bytes!("../pwa/favicon.svg")),
+    ("icons/apple-touch-icon.png", include_bytes!("../pwa/icons/apple-touch-icon.png")),
+    ("icons/icon-192.png", include_bytes!("../pwa/icons/icon-192.png")),
+    ("icons/icon-512.png", include_bytes!("../pwa/icons/icon-512.png")),
+    ("icons/icon-maskable-512.png", include_bytes!("../pwa/icons/icon-maskable-512.png")),
+];
+/// Where the Markdown body files live (paths under it become the URLs as is)
+const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../content");
+
+struct GuideFrame {
+    title: &'static str,
+    body: &'static str,
+    /// Template marker. CI uses this string to check that this template is not in the production Wasm
+    build: &'static str,
+}
+hermet::template!(GuideFrame, "pages/guide.html");
+
+fn main() -> ExitCode {
+    let Some(out) = std::env::args().nth(1).map(PathBuf::from) else {
+        eprintln!("usage: hermet-guide-render <output directory> (passed by static generation in hermet build)");
+        return ExitCode::from(2);
+    };
+    match run(&out, Path::new(CONTENT)) {
+        Ok(report) => {
+            println!("hermet-guide-render: {report}");
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("hermet-guide-render: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(out: &Path, content: &Path) -> Result<String, String> {
+    // A </ inside <script> can close the element there (and the CSP hash would no longer match)
+    if SW_REGISTER.contains("</") {
+        return Err("pwa/sw-register.js contains </ (it cannot go into an inline script)".into());
+    }
+    let mds = list_md(content)?;
+    if mds.is_empty() {
+        return Err(format!("no Markdown in {}", content.display()));
+    }
+    let frame = GuideFrame { title: TITLE_MARK, body: BODY_MARK, build: "hermet-guide" };
+    for url in std::iter::once("/".to_string()).chain(mds.iter().map(|m| url_of(m))) {
+        hermet::write_prerendered(out, hermet::generated!(), &url, &frame)?;
+    }
+
+    let tmp = std::env::temp_dir().join(format!("hermet-guide-fhl-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp);
+    let converted = convert(content, &tmp);
+    let _ = fs::remove_dir_all(&tmp);
+    let converted = converted?;
+
+    // Pages: insert the title and body
+    let mut built = BTreeMap::new();
+    let mut unlinked = 0;
+    for md in &mds {
+        let (title, body) = &converted[md];
+        let (body, n) = rewrite_links(body, md, &mds).map_err(|why| format!("{}: {why}", url_of(md)))?;
+        unlinked += n;
+        built.insert(url_of(md), fill(out, &url_of(md), title, &body)?);
+    }
+    // Index page (/): each page's title and link
+    let list: String = mds.iter().map(|md| format!("<li><a href=\"{}\">{}</a></li>", url_of(md), converted[md].0)).collect();
+    let index = format!("<h1>workers-rs guide (Hermet sample)</h1>\n<p>{} pages copied from the learn-workers-rs guide.</p>\n<ul>{list}</ul>\n", mds.len());
+    built.insert("/".to_string(), fill(out, "/", "workers-rs guide (Hermet sample)", &index)?);
+
+    let version = write_sw(out, &built)?;
+    fix_headers(out, &built)?;
+    for (rel, bytes) in PWA_FILES {
+        let file = out.join(rel);
+        fs::create_dir_all(file.parent().unwrap_or(out)).map_err(|e| format!("cannot create {}: {e}", file.display()))?;
+        fs::write(&file, bytes).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    }
+    Ok(format!("wrote {} pages (including the index) and placed /sw.js (version {version}); unlinked {unlinked} links to pages not copied", built.len()))
+}
+
+/// The Markdown files under `content` (relative paths with `/` separators, sorted)
+fn list_md(content: &Path) -> Result<Vec<String>, String> {
+    fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+        for entry in fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.is_dir() {
+                walk(base, &path, out)?;
+            } else if path.extension().is_some_and(|x| x == "md") {
+                out.push(path.strip_prefix(base).map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/"));
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(content, content, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Convert all the Markdown with fhl. Returns (title, body) per Markdown file; both are HTML already escaped by fhl
+fn convert(content: &Path, tmp: &Path) -> Result<BTreeMap<String, (String, String)>, String> {
+    let fhl = std::env::var("FHL").unwrap_or_else(|_| "fhl".into());
+    let html_dir = tmp.join("fhl");
+    let status = Command::new(&fhl)
+        .args(["--static-site", "--html-lang", "en", "--raw-html", "unsafe", "--force", "-q", "-o"])
+        .arg(format!("{}/", html_dir.display()))
+        .arg(content)
+        .status()
+        .map_err(|e| format!("cannot start fhl ({fhl}): {e}"))?;
+    if !status.success() {
+        return Err(format!("fhl failed ({status})"));
+    }
+    let mut out = BTreeMap::new();
+    for md in list_md(content)? {
+        let file = html_dir.join(format!("{}.html", md.trim_end_matches(".md")));
+        let page = fs::read_to_string(&file).map_err(|e| format!("cannot read the converted output of {md}: {e}"))?;
+        let title = between(&page, "<title>", "</title>").ok_or_else(|| format!("{md}: the fhl page has no <title>"))?.to_string();
+        let body = body_of(&page).ok_or_else(|| format!("{md}: the fhl page is not in the expected shape (no <link> to highlight.css)"))?.to_string();
+        out.insert(md, (title, body));
+    }
+    Ok(out)
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let start = text.find(open)? + open.len();
+    Some(&text[start..start + text[start..].find(close)?])
+}
+
+/// Cut the body out of an fhl `--static-site` page: from the line after the highlight.css `<link>` to the end (fhl writes no `<body>`)
+fn body_of(page: &str) -> Option<&str> {
+    let head = "<link rel=\"stylesheet\" href=\"";
+    let mut from = 0;
+    while let Some(i) = page[from..].find(head) {
+        let start = from + i;
+        let line_end = page[start..].find('\n')? + start;
+        if let Some(path) = page[start + head.len()..line_end].strip_suffix("\">") {
+            if path.ends_with("highlight.css") && !path.contains('"') {
+                return Some(&page[line_end + 1..]);
+            }
+        }
+        from = line_end;
+    }
+    None
+}
+
+/// Fix relative links. A link between Markdown files becomes the served URL if the target page was copied; otherwise it is
+/// unlinked, keeping only the text (returns the fixed body and the number unlinked). Links with a scheme, or starting with `/` or `#`,
+/// stay as they are. A relative link to anything other than Markdown is an error
+fn rewrite_links(body: &str, md: &str, mds: &[String]) -> Result<(String, usize), String> {
+    let open = "<a href=\"";
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    let mut unlinked = 0;
+    while let Some(i) = rest.find(open) {
+        let start = i + open.len();
+        let end = rest[start..].find('"').ok_or("unclosed <a href>")? + start;
+        let href = &rest[start..end];
+        if has_scheme(href) || href.starts_with('/') || href.starts_with('#') {
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        let raw = href.replace("&amp;", "&");
+        let (target, hash) = raw.find('#').map_or((raw.as_str(), ""), |h| (&raw[..h], &raw[h..]));
+        let target = target.split('?').next().unwrap_or("");
+        let file = resolve(md, &percent_decode(target)).ok_or_else(|| format!("cannot resolve relative link {href}"))?;
+        // fhl rewrites links to converted Markdown as .html (the .html in the same place). Treat both as the original .md
+        let file = match file.strip_suffix(".html") {
+            Some(stem) => format!("{stem}.md"),
+            None if file.ends_with(".md") => file,
+            None => return Err(format!("relative link to something other than Markdown: {href}")),
+        };
+        if mds.contains(&file) {
+            out.push_str(&rest[..start]);
+            out.push_str(&format!("{}{hash}", url_of(&file)).replace('&', "&amp;"));
+            rest = &rest[end..];
+        } else {
+            // Page not copied: turn <a ...>text</a> into just the text (fhl's <a> elements are never nested)
+            let close = rest[end..].find("</a>").ok_or("unclosed <a>")? + end;
+            let text_start = rest[end..close].find('>').ok_or("unclosed <a>")? + end + 1;
+            out.push_str(&rest[..i]);
+            out.push_str(&rest[text_start..close]);
+            rest = &rest[close + "</a>".len()..];
+            unlinked += 1;
+        }
+    }
+    out.push_str(rest);
+    Ok((out, unlinked))
+}
+
+fn has_scheme(href: &str) -> bool {
+    let Some(colon) = href.find(':') else { return false };
+    let scheme = &href[..colon];
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+}
+
+/// Resolve `rel` against the folder of `from` (a Markdown path relative to content). None if it leaves content
+fn resolve(from: &str, rel: &str) -> Option<String> {
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).expect("two hex digits"));
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The site's URL rule: `guide/a/b.md` -> `/guide/a/b/`
+fn url_of(md: &str) -> String {
+    format!("/{}/", md.trim_end_matches(".md"))
+}
+
+/// Replace the template markers with the title and body, and add the icon and manifest links and the Service Worker
+/// registration to the head. Returns the finished HTML
+fn fill(out: &Path, url: &str, title: &str, body: &str) -> Result<String, String> {
+    let file = out.join(&url[1..]).join("index.html");
+    let frame = fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    for mark in [TITLE_MARK, BODY_MARK, "</head>"] {
+        let n = frame.matches(mark).count();
+        if n != 1 {
+            return Err(format!("{url}: the template has {n} of {mark} (expected 1)"));
+        }
+    }
+    let html = frame.replacen(TITLE_MARK, title, 1).replacen(BODY_MARK, body, 1).replacen("</head>", &format!("{PWA_HEAD}<script>{SW_REGISTER}</script>\n</head>"), 1);
+    fs::write(&file, &html).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    Ok(html)
+}
+
+/// `/sw.js`: the version is derived from the generated pages and sw.js (when a page changes, /sw.js changes, and the browser fetches the update)
+fn write_sw(out: &Path, built: &BTreeMap<String, String>) -> Result<String, String> {
+    let mut seed = SW_SOURCE.to_string();
+    for (url, html) in built {
+        seed.push_str(&format!("\n{url}\n{html}"));
+    }
+    let version = hex(&sha256(seed.as_bytes()))[..16].to_string();
+    let pages = format!("[{}]", built.keys().map(|u| format!("\"{u}\"")).collect::<Vec<_>>().join(","));
+    for mark in ["__HERMET_GUIDE_SW_VERSION__", "__HERMET_GUIDE_SW_PAGES__"] {
+        if SW_SOURCE.matches(mark).count() != 1 {
+            return Err(format!("pwa/sw.js does not have exactly one {mark}"));
+        }
+    }
+    let sw = SW_SOURCE.replacen("__HERMET_GUIDE_SW_VERSION__", &version, 1).replacen("__HERMET_GUIDE_SW_PAGES__", &pages, 1);
+    fs::write(out.join("sw.js"), sw).map_err(|e| format!("cannot write sw.js: {e}"))?;
+    Ok(version)
+}
+
+/// `_headers`: fix the CSP of the generated pages (the registration script's hash, `worker-src 'self'`, the Trusted Types policy
+/// `hermet-sw`) and add the `/sw.js` rule. Hermet adds `img-src 'self'` for the icons and `manifest-src 'self'` for the manifest
+/// (`[package.metadata.hermet] images` and `manifest` in render/Cargo.toml; since 2026-11-22. Before that, they were added here)
+fn fix_headers(out: &Path, built: &BTreeMap<String, String>) -> Result<(), String> {
+    let script_hash = format!("'sha256-{}'", base64(&sha256(SW_REGISTER.as_bytes())));
+    let file = out.join("_headers");
+    let text = fs::read_to_string(&file).map_err(|e| format!("cannot read _headers: {e}"))?;
+    let mut rule = "";
+    let mut changed = 0;
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        if !line.is_empty() && !line.starts_with(char::is_whitespace) {
+            rule = line.trim();
+        }
+        let trimmed = line.trim_start();
+        let is_csp = trimmed.len() > 24 && trimmed[..24].eq_ignore_ascii_case("content-security-policy:");
+        if is_csp && built.contains_key(rule) {
+            changed += 1;
+            let indent = &line[..line.len() - trimmed.len()];
+            let value = trimmed[24..].trim_start();
+            let gap = &trimmed[24..trimmed.len() - value.len()];
+            lines.push(format!("{indent}{}{gap}{}", &trimmed[..24], page_csp(value, &script_hash)));
+        } else {
+            lines.push(line.to_string());
+        }
+    }
+    if changed != built.len() {
+        return Err(format!("fixed the _headers CSP for {changed} pages (expected {})", built.len()));
+    }
+    let mut joined = lines.join("\n");
+    if !joined.is_empty() && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined.push_str("/sw.js\n  Cache-Control: no-cache\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: default-src 'none'; connect-src 'self'\n");
+    fs::write(&file, joined).map_err(|e| format!("cannot write _headers: {e}"))
+}
+
+fn page_csp(csp: &str, script_hash: &str) -> String {
+    let mut parts: Vec<String> = csp
+        .split(';')
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| {
+            let mut words = d.split_whitespace();
+            match words.next() {
+                Some("script-src") => {
+                    let mut v: Vec<&str> = vec!["script-src"];
+                    v.extend(words.filter(|w| *w != "'none'" && *w != script_hash));
+                    v.push(script_hash);
+                    v.join(" ")
+                }
+                Some("trusted-types") => "trusted-types hermet-sw".to_string(),
+                Some(name @ "worker-src") => {
+                    let mut v: Vec<&str> = vec![name];
+                    v.extend(words.filter(|w| *w != "'none'" && *w != "'self'"));
+                    v.push("'self'");
+                    v.join(" ")
+                }
+                _ => d.to_string(),
+            }
+        })
+        .collect();
+    for directive in ["worker-src"] {
+        if !parts.iter().any(|d| d.split_whitespace().next() == Some(directive)) {
+            parts.push(format!("{directive} 'self'"));
+        }
+    }
+    parts.join("; ")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mds() -> Vec<String> {
+        ["guide/p/a.md", "guide/p/b.md"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn links_to_copied_pages_become_urls_and_others_become_text() {
+        let body = concat!(
+            "<p><a href=\"b.html#x\">B</a> <a href=\"../q/c.md\"><code>C</code></a> <a href=\"https://e.example/\">E</a> ",
+            "<a href=\"#top\">T</a> <a href=\"../../README.md\">R</a></p>"
+        );
+        let (out, n) = rewrite_links(body, "guide/p/a.md", &mds()).unwrap();
+        assert_eq!(out, "<p><a href=\"/guide/p/b/#x\">B</a> <code>C</code> <a href=\"https://e.example/\">E</a> <a href=\"#top\">T</a> R</p>");
+        assert_eq!(n, 2);
+        // A relative link to non-Markdown, and a link outside content, are errors
+        assert!(rewrite_links("<a href=\"img.png\">i</a>", "guide/p/a.md", &mds()).is_err());
+        assert!(rewrite_links("<a href=\"../../../x.md\">x</a>", "guide/p/a.md", &mds()).is_err());
+    }
+
+    #[test]
+    fn page_csp_adds_what_the_page_needs_once() {
+        let csp = page_csp("default-src 'none'; script-src 'none'; trusted-types hermet; img-src 'self'; manifest-src 'self'", "'sha256-X'");
+        assert_eq!(csp, "default-src 'none'; script-src 'sha256-X'; trusted-types hermet-sw; img-src 'self'; manifest-src 'self'; worker-src 'self'");
+        // Applying it twice gives the same result
+        assert_eq!(page_csp(&csp, "'sha256-X'"), csp);
+    }
+
+    #[test]
+    fn body_starts_after_the_highlight_css_line() {
+        let page = "<title>T</title>\n<link rel=\"stylesheet\" href=\"../highlight.css\">\n<h1>T</h1>\n";
+        assert_eq!(body_of(page), Some("<h1>T</h1>\n"));
+        assert_eq!(between(page, "<title>", "</title>"), Some("T"));
+    }
+}

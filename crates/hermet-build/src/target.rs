@@ -1,0 +1,737 @@
+//! Checks the deploy target for `hermet deploy`, `hermet secret put`, `hermet build` and `hermet check --deploy`.
+//! Hermet CLI design doc, "cloudflare.rs sites" and "Supported settings".
+//!
+//! The deploy target is one mode of the site's `cloudflare.rs`, evaluated into one resolved environment
+//! ([`Resolved::from_config_json`]). Nothing is inherited: the mode's function returns its whole configuration.
+//!
+//! This only stops when `hermet deploy` cannot create a Worker that matches the settings (a required value is missing, a value
+//! has the wrong shape, or a key is not supported yet). Hermet reads no Wrangler configuration file; [`diagnose_config_files`]
+//! stops a site that has one next to `cloudflare.rs`.
+
+use std::path::Path;
+
+use crate::{
+    diag::{json_string, Diagnostic},
+    lookup, w,
+};
+
+/// Keys `hermet deploy` handles ("supported" in the design doc's "Supported settings"). `account_id` since 2026-11-22 (as in Wrangler,
+/// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `route` and `routes` pass only when empty (route settings are
+/// not supported yet). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
+/// metadata as is).
+const SUPPORTED: [&str; 19] = [
+    "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "vars",
+    "d1_databases", "kv_namespaces", "r2_buckets", "triggers", "build", "route", "routes", "assets", "observability",
+];
+
+/// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
+/// (`diagnose_wrangler_assets`). Any other key stops, because silently ignoring it would produce a Worker that differs from the configuration
+const ASSETS_SUPPORTED: [&str; 4] = ["directory", "binding", "html_handling", "not_found_handling"];
+
+/// Directory of the public files, as written into `assets.directory` (the same folder the build writes).
+const PUBLIC_DIRECTORY: &str = crate::PUBLIC_DIR;
+
+impl Resolved {
+    /// One resolved environment from the site's Rust configuration: the text `hermet_config::Resolved::to_json` writes
+    /// (`{"mode":…,"wrangler":{…},"assets":{…}}`). The CLI passes what the config runner it just started printed, and a build
+    /// script passes the text straight from its own evaluation; neither reads a stored file.
+    ///
+    /// Nothing is inherited here: the configuration already is one environment's, so it goes to the same checks and the same
+    /// upload metadata as before without the reproduction of Wrangler's inheritance (`resolve_all`).
+    ///
+    /// `public_files`: whether the site has public files (static/, Client Island JS, static generation). When it does,
+    /// `assets.directory` is set to the public directory, together with the site's settings of the public files.
+    pub fn from_config_json(text: &str, public_files: bool) -> Result<Resolved, String> {
+        use crate::json::Json;
+        fn value(j: &Json) -> Result<toml::Value, String> {
+            Ok(match j {
+                // The structure the checks and the upload metadata work on has no null. Dropping one silently would change
+                // a var's value (a key gone, a list shortened), so it is refused. hermet-config's Json has no null to write
+                Json::Null => return Err("the resolved configuration contains null, which cannot be represented".to_string()),
+                Json::Bool(b) => toml::Value::Boolean(*b),
+                // Integers arrive exactly (the reader does not go through a float)
+                Json::Int(n) => toml::Value::Integer(*n),
+                Json::Num(n) => toml::Value::Float(*n),
+                Json::Str(s) => toml::Value::String(s.clone()),
+                Json::Arr(items) => toml::Value::Array(items.iter().map(value).collect::<Result<Vec<_>, _>>()?),
+                Json::Obj(_) => toml::Value::Table(table(j)?),
+            })
+        }
+        fn table(j: &Json) -> Result<toml::Table, String> {
+            let Json::Obj(fields) = j else { return Err("the resolved configuration is not a JSON object".to_string()) };
+            let mut out = toml::Table::new();
+            for (key, v) in fields {
+                // A second value under the same key would replace the first without a trace
+                if out.insert(key.clone(), value(v)?).is_some() {
+                    return Err(format!("the resolved configuration has the key {key:?} twice in one object"));
+                }
+            }
+            Ok(out)
+        }
+        let json = Json::parse(text).ok_or("cannot read the resolved configuration as JSON")?;
+        let mode = json.get("mode").and_then(|m| m.str()).ok_or("the resolved configuration has no mode")?.to_string();
+        let mut wrangler = table(json.get("wrangler").ok_or("the resolved configuration has no wrangler settings")?)?;
+        if wrangler.contains_key("assets") {
+            return Err("the resolved configuration must not set assets itself (Hermet adds the public directory)".to_string());
+        }
+        // The settings of the public files: everything but the directory, which is Hermet's wherever it is written.
+        // Checked whether or not the site has public files, so the mistake does not wait for the first static file
+        let mut assets = match json.get("assets") {
+            Some(a) => table(a)?,
+            None => toml::Table::new(),
+        };
+        if assets.contains_key("directory") {
+            return Err("the resolved configuration must not set the assets directory (Hermet serves the public files from its own directory)".to_string());
+        }
+        if public_files {
+            assets.insert("directory".to_string(), toml::Value::String(PUBLIC_DIRECTORY.to_string()));
+            wrangler.insert("assets".to_string(), toml::Value::Table(assets));
+        }
+        let name = match wrangler.get("name") {
+            Some(toml::Value::String(n)) => Some(n.clone()),
+            _ => return Err("the resolved configuration has no Worker name".to_string()),
+        };
+        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler })
+    }
+
+    /// The configuration as `wrangler.json` text, for `wrangler dev --config`. Written from this resolved environment on
+    /// every build; never read back.
+    pub fn wrangler_json(&self) -> String {
+        to_json(&toml::Value::Table(self.table.clone()))
+    }
+}
+
+/// One mode's resolved configuration, in the shape the checks and the upload metadata work on.
+#[derive(Debug, Clone)]
+pub struct Resolved {
+    /// The mode's name. `None` for `default`
+    pub env: Option<String>,
+    /// Name of the Worker to publish
+    pub name: Option<String>,
+    /// The settings
+    pub table: toml::Table,
+}
+
+impl Resolved {
+    /// Whether to publish on `workers.dev`. If unset, `true` when there are 0 active routes (same as wrangler 4.162.0).
+    pub fn workers_dev(&self) -> bool {
+        self.table.get("workers_dev").and_then(|v| v.as_bool()).unwrap_or(!has_routes(&self.table))
+    }
+
+    /// Whether preview URLs are enabled. If unset, the same as the resolved `workers_dev` (same as wrangler 4.162.0).
+    pub fn preview_urls(&self) -> bool {
+        self.table.get("preview_urls").and_then(|v| v.as_bool()).unwrap_or(self.workers_dev())
+    }
+
+    /// `account_id`. As in Wrangler, it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable.
+    pub fn account_id(&self) -> Option<&str> {
+        self.table.get("account_id").and_then(|v| v.as_str())
+    }
+
+    /// How the deploy target is referred to in output and hints: `mode X`.
+    pub fn label(&self) -> String {
+        format!("mode {}", self.env.as_deref().unwrap_or("default"))
+    }
+}
+
+/// Whether there is an active route (an empty array and an empty string count as none).
+fn has_routes(table: &toml::Table) -> bool {
+    let non_empty = |v: &toml::Value| match v {
+        toml::Value::String(s) => !s.is_empty(),
+        toml::Value::Array(a) => !a.is_empty(),
+        _ => true,
+    };
+    table.get("routes").is_some_and(non_empty) || table.get("route").is_some_and(non_empty)
+}
+
+/// One storage binding (in a form that can be compared).
+struct Storage {
+    kind: &'static str,
+    binding: String,
+    /// The value compared. Without it, it cannot be sent to the API (`hermet deploy` sends IDs)
+    id: Option<String>,
+    /// The config key where `id` is written (used in hints)
+    id_key: &'static str,
+}
+
+/// Turns one environment's D1, KV, and R2 into comparable form. Compared the same way as `check_wrangler_bindings`
+/// (D1 by `database_id`, KV by `id`, R2 by `jurisdiction` and `bucket_name`).
+fn storages(side: &Resolved) -> Vec<Storage> {
+    let mut out = Vec::new();
+    for (kind, id_key) in [("d1_databases", "database_id"), ("kv_namespaces", "id"), ("r2_buckets", "bucket_name")] {
+        let Some(list) = side.table.get(kind).and_then(|v| v.as_array()) else { continue };
+        for item in list.iter().filter_map(|i| i.as_table()) {
+            let Some(binding) = item.get("binding").and_then(|v| v.as_str()) else { continue };
+            let s = |k: &str| item.get(k).and_then(|v| v.as_str()).map(|v| v.to_ascii_lowercase()).filter(|v| !v.is_empty());
+            let id = match kind {
+                "r2_buckets" => s("bucket_name").map(|b| format!("{}/{b}", s("jurisdiction").unwrap_or_default())),
+                _ => s(id_key),
+            };
+            out.push(Storage { kind, binding: binding.to_string(), id, id_key });
+        }
+    }
+    out
+}
+
+/// The deploy checks for one resolved environment from the site's Rust configuration ([`Resolved::from_config_json`]).
+/// A resolved environment is one mode's, so there are no other environments here to share a Worker name or storage with
+/// (the config runner reports shared Worker names across modes). Diagnostics are in the Rust configuration's terms
+/// ([`crate::rust_config_diagnostic`]).
+pub fn diagnose_resolved(me: &Resolved) -> Vec<Diagnostic> {
+    diagnose(me).into_iter().map(crate::rust_config_diagnostic).collect()
+}
+
+/// The deploy checks for `me`.
+fn diagnose(me: &Resolved) -> Vec<Diagnostic> {
+    let env = me.env.as_deref();
+    // Where the settings of this target are written: the mode
+    let here = me.label();
+    let mut out = Vec::new();
+    let mine = |d: Diagnostic| match env {
+        Some(e) => d.env(e.to_string()),
+        None => d,
+    };
+
+    // Whether a value is still the sample placeholder (a spot to replace, such as `<your-name>`)
+    let placeholder = |v: &str| v.contains('<') && v.contains('>');
+
+    // Worker name
+    match &me.name {
+        None => out.push(mine(w("deploy.name_missing", "name", "the configuration has no Worker name"))),
+        Some(name) => {
+            // The name goes straight into the API path (/workers/scripts/<name>). Only allowed forms pass (2026-11-22, added in review.
+            // Previously there was no check, so a name with `/` or `..` could end up in the path). A name left as the sample placeholder is reported by deploy.placeholder below
+            if !placeholder(name) {
+                if let Some(problem) = worker_name_problem(name) {
+                    let fix = format!("give the Worker of {here} a name with only lowercase letters, digits, and - (Worker::new)");
+                    out.push(mine(w("deploy.name_invalid", "name", problem).fix(fix)));
+                }
+            }
+        }
+    }
+
+    // Entry point: whether the inherited main is a non-empty string (the thing uploaded. Whether the file exists
+    // after the build is checked at deploy time)
+    if !me.table.get("main").and_then(|v| v.as_str()).is_some_and(|m| !m.trim().is_empty()) {
+        out.push(mine(w("deploy.main_missing", "main", "main (the Worker entry point) is not set")));
+    }
+
+    // Values left as the sample placeholder. If they pass, the mistake only shows up as an API error after the build
+    // (2026-11-21, added in review). Only the Worker name and the values that point to storage are checked
+    let mut unreplaced: Vec<String> = Vec::new();
+    if me.name.as_deref().is_some_and(placeholder) {
+        unreplaced.push("name".to_string());
+    }
+    for (kind, keys) in [("d1_databases", &["database_id", "database_name"][..]), ("kv_namespaces", &["id"][..]), ("r2_buckets", &["bucket_name", "jurisdiction"][..])] {
+        for item in me.table.get(kind).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|i| i.as_table()) {
+            let binding = item.get("binding").and_then(|v| v.as_str()).unwrap_or("?");
+            for key in keys {
+                if item.get(*key).and_then(|v| v.as_str()).is_some_and(placeholder) {
+                    unreplaced.push(format!("{kind}[{binding}].{key}"));
+                }
+            }
+        }
+    }
+    for key in &unreplaced {
+        out.push(mine(
+            w("deploy.placeholder", key.clone(), format!("{key} is still a placeholder (<…>)"))
+                .fix("Replace it with your Worker name and the names and IDs of your storage. Create the storage in the dashboard or through the API (examples/shop has tools/dev-env.sh, which creates it and prints what to write)"),
+        ));
+    }
+
+    // Storage: the API needs IDs
+    let my_storages = storages(me);
+    for t in &my_storages {
+        if t.id.is_none() {
+            out.push(mine(
+                w("deploy.binding_id_missing", format!("{}[{}].{}", t.kind, t.binding, t.id_key), format!("{} {} has no {}. hermet deploy identifies the storage by {}", t.kind, t.binding, t.id_key, t.id_key))
+                    .fix(format!("add {2} to {0} {1} in {here}", t.kind, t.binding, t.id_key)),
+            ));
+        }
+    }
+    // cron shape: only an array of strings (2026-11-22, added in review. Previously a single string such as crons = "0 * * * *", or
+    // non-string elements, silently became "no cron", and the deploy removed all of that Worker's schedules).
+    // To remove them, write crons = []
+    if let Err(problem) = crons_of(&me.table) {
+        out.push(mine(w("deploy.cron_invalid", "triggers.crons", problem)));
+    }
+
+    // Routes: route and custom domain settings are not supported yet. Stop if any are active
+    for key in ["routes", "route"] {
+        let Some(value) = me.table.get(key) else { continue };
+        let empty = matches!(value, toml::Value::Array(a) if a.is_empty()) || matches!(value, toml::Value::String(s) if s.is_empty());
+        if empty {
+            continue;
+        }
+        out.push(mine(w("deploy.routes_unsupported", key, format!("{key} is set. hermet deploy does not support routes and custom domains yet")).fix("Deploy with Wrangler until routes are supported")));
+    }
+
+    // Unsupported keys
+    for key in me.table.keys() {
+        match key.as_str() {
+            k if SUPPORTED.contains(&k) => {}
+            "secrets" => out.push(mine(w("deploy.secrets_required_unsupported", key, "[secrets] required is not supported yet"))),
+            _ => out.push(mine(w("deploy.unsupported_key", key, format!("hermet deploy does not support {key} yet. Ignoring it silently would produce a Worker that differs from {}, so the deploy stops", crate::CONFIG_RS)))),
+        }
+    }
+    for (table, allowed) in [("triggers", &["crons"][..]), ("build", &["command"][..]), ("assets", &ASSETS_SUPPORTED[..])] {
+        if let Some(t) = me.table.get(table).and_then(|v| v.as_table()) {
+            for key in t.keys().filter(|k| !allowed.contains(&k.as_str())) {
+                out.push(mine(w("deploy.unsupported_key", format!("{table}.{key}"), format!("hermet deploy does not support {table}.{key} yet"))));
+            }
+        }
+    }
+    for key in ["workers_dev", "preview_urls"] {
+        if me.table.get(key).is_some_and(|v| !v.is_bool()) {
+            out.push(mine(w("deploy.not_boolean", key, format!("{key} must be true or false"))));
+        }
+    }
+    // account_id is an alphanumeric string (it goes into the API path)
+    if let Some(v) = me.table.get("account_id") {
+        if !v.as_str().is_some_and(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())) {
+            out.push(mine(w("deploy.account_id_invalid", "account_id", "account_id must be a string of alphanumeric characters (the Cloudflare account ID)")));
+        }
+    }
+    // [observability] stays a table (as in Wrangler, it goes into the upload metadata as is)
+    if me.table.get("observability").is_some_and(|v| !v.is_table()) {
+        out.push(mine(w("deploy.not_table", "observability", "observability must be a table")));
+    }
+    // The [assets] values copied into the upload settings must be strings (as in Wrangler, they are passed to the API as is)
+    for key in ["binding", "html_handling", "not_found_handling"] {
+        if lookup(&me.table, &["assets", key]).is_some_and(|v| !v.is_str()) {
+            out.push(mine(w("deploy.not_string", format!("assets.{key}"), format!("assets.{key} must be a string"))));
+        }
+    }
+
+    // Build command: worker-build and its arguments (started without a shell, with separate arguments), or hermet-prerender for static generation
+    match build_command(&me.table) {
+        Ok(_) => {}
+        Err(problem) => out.push(mine(w("deploy.build_command", "build.command", problem))),
+    }
+    out
+}
+
+/// Whether a Worker name can be used with `hermet deploy`. If not, the reason.
+/// Accepts names of up to 63 characters that start with a lowercase letter or digit and contain only lowercase letters, digits, and `-` (a valid workers.dev host name).
+/// Wrangler also accepts `_`, but it cannot be used in a workers.dev URL, so it is rejected here.
+/// The name goes into the API path, so `deploy` and `secret put` check it before calling the API.
+pub fn worker_name_problem(name: &str) -> Option<String> {
+    let ok = !name.is_empty()
+        && name.len() <= 63
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.starts_with('-')
+        && !name.ends_with('-');
+    if ok {
+        None
+    } else {
+        Some(format!("the Worker name ({name}) is not usable. It must start with a lowercase letter or digit, contain only lowercase letters, digits, and -, not end with -, and be at most 63 characters"))
+    }
+}
+
+/// Reads the cron list from the table. Empty if not set. An error if it is not an array of strings.
+fn crons_of(table: &toml::Table) -> Result<Vec<String>, String> {
+    let Some(triggers) = table.get("triggers") else { return Ok(Vec::new()) };
+    let triggers = triggers.as_table().ok_or("[triggers] must be a table")?;
+    let Some(crons) = triggers.get("crons") else { return Ok(Vec::new()) };
+    let bad = || "triggers.crons must be an array of strings (for example crons = [\"0 * * * *\"])".to_string();
+    crons.as_array().ok_or_else(bad)?.iter().map(|c| c.as_str().map(str::to_string).ok_or_else(bad)).collect()
+}
+
+/// How `hermet deploy` builds (decided from `[build] command`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Build {
+    /// `worker-build` and its arguments. Started without a shell
+    WorkerBuild(Vec<String>),
+    /// Static generation (`[build] command = "hermet-prerender"`, for both Worker-rendered and natively rendered sites). The CLI does not start the command;
+    /// it calls the generation core (`hermet_build::prerender::generate`) directly. The build also happens inside it
+    Prerender,
+}
+
+/// Turns `[build] command` into a build method: `hermet-prerender` (no arguments), or `worker-build` and its arguments.
+/// Any other command, or shell syntax, is refused.
+///
+/// Whether static generation is used is decided by this command (Cargo.toml's `[package.metadata.hermet.prerender]` can be omitted for Worker-rendered sites,
+/// so its presence does not decide it. If the build command is not hermet-prerender, no static generation pages are generated).
+pub fn build_command(table: &toml::Table) -> Result<Build, String> {
+    let Some(command) = lookup(table, &["build", "command"]) else {
+        return Err("[build] command is not set".to_string());
+    };
+    let Some(command) = command.as_str() else {
+        return Err("[build] command must be a string".to_string());
+    };
+    let args: Vec<String> = command.split_whitespace().map(str::to_string).collect();
+    if args == ["hermet-prerender"] {
+        return Ok(Build::Prerender);
+    }
+    if args.first().map(String::as_str) != Some("worker-build") {
+        return Err(format!("[build] command is neither worker-build nor hermet-prerender ({command}). hermet deploy runs only worker-build with its arguments, or static generation (hermet-prerender, no arguments)"));
+    }
+    if let Some(c) = command.chars().find(|c| !(c.is_ascii_alphanumeric() || " -_=.,:/".contains(*c))) {
+        return Err(format!("[build] command contains an unsupported character ({c}). It is started without a shell, so quotes, variables, pipes, and the like are not allowed"));
+    }
+    Ok(Build::WorkerBuild(args))
+}
+
+/// Result of uploading the public files. Goes into the Worker upload metadata (`upload_metadata`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetsUpload {
+    /// Upload completion token (a JWT returned by the API)
+    pub jwt: String,
+    /// Contents of `_headers` in the public directory (if any)
+    pub headers: Option<String>,
+    /// Contents of `_redirects` in the public directory (if any)
+    pub redirects: Option<String>,
+}
+
+impl Resolved {
+    /// Whether there is `[assets]` (after inheritance). Decides whether the public files are uploaded
+    pub fn has_assets(&self) -> bool {
+        self.table.contains_key("assets")
+    }
+
+    /// Entry point (`main`).
+    pub fn main(&self) -> Option<&str> {
+        self.table.get("main").and_then(|v| v.as_str())
+    }
+
+    /// The cron list. Empty if not set (clears the previous settings). An error if it is not an array of strings (never silently empty).
+    pub fn crons(&self) -> Result<Vec<String>, String> {
+        crons_of(&self.table)
+    }
+
+    /// Body sent to the cron settings API: `[{"cron":"…"}]`.
+    pub fn schedules_json(&self) -> Result<String, String> {
+        Ok(format!("[{}]", self.crons()?.iter().map(|c| format!("{{\"cron\":{}}}", json_string(c))).collect::<Vec<_>>().join(",")))
+    }
+
+    /// Body sent to the `workers.dev` settings API.
+    pub fn subdomain_json(&self) -> String {
+        format!("{{\"enabled\":{},\"previews_enabled\":{}}}", self.workers_dev(), self.preview_urls())
+    }
+
+    /// Upload metadata (multipart `metadata`). The shape matches `createWorkerUploadForm` in wrangler 4.162.0
+    /// (verified in step 0): `cache_options` = `[cache]` as is, `exports` = `[exports]` as is,
+    /// `keep_bindings` = keep Secrets. `main_module` is the name of the entry point among the modules sent.
+    pub fn upload_metadata(&self, main_module: &str, assets: Option<&AssetsUpload>) -> String {
+        let mut bindings = Vec::new();
+        if let Some(vars) = self.table.get("vars").and_then(|v| v.as_table()) {
+            for (name, value) in vars {
+                bindings.push(match value {
+                    toml::Value::String(text) => format!("{{\"name\":{},\"type\":\"plain_text\",\"text\":{}}}", json_string(name), json_string(text)),
+                    other => format!("{{\"name\":{},\"type\":\"json\",\"json\":{}}}", json_string(name), to_json(other)),
+                });
+            }
+        }
+        let each = |kind: &str| self.table.get(kind).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|i| i.as_table()).collect::<Vec<_>>()).unwrap_or_default();
+        let s = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        for b in each("kv_namespaces") {
+            bindings.push(format!("{{\"name\":{},\"type\":\"kv_namespace\",\"namespace_id\":{}}}", json_string(&s(b, "binding")), json_string(&s(b, "id"))));
+        }
+        for b in each("d1_databases") {
+            bindings.push(format!("{{\"name\":{},\"type\":\"d1\",\"id\":{}}}", json_string(&s(b, "binding")), json_string(&s(b, "database_id"))));
+        }
+        for b in each("r2_buckets") {
+            let jurisdiction = match b.get("jurisdiction").and_then(|v| v.as_str()) {
+                Some(j) => format!(",\"jurisdiction\":{}", json_string(j)),
+                None => String::new(),
+            };
+            bindings.push(format!("{{\"name\":{},\"type\":\"r2_bucket\",\"bucket_name\":{}{jurisdiction}}}", json_string(&s(b, "binding")), json_string(&s(b, "bucket_name"))));
+        }
+        // [assets] binding (how the Worker reads the public files). Only when uploading
+        if let (Some(_), Some(name)) = (assets, lookup(&self.table, &["assets", "binding"]).and_then(|v| v.as_str())) {
+            bindings.push(format!("{{\"name\":{},\"type\":\"assets\"}}", json_string(name)));
+        }
+        let mut fields = vec![format!("\"main_module\":{}", json_string(main_module))];
+        if let Some(date) = self.table.get("compatibility_date").and_then(|v| v.as_str()) {
+            fields.push(format!("\"compatibility_date\":{}", json_string(date)));
+        }
+        // observability: put the [observability] table in as is (same as createWorkerUploadForm in Wrangler 4.162.0; since 2026-11-22.
+        // Previously it was "not applied, with a warning", so the deployed Worker's logging settings differed from wrangler.toml)
+        for (key, name) in [("compatibility_flags", "compatibility_flags"), ("cache", "cache_options"), ("exports", "exports"), ("observability", "observability")] {
+            if let Some(v) = self.table.get(key) {
+                fields.push(format!("\"{name}\":{}", to_json(v)));
+            }
+        }
+        fields.push(format!("\"bindings\":[{}]", bindings.join(",")));
+        fields.push("\"keep_bindings\":[\"secret_text\",\"secret_key\"]".to_string());
+        // Public files (same shape as createWorkerUploadForm in Wrangler 4.162.0): assets.jwt is the upload completion token,
+        // assets.config is the [assets] settings plus the contents of _redirects and _headers in the public directory (omitted when absent)
+        if let Some(a) = assets {
+            let mut config = Vec::new();
+            for key in ["html_handling", "not_found_handling"] {
+                if let Some(v) = lookup(&self.table, &["assets", key]).and_then(|v| v.as_str()) {
+                    config.push(format!("{}:{}", json_string(key), json_string(v)));
+                }
+            }
+            for (key, text) in [("_redirects", &a.redirects), ("_headers", &a.headers)] {
+                if let Some(t) = text {
+                    config.push(format!("{}:{}", json_string(key), json_string(t)));
+                }
+            }
+            fields.push(format!("\"assets\":{{\"jwt\":{},\"config\":{{{}}}}}", json_string(&a.jwt), config.join(",")));
+        }
+        format!("{{{}}}", fields.join(","))
+    }
+}
+
+/// Converts a TOML value to JSON. Datetimes become strings.
+pub fn to_json(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(s) => json_string(s),
+        toml::Value::Integer(i) => i.to_string(),
+        // Debug formatting keeps a float a float in the text (1.0, 1e100). Display would write 1.0 as 1, which reads back
+        // as an integer, and 1e100 as a hundred-and-one-digit integer, which does not read back at all
+        toml::Value::Float(f) if f.is_finite() => format!("{f:?}"),
+        toml::Value::Float(_) => "null".to_string(),
+        toml::Value::Boolean(b) => b.to_string(),
+        toml::Value::Datetime(d) => json_string(&d.to_string()),
+        toml::Value::Array(a) => format!("[{}]", a.iter().map(to_json).collect::<Vec<_>>().join(",")),
+        toml::Value::Table(t) => format!("{{{}}}", t.iter().map(|(k, v)| format!("{}:{}", json_string(k), to_json(v))).collect::<Vec<_>>().join(",")),
+    }
+}
+
+/// The configuration files Wrangler reads, by name. Hermet reads none of them.
+pub const WRANGLER_FILES: [&str; 3] = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"];
+
+/// Checks that the site is configured in `cloudflare.rs` and only there: `config.missing` when the site root has no
+/// `cloudflare.rs`, and one `config.wrangler_file` for each Wrangler configuration file next to it (the file found is in
+/// `file`). Wrangler in someone's CI would read that file instead, and deploy settings Hermet never checked.
+///
+/// `.hermet/wrangler/<mode>.json`, which the build writes for `wrangler dev --config`, is not at the site root and passes.
+/// `check`, `build`, `deploy` and `secret put` all call this before anything else, and stop on any result.
+pub fn diagnose_config_files(root: &Path) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    if !root.join(crate::CONFIG_RS).is_file() {
+        out.push(
+            Diagnostic::new("config.missing", crate::CONFIG_RS, format!("there is no {} in {}. Hermet reads the site's Cloudflare configuration from that file only", crate::CONFIG_RS, root.display()))
+                .fix("run hermet in the site folder (or pass --dir), or start a site with hermet new"),
+        );
+    }
+    for f in WRANGLER_FILES.into_iter().filter(|f| root.join(f).exists()) {
+        out.push(
+            Diagnostic::new("config.wrangler_file", f, format!("{f} is at the site root. Hermet reads only {}, and Wrangler would read {f} instead", crate::CONFIG_RS))
+                .fix(format!("move what {f} sets into {} and delete {f}. For wrangler dev, use the file the build writes: npx wrangler dev --config .hermet/wrangler/<mode>.json", crate::CONFIG_RS)),
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diag::Severity;
+
+    /// One mode's settings, as the checks see them (what `Resolved::from_config_json` makes from a mode of cloudflare.rs)
+    const BASE: &str = r#"
+name = "shop-dev-alice"
+main = "build/index.js"
+compatibility_date = "2026-11-13"
+[build]
+command = "worker-build --release"
+[cache]
+enabled = true
+[exports.default]
+type = "worker"
+[exports.default.cache]
+enabled = false
+[exports.Renderer]
+type = "worker"
+[exports.Renderer.cache]
+enabled = true
+[triggers]
+crons = []
+[[d1_databases]]
+binding = "CATALOG"
+database_name = "shop-catalog-alice"
+database_id = "bbbb"
+[[kv_namespaces]]
+binding = "SESSIONS"
+id = "kv-alice"
+"#;
+
+    /// A resolved environment of mode `alice` from settings written as a table
+    fn resolved(settings: &str) -> Resolved {
+        let table: toml::Table = settings.parse().unwrap();
+        let name = table.get("name").and_then(|v| v.as_str()).map(str::to_string);
+        Resolved { env: Some("alice".to_string()), name, table }
+    }
+
+    /// The error codes in order (warnings excluded)
+    fn codes(settings: &str) -> Vec<&'static str> {
+        diagnose(&resolved(settings)).into_iter().filter(|d| d.severity == Severity::Error).map(|d| d.code).collect()
+    }
+
+    /// Settings with `extra` inserted before `[build]` (top-level keys and tables)
+    fn with(extra: &str) -> String {
+        BASE.replace("[build]", &format!("{extra}\n[build]"))
+    }
+
+    #[test]
+    fn a_complete_mode_passes() {
+        assert_eq!(diagnose(&resolved(BASE)), vec![]);
+        assert_eq!(resolved(BASE).label(), "mode alice");
+        assert_eq!(Resolved { env: None, ..resolved(BASE) }.label(), "mode default");
+    }
+
+    /// Review (2026-11-22): the name goes into the API path. Only allowed forms pass
+    #[test]
+    fn worker_name_must_be_a_plain_name() {
+        for bad in ["shop/../other", "shop?x=1", "shop#a", "Shop-Dev-Alice", "shop dev", "shop_dev", "-shop", "shop-", "", "shop.dev", "shöp"] {
+            assert_eq!(codes(&BASE.replace("shop-dev-alice", bad)), ["deploy.name_invalid"], "{bad}");
+            assert!(worker_name_problem(bad).is_some(), "{bad}");
+        }
+        assert!(worker_name_problem(&"a".repeat(64)).is_some() && worker_name_problem(&"a".repeat(63)).is_none());
+        assert!(worker_name_problem("shop-dev-alice2").is_none() && worker_name_problem("2shop").is_none());
+        assert_eq!(codes(&BASE.replace("name = \"shop-dev-alice\"\n", "")), ["deploy.name_missing"]);
+    }
+
+    /// Review (2026-11-22): cron must be an array of strings. Other shapes do not silently become "no cron" (removing the schedules)
+    #[test]
+    fn crons_must_be_a_list_of_strings() {
+        for bad in ["crons = \"0 * * * *\"", "crons = [\"0 * * * *\", 5]", "crons = [[\"0 * * * *\"]]", "crons = true", "crons = { a = 1 }"] {
+            let w = BASE.replace("crons = []", bad);
+            assert_eq!(codes(&w), ["deploy.cron_invalid"], "{bad}");
+            // The body the deploy sends cannot be built either (even if called without the check, it does not send an empty array)
+            assert!(resolved(&w).schedules_json().is_err() && resolved(&w).crons().is_err(), "{bad}");
+        }
+        // [triggers] is not a table
+        assert_eq!(codes(&BASE.replace("[triggers]\ncrons = []\n", "").replace("[build]", "triggers = \"x\"\n[build]")), ["deploy.cron_invalid"]);
+        // An explicit crons = [] becomes the removal body (an empty array)
+        assert_eq!(resolved(BASE).schedules_json().unwrap(), "[]");
+        let w = BASE.replace("crons = []", "crons = [\"0 * * * *\", \"*/5 * * * *\"]");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        assert_eq!(resolved(&w).crons().unwrap(), ["0 * * * *", "*/5 * * * *"]);
+    }
+
+    #[test]
+    fn storage_ids_are_required() {
+        assert_eq!(codes(&BASE.replace("database_id = \"bbbb\"\n", "")), ["deploy.binding_id_missing"]);
+    }
+
+    #[test]
+    fn routes_are_not_supported_yet() {
+        assert_eq!(codes(&with("routes = [{ pattern = \"example.com/*\", zone_name = \"example.com\" }]")), ["deploy.routes_unsupported"]);
+        assert_eq!(codes(&with("route = \"example.com/*\"")), ["deploy.routes_unsupported"]);
+        assert_eq!(codes(&with("routes = []\nroute = \"\"")), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn upload_bodies_match_wrangler_shapes() {
+        let w = with("preview_urls = false\n[vars]\nGREETING = \"héllo\"\nLIMITS = { max = 3 }\n[[r2_buckets]]\nbinding = \"AUDIO\"\nbucket_name = \"audio-alice\"\njurisdiction = \"eu\"").replace("crons = []", "crons = [\"*/5 * * * *\"]");
+        let me = resolved(&w);
+        assert_eq!(
+            me.upload_metadata("index.js", None),
+            concat!(
+                r#"{"main_module":"index.js","compatibility_date":"2026-11-13","#,
+                r#""cache_options":{"enabled":true},"#,
+                r#""exports":{"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}},"#,
+                r#""bindings":[{"name":"GREETING","type":"plain_text","text":"héllo"},{"name":"LIMITS","type":"json","json":{"max":3}},"#,
+                r#"{"name":"SESSIONS","type":"kv_namespace","namespace_id":"kv-alice"},{"name":"CATALOG","type":"d1","id":"bbbb"},"#,
+                r#"{"name":"AUDIO","type":"r2_bucket","bucket_name":"audio-alice","jurisdiction":"eu"}],"#,
+                r#""keep_bindings":["secret_text","secret_key"]}"#
+            )
+        );
+        assert_eq!(me.schedules_json().unwrap(), r#"[{"cron":"*/5 * * * *"}]"#);
+        assert_eq!(me.subdomain_json(), r#"{"enabled":true,"previews_enabled":false}"#);
+        assert_eq!(me.main(), Some("build/index.js"));
+    }
+
+    /// observability goes into the metadata as a table, as in Wrangler 4.162.0
+    #[test]
+    fn observability_is_applied() {
+        let w = with("[observability]\nenabled = true\nhead_sampling_rate = 0.5\n[observability.logs]\ninvocation_logs = false");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let meta = resolved(&w).upload_metadata("index.js", None);
+        assert!(meta.contains(r#""observability":{"enabled":true,"head_sampling_rate":0.5,"logs":{"invocation_logs":false}}"#), "{meta}");
+        // Not sent if not set (same as Wrangler)
+        assert!(!resolved(BASE).upload_metadata("index.js", None).contains("observability"));
+        assert_eq!(codes(&with("observability = true")), ["deploy.not_table"]);
+    }
+
+    #[test]
+    fn placeholders_are_refused() {
+        let found = diagnose(&resolved(&BASE.replace("shop-dev-alice", "shop-dev-<your-name>").replace("kv-alice", "<ID of the dev KV>")));
+        assert_eq!(found.iter().map(|d| (d.code, d.key.as_deref().unwrap())).collect::<Vec<_>>(), [("deploy.placeholder", "name"), ("deploy.placeholder", "kv_namespaces[SESSIONS].id")]);
+        assert!(found[0].fix.as_deref().unwrap().contains("dev-env.sh"));
+    }
+
+    #[test]
+    fn main_is_required() {
+        assert_eq!(codes(&BASE.replace("main = \"build/index.js\"\n", "")), ["deploy.main_missing"]);
+        assert_eq!(codes(&BASE.replace("main = \"build/index.js\"", "main = \"\"")), ["deploy.main_missing"]);
+    }
+
+    #[test]
+    fn unsupported_keys_stop() {
+        for (extra, code) in [("logpush = true", "deploy.unsupported_key"), ("[assets]\ndirectory = \".hermet/public\"\nbase_path = \"/x\"", "deploy.unsupported_key"), ("[assets]\ndirectory = \".hermet/public\"\nbinding = 1", "deploy.not_string"), ("[placement]\nmode = \"smart\"", "deploy.unsupported_key"), ("[secrets]\nrequired = [\"A\"]", "deploy.secrets_required_unsupported")] {
+            assert_eq!(codes(&with(extra)), [code], "{extra}");
+        }
+        let found = diagnose(&resolved(&with("logpush = true")));
+        assert!(found[0].message.contains("differs from cloudflare.rs"), "{}", found[0].message);
+    }
+
+    /// [assets] passes if it only has handled keys
+    #[test]
+    fn assets_are_supported() {
+        let w = with("[assets]\ndirectory = \".hermet/public\"\nbinding = \"ASSETS\"\nhtml_handling = \"none\"");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let me = resolved(&w);
+        assert!(me.has_assets());
+        // Metadata: the assets binding, plus assets.jwt and assets.config ([assets] settings and the contents of _headers). Same shape as Wrangler 4.162.0
+        let up = AssetsUpload { jwt: "J".into(), headers: Some("/a\n  X: y\n".into()), redirects: None };
+        let meta = me.upload_metadata("index.js", Some(&up));
+        assert!(meta.contains(r#"{"name":"ASSETS","type":"assets"}"#), "{meta}");
+        assert!(meta.ends_with(r#""keep_bindings":["secret_text","secret_key"],"assets":{"jwt":"J","config":{"html_handling":"none","_headers":"/a\n  X: y\n"}}}"#), "{meta}");
+        // When not uploading, neither the assets binding nor its settings are included
+        assert!(!me.upload_metadata("index.js", None).contains("assets"));
+    }
+
+    #[test]
+    fn build_command_is_worker_build_only() {
+        let w = BASE.replace("worker-build --release", "hermet-prerender");
+        assert_eq!(build_command(&w.parse::<toml::Table>().unwrap()), Ok(Build::Prerender));
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        for (command, ok) in [("worker-build --release", true), ("worker-build --release --features local-checks", true), ("hermet-prerender --x", false), ("node tools/build.cjs", false), ("worker-build --release && echo x", false), ("worker-build $FLAGS", false)] {
+            assert_eq!(codes(&BASE.replace("worker-build --release", command)).is_empty(), ok, "{command}");
+        }
+    }
+
+    #[test]
+    fn workers_dev_and_preview_urls_resolve_like_wrangler() {
+        let of = |extra: &str| {
+            let r = resolved(&with(extra));
+            (r.workers_dev(), r.preview_urls())
+        };
+        assert_eq!(of(""), (true, true));
+        assert_eq!(of("workers_dev = false"), (false, false));
+        assert_eq!(of("workers_dev = false\npreview_urls = true"), (false, true));
+        assert_eq!(of("workers_dev = true\npreview_urls = false"), (true, false));
+        // With a route, an unset workers_dev is false
+        assert_eq!(of("routes = [\"example.com/*\"]").0, false);
+        assert_eq!(of("routes = []").0, true);
+    }
+
+    /// A site configured in cloudflare.rs and only there passes; a missing cloudflare.rs, and each Wrangler configuration file
+    /// next to it, is one diagnostic naming the file. The file the build writes for wrangler dev is not at the root and passes
+    #[test]
+    fn the_configuration_is_cloudflare_rs_only() {
+        let dir = std::env::temp_dir().join(format!("hermet-config-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".hermet/wrangler")).unwrap();
+        let found = |d: &Path| diagnose_config_files(d).into_iter().map(|x| (x.code, x.file)).collect::<Vec<_>>();
+        assert_eq!(found(&dir), [("config.missing", "cloudflare.rs".to_string())]);
+        std::fs::write(dir.join("cloudflare.rs"), "").unwrap();
+        std::fs::write(dir.join(".hermet/wrangler/default.json"), "{}").unwrap();
+        assert_eq!(found(&dir), []);
+        for f in WRANGLER_FILES {
+            std::fs::write(dir.join(f), "").unwrap();
+            assert_eq!(found(&dir), [("config.wrangler_file", f.to_string())], "{f}");
+            std::fs::remove_file(dir.join(f)).unwrap();
+        }
+        for f in WRANGLER_FILES {
+            std::fs::write(dir.join(f), "").unwrap();
+        }
+        assert_eq!(found(&dir).len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,0 +1,291 @@
+GET / -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 0d8de60e
+HEAD / -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST / -> 405 | x-all: yes | body d41d8cd9
+GET /index.html -> 307 | location: / | x-all: yes | body d41d8cd9
+HEAD /index.html -> 307 | location: / | x-all: yes
+POST /index.html -> 405 | x-all: yes | body d41d8cd9
+GET /index -> 307 | location: / | x-all: yes | body d41d8cd9
+HEAD /index -> 307 | location: / | x-all: yes
+POST /index -> 405 | x-all: yes | body d41d8cd9
+GET /a.txt -> 302 | location: /new | x-all: yes | body d41d8cd9
+HEAD /a.txt -> 302 | location: /new | x-all: yes
+POST /a.txt -> 302 | location: /new | x-all: yes | body d41d8cd9
+GET /docs/b.txt -> 200 | content-type: text/plain; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 30cf3d7d
+HEAD /docs/b.txt -> 200 | content-type: text/plain; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /docs/b.txt -> 405 | x-all: yes | body d41d8cd9
+GET /docs/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 7b88d34c
+HEAD /docs/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /docs/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body ef8a41cd
+GET /docs -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 9f50bb74
+HEAD /docs -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /docs -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body e02eac10
+GET /page -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body e6666ce5
+HEAD /page -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /page -> 405 | x-all: yes | body d41d8cd9
+GET /page.html -> 307 | location: /page | x-all: yes | body d41d8cd9
+HEAD /page.html -> 307 | location: /page | x-all: yes
+POST /page.html -> 405 | x-all: yes | body d41d8cd9
+GET /page/ -> 307 | location: /page | x-all: yes | body d41d8cd9
+HEAD /page/ -> 307 | location: /page | x-all: yes
+POST /page/ -> 405 | x-all: yes | body d41d8cd9
+GET /dir -> 307 | location: /dir/ | x-all: yes | body d41d8cd9
+HEAD /dir -> 307 | location: /dir/ | x-all: yes
+POST /dir -> 405 | x-all: yes | body d41d8cd9
+GET /dir/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-page: dir | x-all: yes | body 55f11150
+HEAD /dir/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-page: dir | x-all: yes
+POST /dir/ -> 405 | x-page: dir | x-all: yes | body d41d8cd9
+GET /dir/index.html -> 307 | location: /dir/ | x-all: yes | body d41d8cd9
+HEAD /dir/index.html -> 307 | location: /dir/ | x-all: yes
+POST /dir/index.html -> 405 | x-all: yes | body d41d8cd9
+GET /dir/index -> 307 | location: /dir/ | x-all: yes | body d41d8cd9
+HEAD /dir/index -> 307 | location: /dir/ | x-all: yes
+POST /dir/index -> 405 | x-all: yes | body d41d8cd9
+GET /dir.html -> 307 | location: /dir/ | x-all: yes | body d41d8cd9
+HEAD /dir.html -> 307 | location: /dir/ | x-all: yes
+POST /dir.html -> 405 | x-all: yes | body d41d8cd9
+GET /both -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 91d844de
+HEAD /both -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /both -> 405 | x-all: yes | body d41d8cd9
+GET /both/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 5d7456d0
+HEAD /both/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /both/ -> 405 | x-all: yes | body d41d8cd9
+GET /both.html -> 307 | location: /both | x-all: yes | body d41d8cd9
+HEAD /both.html -> 307 | location: /both | x-all: yes
+POST /both.html -> 405 | x-all: yes | body d41d8cd9
+GET /both/index.html -> 307 | location: /both/ | x-all: yes | body d41d8cd9
+HEAD /both/index.html -> 307 | location: /both/ | x-all: yes
+POST /both/index.html -> 405 | x-all: yes | body d41d8cd9
+GET /sp%20ace/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 7e63edee
+HEAD /sp%20ace/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /sp%20ace/ -> 405 | x-all: yes | body d41d8cd9
+GET /sp%20ace -> 307 | location: /sp%20ace/ | x-all: yes | body d41d8cd9
+HEAD /sp%20ace -> 307 | location: /sp%20ace/ | x-all: yes
+POST /sp%20ace -> 405 | x-all: yes | body d41d8cd9
+GET /%C3%A9/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body eb62ceea
+HEAD /%C3%A9/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /%C3%A9/ -> 405 | x-all: yes | body d41d8cd9
+GET /%c3%a9/ -> 307 | location: /%C3%A9/ | x-all: yes | body d41d8cd9
+HEAD /%c3%a9/ -> 307 | location: /%C3%A9/ | x-all: yes
+POST /%c3%a9/ -> 405 | x-all: yes | body d41d8cd9
+GET /deep/index -> 307 | location: /deep/index/ | x-all: yes | body d41d8cd9
+HEAD /deep/index -> 307 | location: /deep/index/ | x-all: yes
+POST /deep/index -> 405 | x-all: yes | body d41d8cd9
+GET /deep/index/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 39c06c21
+HEAD /deep/index/ -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /deep/index/ -> 405 | x-all: yes | body d41d8cd9
+GET /deep/index/index.html -> 307 | location: /deep/index/ | x-all: yes | body d41d8cd9
+HEAD /deep/index/index.html -> 307 | location: /deep/index/ | x-all: yes
+POST /deep/index/index.html -> 405 | x-all: yes | body d41d8cd9
+GET /deep/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 25bdff62
+HEAD /deep/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /deep/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body faee8364
+GET /deep -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body bcacb723
+HEAD /deep -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /deep -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 05336c35
+GET /noext -> 200 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 9040776e
+HEAD /noext -> 200 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /noext -> 405 | x-all: yes | body d41d8cd9
+GET /noext/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 66db04ac
+HEAD /noext/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /noext/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body ea10afab
+GET /only -> 307 | location: /only/ | x-all: yes | body d41d8cd9
+HEAD /only -> 307 | location: /only/ | x-all: yes
+POST /only -> 405 | x-all: yes | body d41d8cd9
+GET /only/?a=1&b=2 -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 618bd2a0
+HEAD /only/?a=1&b=2 -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /only/?a=1&b=2 -> 405 | x-all: yes | body d41d8cd9
+GET /only?x=1 -> 307 | location: /only/?x=1 | x-all: yes | body d41d8cd9
+HEAD /only?x=1 -> 307 | location: /only/?x=1 | x-all: yes
+POST /only?x=1 -> 405 | x-all: yes | body d41d8cd9
+GET /assets/x.js -> 200 | content-type: text/javascript; charset=utf-8 | cache-control: public, max-age=31536000, immutable, no-transform | x-all: yes | body 7ef03f71
+HEAD /assets/x.js -> 200 | content-type: text/javascript; charset=utf-8 | cache-control: public, max-age=31536000, immutable, no-transform | x-all: yes
+POST /assets/x.js -> 405 | cache-control: public, max-age=31536000, immutable, no-transform | x-all: yes | body d41d8cd9
+GET /assets/x.js?v=1 -> 200 | content-type: text/javascript; charset=utf-8 | cache-control: public, max-age=31536000, immutable, no-transform | x-all: yes | body 7ef03f71
+HEAD /assets/x.js?v=1 -> 200 | content-type: text/javascript; charset=utf-8 | cache-control: public, max-age=31536000, immutable, no-transform | x-all: yes
+POST /assets/x.js?v=1 -> 405 | cache-control: public, max-age=31536000, immutable, no-transform | x-all: yes | body d41d8cd9
+GET /assets/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 6c5d9314
+HEAD /assets/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /assets/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 7374738e
+GET /assets/none.js -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 1482da71
+HEAD /assets/none.js -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /assets/none.js -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body b635b83a
+GET /nothing -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 8432fbdd
+HEAD /nothing -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /nothing -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body ad0b2c20
+GET /nothing/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 839c7c0a
+HEAD /nothing/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /nothing/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body abafd63f
+GET /old -> 301 | location: /new | x-all: yes | x-old: 1 | body d41d8cd9
+HEAD /old -> 301 | location: /new | x-all: yes | x-old: 1
+POST /old -> 301 | location: /new | x-all: yes | x-old: 1 | body d41d8cd9
+GET /old?keep=1 -> 301 | location: /new?keep=1 | x-all: yes | x-old: 1 | body d41d8cd9
+HEAD /old?keep=1 -> 301 | location: /new?keep=1 | x-all: yes | x-old: 1
+POST /old?keep=1 -> 301 | location: /new?keep=1 | x-all: yes | x-old: 1 | body d41d8cd9
+GET /old/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 578bf754
+HEAD /old/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /old/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 067b33df
+GET /old-default -> 302 | location: /new | x-all: yes | body d41d8cd9
+HEAD /old-default -> 302 | location: /new | x-all: yes
+POST /old-default -> 302 | location: /new | x-all: yes | body d41d8cd9
+GET /tmp307 -> 307 | location: /new | x-all: yes | body d41d8cd9
+HEAD /tmp307 -> 307 | location: /new | x-all: yes
+POST /tmp307 -> 307 | location: /new | x-all: yes | body d41d8cd9
+GET /perm308 -> 308 | location: /new | x-all: yes | body d41d8cd9
+HEAD /perm308 -> 308 | location: /new | x-all: yes
+POST /perm308 -> 308 | location: /new | x-all: yes | body d41d8cd9
+GET /see303 -> 303 | location: /new?x=1#frag | x-all: yes | body d41d8cd9
+HEAD /see303 -> 303 | location: /new?x=1#frag | x-all: yes
+POST /see303 -> 303 | location: /new?x=1#frag | x-all: yes | body d41d8cd9
+GET /see303?mine=2 -> 303 | location: /new?x=1#frag | x-all: yes | body d41d8cd9
+HEAD /see303?mine=2 -> 303 | location: /new?x=1#frag | x-all: yes
+POST /see303?mine=2 -> 303 | location: /new?x=1#frag | x-all: yes | body d41d8cd9
+GET /ext -> 301 | location: https://example.com/landing | x-all: yes | body d41d8cd9
+HEAD /ext -> 301 | location: https://example.com/landing | x-all: yes
+POST /ext -> 301 | location: https://example.com/landing | x-all: yes | body d41d8cd9
+GET /ext-query?mine=2 -> 302 | location: https://example.com/landing?fixed=1 | x-all: yes | body d41d8cd9
+HEAD /ext-query?mine=2 -> 302 | location: https://example.com/landing?fixed=1 | x-all: yes
+POST /ext-query?mine=2 -> 302 | location: https://example.com/landing?fixed=1 | x-all: yes | body d41d8cd9
+GET /ext?mine=2 -> 301 | location: https://example.com/landing?mine=2 | x-all: yes | body d41d8cd9
+HEAD /ext?mine=2 -> 301 | location: https://example.com/landing?mine=2 | x-all: yes
+POST /ext?mine=2 -> 301 | location: https://example.com/landing?mine=2 | x-all: yes | body d41d8cd9
+GET /proxy -> 200 | content-type: text/plain; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | x-proxy: 1 | body bf072e91
+HEAD /proxy -> 200 | content-type: text/plain; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | x-proxy: 1
+POST /proxy -> 405 | x-all: yes | x-proxy: 1 | body d41d8cd9
+GET /proxy-page -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 55f11150
+HEAD /proxy-page -> 200 | content-type: text/html; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /proxy-page -> 405 | x-all: yes | body d41d8cd9
+GET /proxy-missing -> 404 | x-all: yes | body d41d8cd9
+HEAD /proxy-missing -> 404 | x-all: yes
+POST /proxy-missing -> 404 | x-all: yes | body d41d8cd9
+GET /dup -> 302 | location: /first | x-all: yes | body d41d8cd9
+HEAD /dup -> 302 | location: /first | x-all: yes
+POST /dup -> 302 | location: /first | x-all: yes | body d41d8cd9
+GET /bad-status -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body b3f1017d
+HEAD /bad-status -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /bad-status -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 3bc34c8d
+GET /too -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 10f17f02
+HEAD /too -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /too -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 9f5585e3
+GET /relative -> 302 | location: /new | x-all: yes | body d41d8cd9
+HEAD /relative -> 302 | location: /new | x-all: yes
+POST /relative -> 302 | location: /new | x-all: yes | body d41d8cd9
+GET /from -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body a8de2220
+HEAD /from -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /from -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 3a58eb2e
+GET /to-relative -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 90c86f96
+HEAD /to-relative -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /to-relative -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 93bd92ef
+GET /loop/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 8fe8ebae
+HEAD /loop/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /loop/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 65fc1641
+GET /blog/2026/post -> 301 | location: /posts/2026/post | x-all: yes | body d41d8cd9
+HEAD /blog/2026/post -> 301 | location: /posts/2026/post | x-all: yes
+POST /blog/2026/post -> 301 | location: /posts/2026/post | x-all: yes | body d41d8cd9
+GET /blog/ -> 301 | location: /posts/ | x-all: yes | body d41d8cd9
+HEAD /blog/ -> 301 | location: /posts/ | x-all: yes
+POST /blog/ -> 301 | location: /posts/ | x-all: yes | body d41d8cd9
+GET /blog -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body d0086d7f
+HEAD /blog -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /blog -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 8b8c29e0
+GET /user/42/post/7 -> 302 | location: /u/42/p/7 | x-user: 42 | x-all: yes | body d41d8cd9
+HEAD /user/42/post/7 -> 302 | location: /u/42/p/7 | x-user: 42 | x-all: yes
+POST /user/42/post/7 -> 302 | location: /u/42/p/7 | x-user: 42 | x-all: yes | body d41d8cd9
+GET /user/42/post/7/extra -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 265002e5
+HEAD /user/42/post/7/extra -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /user/42/post/7/extra -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body d2363d2e
+GET /user/42/other -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 1f96828d
+HEAD /user/42/other -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /user/42/other -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 8865e86e
+GET /after-dynamic -> 301 | location: /new | x-all: yes | body d41d8cd9
+HEAD /after-dynamic -> 301 | location: /new | x-all: yes
+POST /after-dynamic -> 301 | location: /new | x-all: yes | body d41d8cd9
+GET /files/a/b.png -> 302 | location: https://cdn.example.com/a/b.png | x-all: yes | body d41d8cd9
+HEAD /files/a/b.png -> 302 | location: https://cdn.example.com/a/b.png | x-all: yes
+POST /files/a/b.png -> 302 | location: https://cdn.example.com/a/b.png | x-all: yes | body d41d8cd9
+GET /px/b.txt -> 200 | content-type: text/plain; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes | body 30cf3d7d
+HEAD /px/b.txt -> 200 | content-type: text/plain; charset=utf-8 | cache-control: public, max-age=0, must-revalidate | x-all: yes
+POST /px/b.txt -> 405 | x-all: yes | body d41d8cd9
+GET /px/missing.txt -> 404 | x-all: yes | body d41d8cd9
+HEAD /px/missing.txt -> 404 | x-all: yes
+POST /px/missing.txt -> 404 | x-all: yes | body d41d8cd9
+GET /multi//slash/x -> 302 | location: /m/x | x-all: yes | body d41d8cd9
+HEAD /multi//slash/x -> 302 | location: /m/x | x-all: yes
+POST /multi//slash/x -> 302 | location: /m/x | x-all: yes | body d41d8cd9
+GET /multi/slash/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 676fa874
+HEAD /multi/slash/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /multi/slash/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 3fe9f737
+GET /q/hello?own=1 -> 302 | location: /search?term=hello | x-all: yes | body d41d8cd9
+HEAD /q/hello?own=1 -> 302 | location: /search?term=hello | x-all: yes
+POST /q/hello?own=1 -> 302 | location: /search?term=hello | x-all: yes | body d41d8cd9
+GET /dot.path/n -> 302 | location: /d/n | x-all: yes | body d41d8cd9
+HEAD /dot.path/n -> 302 | location: /d/n | x-all: yes
+POST /dot.path/n -> 302 | location: /d/n | x-all: yes | body d41d8cd9
+GET /dotXpath/n -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body cea83b11
+HEAD /dotXpath/n -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /dotXpath/n -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 733e2601
+GET /trail/ -> 302 | location: /new | x-all: yes | body d41d8cd9
+HEAD /trail/ -> 302 | location: /new | x-all: yes
+POST /trail/ -> 302 | location: /new | x-all: yes | body d41d8cd9
+GET /trail -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 0994be94
+HEAD /trail -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /trail -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body d222f37c
+GET /g/old/ -> 302 | location: /new | x-all: yes | body d41d8cd9
+HEAD /g/old/ -> 302 | location: /new | x-all: yes
+POST /g/old/ -> 302 | location: /new | x-all: yes | body d41d8cd9
+GET /g/x/../old/ -> 302 | location: /new | x-all: yes | body d41d8cd9
+HEAD /g/x/../old/ -> 302 | location: /new | x-all: yes
+POST /g/x/../old/ -> 302 | location: /new | x-all: yes | body d41d8cd9
+GET /dir// -> 307 | location: /dir/ | x-all: yes | body d41d8cd9
+HEAD /dir// -> 307 | location: /dir/ | x-all: yes
+POST /dir// -> 405 | x-all: yes | body d41d8cd9
+GET //dir/ -> 307 | location: /dir/ | x-all: yes | body d41d8cd9
+HEAD //dir/ -> 307 | location: /dir/ | x-all: yes
+POST //dir/ -> 405 | x-all: yes | body d41d8cd9
+GET /a.txt/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 3f9b7c08
+HEAD /a.txt/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /a.txt/ -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body e78734ce
+GET /A.TXT -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 16f2ac88
+HEAD /A.TXT -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /A.TXT -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 63404e73
+GET /page.HTML -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body c6716f22
+HEAD /page.HTML -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /page.HTML -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body ab0837a0
+GET /%2e%2e/a.txt -> 302 | location: /new | x-all: yes | body d41d8cd9
+HEAD /%2e%2e/a.txt -> 302 | location: /new | x-all: yes
+POST /%2e%2e/a.txt -> 302 | location: /new | x-all: yes | body d41d8cd9
+GET /docs/../a.txt -> 302 | location: /new | x-all: yes | body d41d8cd9
+HEAD /docs/../a.txt -> 302 | location: /new | x-all: yes
+POST /docs/../a.txt -> 302 | location: /new | x-all: yes | body d41d8cd9
+GET /dir/index.html?x=1 -> 307 | location: /dir/?x=1 | x-all: yes | body d41d8cd9
+HEAD /dir/index.html?x=1 -> 307 | location: /dir/?x=1 | x-all: yes
+POST /dir/index.html?x=1 -> 405 | x-all: yes | body d41d8cd9
+GET /x-host -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 4e28ca26
+HEAD /x-host -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /x-host -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body c85e2711
+GET /pre/1/2 -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 719094f0
+HEAD /pre/1/2 -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /pre/1/2 -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 501e147a
+GET /two/a/b -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body ae26ce93
+HEAD /two/a/b -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /two/a/b -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 77fc386d
+GET /qhost -> 302 | location: https://example.com/?a=1/ | x-all: yes | body d41d8cd9
+HEAD /qhost -> 302 | location: https://example.com/?a=1/ | x-all: yes
+POST /qhost -> 302 | location: https://example.com/?a=1/ | x-all: yes | body d41d8cd9
+GET /fhost -> 302 | location: https://example.com/#frag/ | x-all: yes | body d41d8cd9
+HEAD /fhost -> 302 | location: https://example.com/#frag/ | x-all: yes
+POST /fhost -> 302 | location: https://example.com/#frag/ | x-all: yes | body d41d8cd9
+GET /after-bad -> 301 | location: /new | x-all: yes | body d41d8cd9
+HEAD /after-bad -> 301 | location: /new | x-all: yes
+POST /after-bad -> 301 | location: /new | x-all: yes | body d41d8cd9
+GET /bad-dyn/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 2789c148
+HEAD /bad-dyn/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /bad-dyn/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body e9432990
+GET /h/1/2 -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 4c276ca2
+HEAD /h/1/2 -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /h/1/2 -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 949e8656
+GET /hh/a/b -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 957d8240
+HEAD /hh/a/b -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /hh/a/b -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 7a06e101
+GET /h1/7/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body 3876e70e
+HEAD /h1/7/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker
+POST /h1/7/x -> 200 | content-type: text/plain;charset=UTF-8 | x-from: worker | body eb840843

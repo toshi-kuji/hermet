@@ -1,0 +1,892 @@
+{
+ "sqlite": "3.53.1",
+ "cases": [
+  {
+   "name": "a column added later",
+   "files": [
+    "CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL);\nCREATE INDEX products_name ON products (name);",
+    "INSERT INTO products VALUES ('1', 'tea');",
+    "ALTER TABLE products ADD COLUMN sold_out_purged_at INTEGER NOT NULL DEFAULT 0;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "products",
+      "CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL)"
+     ],
+     [
+      "products_name",
+      "CREATE INDEX products_name ON products (name)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL)"
+     ],
+     [
+      "products_name",
+      "CREATE INDEX products_name ON products (name)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL, sold_out_purged_at INTEGER NOT NULL DEFAULT 0)"
+     ],
+     [
+      "products_name",
+      "CREATE INDEX products_name ON products (name)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a column added, then dropped",
+   "files": [
+    "CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL);",
+    "ALTER TABLE products ADD COLUMN sold_out_purged_at INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE products DROP COLUMN sold_out_purged_at;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "products",
+      "CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL, sold_out_purged_at INTEGER NOT NULL DEFAULT 0)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT NOT NULL)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a column renamed later (it has an index)",
+   "files": [
+    "CREATE TABLE products (id TEXT PRIMARY KEY);\nCREATE INDEX products_id ON products (id);",
+    "ALTER TABLE products RENAME COLUMN id TO code;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "products",
+      "CREATE TABLE products (id TEXT PRIMARY KEY)"
+     ],
+     [
+      "products_id",
+      "CREATE INDEX products_id ON products (id)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (code TEXT PRIMARY KEY)"
+     ],
+     [
+      "products_id",
+      "CREATE INDEX products_id ON products (code)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a column added, then renamed",
+   "files": [
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY);",
+    "ALTER TABLE notes ADD COLUMN body TEXT;",
+    "ALTER TABLE notes RENAME COLUMN body TO text;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY)"
+     ]
+    ],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"
+     ]
+    ],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a column added, then another renamed",
+   "files": [
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT);",
+    "ALTER TABLE notes ADD COLUMN body TEXT;",
+    "ALTER TABLE notes RENAME COLUMN title TO heading;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT)"
+     ]
+    ],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT, body TEXT)"
+     ]
+    ],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, heading TEXT, body TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a column dropped later",
+   "files": [
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, draft TEXT);",
+    "ALTER TABLE notes DROP COLUMN draft;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT, draft TEXT)"
+     ]
+    ],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table renamed later (it has an index)",
+   "files": [
+    "CREATE TABLE a (x TEXT);\nCREATE INDEX a_x ON a (x);",
+    "ALTER TABLE a RENAME TO b;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (x TEXT)"
+     ],
+     [
+      "a_x",
+      "CREATE INDEX a_x ON a (x)"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (x TEXT)"
+     ],
+     [
+      "a_x",
+      "CREATE INDEX a_x ON \"b\" (x)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table renamed, then given a column",
+   "files": [
+    "CREATE TABLE a (x TEXT);",
+    "ALTER TABLE a RENAME TO b;",
+    "ALTER TABLE b ADD COLUMN y TEXT;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (x TEXT)"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (x TEXT)"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (x TEXT, y TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table renamed, then dropped",
+   "files": [
+    "CREATE TABLE a (x TEXT);",
+    "ALTER TABLE a RENAME TO b;",
+    "DROP TABLE b;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (x TEXT)"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (x TEXT)"
+     ]
+    ],
+    []
+   ]
+  },
+  {
+   "name": "a table renamed, and its old name made again",
+   "files": [
+    "CREATE TABLE a (x TEXT);",
+    "ALTER TABLE a RENAME TO b;",
+    "CREATE TABLE a (y INTEGER);"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (x TEXT)"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (x TEXT)"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (x TEXT)"
+     ],
+     [
+      "a",
+      "CREATE TABLE a (y INTEGER)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table made again (new table, copy, drop, rename)",
+   "files": [
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);\nCREATE INDEX notes_body ON notes (body);",
+    "CREATE TABLE notes_new (id INTEGER PRIMARY KEY, body TEXT NOT NULL);\nINSERT INTO notes_new SELECT id, body FROM notes;\nDROP TABLE notes;\nALTER TABLE notes_new RENAME TO notes;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"
+     ],
+     [
+      "notes_body",
+      "CREATE INDEX notes_body ON notes (body)"
+     ]
+    ],
+    [
+     [
+      "notes",
+      "CREATE TABLE \"notes\" (id INTEGER PRIMARY KEY, body TEXT NOT NULL)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table and its index dropped later",
+   "files": [
+    "CREATE TABLE posts (id INTEGER PRIMARY KEY);\nCREATE TABLE post_inputs (id INTEGER PRIMARY KEY, at INTEGER);\nCREATE INDEX post_inputs_by_time ON post_inputs (at);",
+    "DROP TABLE post_inputs;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "post_inputs",
+      "CREATE TABLE post_inputs (id INTEGER PRIMARY KEY, at INTEGER)"
+     ],
+     [
+      "post_inputs_by_time",
+      "CREATE INDEX post_inputs_by_time ON post_inputs (at)"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "an index dropped later",
+   "files": [
+    "CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT);\nCREATE INDEX posts_by_slug ON posts (slug);",
+    "DROP INDEX posts_by_slug;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT)"
+     ],
+     [
+      "posts_by_slug",
+      "CREATE INDEX posts_by_slug ON posts (slug)"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "an index dropped and made again as unique",
+   "files": [
+    "CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT);\nCREATE INDEX posts_by_slug ON posts (slug);",
+    "DROP INDEX posts_by_slug;\nCREATE UNIQUE INDEX posts_by_slug ON posts (slug);"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT)"
+     ],
+     [
+      "posts_by_slug",
+      "CREATE INDEX posts_by_slug ON posts (slug)"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT)"
+     ],
+     [
+      "posts_by_slug",
+      "CREATE UNIQUE INDEX posts_by_slug ON posts (slug)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table dropped and made again under its name",
+   "files": [
+    "CREATE TABLE cache (k TEXT PRIMARY KEY, v TEXT);",
+    "DROP TABLE cache;\nCREATE TABLE cache (k TEXT PRIMARY KEY, v BLOB, at INTEGER);"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "cache",
+      "CREATE TABLE cache (k TEXT PRIMARY KEY, v TEXT)"
+     ]
+    ],
+    [
+     [
+      "cache",
+      "CREATE TABLE cache (k TEXT PRIMARY KEY, v BLOB, at INTEGER)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a default that differs only inside its quotes",
+   "files": [
+    "CREATE TABLE t (a TEXT DEFAULT 'a, b');",
+    "DROP TABLE t;\nCREATE TABLE t (a TEXT DEFAULT 'a,b');"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "t",
+      "CREATE TABLE t (a TEXT DEFAULT 'a, b')"
+     ]
+    ],
+    [
+     [
+      "t",
+      "CREATE TABLE t (a TEXT DEFAULT 'a,b')"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a trigger named like a table",
+   "files": [
+    "CREATE TABLE log (x TEXT);\nCREATE TRIGGER items AFTER INSERT ON log BEGIN SELECT 1; END;",
+    "CREATE TABLE items (id INTEGER PRIMARY KEY);",
+    "ALTER TABLE items ADD COLUMN name TEXT;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "log",
+      "CREATE TABLE log (x TEXT)"
+     ]
+    ],
+    [
+     [
+      "log",
+      "CREATE TABLE log (x TEXT)"
+     ],
+     [
+      "items",
+      "CREATE TABLE items (id INTEGER PRIMARY KEY)"
+     ]
+    ],
+    [
+     [
+      "log",
+      "CREATE TABLE log (x TEXT)"
+     ],
+     [
+      "items",
+      "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "examples/shop",
+   "files": [
+    "-- Products of the sample shop: the same for everyone; only the administrator changes them (plan chapter 13).\n-- A table of the shop's one database. Applied with `hermet d1 migrate DB` (README.md); for a local run, see README.md.\nCREATE TABLE products (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  price INTEGER NOT NULL,\n  in_stock INTEGER NOT NULL,\n  is_new INTEGER NOT NULL,\n  sort INTEGER NOT NULL,\n  -- Product details as converted HTML (trusted HTML; Hermet checks it against the allowlist when reading it; plan 10.3, D29)\n  details_html TEXT NOT NULL DEFAULT ''\n);\n\n-- The purge queue (Hermet reads and writes it; plan 7.4, D38). External tools write \"what to purge\" in the same transaction as their data update:\n--   INSERT INTO hermet_purge_queue (kind, value) VALUES ('page', '/products/1');   -- kind is page, tag, prefix, or everything (with an empty value)\nCREATE TABLE IF NOT EXISTS hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n);\n",
+    "-- The six sample products (tests/ expect them: product 4 and 6 are out of stock).\nINSERT INTO products (id, name, description, price, in_stock, is_new, sort, details_html) VALUES\n  ('1', 'Roasted coffee beans 200g', 'Dark roast. Roasted after you order.', 1280, 1, 0, 1, '<h2 id=\"c-taste\">Taste</h2><p>A bold, bitter dark roast that <strong>goes well with milk</strong>.</p><ul><li>Origin: Brazil, Colombia</li><li>Roast: dark (full city)</li></ul><p>Also available as <a href=\"/products/3\">decaf</a>.</p>'),\n  ('2', 'Drip bags <pack of 10>', 'Just add hot water. \"Easy\" & aromatic.', 980, 1, 0, 2, '<p>Single-cup <em>drip bags</em>.</p><table><thead><tr><th scope=\"col\">Cups</th><th scope=\"col\">Hot water</th></tr></thead><tbody><tr><td>1 cup</td><td>140 ml</td></tr></tbody></table>'),\n  ('3', 'Decaf 200g', 'A gentle medium roast you can drink at night.', 1380, 1, 1, 3, '<p>Beans with 97% of the caffeine removed.<br>Safe to drink at night.</p>'),\n  ('4', 'Seasonal blend 200g', 'A chocolate-like sweetness for winter.', 1480, 0, 1, 4, '<p>A limited winter blend. Roast: <ruby>medium-dark<rp>(</rp><rt>city+</rt><rp>)</rp></ruby>.</p>'),\n  ('5', 'Stainless steel dripper', 'A fine-mesh dripper that needs no paper filters.', 3200, 1, 0, 5, '<dl><dt>Material</dt><dd>Stainless steel</dd><dt>Size</dt><dd>For 1 to 4 cups</dd></dl><p>See <a href=\"https://example.com/dripper\">the maker site</a> for how to use it.</p>'),\n  ('6', 'Paper filters, 100 pack', 'For 1 to 4 cups.', 420, 0, 0, 6, '');\n",
+    "-- User data of the sample shop (carts, recent views): tables of the shop's one database, next to the products.\n-- The site reads and writes them only through Deps (forms, the API, Server Islands). Hermet does not keep a page's load\n-- from naming them: a load gets no session and may only SELECT, and which tables it reads is the site's to get right\n-- (no load of this site reads these; plan chapter 13).\nCREATE TABLE IF NOT EXISTS cart_items (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS cart_items_user ON cart_items (user_id, seq);\n\n-- Recently viewed products (a per-user part for measurement V12). One row is written each time a product page is opened.\nCREATE TABLE IF NOT EXISTS recent_views (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS recent_views_user ON recent_views (user_id, seq);\n",
+    "-- When the cached pages of a sold-out product were last purged because someone tried to add it to the cart\n-- (src/api/cart.rs). Unix seconds; 0 = never. The purge is done at most once a minute per product: one UPDATE both\n-- checks and records it, so a visitor who sends the form again and again causes one purge, and no write after it.\nALTER TABLE products ADD COLUMN sold_out_purged_at INTEGER NOT NULL DEFAULT 0;\n",
+    "-- The column of 0004 is not used any more: the cart form no longer purges (src/api/cart.rs says why), so there is no\n-- purge of its to limit. Applied SQL is not edited: 0004 stays, and this file takes the column away again.\nALTER TABLE products DROP COLUMN sold_out_purged_at;\n"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "products",
+      "CREATE TABLE products (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  price INTEGER NOT NULL,\n  in_stock INTEGER NOT NULL,\n  is_new INTEGER NOT NULL,\n  sort INTEGER NOT NULL,\n  -- Product details as converted HTML (trusted HTML; Hermet checks it against the allowlist when reading it; plan 10.3, D29)\n  details_html TEXT NOT NULL DEFAULT ''\n)"
+     ],
+     [
+      "hermet_purge_queue",
+      "CREATE TABLE hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n)"
+     ],
+     [
+      "sqlite_sequence",
+      "CREATE TABLE sqlite_sequence(name,seq)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  price INTEGER NOT NULL,\n  in_stock INTEGER NOT NULL,\n  is_new INTEGER NOT NULL,\n  sort INTEGER NOT NULL,\n  -- Product details as converted HTML (trusted HTML; Hermet checks it against the allowlist when reading it; plan 10.3, D29)\n  details_html TEXT NOT NULL DEFAULT ''\n)"
+     ],
+     [
+      "hermet_purge_queue",
+      "CREATE TABLE hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n)"
+     ],
+     [
+      "sqlite_sequence",
+      "CREATE TABLE sqlite_sequence(name,seq)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  price INTEGER NOT NULL,\n  in_stock INTEGER NOT NULL,\n  is_new INTEGER NOT NULL,\n  sort INTEGER NOT NULL,\n  -- Product details as converted HTML (trusted HTML; Hermet checks it against the allowlist when reading it; plan 10.3, D29)\n  details_html TEXT NOT NULL DEFAULT ''\n)"
+     ],
+     [
+      "hermet_purge_queue",
+      "CREATE TABLE hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n)"
+     ],
+     [
+      "sqlite_sequence",
+      "CREATE TABLE sqlite_sequence(name,seq)"
+     ],
+     [
+      "cart_items",
+      "CREATE TABLE cart_items (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n)"
+     ],
+     [
+      "cart_items_user",
+      "CREATE INDEX cart_items_user ON cart_items (user_id, seq)"
+     ],
+     [
+      "recent_views",
+      "CREATE TABLE recent_views (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n)"
+     ],
+     [
+      "recent_views_user",
+      "CREATE INDEX recent_views_user ON recent_views (user_id, seq)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  price INTEGER NOT NULL,\n  in_stock INTEGER NOT NULL,\n  is_new INTEGER NOT NULL,\n  sort INTEGER NOT NULL,\n  -- Product details as converted HTML (trusted HTML; Hermet checks it against the allowlist when reading it; plan 10.3, D29)\n  details_html TEXT NOT NULL DEFAULT ''\n, sold_out_purged_at INTEGER NOT NULL DEFAULT 0)"
+     ],
+     [
+      "hermet_purge_queue",
+      "CREATE TABLE hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n)"
+     ],
+     [
+      "sqlite_sequence",
+      "CREATE TABLE sqlite_sequence(name,seq)"
+     ],
+     [
+      "cart_items",
+      "CREATE TABLE cart_items (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n)"
+     ],
+     [
+      "cart_items_user",
+      "CREATE INDEX cart_items_user ON cart_items (user_id, seq)"
+     ],
+     [
+      "recent_views",
+      "CREATE TABLE recent_views (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n)"
+     ],
+     [
+      "recent_views_user",
+      "CREATE INDEX recent_views_user ON recent_views (user_id, seq)"
+     ]
+    ],
+    [
+     [
+      "products",
+      "CREATE TABLE products (\n  id TEXT PRIMARY KEY,\n  name TEXT NOT NULL,\n  description TEXT NOT NULL,\n  price INTEGER NOT NULL,\n  in_stock INTEGER NOT NULL,\n  is_new INTEGER NOT NULL,\n  sort INTEGER NOT NULL,\n  -- Product details as converted HTML (trusted HTML; Hermet checks it against the allowlist when reading it; plan 10.3, D29)\n  details_html TEXT NOT NULL DEFAULT ''\n)"
+     ],
+     [
+      "hermet_purge_queue",
+      "CREATE TABLE hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n)"
+     ],
+     [
+      "sqlite_sequence",
+      "CREATE TABLE sqlite_sequence(name,seq)"
+     ],
+     [
+      "cart_items",
+      "CREATE TABLE cart_items (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n)"
+     ],
+     [
+      "cart_items_user",
+      "CREATE INDEX cart_items_user ON cart_items (user_id, seq)"
+     ],
+     [
+      "recent_views",
+      "CREATE TABLE recent_views (\n  seq INTEGER PRIMARY KEY AUTOINCREMENT,\n  user_id TEXT NOT NULL,\n  product_id TEXT NOT NULL\n)"
+     ],
+     [
+      "recent_views_user",
+      "CREATE INDEX recent_views_user ON recent_views (user_id, seq)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "examples/knowledge-base",
+   "files": [
+    "-- Published articles (shared data). Pages and the search API only read this table; in stage 2 a scheduled job copies\n-- approved posts into it.\nCREATE TABLE articles (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  author TEXT NOT NULL,\n  tags TEXT NOT NULL DEFAULT '',\n  published_at TEXT NOT NULL\n);\nCREATE INDEX articles_by_date ON articles (published_at);\n",
+    "-- Sample articles for stage 1. Each one is the published version of a post in the POSTS database (same author and slug).\nINSERT INTO articles (slug, title, summary, body, author, tags, published_at) VALUES\n('shared-html-and-islands', 'Shared HTML and Islands', 'Why a page is split into HTML that everyone shares and the parts that differ per visitor.',\n'A Hermet page is rendered on the server. The part that is the same for every visitor is rendered by the Renderer and kept in Workers Cache, so the next visitor gets it without running the page''s code again.\n\nWhat differs per visitor, such as a login state or a cart, is a Server Island. The Gate renders it for each request and streams it after the shared HTML, in the same response.\n\nBehaviour in the browser is a Client Island: a custom element with a small script. It never carries data that belongs to one user.',\n'alice', 'islands, cache, basics', '2026-11-02'),\n('caching-until-the-next-deploy', 'Caching until the next deploy', 'Pages that change only when the code changes can stay cached until the next deploy.',\n'A page whose content ships with the code, such as an about page, can use .until_deploy(). Its HTML stays in Workers Cache until a new version of the Worker is deployed, because the version is part of the cache key.\n\nPages that read data use a TTL instead, and can be purged by tag when the data changes.',\n'alice', 'cache, deploy', '2026-11-06'),\n('purging-by-tag', 'Purging cached pages by tag', 'Give pages tags, then purge every page with a tag when the data behind it changes.',\n'A page can carry tags, for example \"articles\" and \"article-purging-by-tag\". When a form or a scheduled job changes the data, it purges by tag, and the next request renders the page again.\n\nPurge is rate-limited. When a purge is refused, the page stays as it was until its TTL ends, so choose a TTL you can live with.',\n'bob', 'cache, purge', '2026-11-10'),\n('forms-and-the-303', 'Forms and the 303', 'A form changes data on the server and sends the browser to the next page with a 303.',\n'A form handler can only answer with a redirect. The browser then asks for the next page with a GET, and that page is rendered from the data as it is now. This is Post/Redirect/Get.\n\nHermet checks that a form''s POST comes from the same site before the handler runs.',\n'bob', 'forms, security', '2026-11-14'),\n('search-with-a-get-api', 'Searching with a GET API', 'Pages do not receive the query string, so a search goes through a read-only GET API.',\n'The HTML of a page is shared, so it cannot depend on what one visitor typed. A search box is a Client Island that sends the words to Api::get, which receives the query, reads the shared data and is never cached.\n\nThe words go into the SQL as bound values, and % and _ in a word match themselves.',\n'carol', 'search, api', '2026-11-18'),\n('downloads-for-one-user', 'Downloads for one user', 'Download::private serves a file only to a signed-in user, and only that user''s rows.',\n'A private download needs a session: without one, Hermet answers 401 and never calls the handler. The handler chooses the rows by the session''s user, never by anything in the request.\n\nA CSV of your own posts is built in memory and returned with File::bytes. A field that a spreadsheet would read as a formula gets a leading quote.',\n'carol', 'downloads, csv, sessions', '2026-11-22'),\n('state-lives-on-the-server', 'Where state lives', 'Most Hermet sites need no client-side store: the server puts together what each page needs.',\n'Each navigation is a new page from the server, so nothing in browser memory has to be carried over. A form changes the one copy of the data on the server and the 303 shows the result.\n\nWhat stays in the browser is what is happening on screen: editing, reviewing, sending, a menu open.',\n'alice', 'state, basics', '2026-11-26');\n",
+    "-- The tags column in its one form: valid tags joined by commas, with no spaces (\"islands,cache,basics\"). The sample rows\n-- had \", \" between tags. The article page and the tag pages both read the column literally from here on\n-- (src/tags.rs: canonical, of_column; src/articles.rs: tagged).\nUPDATE articles SET tags = replace(tags, ' ', '');\n",
+    "-- Each user's posts, in the same database as the articles (one database, a table per kind of data).\n-- A post is submitted when its author sends the form, and published when the editor approves it: the approval form\n-- writes the article and marks the post in one transaction. 'draft' is used by the sample rows only.\n-- author is the session's user ID (random for a writer); author_name is the name to show.\nCREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author TEXT NOT NULL,\n  author_name TEXT NOT NULL DEFAULT '',\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL DEFAULT '',\n  body TEXT NOT NULL DEFAULT '',\n  tags TEXT NOT NULL DEFAULT '',\n  status TEXT NOT NULL CHECK (status IN ('draft', 'submitted', 'published')),\n  slug TEXT,\n  updated_at TEXT NOT NULL\n);\nCREATE INDEX posts_by_author ON posts (author, updated_at);\nCREATE INDEX posts_by_status ON posts (status);\n-- Two posts never get the same slug (it ends with the post's ID; this makes it a rule of the table too)\nCREATE UNIQUE INDEX posts_by_slug ON posts (slug) WHERE slug IS NOT NULL;\n\n-- An input that failed the checks, held for its author so the correction page can show it again with the reasons\n-- (errors: \"title:blank;body:too_long\"). One row per author, replaced by the next failed input; not a post, never in\n-- the CSV. Kept for an hour (at: seconds since 1970): rows past it are not read, and are removed when the next input\n-- is held.\nCREATE TABLE post_inputs (\n  author TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  tags TEXT NOT NULL,\n  errors TEXT NOT NULL,\n  at INTEGER NOT NULL\n);\nCREATE INDEX post_inputs_by_time ON post_inputs (at);\n",
+    "-- Sample posts for stage 1: the published ones match the articles in the articles table. Some titles hold a comma, a\n-- double quote, or start with \"-\", to show how the CSV keeps them as text.\nINSERT INTO posts (id, author, author_name, title, status, slug, updated_at) VALUES\n(1, 'alice', 'alice', 'Shared HTML and Islands', 'published', 'shared-html-and-islands', '2026-11-02'),\n(2, 'alice', 'alice', 'Caching until the next deploy', 'published', 'caching-until-the-next-deploy', '2026-11-06'),\n(3, 'alice', 'alice', 'Where state lives', 'published', 'state-lives-on-the-server', '2026-11-26'),\n(4, 'alice', 'alice', 'Layouts, frames, and the header Island', 'draft', NULL, '2026-11-27'),\n(5, 'bob', 'bob', 'Purging cached pages by tag', 'published', 'purging-by-tag', '2026-11-10'),\n(6, 'bob', 'bob', 'Forms and the 303', 'published', 'forms-and-the-303', '2026-11-14'),\n(7, 'bob', 'bob', 'Why \"same origin\" matters for GET APIs', 'submitted', NULL, '2026-11-25'),\n(8, 'carol', 'carol', 'Searching with a GET API', 'published', 'search-with-a-get-api', '2026-11-18'),\n(9, 'carol', 'carol', 'Downloads for one user', 'published', 'downloads-for-one-user', '2026-11-22'),\n(10, 'carol', 'carol', '-- notes on webhooks, to sort out', 'draft', NULL, '2026-11-28');\n",
+    "-- The purge queue (Hermet reads and writes it; App::purge_queue): purges that could not be done at once\nCREATE TABLE IF NOT EXISTS hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n);\n",
+    "-- The table that held an input that was not saved, until its author corrected it. The form now answers such an input\n-- with the page itself (422), so nothing is held.\nDROP TABLE post_inputs;\n"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  author TEXT NOT NULL,\n  tags TEXT NOT NULL DEFAULT '',\n  published_at TEXT NOT NULL\n)"
+     ],
+     [
+      "articles_by_date",
+      "CREATE INDEX articles_by_date ON articles (published_at)"
+     ]
+    ],
+    [
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  author TEXT NOT NULL,\n  tags TEXT NOT NULL DEFAULT '',\n  published_at TEXT NOT NULL\n)"
+     ],
+     [
+      "articles_by_date",
+      "CREATE INDEX articles_by_date ON articles (published_at)"
+     ]
+    ],
+    [
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  author TEXT NOT NULL,\n  tags TEXT NOT NULL DEFAULT '',\n  published_at TEXT NOT NULL\n)"
+     ],
+     [
+      "articles_by_date",
+      "CREATE INDEX articles_by_date ON articles (published_at)"
+     ]
+    ],
+    [
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  author TEXT NOT NULL,\n  tags TEXT NOT NULL DEFAULT '',\n  published_at TEXT NOT NULL\n)"
+     ],
+     [
+      "articles_by_date",
+      "CREATE INDEX articles_by_date ON articles (published_at)"
+     ],
+     [
+      "posts",
+      "CREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author TEXT NOT NULL,\n  author_name TEXT NOT NULL DEFAULT '',\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL DEFAULT '',\n  body TEXT NOT NULL DEFAULT '',\n  tags TEXT NOT NULL DEFAULT '',\n  status TEXT NOT NULL CHECK (status IN ('draft', 'submitted', 'published')),\n  slug TEXT,\n  updated_at TEXT NOT NULL\n)"
+     ],
+     [
+      "posts_by_author",
+      "CREATE INDEX posts_by_author ON posts (author, updated_at)"
+     ],
+     [
+      "posts_by_status",
+      "CREATE INDEX posts_by_status ON posts (status)"
+     ],
+     [
+      "posts_by_slug",
+      "CREATE UNIQUE INDEX posts_by_slug ON posts (slug) WHERE slug IS NOT NULL"
+     ],
+     [
+      "post_inputs",
+      "CREATE TABLE post_inputs (\n  author TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  tags TEXT NOT NULL,\n  errors TEXT NOT NULL,\n  at INTEGER NOT NULL\n)"
+     ],
+     [
+      "post_inputs_by_time",
+      "CREATE INDEX post_inputs_by_time ON post_inputs (at)"
+     ]
+    ],
+    [
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  author TEXT NOT NULL,\n  tags TEXT NOT NULL DEFAULT '',\n  published_at TEXT NOT NULL\n)"
+     ],
+     [
+      "articles_by_date",
+      "CREATE INDEX articles_by_date ON articles (published_at)"
+     ],
+     [
+      "posts",
+      "CREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author TEXT NOT NULL,\n  author_name TEXT NOT NULL DEFAULT '',\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL DEFAULT '',\n  body TEXT NOT NULL DEFAULT '',\n  tags TEXT NOT NULL DEFAULT '',\n  status TEXT NOT NULL CHECK (status IN ('draft', 'submitted', 'published')),\n  slug TEXT,\n  updated_at TEXT NOT NULL\n)"
+     ],
+     [
+      "posts_by_author",
+      "CREATE INDEX posts_by_author ON posts (author, updated_at)"
+     ],
+     [
+      "posts_by_status",
+      "CREATE INDEX posts_by_status ON posts (status)"
+     ],
+     [
+      "posts_by_slug",
+      "CREATE UNIQUE INDEX posts_by_slug ON posts (slug) WHERE slug IS NOT NULL"
+     ],
+     [
+      "post_inputs",
+      "CREATE TABLE post_inputs (\n  author TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  tags TEXT NOT NULL,\n  errors TEXT NOT NULL,\n  at INTEGER NOT NULL\n)"
+     ],
+     [
+      "post_inputs_by_time",
+      "CREATE INDEX post_inputs_by_time ON post_inputs (at)"
+     ]
+    ],
+    [
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  author TEXT NOT NULL,\n  tags TEXT NOT NULL DEFAULT '',\n  published_at TEXT NOT NULL\n)"
+     ],
+     [
+      "articles_by_date",
+      "CREATE INDEX articles_by_date ON articles (published_at)"
+     ],
+     [
+      "posts",
+      "CREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author TEXT NOT NULL,\n  author_name TEXT NOT NULL DEFAULT '',\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL DEFAULT '',\n  body TEXT NOT NULL DEFAULT '',\n  tags TEXT NOT NULL DEFAULT '',\n  status TEXT NOT NULL CHECK (status IN ('draft', 'submitted', 'published')),\n  slug TEXT,\n  updated_at TEXT NOT NULL\n)"
+     ],
+     [
+      "posts_by_author",
+      "CREATE INDEX posts_by_author ON posts (author, updated_at)"
+     ],
+     [
+      "posts_by_status",
+      "CREATE INDEX posts_by_status ON posts (status)"
+     ],
+     [
+      "posts_by_slug",
+      "CREATE UNIQUE INDEX posts_by_slug ON posts (slug) WHERE slug IS NOT NULL"
+     ],
+     [
+      "post_inputs",
+      "CREATE TABLE post_inputs (\n  author TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  tags TEXT NOT NULL,\n  errors TEXT NOT NULL,\n  at INTEGER NOT NULL\n)"
+     ],
+     [
+      "post_inputs_by_time",
+      "CREATE INDEX post_inputs_by_time ON post_inputs (at)"
+     ],
+     [
+      "hermet_purge_queue",
+      "CREATE TABLE hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n)"
+     ],
+     [
+      "sqlite_sequence",
+      "CREATE TABLE sqlite_sequence(name,seq)"
+     ]
+    ],
+    [
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL,\n  body TEXT NOT NULL,\n  author TEXT NOT NULL,\n  tags TEXT NOT NULL DEFAULT '',\n  published_at TEXT NOT NULL\n)"
+     ],
+     [
+      "articles_by_date",
+      "CREATE INDEX articles_by_date ON articles (published_at)"
+     ],
+     [
+      "posts",
+      "CREATE TABLE posts (\n  id INTEGER PRIMARY KEY,\n  author TEXT NOT NULL,\n  author_name TEXT NOT NULL DEFAULT '',\n  title TEXT NOT NULL,\n  summary TEXT NOT NULL DEFAULT '',\n  body TEXT NOT NULL DEFAULT '',\n  tags TEXT NOT NULL DEFAULT '',\n  status TEXT NOT NULL CHECK (status IN ('draft', 'submitted', 'published')),\n  slug TEXT,\n  updated_at TEXT NOT NULL\n)"
+     ],
+     [
+      "posts_by_author",
+      "CREATE INDEX posts_by_author ON posts (author, updated_at)"
+     ],
+     [
+      "posts_by_status",
+      "CREATE INDEX posts_by_status ON posts (status)"
+     ],
+     [
+      "posts_by_slug",
+      "CREATE UNIQUE INDEX posts_by_slug ON posts (slug) WHERE slug IS NOT NULL"
+     ],
+     [
+      "hermet_purge_queue",
+      "CREATE TABLE hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n)"
+     ],
+     [
+      "sqlite_sequence",
+      "CREATE TABLE sqlite_sequence(name,seq)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "examples/law",
+   "files": [
+    "-- The statutes: tables of the site's one database. Pages read them through Shared; only the admin writes them (SQL\n-- produced by tools/egov-to-sql.cjs; db/law-kenpo.sql is that output for one statute and is loaded apart from the migrations).\nCREATE TABLE IF NOT EXISTS laws (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  law_num TEXT NOT NULL,\n  revision_id TEXT NOT NULL,\n  enforced TEXT NOT NULL,\n  sort INTEGER NOT NULL,\n  article_count INTEGER NOT NULL,\n  preamble_json TEXT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS toc (\n  slug TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  level INTEGER NOT NULL,\n  title TEXT NOT NULL,\n  first_article TEXT,\n  PRIMARY KEY (slug, seq)\n);\nCREATE TABLE IF NOT EXISTS articles (\n  slug TEXT NOT NULL,\n  num TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  title TEXT NOT NULL,\n  caption TEXT NOT NULL,\n  path TEXT NOT NULL,\n  body_json TEXT NOT NULL,\n  body_text TEXT NOT NULL,\n  PRIMARY KEY (slug, num)\n);\nCREATE INDEX IF NOT EXISTS articles_seq ON articles (slug, seq);\n",
+    "-- User data (favorite articles, subscriptions, webhook records): tables of the site's one database, next to the statutes.\n-- The site reads and writes them only from Deps. Hermet does not keep a page's load from naming them: a load gets no\n-- session and may only SELECT, and which tables it reads is the site's to get right (no load of this site reads these;\n-- plan chapter 13)\nCREATE TABLE IF NOT EXISTS favorites (\n  user_id TEXT NOT NULL,\n  slug TEXT NOT NULL,\n  num TEXT NOT NULL,\n  added_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, slug, num)\n);\n\n-- Webhook example (plan 12.1, D33). IDs of received events, and each user's plan.\n-- Recording the event and updating the plan commit in the same transaction (batch) (src/api/billing.rs)\nCREATE TABLE IF NOT EXISTS webhook_events (\n  id TEXT PRIMARY KEY,\n  received_at INTEGER NOT NULL\n);\nCREATE TABLE IF NOT EXISTS plans (\n  user_id TEXT PRIMARY KEY,\n  plan TEXT NOT NULL,\n  event_created INTEGER NOT NULL\n);\n\n-- More of the webhook example (2026-11-20). A fake payment provider (where the current state is re-fetched from) and a per-subscription \"in progress\" lock\nCREATE TABLE IF NOT EXISTS provider_state (\n  user_id TEXT PRIMARY KEY,\n  plan TEXT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS webhook_locks (\n  key TEXT PRIMARY KEY,\n  token TEXT NOT NULL,\n  until INTEGER NOT NULL\n);\n\n-- More of the webhook example (2026-11-20, second round): state is kept per subscription. Entitlements are decided at read time from the user's active subscriptions\n-- (when a resubscription changes the subscription ID, one row per user would let a late cancellation of the old subscription remove the new subscription's entitlement)\nCREATE TABLE IF NOT EXISTS provider_subscriptions (\n  subscription_id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  status TEXT NOT NULL\n);\nCREATE TABLE IF NOT EXISTS subscriptions (\n  subscription_id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  status TEXT NOT NULL,\n  updated_at INTEGER NOT NULL\n);\nCREATE INDEX IF NOT EXISTS subscriptions_user ON subscriptions (user_id);\n"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "laws",
+      "CREATE TABLE laws (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  law_num TEXT NOT NULL,\n  revision_id TEXT NOT NULL,\n  enforced TEXT NOT NULL,\n  sort INTEGER NOT NULL,\n  article_count INTEGER NOT NULL,\n  preamble_json TEXT NOT NULL\n)"
+     ],
+     [
+      "toc",
+      "CREATE TABLE toc (\n  slug TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  level INTEGER NOT NULL,\n  title TEXT NOT NULL,\n  first_article TEXT,\n  PRIMARY KEY (slug, seq)\n)"
+     ],
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT NOT NULL,\n  num TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  title TEXT NOT NULL,\n  caption TEXT NOT NULL,\n  path TEXT NOT NULL,\n  body_json TEXT NOT NULL,\n  body_text TEXT NOT NULL,\n  PRIMARY KEY (slug, num)\n)"
+     ],
+     [
+      "articles_seq",
+      "CREATE INDEX articles_seq ON articles (slug, seq)"
+     ]
+    ],
+    [
+     [
+      "laws",
+      "CREATE TABLE laws (\n  slug TEXT PRIMARY KEY,\n  title TEXT NOT NULL,\n  law_num TEXT NOT NULL,\n  revision_id TEXT NOT NULL,\n  enforced TEXT NOT NULL,\n  sort INTEGER NOT NULL,\n  article_count INTEGER NOT NULL,\n  preamble_json TEXT NOT NULL\n)"
+     ],
+     [
+      "toc",
+      "CREATE TABLE toc (\n  slug TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  level INTEGER NOT NULL,\n  title TEXT NOT NULL,\n  first_article TEXT,\n  PRIMARY KEY (slug, seq)\n)"
+     ],
+     [
+      "articles",
+      "CREATE TABLE articles (\n  slug TEXT NOT NULL,\n  num TEXT NOT NULL,\n  seq INTEGER NOT NULL,\n  title TEXT NOT NULL,\n  caption TEXT NOT NULL,\n  path TEXT NOT NULL,\n  body_json TEXT NOT NULL,\n  body_text TEXT NOT NULL,\n  PRIMARY KEY (slug, num)\n)"
+     ],
+     [
+      "articles_seq",
+      "CREATE INDEX articles_seq ON articles (slug, seq)"
+     ],
+     [
+      "favorites",
+      "CREATE TABLE favorites (\n  user_id TEXT NOT NULL,\n  slug TEXT NOT NULL,\n  num TEXT NOT NULL,\n  added_at INTEGER NOT NULL,\n  PRIMARY KEY (user_id, slug, num)\n)"
+     ],
+     [
+      "webhook_events",
+      "CREATE TABLE webhook_events (\n  id TEXT PRIMARY KEY,\n  received_at INTEGER NOT NULL\n)"
+     ],
+     [
+      "plans",
+      "CREATE TABLE plans (\n  user_id TEXT PRIMARY KEY,\n  plan TEXT NOT NULL,\n  event_created INTEGER NOT NULL\n)"
+     ],
+     [
+      "provider_state",
+      "CREATE TABLE provider_state (\n  user_id TEXT PRIMARY KEY,\n  plan TEXT NOT NULL\n)"
+     ],
+     [
+      "webhook_locks",
+      "CREATE TABLE webhook_locks (\n  key TEXT PRIMARY KEY,\n  token TEXT NOT NULL,\n  until INTEGER NOT NULL\n)"
+     ],
+     [
+      "provider_subscriptions",
+      "CREATE TABLE provider_subscriptions (\n  subscription_id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  status TEXT NOT NULL\n)"
+     ],
+     [
+      "subscriptions",
+      "CREATE TABLE subscriptions (\n  subscription_id TEXT PRIMARY KEY,\n  user_id TEXT NOT NULL,\n  status TEXT NOT NULL,\n  updated_at INTEGER NOT NULL\n)"
+     ],
+     [
+      "subscriptions_user",
+      "CREATE INDEX subscriptions_user ON subscriptions (user_id)"
+     ]
+    ]
+   ]
+  }
+ ]
+}

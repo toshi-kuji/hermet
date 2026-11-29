@@ -1,0 +1,16 @@
+<x-greet>
+  <button type="button">{label}</button>
+  <output></output>
+</x-greet>
+<script type="module">
+// Proves the Client Island runs on a generated page: the click writes text (textContent only; D36).
+customElements.define("x-greet", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    this.querySelector("button").addEventListener("click", () => {
+      this.querySelector("output").textContent = "Hello from a Client Island";
+    });
+  }
+});
+</script>

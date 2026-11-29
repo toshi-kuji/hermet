@@ -1,0 +1,24 @@
+<form class="post-form" method="post" action="/posts/new">
+  {notice}
+  <div class="field">
+    <label for="post-title">Title</label>
+    <input id="post-title" type="text" name="title" value="{title}" required maxlength="120" aria-invalid="{title_invalid}" aria-describedby="title-error">
+    {title_error}
+  </div>
+  <div class="field">
+    <label for="post-summary">Summary</label>
+    <input id="post-summary" type="text" name="summary" value="{summary}" required maxlength="300" aria-invalid="{summary_invalid}" aria-describedby="summary-error">
+    {summary_error}
+  </div>
+  <div class="field">
+    <label for="post-body">Body</label>
+    <textarea id="post-body" name="body" rows="12" required maxlength="5000" aria-invalid="{body_invalid}" aria-describedby="body-error">{body}</textarea>
+    {body_error}
+  </div>
+  <div class="field">
+    <label for="post-tags">Tags <small>(optional; up to 5, separated by commas)</small></label>
+    <input id="post-tags" type="text" name="tags" value="{tags}" aria-invalid="{tags_invalid}" aria-describedby="tags-error">
+    {tags_error}
+  </div>
+  <button type="submit">Send for review</button>
+</form>

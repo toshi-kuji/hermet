@@ -1,0 +1,49 @@
+//! The demo login and logout. Not real authentication (you only enter a name). Hermet creates the session.
+//!
+//! Who a session is matters: drafts belong to it. The name is only shown. The session's user ID is 128
+//! random bits made here at login, so two browsers that enter the same name are two authors, and knowing a name gives
+//! nothing. The sample names (alice, bob, carol) keep their fixed IDs, for the sample posts, and are read-only.
+//! A session cannot be returned to after it ends (log out, or 7 days): this is a demo, with no account behind it.
+use hermet::{Deps, FormData, LocalUrl, Redirect, Reject, Session, User};
+
+use crate::{members::WRITER, session::valid_name};
+
+/// `POST /login` (name, next) → starts a session and redirects 303 to the original page (next, a same-site path).
+pub async fn login(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+    let name = form.get("name").map(str::trim).filter(|n| valid_name(n)).ok_or(Reject::BadRequest)?;
+    let next = form.get("next").and_then(LocalUrl::new).unwrap_or_else(|| LocalUrl::new("/").expect("a same-site path"));
+    let cookie = start(&deps, name).await?;
+    Ok(Redirect::to(next).set_cookie(cookie))
+}
+
+async fn start(deps: &Deps, name: &str) -> Result<hermet::Cookie, Reject> {
+    use crate::{members::DEMO, session::{NAME, SAMPLE_AUTHORS}};
+    if SAMPLE_AUTHORS.contains(&name) {
+        return deps.sessions().start(User { id: name.to_string() }, DEMO, &[(NAME, name)]).await;
+    }
+    // The editor: the name the Secret EDITOR_NAME holds (not in the code or the README). The demo login takes only a
+    // name, so whoever knows it is the editor: good enough for a demo, not for a real site
+    if deps.bindings().secret("EDITOR_NAME").ok().is_some_and(|editor| !editor.is_empty() && editor == name) {
+        return deps.sessions().start(User { id: "editor".to_string() }, crate::members::EDITOR, &[(NAME, name)]).await;
+    }
+    deps.sessions().start(User { id: author_id()? }, WRITER, &[(NAME, name)]).await
+}
+
+/// An author ID: `w-` and 128 random bits in hex (Web Crypto `getRandomValues`). The prefix keeps it apart from any name
+/// a sample author could have (names have no ID of this length, and the login never takes an ID from the request).
+fn author_id() -> Result<String, Reject> {
+    use worker::js_sys::{Function, Object, Reflect, Uint8Array};
+    use worker::wasm_bindgen::JsCast;
+    let fail = |what: &str| Reject::Internal(worker::Error::RustError(format!("crypto.getRandomValues: {what}")));
+    let crypto = Reflect::get(&worker::js_sys::global(), &"crypto".into()).map_err(|_| fail("no crypto"))?;
+    let get = Reflect::get(&crypto, &"getRandomValues".into()).ok().and_then(|f| f.dyn_into::<Function>().ok()).ok_or_else(|| fail("not a function"))?;
+    let bytes = Uint8Array::new_with_length(16);
+    get.call1(&crypto.unchecked_into::<Object>(), &bytes).map_err(|_| fail("the call failed"))?;
+    Ok(format!("w-{}", bytes.to_vec().iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+/// `POST /logout` → ends the session and redirects 303 to the list.
+pub async fn logout(deps: Deps, _session: Option<Session>, _form: FormData) -> Result<Redirect, Reject> {
+    let cookie = deps.sessions().end().await?;
+    Ok(Redirect::to(LocalUrl::new("/").expect("a same-site path")).set_cookie(cookie))
+}

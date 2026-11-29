@@ -1,0 +1,2 @@
+/* Site-wide CSS (plan 11.1, D39) */
+main { max-width: 40rem; margin: 2rem auto; font: 16px/1.8 system-ui, sans-serif; }

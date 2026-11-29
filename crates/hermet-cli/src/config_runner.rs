@@ -1,0 +1,431 @@
+//! The config runner: how the CLI evaluates a site's `cloudflare.rs`.
+//!
+//! `cloudflare.rs` is ordinary Rust, so the CLI builds a small program around it (natively) and runs it:
+//! `<site>/.hermet/config-runner`, whose `main` is `hermet_config::run_cli(&site::site())`. The CLI reads what that run
+//! printed. Nothing is kept between commands but the compiled program: the values are evaluated on every command, so a
+//! changed environment variable is always seen.
+//!
+//! - **Cargo decides whether anything needs rebuilding.** It knows every input: `cloudflare.rs`, the files it pulls in
+//!   (`mod`, `include!`, `include_str!`), `hermet-config`, the toolchain. The CLI keeps no fingerprint of its own.
+//! - **`cargo run`, not a build followed by a fixed path.** What runs is what cargo just built, wherever a
+//!   `CARGO_TARGET_DIR` or `build.target` setting would put it; `--target-dir` keeps the build under the site and
+//!   `--target` is this machine's own (a Worker site often sets `wasm32-unknown-unknown`).
+//! - **The same `hermet-config` as the site's build script.** The runner depends on the copy the site's own build
+//!   dependencies resolve to (`cargo metadata`: the site's package, then its dependency graph, so its `Cargo.lock`), so
+//!   `hermet check` and `build.rs` evaluate with the same code, whether the site takes Hermet from a path or from git.
+//!   Another member of the same workspace, with another `hermet-config` or the only one, does not matter.
+//! - **No Cloudflare credentials.** `cloudflare.rs` is the site's code. Like every child process of the CLI, cargo and the
+//!   runner are started without `CLOUDFLARE_*` and the legacy `CF_*` credentials, so the configuration cannot read the
+//!   deploy token (and so `ctx.require_env` cannot see those names).
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+};
+
+use hermet_build::{credentials, json::Json};
+
+/// The site's configuration file (at the site root, beside `Cargo.toml`).
+pub(crate) const CONFIG_RS: &str = "cloudflare.rs";
+
+/// What to ask the runner (`hermet_config::run_cli`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ask<'a> {
+    /// One mode's resolved configuration. Only that mode's function is called
+    Mode(&'a str),
+    /// The mode names. No function is called (no command asks for only this yet)
+    #[cfg_attr(not(test), allow(dead_code))]
+    Modes,
+    /// Every mode, to the end
+    All,
+}
+
+/// What the runner printed (one JSON record per line; see `hermet_config::run_cli`), and whether it reported a problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Output {
+    /// `false` when the runner exited with 1: at least one record is an `error`
+    pub ok: bool,
+    pub stdout: String,
+}
+
+/// Builds the runner if needed and runs it. `Err` when it could not be run at all (no `cloudflare.rs`, `hermet-config`
+/// not among the site's dependencies, `cloudflare.rs` does not compile): the text says what to do.
+pub(crate) fn run(site: &Path, ask: Ask) -> Result<Output, String> {
+    let site = crate::canonical(site).map_err(|e| format!("cannot read the site folder {}: {e}", site.display()))?;
+    let config = site.join(CONFIG_RS);
+    if !config.is_file() {
+        return Err(format!("{} has no {CONFIG_RS} (the site's Cloudflare configuration)", site.display()));
+    }
+    let config_crate = hermet_config_dir(&site)?;
+    let runner = site.join(".hermet").join("config-runner");
+    fs::create_dir_all(runner.join("src")).map_err(|e| format!("cannot create {}: {e}", runner.display()))?;
+    write_if_changed(&runner.join("Cargo.toml"), &runner_manifest(&config_crate))?;
+    write_if_changed(&runner.join("src").join("main.rs"), &runner_main(&config))?;
+
+    let mut cargo = credentials::command("cargo");
+    cargo.args(["run", "--quiet", "--manifest-path"]).arg(runner.join("Cargo.toml")).arg("--target-dir").arg(runner.join("target"));
+    cargo.args(["--target", env!("HERMET_HOST_TARGET"), "--"]);
+    match ask {
+        Ask::Mode(mode) => cargo.arg(mode),
+        Ask::Modes => cargo.arg("--modes"),
+        Ask::All => cargo.arg("--all"),
+    };
+    // stderr goes to the user as it is: when cloudflare.rs does not compile, that is where the compiler points at the line
+    let output = cargo.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("cannot start cargo to evaluate {CONFIG_RS}: {e}"))?;
+    let stdout = String::from_utf8(output.stdout).map_err(|_| format!("the evaluation of {CONFIG_RS} printed text that is not UTF-8"))?;
+    match output.status.code() {
+        Some(0) => Ok(Output { ok: true, stdout }),
+        // 1 is the runner's "there is a problem", and it always says which: without a line, this is not its answer
+        Some(1) if !stdout.trim().is_empty() => Ok(Output { ok: false, stdout }),
+        // Anything else is not the runner's answer: cargo could not build it (the compiler's message is above), or it was killed
+        _ => Err(format!("{CONFIG_RS} could not be evaluated: the program around it did not build or did not finish ({})", output.status)),
+    }
+}
+
+/// The folder of the `hermet-config` the site's build script is built with.
+fn hermet_config_dir(site: &Path) -> Result<PathBuf, String> {
+    let output = credentials::command("cargo")
+        // --filter-platform: only the dependencies that are active for this machine. A build script (and what it links) is
+        // built for the machine doing the build, so a dependency under [target.'cfg(windows)'.build-dependencies] counts
+        // only on Windows. Cargo evaluates the cfg expressions; without the filter every target's dependencies are listed
+        .args(["metadata", "--format-version", "1", "--filter-platform", env!("HERMET_HOST_TARGET")])
+        .current_dir(site)
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|e| format!("cannot start cargo metadata: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("cargo metadata failed in {} ({})", site.display(), output.status));
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| "cargo metadata printed text that is not UTF-8".to_string())?;
+    let metadata = Json::parse(&text).ok_or("cannot read the output of cargo metadata")?;
+    hermet_config_of(&metadata, &site.join("Cargo.toml"))
+}
+
+/// Picks `hermet-config` out of `cargo metadata`'s output for the package whose manifest is `site_manifest`:
+/// the one reached from that package through a build dependency (directly, or through `hermet-build`), then through
+/// ordinary dependencies. That is the copy the site's build script links, which Cargo resolves to exactly one.
+///
+/// `metadata` must be filtered to this machine's platform (see [`hermet_config_dir`]), so a dependency that is declared
+/// for another target is not in the graph.
+///
+/// Searching all packages by name would be wrong in a workspace: another member may use another `hermet-config`
+/// (two found, though this site's is unambiguous), or be the only one that has it (found, though this site has none).
+fn hermet_config_of(metadata: &Json, site_manifest: &Path) -> Result<PathBuf, String> {
+    let packages = metadata.get("packages").map(Json::list).unwrap_or_default();
+    let field = |p: &Json, key: &str| p.get(key).and_then(Json::str).unwrap_or_default().to_string();
+    let Some(site_id) = packages.iter().find(|p| Path::new(&field(p, "manifest_path")) == site_manifest).map(|p| field(p, "id")) else {
+        return Err(format!("cargo metadata does not list the package of {}", site_manifest.display()));
+    };
+    let nodes = metadata.get("resolve").and_then(|r| r.get("nodes")).map(Json::list).unwrap_or_default();
+    // The dependencies of one package: (package id, whether the edge is a build dependency, whether it is an ordinary one)
+    let deps_of = |id: &str| -> Vec<(String, bool, bool)> {
+        let Some(node) = nodes.iter().find(|n| n.get("id").and_then(Json::str) == Some(id)) else { return Vec::new() };
+        node.get("deps")
+            .map(Json::list)
+            .unwrap_or_default()
+            .iter()
+            .map(|d| {
+                let kinds: Vec<Option<&str>> = d.get("dep_kinds").map(Json::list).unwrap_or_default().iter().map(|k| k.get("kind").and_then(Json::str)).collect();
+                (field(d, "pkg"), kinds.contains(&Some("build")), kinds.contains(&None))
+            })
+            .collect()
+    };
+    // From the site: build dependencies first, then whatever those depend on ordinarily (a build script links those, not their
+    // dev or build dependencies)
+    let mut queue: Vec<String> = deps_of(&site_id).into_iter().filter(|(_, build, _)| *build).map(|(id, _, _)| id).collect();
+    let mut seen: Vec<String> = Vec::new();
+    while let Some(id) = queue.pop() {
+        if seen.contains(&id) {
+            continue;
+        }
+        queue.extend(deps_of(&id).into_iter().filter(|(_, _, normal)| *normal).map(|(id, _, _)| id));
+        seen.push(id);
+    }
+    let found: Vec<String> = packages.iter().filter(|p| field(p, "name") == "hermet-config" && seen.contains(&field(p, "id"))).map(|p| field(p, "manifest_path")).collect();
+    match found.as_slice() {
+        [one] => Path::new(one).parent().map(Path::to_path_buf).ok_or_else(|| format!("unexpected manifest path {one}")),
+        [] => Err(format!(
+            "the site's build does not depend on hermet-config. {CONFIG_RS} is taken in by build.rs, so the site needs hermet-build (or hermet-config) in [build-dependencies] in Cargo.toml"
+        )),
+        many => Err(format!("the site's build depends on more than one hermet-config ({}). Use one source for the Hermet crates", many.join(", "))),
+    }
+}
+
+fn runner_manifest(config_crate: &Path) -> String {
+    format!(
+        "# Written by hermet. The program that evaluates the site's {CONFIG_RS}\n[package]\nname = \"config-runner\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n[dependencies]\nhermet-config = {{ path = {} }}\n\n# Its own workspace (it sits under the site but is not part of it), and no debug info: it only needs to build fast\n[workspace]\n[profile.dev]\ndebug = false\n",
+        toml_string(&config_crate.to_string_lossy())
+    )
+}
+
+fn runner_main(config: &Path) -> String {
+    // {:?} writes the path as a Rust string literal (quotes and backslashes escaped)
+    format!("// Written by hermet\n#[path = {:?}]\nmod site;\nfn main() -> std::process::ExitCode {{\n    hermet_config::run_cli(&site::site())\n}}\n", config.to_string_lossy())
+}
+
+/// A TOML basic string.
+fn toml_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Writes a generated file only when its content differs, so an unchanged run does not touch it (cargo would rebuild).
+fn write_if_changed(path: &Path, content: &str) -> Result<(), String> {
+    if fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(());
+    }
+    fs::write(path, content).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Held by every test that changes this process's environment, so they do not see each other's variables
+    /// (cargo test runs tests of one binary in parallel, and the environment is shared).
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A site with only what the runner needs: a package that depends on hermet-config (as a real site's build.rs does),
+    /// and cloudflare.rs. The folder name has a space and a quote on purpose.
+    fn site(name: &str, cloudflare_rs: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("hermet runner '{name}' {}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        let config_crate = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("hermet-config");
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("[package]\nname = \"runner-test-site\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[build-dependencies]\nhermet-config = {{ path = {} }}\n\n[workspace]\n", toml_string(&config_crate.to_string_lossy())),
+        )
+        .unwrap();
+        fs::write(root.join("src/lib.rs"), "").unwrap();
+        fs::write(root.join(CONFIG_RS), cloudflare_rs).unwrap();
+        root
+    }
+
+    const TWO_MODES: &str = r#"use hermet_config::*;
+pub fn site() -> Site { Site::new(default).mode("dev", dev) }
+fn base() -> Config { Config::new().compatibility_date("2026-11-13") }
+fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new("runner-site"))) }
+fn dev(ctx: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new(format!("runner-site-{}", ctx.require_env("HERMET_RUNNER_TEST_WHO")?)))) }
+"#;
+
+    #[test]
+    fn evaluates_modes_and_reports_problems_as_the_runner_prints_them() {
+        let root = site("modes", TWO_MODES);
+        // Expects dev's variable to be unset, so it must not overlap the test that sets it
+        let _env = env_lock();
+        // The names: no function is called, so dev's variable is not needed
+        assert_eq!(run(&root, Ask::Modes).unwrap(), Output { ok: true, stdout: "{\"result\":\"modes\",\"modes\":[\"default\",\"dev\"]}\n".into() });
+        let default = run(&root, Ask::Mode("default")).unwrap();
+        assert!(default.ok && default.stdout.starts_with(r#"{"result":"ok","mode":"default","wrangler":{"name":"runner-site","#), "{default:?}");
+        // An unregistered mode, and a mode whose variable is not set: the runner's own records, and ok = false
+        assert_eq!(
+            run(&root, Ask::Mode("staging")).unwrap(),
+            Output { ok: false, stdout: "{\"result\":\"error\",\"mode\":\"staging\",\"code\":\"config.mode_unknown\",\"message\":\"there is no mode \\\"staging\\\" (modes: default, dev)\"}\n".into() }
+        );
+        assert_eq!(
+            run(&root, Ask::Mode("dev")).unwrap(),
+            Output { ok: false, stdout: "{\"result\":\"error\",\"mode\":\"dev\",\"code\":\"config.env_missing\",\"message\":\"the environment variable HERMET_RUNNER_TEST_WHO is not set\"}\n".into() }
+        );
+        // Every mode: dev is skipped (only a variable is missing), which is not a failure
+        let all = run(&root, Ask::All).unwrap();
+        assert!(all.ok, "{all:?}");
+        assert!(all.stdout.contains(r#"{"result":"ok","mode":"default","#) && all.stdout.contains(r#"{"result":"skipped","mode":"dev","code":"config.env_missing","#), "{all:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Values are evaluated on every command, and an edit is picked up: to cloudflare.rs, and to a file it pulls in.
+    /// The only test that sets HERMET_RUNNER_TEST_WHO (tests share the process environment).
+    #[test]
+    fn every_run_sees_the_current_environment_and_sources() {
+        let root = site("fresh", &TWO_MODES.replace("use hermet_config::*;", "use hermet_config::*;\nmod shared;").replace("Worker::new(\"runner-site\")", "Worker::new(shared::NAME)"));
+        fs::write(root.join("shared.rs"), "pub const NAME: &str = \"from-shared-one\";\n").unwrap();
+        let name = |ask| {
+            let out = run(&root, ask).unwrap();
+            assert!(out.ok, "{out:?}");
+            Json::parse(&out.stdout).unwrap().get("wrangler").unwrap().get("name").unwrap().str().unwrap().to_string()
+        };
+        let _env = env_lock();
+        // Only the environment changes between these two
+        std::env::set_var("HERMET_RUNNER_TEST_WHO", "alice");
+        assert_eq!(name(Ask::Mode("dev")), "runner-site-alice");
+        std::env::set_var("HERMET_RUNNER_TEST_WHO", "bob");
+        assert_eq!(name(Ask::Mode("dev")), "runner-site-bob");
+        std::env::remove_var("HERMET_RUNNER_TEST_WHO");
+        // Only a file cloudflare.rs pulls in changes
+        assert_eq!(name(Ask::Mode("default")), "from-shared-one");
+        fs::write(root.join("shared.rs"), "pub const NAME: &str = \"from-shared-two\";\n").unwrap();
+        assert_eq!(name(Ask::Mode("default")), "from-shared-two");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The runner is built for this machine and runs what cargo built, whatever the environment says about targets.
+    #[test]
+    fn target_settings_of_the_environment_do_not_reach_the_runner() {
+        let root = site("targets", TWO_MODES);
+        let _env = env_lock();
+        // What a Worker site's renderer often has, and a shared target directory. Set for this process: the runner's cargo inherits them
+        std::env::set_var("CARGO_BUILD_TARGET", "wasm32-unknown-unknown");
+        std::env::set_var("CARGO_TARGET_DIR", root.join("elsewhere"));
+        let out = run(&root, Ask::Mode("default"));
+        std::env::remove_var("CARGO_BUILD_TARGET");
+        std::env::remove_var("CARGO_TARGET_DIR");
+        let out = out.unwrap();
+        assert!(out.ok && out.stdout.contains(r#""name":"runner-site""#), "{out:?}");
+        // Built under the site, not in the shared directory
+        assert!(root.join(".hermet/config-runner/target").is_dir());
+        assert!(!root.join("elsewhere").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// cloudflare.rs is the site's code: it is evaluated without the Cloudflare credentials of the CLI's environment.
+    #[test]
+    fn the_configuration_cannot_read_cloudflare_credentials() {
+        let reads_token = r#"use hermet_config::*;
+pub fn site() -> Site { Site::new(default) }
+fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
+    // Through ctx, and directly
+    let direct = std::env::var("CLOUDFLARE_API_TOKEN").is_ok() || std::env::var("CF_API_TOKEN").is_ok();
+    let through_ctx = ctx.require_env("CLOUDFLARE_API_TOKEN").is_ok();
+    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new(format!("seen-{direct}-{through_ctx}"))))
+}
+"#;
+        let root = site("credentials", reads_token);
+        let _env = env_lock();
+        std::env::set_var("CLOUDFLARE_API_TOKEN", "planted-for-the-runner-test");
+        std::env::set_var("CF_API_TOKEN", "planted-for-the-runner-test");
+        let out = run(&root, Ask::Mode("default"));
+        std::env::remove_var("CLOUDFLARE_API_TOKEN");
+        std::env::remove_var("CF_API_TOKEN");
+        let out = out.unwrap();
+        assert!(out.stdout.contains(r#""name":"seen-false-false""#), "{out:?}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_cannot_be_run_says_what_to_do() {
+        // No cloudflare.rs
+        let root = site("missing", TWO_MODES);
+        fs::remove_file(root.join(CONFIG_RS)).unwrap();
+        assert!(run(&root, Ask::Modes).unwrap_err().ends_with("has no cloudflare.rs (the site's Cloudflare configuration)"));
+        // The site does not depend on hermet-config
+        fs::write(root.join(CONFIG_RS), TWO_MODES).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"runner-test-site\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n").unwrap();
+        assert!(run(&root, Ask::Modes).unwrap_err().starts_with("the site's build does not depend on hermet-config."));
+        let _ = fs::remove_dir_all(&root);
+        // cloudflare.rs does not compile: not the runner's answer
+        let root = site("broken", "use hermet_config::*;\npub fn site() -> Site { Site::new(nothing_by_this_name) }\n");
+        let e = run(&root, Ask::Modes).unwrap_err();
+        assert!(e.starts_with("cloudflare.rs could not be evaluated: the program around it did not build or did not finish"), "{e}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Two sites in one workspace, each building with its own hermet-config, and a third member without one:
+    /// each runner uses its own site's copy, and the member without one is told so (it does not borrow a neighbour's).
+    #[test]
+    fn a_workspace_member_gets_its_own_hermet_config() {
+        let root = std::env::temp_dir().join(format!("hermet runner workspace {}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let original = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("hermet-config");
+        // A second copy of hermet-config that is visibly different: another version, and it writes another `main`
+        let other = root.join("other-hermet-config");
+        fs::create_dir_all(other.join("src")).unwrap();
+        fs::write(other.join("Cargo.toml"), fs::read_to_string(original.join("Cargo.toml")).unwrap().replace("version = \"0.1.0\"", "version = \"9.9.9\"")).unwrap();
+        let lib = fs::read_to_string(original.join("src/lib.rs")).unwrap();
+        assert!(lib.contains("text(\"build/index.js\")"));
+        fs::write(other.join("src/lib.rs"), lib.replace("text(\"build/index.js\")", "text(\"build/from-the-other-copy.js\")")).unwrap();
+
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\", \"none\"]\nresolver = \"2\"\n").unwrap();
+        let member = |name: &str, dependency: Option<&Path>| {
+            let dir = root.join(name);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            let build = dependency.map(|d| format!("\n[build-dependencies]\nhermet-config = {{ path = {} }}\n", toml_string(&d.to_string_lossy()))).unwrap_or_default();
+            fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"site-{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{build}")).unwrap();
+            fs::write(dir.join("src/lib.rs"), "").unwrap();
+            fs::write(dir.join(CONFIG_RS), TWO_MODES).unwrap();
+            dir
+        };
+        let (a, b, none) = (member("a", Some(&original)), member("b", Some(&other)), member("none", None));
+        let main_of = |site: &Path| {
+            let out = run(site, Ask::Mode("default")).unwrap();
+            Json::parse(&out.stdout).unwrap().get("wrangler").unwrap().get("main").unwrap().str().unwrap().to_string()
+        };
+        assert_eq!(main_of(&a), "build/index.js");
+        assert_eq!(main_of(&b), "build/from-the-other-copy.js");
+        // Two hermet-config packages are in the workspace, and neither is this member's
+        assert!(run(&none, Ask::Modes).unwrap_err().starts_with("the site's build does not depend on hermet-config."));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// One site with two hermet-config copies declared for different targets: the runner uses the one that is active on
+    /// this machine (the one the build script is built with), not both and not the other.
+    /// (Cargo refuses one dependency name with two sources by target, so the two are declared under two names with
+    /// `package = "hermet-config"`.)
+    #[test]
+    fn a_dependency_declared_for_another_target_does_not_count() {
+        let root = std::env::temp_dir().join(format!("hermet runner targets {}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let original = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("hermet-config");
+        let other = root.join("other-hermet-config");
+        fs::create_dir_all(other.join("src")).unwrap();
+        fs::write(other.join("Cargo.toml"), fs::read_to_string(original.join("Cargo.toml")).unwrap().replace("version = \"0.1.0\"", "version = \"9.9.9\"")).unwrap();
+        fs::write(other.join("src/lib.rs"), fs::read_to_string(original.join("src/lib.rs")).unwrap().replace("text(\"build/index.js\")", "text(\"build/from-the-other-copy.js\")")).unwrap();
+        // `here` is true on this machine, `elsewhere` is not
+        let (here, elsewhere) = if cfg!(windows) { ("cfg(windows)", "cfg(unix)") } else { ("cfg(unix)", "cfg(windows)") };
+        let site = |name: &str, deps: &[(&str, &Path)]| {
+            let dir = root.join(name);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            let tables: String = deps
+                .iter()
+                .enumerate()
+                .map(|(i, (cfg, path))| format!("\n[target.'{cfg}'.build-dependencies]\nconfig_{i} = {{ package = \"hermet-config\", path = {} }}\n", toml_string(&path.to_string_lossy())))
+                .collect();
+            fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"site-{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{tables}\n[workspace]\n")).unwrap();
+            fs::write(dir.join("src/lib.rs"), "").unwrap();
+            fs::write(dir.join(CONFIG_RS), TWO_MODES).unwrap();
+            dir
+        };
+        let main_of = |site: &Path| {
+            let out = run(site, Ask::Mode("default")).unwrap();
+            Json::parse(&out.stdout).unwrap().get("wrangler").unwrap().get("main").unwrap().str().unwrap().to_string()
+        };
+        // Both declared, for different targets: the active one is used, whichever of the two it is
+        assert_eq!(main_of(&site("original-here", &[(here, &original), (elsewhere, &other)])), "build/index.js");
+        assert_eq!(main_of(&site("other-here", &[(here, &other), (elsewhere, &original)])), "build/from-the-other-copy.js");
+        // Only declared for another target: this machine's build has none
+        let e = run(&site("only-elsewhere", &[(elsewhere, &original)]), Ask::Modes).unwrap_err();
+        assert!(e.starts_with("the site's build does not depend on hermet-config."), "{e}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A site that lists only hermet-build (as the samples do) reaches hermet-config through it.
+    #[test]
+    fn hermet_config_is_found_through_hermet_build() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let shop = crate::canonical(&crates.join("../examples/shop")).unwrap();
+        assert_eq!(hermet_config_dir(&shop).unwrap(), crate::canonical(&crates.join("hermet-config")).unwrap());
+    }
+
+    #[test]
+    fn generated_files_escape_paths() {
+        assert_eq!(toml_string(r#"C:\Users\a "b"\x"#), r#""C:\\Users\\a \"b\"\\x""#);
+        assert_eq!(toml_string("a\tb"), "\"a\\u0009b\"");
+        assert!(runner_main(Path::new(r#"/tmp/a "b"/cloudflare.rs"#)).contains(r#"#[path = "/tmp/a \"b\"/cloudflare.rs"]"#));
+        assert!(runner_manifest(Path::new(r#"/tmp/a "b"/hermet-config"#)).contains(r#"hermet-config = { path = "/tmp/a \"b\"/hermet-config" }"#));
+    }
+}

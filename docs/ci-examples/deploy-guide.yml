@@ -1,0 +1,94 @@
+# Deploys the guide sample (examples/guide, static generation) to the production Worker (hermet-guide) (manual runs only).
+# Uses none of Node.js, npm, or Wrangler. Same shape as ci.yml and deploy.yml in learn-workers-rs:
+#   1. build: hermet build (no API token, no API calls): the checks of hermet check --deploy -> static generation (worker-build, render
+#      converts the body with fhl, checks, applies to .hermet/public) -> the build record (.hermet/build-record.json) ->
+#      public directory checks (hermet-check-public) -> save the outputs
+#   2. deploy: upload the outputs of 1 with hermet deploy --no-build (no build and no static generation; the API token is passed to this job only).
+#      It sends only what the build record describes: the three things below must arrive together
+#
+# The sample is configured in cloudflare.rs (no wrangler.toml); the deploy target is its mode default.
+#
+# Required settings (repository Settings -> Secrets and variables -> Actions; same as the shop and law samples):
+# - Secret CLOUDFLARE_API_TOKEN: an API token that can edit Workers scripts
+# - Variable CLOUDFLARE_ACCOUNT_ID: the account ID (not a secret, so it goes in Variables)
+name: Deploy guide sample
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-guide
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check examples/guide
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: examples/guide
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hermet-tools
+        with:
+          fhl: "true"
+      # Unit tests for render (link rewriting, adding to the CSP, extracting fhl output)
+      - run: cargo test --locked -p hermet-guide-render
+      # Configuration checks (can it be deployed with hermet deploy? No API calls)
+      - run: hermet check --deploy
+      # Build and static generation, for mode default. This is the only generation run (the deploy job does not build).
+      # Writes the build record when everything has passed
+      - run: hermet build
+      # Check the whole folder before serving it (CSP, hashes, referenced files, _headers limits)
+      - run: hermet-check-public
+      # The Worker's folder, the public directory, and the build record that describes the two: hermet deploy --no-build
+      # refuses to send them unless all three are there and match. .hermet starts with ".", so include-hidden-files is needed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guide-build
+          path: |
+            examples/guide/build
+            examples/guide/.hermet/public
+            examples/guide/.hermet/build-record.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Deploy examples/guide
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: examples/guide
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/hermet-tools
+        with:
+          tools: deploy
+      - uses: actions/download-artifact@v4
+        with:
+          name: guide-build
+          path: examples/guide
+      # Checks (the artifacts against the build record, before any API call) -> public file upload -> Worker -> workers.dev
+      # settings. The deploy target is mode default of cloudflare.rs (the job evaluates it; the token is not passed to that)
+      - name: hermet deploy --no-build
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          hermet deploy --no-build 2>&1 | tee "$RUNNER_TEMP/deploy.log"
+          {
+            echo "Commit: $GITHUB_SHA"
+            grep -E "Account: |Uploaded public files|Deployed: |workers.dev URL" "$RUNNER_TEMP/deploy.log" || true
+          } >> "$GITHUB_STEP_SUMMARY"

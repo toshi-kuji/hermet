@@ -1,0 +1,3711 @@
+//! The Gate and the Renderer (plan chapters 5 and 8). Runs only on Workers.
+
+use std::{future::Future, pin::Pin};
+
+use futures_util::{
+    stream::{self, FuturesUnordered},
+    StreamExt,
+};
+use worker::{wasm_bindgen::JsCast, *};
+
+use crate::{
+    CachePolicy, Closed, DocumentTemplate, Islands, Markup, cache_tag_header, cookie_value, decide, login_location, origin_allowed, purge_body, same_origin_request, Access, Cache, Cookie, ExtraHeaders, Flow,
+    FormData, Generated, Go, Member, Resolved, Pattern, Purge, RouteParams, Session, Template, Text, TextKind, Url, BODY_LIMIT, PURGE_PATH, TEXT_CSP, ByteRange, FileKind,
+};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(module = "cloudflare:workers")]
+extern "C" {
+    /// `import { cache } from "cloudflare:workers"`. workers-rs has no binding for ctx.cache, so it is imported directly (plan 7.4).
+    #[wasm_bindgen(thread_local_v2, js_name = cache)]
+    static CF_CACHE: JsValue;
+}
+
+pub use worker::Result;
+
+/// A fictitious host used when calling the Renderer. The host name is not part of the cache key (plan 7.2).
+const RENDERER_ORIGIN: &str = "https://renderer.internal";
+/// The closing tags the Renderer does not stream and the Gate streams last (plan 8.1).
+use crate::prerender::TAIL;
+
+/// A read-only entry point for reading shared data (plan 5.5, chapter 13, D27). Received by Load.
+///
+/// Only D1 declared with `App::shared_d1` in the manifest can be read, and only a single statement starting with `SELECT` is accepted.
+/// Only KV declared with `App::shared_kv` can be read (`kv_text`, `kv_json`, `kv_bytes`, `kv_html`); there is no way to write from here.
+/// Not passed to until-deploy cached pages (D18). It cannot reach the Request, cookies, or the user.
+#[derive(Clone)]
+pub struct Shared {
+    env: Env,
+    names: std::rc::Rc<SharedNames>,
+}
+
+/// The shared-data bindings the manifest declared (`App::shared_d1`, `App::shared_kv`). One list for both kinds, behind one
+/// `Rc`: every page's load holds a `Shared`, so a second `Rc` there cost about 140 bytes of Wasm per page (2026-11-27).
+#[derive(Clone, Default)]
+struct SharedNames {
+    d1: Vec<&'static str>,
+    kv: Vec<&'static str>,
+}
+
+impl Shared {
+    fn statement(&self, db: &str, sql: &str, params: &[JsValue]) -> Result<D1PreparedStatement> {
+        if !crate::is_shared(db, &self.names.d1) {
+            return Err(Error::RustError(format!("Shared: {db} is not a shared-data D1 declared with App::shared_d1")));
+        }
+        if !crate::read_only_sql(sql) {
+            return Err(Error::RustError(format!("Shared: only reads are accepted (a single statement starting with SELECT): {sql}")));
+        }
+        self.env.d1(db)?.prepare(sql).bind(params)
+    }
+
+    /// Reads all matching rows. `params` fill the SQL `?` in order.
+    /// `db` (here and below): a typed constant (`hermet::bindings!()`) or a plain name (any string); a KV or R2 constant does not compile.
+    pub async fn all<T: serde::de::DeserializeOwned>(&self, db: impl crate::BindingName<crate::D1>, sql: &str, params: &[JsValue]) -> Result<Vec<T>> {
+        self.statement(db.binding_name(), sql, params)?.all().await?.results::<T>()
+    }
+
+    /// Reads the first row. `None` if there is none.
+    pub async fn first<T: serde::de::DeserializeOwned>(&self, db: impl crate::BindingName<crate::D1>, sql: &str, params: &[JsValue]) -> Result<Option<T>> {
+        self.statement(db.binding_name(), sql, params)?.first::<T>(None).await
+    }
+
+    /// Reads the first row and takes the `html_column` column out as trusted HTML (`TrustedHtml`) (plan 10.3, D29).
+    /// The remaining columns are read as `T`. If the HTML fails the allow-list check, it is an error (the page becomes a 500 and is not stored).
+    pub async fn first_html<T: serde::de::DeserializeOwned>(
+        &self,
+        db: impl crate::BindingName<crate::D1>,
+        sql: &str,
+        params: &[JsValue],
+        html_column: &str,
+    ) -> Result<Option<(T, crate::TrustedHtml)>> {
+        let Some(mut row) = self.statement(db.binding_name(), sql, params)?.first::<serde_json::Value>(None).await? else { return Ok(None) };
+        let html = row
+            .as_object_mut()
+            .and_then(|o| o.remove(html_column))
+            .and_then(|v| v.as_str().map(str::to_string))
+            .ok_or_else(|| Error::RustError(format!("Shared: column {html_column} is missing or not a string")))?;
+        let html = crate::TrustedHtml::checked(html).map_err(|e| Error::RustError(format!("Shared: column {html_column} does not pass the trusted HTML check: {e}")))?;
+        let rest = serde_json::from_value::<T>(row).map_err(|e| Error::RustError(e.to_string()))?;
+        Ok(Some((rest, html)))
+    }
+
+    /// The shared-data KV to read from. Kept private: a `KvStore` could also `.put()` and `.delete()`.
+    fn kv_store(&self, kv: &str) -> Result<worker::kv::KvStore> {
+        if !crate::is_shared(kv, &self.names.kv) {
+            return Err(Error::RustError(format!("Shared: {kv} is not a shared-data KV declared with App::shared_kv")));
+        }
+        self.env.kv(kv)
+    }
+
+    /// Reads a text value from a shared-data KV (`App::shared_kv`; plan 5.5, D27; 2026-11-27).
+    ///
+    /// For all four `kv_*` methods: a key that is not there is `Ok(None)` (a normal case). A KV that was not declared, broken JSON
+    /// (`kv_json`) and HTML that fails the check (`kv_html`) are `Err` (the page becomes a 500 and is not stored).
+    /// `kv`: a typed constant (`hermet::bindings!()`) or a plain name (any string); a D1 or R2 constant does not compile.
+    ///
+    /// In production Cloudflare KV is eventually consistent: a render right after a write and a purge may still read the old value
+    /// and cache it again. Keep data that must change at once in D1, and data that may lag (notices, settings) in KV.
+    pub async fn kv_text(&self, kv: impl crate::BindingName<crate::Kv>, key: &str) -> Result<Option<String>> {
+        let kv = kv.binding_name();
+        self.kv_store(kv)?.get(key).text().await.map_err(|e| shared_kv_err(kv, key, e))
+    }
+
+    /// Reads a JSON value from a shared-data KV as `T`. See `kv_text` for a missing key, errors and consistency.
+    pub async fn kv_json<T: serde::de::DeserializeOwned>(&self, kv: impl crate::BindingName<crate::Kv>, key: &str) -> Result<Option<T>> {
+        let kv = kv.binding_name();
+        let Some(text) = self.kv_store(kv)?.get(key).text().await.map_err(|e| shared_kv_err(kv, key, e))? else { return Ok(None) };
+        serde_json::from_str::<T>(&text).map(Some).map_err(|e| Error::RustError(format!("Shared: {kv} key {key} is not the expected JSON: {e}")))
+    }
+
+    /// Reads a value from a shared-data KV as bytes. See `kv_text` for a missing key, errors and consistency.
+    pub async fn kv_bytes(&self, kv: impl crate::BindingName<crate::Kv>, key: &str) -> Result<Option<Vec<u8>>> {
+        let kv = kv.binding_name();
+        self.kv_store(kv)?.get(key).bytes().await.map_err(|e| shared_kv_err(kv, key, e))
+    }
+
+    /// Reads already-converted HTML from a shared-data KV as trusted HTML (`TrustedHtml`; plan 10.3, D29), as `first_html` does for D1.
+    /// HTML that fails the allow-list check is an error. See `kv_text` for a missing key, errors and consistency.
+    pub async fn kv_html(&self, kv: impl crate::BindingName<crate::Kv>, key: &str) -> Result<Option<crate::TrustedHtml>> {
+        let kv = kv.binding_name();
+        let Some(html) = self.kv_store(kv)?.get(key).text().await.map_err(|e| shared_kv_err(kv, key, e))? else { return Ok(None) };
+        crate::TrustedHtml::checked(html).map(Some).map_err(|e| Error::RustError(format!("Shared: {kv} key {key} does not pass the trusted HTML check: {e}")))
+    }
+}
+
+fn shared_kv_err(kv: &str, key: &str, e: impl std::fmt::Display) -> Error {
+    Error::RustError(format!("Shared: reading {kv} key {key} failed: {e}"))
+}
+
+/// The entry point to the site's bindings (D1, KV, secrets, variables). Used by `Deps`, `GetDeps`, the scheduled job and
+/// middleware (plan chapter 13, D27).
+///
+/// Refused: the session KV (use `Deps::sessions`) and webhook signing secrets (Hermet verifies the signature). Everything
+/// else is the site's, including a D1 or KV the Renderer reads (`App::shared_d1`, `App::shared_kv`): a form can write the
+/// articles and purge their pages (2026-11-28; before, those were refused here and only the scheduled job could write them).
+#[derive(Clone)]
+pub struct Bindings {
+    env: Env,
+    /// The shared-data D1s and KVs (`App::shared_d1`, `App::shared_kv`)
+    shared: std::rc::Rc<SharedNames>,
+    /// The session KV. Only Hermet reads and writes it (so the site cannot forge sessions)
+    sessions_kv: Option<&'static str>,
+    /// Names of webhook signing secrets. Only Hermet reads them, to verify signatures (2026-11-21)
+    webhook_secrets: std::rc::Rc<Vec<&'static str>>,
+}
+
+impl Bindings {
+    /// The read-only entry point the Renderer's loads use, for the same declared D1s and KVs (the one place a `Shared` is made from them)
+    fn shared(&self) -> Shared {
+        Shared { env: self.env.clone(), names: self.shared.clone() }
+    }
+
+    fn check(&self, name: &str) -> Result<()> {
+        match crate::binding_refusal(name, self.sessions_kv, &self.webhook_secrets) {
+            Some(why) => Err(Error::RustError(why)),
+            None => Ok(()),
+        }
+    }
+
+    /// `name`: a typed constant (`hermet::bindings!()`) or a plain name (any string). A constant of another kind does not compile.
+    pub fn d1(&self, name: impl crate::BindingName<crate::D1>) -> Result<D1Database> {
+        let name = name.binding_name();
+        self.check(name)?;
+        self.env.d1(name)
+    }
+
+    /// `name`: a typed constant (`hermet::bindings!()`) or a plain name (any string). A constant of another kind does not compile.
+    pub fn kv(&self, name: impl crate::BindingName<crate::Kv>) -> Result<worker::kv::KvStore> {
+        let name = name.binding_name();
+        self.check(name)?;
+        self.env.kv(name)
+    }
+
+    pub fn secret(&self, name: &str) -> Result<String> {
+        self.check(name)?;
+        Ok(self.env.secret(name)?.to_string())
+    }
+
+    pub fn var(&self, name: &str) -> Result<String> {
+        self.check(name)?;
+        Ok(self.env.var(name)?.to_string())
+    }
+}
+
+/// Where sessions are stored and their rules (plan 7.3, D9, D28). Passed to `App::sessions` in the manifest.
+///
+/// The cookie holds only an unguessable ID (a 128-bit random value); the contents (who, which member type, small settings) live in KV.
+/// Hermet owns how IDs are made, the cookie format (`__Host-`, HttpOnly, Secure, SameSite=Lax), expiry, regeneration on every login,
+/// and deletion on logout. The site (its login handler) decides who the person is and which member type they have.
+#[derive(Clone)]
+pub struct Sessions {
+    kv: &'static str,
+    ttl_days: u32,
+    members: Vec<Member>,
+}
+
+impl Sessions {
+    /// The name of the KV binding. Only Hermet uses this KV; `Deps::bindings` and middleware cannot reach it.
+    /// A typed constant (`hermet::bindings!()`) or a plain name; a constant of another kind does not compile.
+    pub fn kv(binding: impl Into<crate::Kv>) -> Self {
+        Sessions { kv: binding.into().name(), ttl_days: 30, members: Vec::new() }
+    }
+
+    /// How many days after login a session expires (default 30). From 1 day up to `SESSION_TTL_MAX_DAYS` (400 days).
+    /// Revocation and logout markers are kept for the limit, so sessions longer than the limit cannot be created (plan 7.3).
+    pub fn ttl_days(mut self, days: u32) -> Self {
+        assert!((1..=crate::SESSION_TTL_MAX_DAYS).contains(&days), "Sessions::ttl_days must be between 1 and {} days (got {days})", crate::SESSION_TTL_MAX_DAYS);
+        self.ttl_days = days;
+        self
+    }
+
+    /// Member types allowed in a session. Stored names are checked against those declared here. An unknown name is treated as a guest.
+    pub fn members(mut self, members: impl IntoIterator<Item = Member>) -> Self {
+        self.members = members.into_iter().collect();
+        self
+    }
+
+    fn ttl_secs(&self) -> u64 {
+        self.ttl_days as u64 * 24 * 3600
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredSession {
+    user: String,
+    member: String,
+    #[serde(default)]
+    values: Vec<(String, String)>,
+    /// Expiry time (Unix seconds). The cookie Max-Age and the KV expiry are aligned to this time. Required (a session without it cannot be read and becomes a guest)
+    expires: u64,
+    /// Creation time (Unix milliseconds). Invalid if earlier than a `revoke_user` marker. Required
+    created: u64,
+    /// The session protection version (`SESSION_FORMAT_VERSION`). Earlier versions (0 for the form without a version) are not accepted
+    #[serde(default)]
+    v: u32,
+}
+
+fn now_ms() -> u64 {
+    worker::Date::now().as_millis()
+}
+
+fn now_secs() -> u64 {
+    worker::Date::now().as_millis() / 1000
+}
+
+/// KV expiry cannot be shorter than 60 seconds.
+fn kv_ttl(expires: u64) -> u64 {
+    expires.saturating_sub(now_secs()).max(60)
+}
+
+/// 16 random bytes (Web Crypto getRandomValues).
+fn random_16() -> Result<[u8; 16]> {
+    use worker::js_sys::{global, Function, Reflect, Uint8Array};
+    let crypto = Reflect::get(&global(), &"crypto".into())?;
+    let get = Reflect::get(&crypto, &"getRandomValues".into())?.dyn_into::<Function>().map_err(|_| Error::RustError("crypto.getRandomValues is not available".into()))?;
+    let buf = Uint8Array::new_with_length(16);
+    get.call1(&crypto, &buf)?;
+    let mut out = [0u8; 16];
+    buf.copy_to(&mut out);
+    Ok(out)
+}
+
+/// Reads the session from the request cookie. The session is `None` if there is no cookie, the form is wrong, it is not in KV, or the member type is unknown.
+/// The ID is returned whenever the cookie has the right form and the ID is not already logged out, with whether KV showed a session
+/// for it (`stored`). `SessionCtl::start` retires only a stored one; `end` retires a stored one and deletes the others.
+async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_header: Option<&str>) -> Result<(Option<CookieId>, Option<Session>)> {
+    let Some(cfg) = sessions else { return Ok((None, None)) };
+    let Some((tag, id)) = cookie_header.and_then(|h| cookie_value(h, crate::SESSION_COOKIE)).and_then(crate::parse_session_cookie) else {
+        return Ok((None, None));
+    };
+    // Read the session, the logout marker, and the user's revocation marker all at once in parallel (the cookie holds the user tag,
+    // so the third key is known before the session contents are read. Plan 7.3)
+    let kv = env.kv(cfg.kv)?;
+    let (text, ended, revoked) = futures_util::future::join3(
+        kv.get(&crate::session_key(id)).text(),
+        kv.get(&crate::ended_key(id)).text(),
+        kv.get(&crate::revoked_key(tag)).text(),
+    )
+    .await;
+    // A logged-out ID is not accepted even if the session was written back (plan 7.3)
+    if ended.map_err(|e| Error::RustError(e.to_string()))?.is_some() {
+        return Ok((None, None));
+    }
+    let Some(text) = text.map_err(|e| Error::RustError(e.to_string()))? else {
+        return Ok((Some(CookieId { id: id.to_string(), stored: false }), None));
+    };
+    let Ok(stored) = serde_json::from_str::<StoredSession>(&text) else { return Ok((Some(CookieId { id: id.to_string(), stored: true }), None)) };
+    // Sessions created under an earlier protection version are not accepted (markers of the earlier version left in KV do not get the new protection. Plan 7.3)
+    if !crate::session_version_ok(stored.v) {
+        return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
+    }
+    // Expiry: the earlier of the stored expiry and "creation time + current TTL" (if the TTL is shortened, earlier sessions expire after that length too,
+    // so old sessions do not pass after a revocation marker is gone. Plan 7.3). KV expiry has 60-second granularity, so the time is checked too
+    if crate::session_expired(stored.expires, stored.created, cfg.ttl_secs(), now_secs()) {
+        return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
+    }
+    // Whether the user tag in the cookie matches the person in the session (prevents switching to someone else's tag to dodge a revocation marker)
+    if crate::user_tag(&stored.user) != tag {
+        return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
+    }
+    // The marker that revoked the user's sessions (revoke_user). Sessions created before the marker are invalid (plan 7.3, D37).
+    // Also invalid if the marker value cannot be read as a time (a broken marker must not let a revoked user through)
+    if let Some(revoked) = revoked.map_err(|e| Error::RustError(e.to_string()))? {
+        match crate::revoked_by(&revoked, stored.created) {
+            Ok(false) => {}
+            Ok(true) => return Ok((Some(CookieId { id: id.to_string(), stored: true }), None)),
+            Err(()) => {
+                console_warn!("session: the revocation marker revoked:{tag} is not a valid time, so the session is rejected (fix or delete the marker)");
+                return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
+            }
+        }
+    }
+    let Some(member) = cfg.members.iter().copied().find(|m| m.name() == stored.member) else {
+        console_warn!("session: treating a session with undeclared member type {} as a guest", stored.member);
+        return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
+    };
+    Ok((Some(CookieId { id: id.to_string(), stored: true }), Some(Session { user: crate::User { id: stored.user }, member, values: stored.values })))
+}
+
+/// The session ID of the request's cookie, and whether KV showed a session stored under it. No session there is the
+/// ordinary state of a cookie whose session has expired (KV drops it at its TTL), and the rare one of a session created
+/// elsewhere a moment ago.
+pub(crate) struct CookieId {
+    id: String,
+    stored: bool,
+}
+
+/// Starts and ends sessions and changes settings. Used from `Deps::sessions`.
+#[derive(Clone)]
+pub struct SessionCtl {
+    cfg: Option<std::rc::Rc<Sessions>>,
+    env: Env,
+    id: Option<String>,
+    /// Whether KV showed a session stored under `id` (see `CookieId`)
+    stored: bool,
+    current: Option<Session>,
+    /// A marker placed by `revoke_user` within this request (user ID, time). Keeps a `start` right after it from being invalidated by that marker
+    revoked: std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>,
+}
+
+impl SessionCtl {
+    fn cfg(&self) -> std::result::Result<&Sessions, Reject> {
+        self.cfg.as_deref().ok_or_else(|| Reject::Internal(Error::RustError("App::sessions is not declared".into())))
+    }
+
+    fn kv(&self) -> std::result::Result<worker::kv::KvStore, Reject> {
+        Ok(self.env.kv(self.cfg()?.kv)?)
+    }
+
+    async fn save(&self, id: &str, stored: &StoredSession) -> std::result::Result<(), Reject> {
+        if !crate::session_values_ok(&stored.values) {
+            return Err(Reject::BadRequest);
+        }
+        let text = serde_json::to_string(stored).map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
+        self.kv()?
+            .put(&crate::session_key(id), text)
+            .map_err(kv_err)?
+            .expiration_ttl(kv_ttl(stored.expires))
+            .execute()
+            .await
+            .map_err(kv_err)
+    }
+
+    /// Call on login. Creates and stores a new ID and returns Set-Cookie (deletes the current session, if any.
+    /// The ID is regenerated on every login, so nobody can be made to log in with an ID someone else planted).
+    ///
+    /// The cookie's old ID is retired only if KV showed a session under it. A cookie whose session has expired is what a
+    /// returning visitor usually has: retiring it would cost every such login two more KV operations for nothing, and a
+    /// failure of those would fail the login. (`end` deletes an unseen one; see there.)
+    ///
+    /// What this leaves: a session created elsewhere a moment ago, not yet visible to KV here, is not retired by a login
+    /// here with its cookie. It stays valid until it expires, as a session on another device does; whoever holds that
+    /// cookie value could use it until then. `revoke_user` ends a user's sessions without needing to see them.
+    pub async fn start(&self, user: crate::User, member: Member, values: &[(&str, &str)]) -> std::result::Result<Cookie, Reject> {
+        let cfg = self.cfg()?;
+        if !cfg.members.contains(&member) {
+            return Err(Reject::Internal(Error::RustError(format!("{} is not declared in Sessions::members", member.name()))));
+        }
+        if let (Some(old), true) = (&self.id, self.stored) {
+            self.retire(old).await?;
+        }
+        let id = crate::session_id_from(&random_16()?);
+        let expires = now_secs() + cfg.ttl_secs();
+        // The Workers clock only advances after waiting (I/O), so a start right after revoke_user in the same handler
+        // can get the same millisecond. The marker means "anything created at or before this time is invalid", so create it 1 ms after the marker
+        let revoked_at = self.revoked.borrow().iter().filter(|(u, _)| *u == user.id).map(|(_, at)| *at).max();
+        let created = revoked_at.map_or(now_ms(), |at| now_ms().max(at + 1));
+        let stored = StoredSession {
+            user: user.id.clone(),
+            member: member.name().to_string(),
+            values: values.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            expires,
+            created,
+            v: crate::SESSION_FORMAT_VERSION,
+        };
+        self.save(&id, &stored).await?;
+        let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id);
+        Ok(Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32))
+    }
+
+    /// Makes an ID unusable. First places the logout marker (`ended:<ID>`), then deletes the stored session.
+    /// Even if a concurrent settings save (`set`) writes the session back after the deletion, the marker means it is not accepted (plan 7.3).
+    ///
+    /// The marker is what ends the ID: if it cannot be placed, this fails. The deletion after it only frees the stored
+    /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and this succeeds. Before
+    /// 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live session's
+    /// cookie; KV deletes have an allowance of their own, which requests anyone can send use up (see `end`).
+    async fn retire(&self, id: &str) -> std::result::Result<(), Reject> {
+        let ttl = crate::marker_ttl_secs();
+        let kv = self.kv()?;
+        kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)?;
+        if let Err(e) = kv.delete(&crate::session_key(id)).await {
+            // The ID is not logged: it is the credential
+            console_warn!("session: the logout marker is placed, but the stored session could not be deleted ({e}); it stays until it expires and is not accepted");
+        }
+        Ok(())
+    }
+
+    /// Call on logout. Ends the cookie's ID and returns a Set-Cookie that deletes the cookie.
+    /// KV writes and deletes are said to reach everywhere in about 60 seconds, but there is no guaranteed upper bound (plan 7.3).
+    ///
+    /// - An ID KV showed a session under is retired: the marker, then the deletion (`retire`). The marker is for a
+    ///   settings save (`set`) running at the same time, which could write the deleted session back.
+    /// - An ID KV does not show is deleted, with no marker (2026-11-29). Such a session may have been created elsewhere
+    ///   a moment ago and not reached this location yet; the deletion reaches it as any later write does (KV keeps the
+    ///   last write of a key), so a logout soon after a login ends it too. No marker, because anyone can send a cookie of
+    ///   the right form with an ID of their own (the Origin check passes a request with neither `Origin` nor
+    ///   `Sec-Fetch-Site`, as from curl), and a marker for each would be a KV key kept 400 days at no cost to the sender.
+    ///   A deletion leaves nothing. It does cost one KV delete each time, from the delete allowance (not the write
+    ///   allowance a login uses), and a logout needs no sign-in: where a site's login asks for a password, this is the
+    ///   KV operation anyone can cause. Such requests can use the allowance up: so a deletion that fails does not fail
+    ///   the logout. It is logged, the cookie is still deleted, and the unseen session, if there was one, is not ended.
+    ///
+    /// History: until 2026-11-28 every ID was retired, then for a day only a seen one, which left a session created
+    /// elsewhere a moment ago valid until it expired. Checked on production (2026-11-29): a session put into KV through
+    /// the API after this location had looked its ID up and found nothing was still invisible here, a logout here
+    /// deleted it, and it was never accepted afterwards (before the change it was accepted from 60 s on). Not checked:
+    /// the same with the write made by a Worker at another location (only one location can be reached from here). The marker
+    /// stays only where KV showed the session, so an unseen session that a concurrent settings save writes back after the
+    /// deletion is not ended. `revoke_user` ends a user's sessions without needing to see them.
+    ///
+    /// The one failure that fails a logout is the marker of a session KV showed: without it that session is still
+    /// accepted, and answering as if it had ended would be wrong.
+    pub async fn end(&self) -> std::result::Result<Cookie, Reject> {
+        match (&self.id, self.stored) {
+            (Some(id), true) => self.retire(id).await?,
+            (Some(id), false) => {
+                if let Err(e) = self.kv()?.delete(&crate::session_key(id)).await {
+                    console_warn!("session: logout with an ID KV does not show here: its key could not be deleted ({e}); a session created elsewhere a moment ago would not be ended");
+                }
+            }
+            (None, _) => {}
+        }
+        Ok(Cookie::new(crate::SESSION_COOKIE, "").ok_or(Reject::BadRequest)?.max_age(0))
+    }
+
+    /// Changes a setting of the current session (D28). `Reject::Login` if not signed in.
+    /// The expiry is not extended (it stays as at login, aligned with the cookie Max-Age).
+    ///
+    /// Adds just this key to the settings re-read from KV and writes them back. KV has no conditional writes, so
+    /// if called at the same time as another settings save, one of the changes can be lost (the overlap is narrow but not zero).
+    /// If a write-back overlaps with a logout, the logout marker means that ID is not accepted (`retire`).
+    pub async fn set(&self, key: &str, value: &str) -> std::result::Result<(), Reject> {
+        let (Some(id), Some(_)) = (&self.id, &self.current) else { return Err(Reject::Login) };
+        let text = self.kv()?.get(&crate::session_key(id)).text().await.map_err(kv_err)?;
+        let mut stored = text.and_then(|t| serde_json::from_str::<StoredSession>(&t).ok()).ok_or(Reject::Login)?;
+        // Do not write if the value did not change (KV allows one write per second to the same key, so rapid clicks do not use up the quota)
+        if stored.values.iter().any(|(k, v)| k == key && v == value) {
+            return Ok(());
+        }
+        stored.values.retain(|(k, _)| k != key);
+        stored.values.push((key.to_string(), value.to_string()));
+        self.save(id, &stored).await
+    }
+
+    /// Revokes all of a user's sessions (D37). Call it when the member type changes, a subscription ends, or an account is suspended.
+    /// `Member` is a copy taken at login, so without this call the old member type keeps passing `only_for` until expiry.
+    ///
+    /// Places a marker for the user meaning "sessions created before this time are invalid". The Gate reads this marker every time it reads a session.
+    /// A design that kept a list of sessions was dropped: logging in at another data center before the KV write arrived left a session
+    /// off the list that could not be revoked (found in production, 2026-11-16).
+    /// Until the KV write reaches everywhere, other data centers may still let it through.
+    ///
+    /// Sessions created in the same millisecond are revoked too (`created <= marker`). Only a session `start`ed afterwards within this request
+    /// is created with a time after the marker, so it is not revoked (for signing back in after changing a password or plan).
+    /// Clocks at other locations can differ by a few milliseconds, so a session created elsewhere at almost the same time can go either way.
+    pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
+        let ttl = crate::marker_ttl_secs();
+        let at = now_ms();
+        self.kv()?.put(&crate::revoked_key(&crate::user_tag(&user.id)), at.to_string()).map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)?;
+        self.revoked.borrow_mut().push((user.id.clone(), at));
+        Ok(())
+    }
+}
+
+fn kv_err(e: impl std::fmt::Display) -> Reject {
+    let message = e.to_string();
+    // KV refused due to the rate limit (one write per second to the same key). Return 429, not 500
+    if message.contains("429") || message.contains("Too Many Requests") {
+        console_warn!("session store: {message}");
+        return Reject::TooManyRequests;
+    }
+    Reject::Internal(Error::RustError(message))
+}
+
+
+/// The type Hermet passes to GET entry points (`Api::get`, `Download::private`, Server Islands) (split out 2026-11-21 after review).
+///
+/// Only `bindings()`, `shared()`, `cookie()`, and `login_url()` are public (no `Deref` to `Deps`).
+/// There is no session control (`sessions()`) and no shared cache purge (`purge()`). A GET arrives even when a signed-in user just follows
+/// a link on another site (the session cookie is `SameSite=Lax`, so it is sent on top-level navigation).
+/// They cannot be called, by type, so that merely opening a link cannot log out, revoke, or purge (which is rate limited).
+///
+/// Writes to D1 and KV are not blocked by type. Recording the fact that a page was opened (browsing history etc.) can go in a GET.
+/// Operations that need the user's intent, such as purchases, contract changes, or granting permissions, go in a form or `Api::post`.
+/// The signed-in user is read from the `Session` argument (`Option<Session>` for `Api::get` and Islands).
+#[derive(Clone)]
+pub struct GetDeps {
+    bindings: Bindings,
+    cookie_header: Option<String>,
+    login_url: Option<Url>,
+}
+
+impl GetDeps {
+    /// Where to send the visitor for login. The current page's path and query go into `?next=` (the same form as when `only_for` sends a guest).
+    /// Has a value only inside a page's Server Island. `None` when `App::login` is not set, in `Api::get`, in `Download::private`,
+    /// and on the login page itself (2026-11-21. Before, `Deps` had it too, but only Islands have a value, so it is only here now).
+    pub fn login_url(&self) -> Option<&Url> {
+        self.login_url.as_ref()
+    }
+
+    /// The site's D1, KV, secrets, and variables (same as `Deps::bindings`).
+    pub fn bindings(&self) -> &Bindings {
+        &self.bindings
+    }
+
+    /// Reads shared data (read-only).
+    pub fn shared(&self) -> Shared {
+        self.bindings.shared()
+    }
+
+    /// A request cookie value (a cart, etc.). Sign-in state is decided from the `Session` argument.
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.cookie_header.as_deref().and_then(|h| cookie_value(h, name)).map(str::to_string)
+    }
+}
+
+/// The entry point to application data. Received by forms and `Api::post` (runs only in the Gate). The GET entry point is `GetDeps`.
+#[derive(Clone)]
+pub struct Deps {
+    bindings: Bindings,
+    cookie_header: Option<String>,
+    renderer: Fetcher,
+    sessions: SessionCtl,
+    /// The purge queue D1 (`App::purge_queue`)
+    queue: Option<&'static str>,
+}
+
+impl Deps {
+    /// The site's D1, KV, secrets, and variables.
+    pub fn bindings(&self) -> &Bindings {
+        &self.bindings
+    }
+
+    /// Starts and ends sessions and changes settings (plan 7.3, D9, D28).
+    pub fn sessions(&self) -> &SessionCtl {
+        &self.sessions
+    }
+
+    /// Reads shared data (read-only). For a Server Island showing product names, a handler checking stock, and so on.
+    pub fn shared(&self) -> Shared {
+        self.bindings.shared()
+    }
+
+    /// A request cookie value. Read it when cookies are used to store data (such as the sample's cart).
+    /// Not for authentication (who the person is and which member type is decided by App::session).
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.cookie_header.as_deref().and_then(|h| cookie_value(h, name)).map(str::to_string)
+    }
+
+    /// Purges the Renderer cache (plan 7.4). Purge only affects the cache of the entrypoint that calls it, so
+    /// it asks the Renderer with `POST /__hermet/purge`.
+    ///
+    /// Purge is rate limited (5 per minute, with up to 25 that can accumulate). Being refused by the limit does not make the handler fail.
+    /// If `App::purge_queue` is declared, whatever could not be purged is queued and `Queued` is returned (the scheduled job purges it later).
+    /// Things are queued when refused by the limit, when communication with the Renderer or Cloudflare fails, or on an unexpected response.
+    /// If the request is invalid (`Reject::BadRequest`), it would never succeed, so it is not queued and an error is returned.
+    /// Without a queue, the limit returns `RateLimited` and failures are returned as errors.
+    /// Local wrangler dev has no purge, so it returns `Skipped`.
+    pub async fn purge(&self, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
+        // Nothing to purge, nothing to do (same as the scheduled job's purge_later. 2026-11-18)
+        if items.is_empty() {
+            return Ok(PurgeOutcome::Done);
+        }
+        // If even one target cannot be requested, it would never succeed, so refuse without sending (noticing it in a later batch would purge only the earlier batches)
+        if !items.iter().all(Purge::valid) {
+            return Err(Reject::BadRequest);
+        }
+        // Purging everything takes one request
+        let everything = [Purge::Everything];
+        let items = if items.contains(&Purge::Everything) { &everything[..] } else { items };
+        // One request can carry up to 100 targets, and the body up to the Renderer's limit. Split by both
+        // (before, it split by count only, so with many long prefixes the body exceeded 64 KiB and the Renderer refused with 413. 2026-11-18)
+        let mut outcome = PurgeOutcome::Done;
+        for range in crate::purge_batches(items) {
+            let result = purge_via(&self.renderer, &items[range.clone()]).await;
+            let failed = match &result {
+                Ok(PurgeOutcome::Done) => false,
+                Ok(PurgeOutcome::Skipped) => {
+                    outcome = PurgeOutcome::Skipped;
+                    false
+                }
+                Ok(PurgeOutcome::RateLimited(_)) => true,
+                Err(Reject::Internal(e)) => {
+                    console_warn!("purge failed: {e}");
+                    true
+                }
+                Err(_) => return result,
+                Ok(PurgeOutcome::Queued) => false,
+            };
+            if failed {
+                // The rest (including this batch) is queued if there is a queue. Otherwise returned as is
+                let Some(db) = self.queue else { return result };
+                enqueue(&self.bindings.env, db, &items[range.start..]).await?;
+                return Ok(PurgeOutcome::Queued);
+            }
+        }
+        Ok(outcome)
+    }
+}
+
+/// Asks the Renderer to purge.
+async fn purge_via(renderer: &Fetcher, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
+    let body = purge_body(items).ok_or(Reject::BadRequest)?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post).with_body(Some(body.into()));
+    let req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{PURGE_PATH}"), &init)?;
+    let mut res = renderer.fetch_request(req).await?;
+    let text = res.text().await?;
+    let result: serde_json::Value = serde_json::from_str(&text).map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
+    if result.get("available") == Some(&serde_json::Value::Bool(false)) {
+        console_warn!("purge skipped: cache.purge is not available here (wrangler dev)");
+        return Ok(PurgeOutcome::Skipped);
+    }
+    if res.status_code() == 200 && result.get("success") == Some(&serde_json::Value::Bool(true)) {
+        return Ok(PurgeOutcome::Done);
+    }
+    if crate::purge_rate_limited(&text) {
+        console_warn!("purge rate limited: {text}");
+        return Ok(PurgeOutcome::RateLimited(text));
+    }
+    Err(Reject::Internal(Error::RustError(format!("purge failed: {text}"))))
+}
+
+/// Adds to the purge queue (plan 7.4, D38). The table is written only by Hermet, so this is not a write by site code to shared data.
+async fn enqueue(env: &Env, db: &str, items: &[Purge]) -> std::result::Result<(), Reject> {
+    let d1 = env.d1(db)?;
+    // Nothing to purge: succeed without doing anything (so the site's scheduled job can call it with nothing when nothing changed)
+    if items.is_empty() {
+        return Ok(());
+    }
+    // Write only if everything becomes a row. If even one cannot, refuse without writing (so it never looks queued while nothing remains)
+    let rows: Vec<(&str, String)> = items.iter().filter_map(Purge::to_row).collect();
+    if rows.len() != items.len() {
+        return Err(Reject::BadRequest);
+    }
+    let insert = |rows: &[(&str, String)]| -> Result<Vec<D1PreparedStatement>> {
+        rows.iter()
+            .map(|(kind, value)| d1.prepare(format!("INSERT INTO {} (kind, value) VALUES (?, ?)", crate::PURGE_QUEUE_TABLE)).bind(&[(*kind).into(), value.as_str().into()]))
+            .collect()
+    };
+    match d1.batch(insert(&rows)?).await {
+        Ok(_) => Ok(()),
+        // The table has the old shape (kind does not allow 'everything'): only the purge-everything row was refused, and the whole batch was rolled back.
+        // Write the other rows again (so they go in as in the previous version), and clearly return an error saying the purge-everything target was not queued
+        Err(e) if e.to_string().contains("CHECK") && rows.iter().any(|(k, _)| *k == "everything") => {
+            let rest: Vec<(&str, String)> = rows.iter().filter(|(k, _)| *k != "everything").cloned().collect();
+            if !rest.is_empty() {
+                d1.batch(insert(&rest)?).await?;
+            }
+            Err(Reject::Internal(Error::RustError(format!(
+                "{} has the old schema and cannot store a purge-everything entry. Recreate the table (PURGE_QUEUE_SCHEMA; for the shop sample, db/migrate-2026-11-18-purge-queue-everything.sql). The other {} entries were queued",
+                crate::PURGE_QUEUE_TABLE,
+                rest.len()
+            ))))
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Purge requests used per scheduled run (of the limit of 5 per minute, 1 is left for handlers).
+const QUEUE_CALLS_PER_RUN: usize = 4;
+/// Rows read per batch (one purge holds at most this many; it can be fewer depending on body size).
+const QUEUE_BATCH: usize = crate::PURGE_ITEMS_PER_CALL;
+/// When the queue grows beyond this, purge the whole Renderer cache instead of page by page.
+const QUEUE_EVERYTHING_OVER: u64 = 1000;
+
+#[derive(serde::Deserialize)]
+struct QueueRow {
+    id: i64,
+    kind: String,
+    value: String,
+}
+
+#[derive(serde::Deserialize)]
+struct QueueCount {
+    n: u64,
+    max_id: Option<i64>,
+    /// Number of purge-everything rows (kind = 'everything')
+    #[serde(default)]
+    everything: u64,
+}
+
+/// Processes the queue. Records are deleted only after the purge is accepted. If it is refused, fails, or stops partway,
+/// the records remain and the next scheduled run retries (purge gives the same result however many times it runs, so purging twice is fine).
+async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> {
+    let d1 = env.d1(db)?;
+    let table = crate::PURGE_QUEUE_TABLE;
+    let count: QueueCount = d1
+        .prepare(format!("SELECT count(*) AS n, max(id) AS max_id, coalesce(sum(kind = 'everything'), 0) AS everything FROM {table}"))
+        .first(None)
+        .await?
+        .unwrap_or(QueueCount { n: 0, max_id: None, everything: 0 });
+    if count.n == 0 {
+        return Ok("queue: empty".into());
+    }
+    // If it has grown too long or there is a purge-everything row, purge everything
+    if count.n > QUEUE_EVERYTHING_OVER || count.everything > 0 {
+        return purge_everything_and_clear(&d1, renderer, count.n).await;
+    }
+    let mut done = 0;
+    for _ in 0..QUEUE_CALLS_PER_RUN {
+        let rows: Vec<QueueRow> = d1.prepare(format!("SELECT id, kind, value FROM {table} ORDER BY id LIMIT {QUEUE_BATCH}")).all().await?.results()?;
+        if rows.is_empty() {
+            break;
+        }
+        // A purge-everything row arrived after counting: switch to the purge-everything path instead of purging the remaining rows one by one
+        if rows.iter().any(|r| r.kind == "everything") {
+            let rest: QueueCount = d1.prepare(format!("SELECT count(*) AS n, max(id) AS max_id FROM {table}")).first(None).await?.unwrap_or(QueueCount { n: 0, max_id: None, everything: 0 });
+            let summary = purge_everything_and_clear(&d1, renderer, rest.n).await?;
+            return Ok(format!("queue: {done} done, then {summary}"));
+        }
+        // From the front, take only what fits in one purge (up to 100, body up to the Renderer's limit). Mark only the rows taken as done.
+        // Before, the 100 rows read were sent at once, so with many long prefixes the body exceeded the Renderer's limit and it stopped at the same first row every time (2026-11-18)
+        let mut items: Vec<Purge> = Vec::new();
+        let mut bad = Vec::new();
+        let mut batch = crate::PurgeBatch::default();
+        let mut taken = 0;
+        for r in &rows {
+            match Purge::from_row(&r.kind, &r.value) {
+                Some(p) if !items.contains(&p) => {
+                    if !batch.try_add(&p) {
+                        break;
+                    }
+                    items.push(p);
+                }
+                Some(_) => {}
+                None => bad.push(r.id),
+            }
+            taken += 1;
+        }
+        let rows = &rows[..taken];
+        if !bad.is_empty() {
+            console_warn!("queue: discarding unreadable rows: {bad:?}");
+        }
+        let outcome = if items.is_empty() { PurgeOutcome::Done } else { purge_via(renderer, &items).await.map_err(|e| Error::RustError(format!("{e:?}")))? };
+        match outcome {
+            // Records are deleted only when the purge is accepted (D38)
+            PurgeOutcome::Done => {
+                let ids: Vec<String> = rows.iter().map(|r| r.id.to_string()).collect();
+                d1.prepare(format!("DELETE FROM {table} WHERE id IN ({})", ids.join(","))).run().await?;
+                done += rows.len();
+            }
+            // An environment without purge (local wrangler dev): nothing was purged, so keep the rows (only unreadable rows are dropped)
+            PurgeOutcome::Skipped => {
+                if !bad.is_empty() {
+                    let ids: Vec<String> = bad.iter().map(|id| id.to_string()).collect();
+                    d1.prepare(format!("DELETE FROM {table} WHERE id IN ({})", ids.join(","))).run().await?;
+                }
+                return Ok(format!("queue: {done} done; purge is not available here, {} rows kept", rows.len() - bad.len()));
+            }
+            other => return Ok(format!("queue: {done} done, stopped ({other:?}); the rest stays for the next run")),
+        }
+    }
+    Ok(format!("queue: {done} done"))
+}
+
+/// Purges the whole Renderer cache and, if accepted, marks rows up to the largest id seen before the purge as done (rows added after that remain).
+/// If not accepted (limit, environment without purge, etc.), the rows remain.
+async fn purge_everything_and_clear(d1: &D1Database, renderer: &Fetcher, n: u64) -> Result<String> {
+    let table = crate::PURGE_QUEUE_TABLE;
+    let max: QueueCount = d1.prepare(format!("SELECT count(*) AS n, max(id) AS max_id FROM {table}")).first(None).await?.unwrap_or(QueueCount { n: 0, max_id: None, everything: 0 });
+    let outcome = purge_via(renderer, &[Purge::Everything]).await.map_err(|e| Error::RustError(format!("{e:?}")))?;
+    if outcome == PurgeOutcome::Done {
+        d1.prepare(format!("DELETE FROM {table} WHERE id <= ?")).bind(&[(max.max_id.unwrap_or(0) as f64).into()])?.run().await?;
+        return Ok(format!("queue: {n} items, purged everything"));
+    }
+    Ok(format!("queue: {n} items, purge everything was not accepted ({outcome:?}); rows kept"))
+}
+
+/// The result of a purge. Being refused by the limit is returned separately from failure (`Reject`).
+#[must_use = "the purge may have been rate-limited; decide what to do when it is RateLimited"]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PurgeOutcome {
+    /// Purged
+    Done,
+    /// Refused by the limit (nothing purged). Contains Cloudflare's response
+    RateLimited(String),
+    /// An environment without purge (local wrangler dev), so nothing was done
+    Skipped,
+    /// Refused by the limit or failed, so it was queued (`App::purge_queue`). The scheduled job purges it later
+    Queued,
+}
+
+type CronFn = Box<dyn Fn(CronDeps) -> Boxed<Result<()>>>;
+
+/// What the site's scheduled job receives (plan chapter 13, D31).
+///
+/// Trust in the data a job writes is a separate matter from being able to write it: Hermet always checks trusted HTML when it is read.
+pub struct CronDeps {
+    bindings: Bindings,
+    queue: Option<&'static str>,
+}
+
+impl CronDeps {
+    /// A D1 the Renderer reads (declared with `App::shared_d1`), writable. The same database `bindings().d1(name)` gives
+    /// (since 2026-11-28); this one also checks the declaration.
+    pub fn shared_d1(&self, name: impl crate::BindingName<crate::D1>) -> Result<D1Database> {
+        let name = name.binding_name();
+        if !crate::is_shared(name, &self.bindings.shared.d1) {
+            return Err(Error::RustError(format!("{name} is not a shared-data D1 declared with App::shared_d1")));
+        }
+        self.bindings.env.d1(name)
+    }
+
+    /// A KV the Renderer reads (declared with `App::shared_kv`), readable and writable. The same store `bindings().kv(name)` gives.
+    /// In production a value written here may take a while to be read everywhere (KV is eventually consistent): see `Shared::kv_text`.
+    pub fn shared_kv(&self, name: impl crate::BindingName<crate::Kv>) -> Result<worker::kv::KvStore> {
+        let name = name.binding_name();
+        if !crate::is_shared(name, &self.bindings.shared.kv) {
+            return Err(Error::RustError(format!("{name} is not a shared-data KV declared with App::shared_kv")));
+        }
+        self.bindings.env.kv(name)
+    }
+
+    /// The site's bindings (D1, KV, secrets, variables).
+    pub fn bindings(&self) -> &Bindings {
+        &self.bindings
+    }
+
+    /// Queues things to purge. After the job, the same scheduled run processes the queue.
+    pub async fn purge_later(&self, items: &[Purge]) -> Result<()> {
+        let db = self.queue.ok_or_else(|| Error::RustError("App::purge_queue is not declared".into()))?;
+        enqueue(&self.bindings.env, db, items).await.map_err(|e| Error::RustError(format!("{e:?}")))
+    }
+}
+
+/// The scheduled entry point (plan chapter 13, D31, D38). Called from the site's `#[event(scheduled)]`.
+/// Runs the site's jobs (`App::cron`), then processes the purge queue.
+pub async fn scheduled(app: App, env: Env, ctx: ScheduleContext) -> Result<()> {
+    if let Some(job) = &app.cron {
+        let deps = CronDeps { bindings: app.bindings(&env), queue: app.purge_queue };
+        if let Err(e) = job(deps).await {
+            console_error!("cron: the site job failed: {e}");
+        }
+    }
+    if let Some(db) = app.purge_queue {
+        let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+        let report = drain_queue(&env, db, &renderer).await?;
+        console_log!("{report}");
+    }
+    Ok(())
+}
+
+/// Why a form or API refuses a request. Maps to a status code.
+///
+/// Values may be added later, so a `match` on it in a site needs a `_ =>` arm (`#[non_exhaustive]`). With that arm, the
+/// site keeps compiling when a value is added.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Reject {
+    /// 400: the input is broken or incomplete
+    BadRequest,
+    /// 401: login required
+    Login,
+    /// 403: signed in, but this member type may not do it. For a handler that decides this itself. (`.only_for(…)` on a
+    /// form or an API answers the same status from the Gate, without calling the handler.)
+    Forbidden,
+    /// 404: no such entry point (refuses an entry point that cannot be used for lack of configuration, without revealing it exists)
+    NotFound,
+    /// 429: rate limit (the session store refused writes in a short period, etc.)
+    TooManyRequests,
+    /// 500: error during processing. Details go only to the log
+    Internal(Error),
+    /// 422, from a form: the input was not accepted and nothing was saved, and this page is shown in answer, with the
+    /// input and the reasons in it ([`InvalidPage`]). From an API (which answers data, not a page) it is a bare 422.
+    Invalid(InvalidPage),
+}
+
+/// The page a form shows again when its input is not accepted: `Err(Reject::Invalid(InvalidPage::of(&view)))` from the
+/// form's handler, answered with 422 and `Cache-Control: private, no-store`.
+///
+/// A form that saved something answers 303, so that a reload does not send it twice. A form that saved nothing has no such
+/// reason: it may show the page again, with what was typed and why it was refused. The Gate renders the page here, for this
+/// one response: it is not a page of the manifest, the Renderer and its cache are not involved, and the HTML holds what
+/// this visitor sent. The view is an ordinary template, so the input is escaped as any other value.
+///
+/// The form is in the HTML as rendered: it is there without JS. The Server Islands of the document (a header that shows who
+/// is signed in) run as on a page and arrive as on a page.
+///
+/// The Islands get no path values (`RouteParams` is empty): a form's path has none. Show the form's own page, or one
+/// whose Islands do not read a `{param}`. A page of another path whose Islands read its values (a product page, from a
+/// form at `/cart/add`) is not what this is for: its Islands would find nothing.
+pub struct InvalidPage {
+    html: String,
+    islands: Vec<Island>,
+}
+
+impl std::fmt::Debug for InvalidPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "InvalidPage({} bytes)", self.html.len())
+    }
+}
+
+impl InvalidPage {
+    /// A view that is a whole document (`<head>` and `<body>`). Its Server Islands (`islands { … }`) are wired.
+    pub fn of<U: Template + DocumentTemplate>(document: &U) -> Self {
+        let mut registry = IslandRegistry { islands: Vec::new() };
+        U::wire(&mut registry);
+        InvalidPage { html: Markup::wired(document).into_html(), islands: registry.islands }
+    }
+
+    /// A view put in the site's layout, as `PageBody::layout` does for a page: `layout` receives the view as a
+    /// [`PageMain`] and returns the whole document. The Server Islands of both are wired.
+    pub fn in_layout<V, U, M>(view: V, layout: M) -> Self
+    where
+        V: Template,
+        U: Template + DocumentTemplate,
+        M: FnOnce(PageMain<V>) -> U,
+    {
+        const {
+            assert!(
+                crate::shared_placeholder_name(V::PLACEHOLDER_NAMES, U::PLACEHOLDER_NAMES).is_none(),
+                "the view and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
+            )
+        };
+        let mut registry = IslandRegistry { islands: Vec::new() };
+        V::wire(&mut registry);
+        U::wire(&mut registry);
+        InvalidPage { html: Markup::wired(&layout(PageMain(view))).into_html(), islands: registry.islands }
+    }
+}
+
+impl From<Error> for Reject {
+    fn from(e: Error) -> Self {
+        Reject::Internal(e)
+    }
+}
+
+// `params.require("name")?` in a `load` or a Server Island (hermet::Result) and in a handler that returns Reject
+// (Download::private): the same error, handled the way each of them handles any other
+impl From<crate::MissingRouteParam> for Error {
+    fn from(e: crate::MissingRouteParam) -> Self {
+        Error::RustError(e.to_string())
+    }
+}
+
+impl From<crate::MissingRouteParam> for Reject {
+    fn from(e: crate::MissingRouteParam) -> Self {
+        Reject::Internal(e.into())
+    }
+}
+
+impl Reject {
+    fn status(&self) -> u16 {
+        match self {
+            Reject::BadRequest => 400,
+            Reject::Login => 401,
+            Reject::Forbidden => 403,
+            Reject::NotFound => 404,
+            Reject::TooManyRequests => 429,
+            Reject::Internal(_) => 500,
+            Reject::Invalid(_) => 422,
+        }
+    }
+}
+
+/// Where to go after processing a form (the R of PRG; plan 8.4). Normally a same-site path (`Redirect::to`).
+/// Only a separately named entry point (`Redirect::external`) sends to an external site.
+pub struct Redirect {
+    to: String,
+    cookies: Vec<Cookie>,
+}
+
+impl Redirect {
+    /// To a same-site path. A user-specified return destination (`next` etc.) is accepted with `LocalUrl::new` and passed here.
+    pub fn to(to: crate::LocalUrl) -> Self {
+        Redirect { to: to.as_str().to_string(), cookies: Vec::new() }
+    }
+
+    /// To an external site (payment page, external identity provider, etc.). Pass a destination the site decided, explicitly.
+    /// Do not use a value the user sent as the destination as is (that would be an open redirect).
+    pub fn external(to: crate::ExternalUrl) -> Self {
+        Redirect { to: to.as_str().to_string(), cookies: Vec::new() }
+    }
+
+    pub fn set_cookie(mut self, cookie: Cookie) -> Self {
+        self.cookies.push(cookie);
+        self
+    }
+}
+
+/// An API response. Returns the value as JSON.
+pub struct Json<T> {
+    value: T,
+    cookies: Vec<Cookie>,
+}
+
+impl<T: serde::Serialize> Json<T> {
+    pub fn new(value: T) -> Self {
+        Json { value, cookies: Vec::new() }
+    }
+
+    pub fn set_cookie(mut self, cookie: Cookie) -> Self {
+        self.cookies.push(cookie);
+        self
+    }
+}
+
+/// An API body.
+pub struct ApiBody(String);
+
+impl ApiBody {
+    /// Parses it as JSON. 400 if it cannot be parsed.
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> std::result::Result<T, Reject> {
+        serde_json::from_str(&self.0).map_err(|_| Reject::BadRequest)
+    }
+}
+
+type WriteFn = Box<dyn Fn(Deps, Option<Session>, String) -> Boxed<std::result::Result<Response, Reject>>>;
+
+/// A form endpoint (POST, application/x-www-form-urlencoded). Redirects back with 303 after processing.
+pub struct Form {
+    pattern: Pattern,
+    handle: WriteFn,
+    only_for: Option<Vec<Member>>,
+}
+
+impl Form {
+    pub fn at<F, Fut>(pattern: &str, handle: F) -> Self
+    where
+        F: Fn(Deps, Option<Session>, FormData) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
+    {
+        // Only the part that calls the handler and boxes the result is duplicated per handler type.
+        // The 400 for an unreadable body and building the 303 response live in one place, form_response (keeps the Wasm small. 2026-11-21)
+        let handle: WriteFn = Box::new(move |deps, session, body| {
+            let fut = FormData::parse(&body).map(|form| -> Boxed<std::result::Result<Redirect, Reject>> { Box::pin(handle(deps, session, form)) });
+            form_response(fut)
+        });
+        Form { pattern: fixed_write_path(pattern), handle, only_for: None }
+    }
+
+    /// Only these member types can send it (the same list as a page's `only_for`). The Gate decides before the body is read
+    /// and the handler is called. Another member type gets 403. A guest is sent to the login page with a 303 (`App::login`;
+    /// `next` is the page the form was sent from), or gets 401 on a site without one: what was typed is not kept either way.
+    /// Without `only_for`, the handler is called for everyone, guests included, and decides itself.
+    pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
+        self.only_for = Some(members.into_iter().collect());
+        self
+    }
+}
+
+/// Turns a form handler's result into a 303 response (shared by every `Form::at`). 400 if the body could not be read (`None`).
+fn form_response(fut: Option<Boxed<std::result::Result<Redirect, Reject>>>) -> Boxed<std::result::Result<Response, Reject>> {
+    Box::pin(async move {
+        let redirect = fut.ok_or(Reject::BadRequest)?.await?;
+        let headers = write_headers()?;
+        headers.set("location", &redirect.to)?;
+        for c in &redirect.cookies {
+            headers.append("set-cookie", &c.header_value())?;
+        }
+        Ok(Response::empty()?.with_status(303).with_headers(headers))
+    })
+}
+
+type ReadFn = Box<dyn Fn(GetDeps, Option<Session>, Query) -> Boxed<std::result::Result<Response, Reject>>>;
+
+enum ApiHandle {
+    Post(WriteFn),
+    Get(ReadFn),
+}
+
+/// A JSON API endpoint. Callable only from the same site.
+/// - `Api::post`: POST, body is application/json. May change state
+/// - `Api::get`: GET, values come in the query. Read-only (plan 12.1, stage 1 of D32)
+pub struct Api {
+    pattern: Pattern,
+    handle: ApiHandle,
+    only_for: Option<Vec<Member>>,
+}
+
+/// Values from a URL's query. For a GET API, its whole query (`slug=kenpo` in `/api/favorites?slug=kenpo`). For a Server
+/// Island registered `with query(…)`, the names it declared from the page's query, and nothing else ([`crate::island_query`]).
+pub struct Query(FormData);
+
+impl Query {
+    /// The first value.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.get(name)
+    }
+}
+
+impl Api {
+    pub fn post<F, Fut, T>(pattern: &str, handle: F) -> Self
+    where
+        F: Fn(Deps, Option<Session>, ApiBody) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Json<T>, Reject>> + 'static,
+        T: serde::Serialize + 'static,
+    {
+        let handle: WriteFn = Box::new(move |deps, session, body| {
+            let fut = handle(deps, session, ApiBody(body));
+            Box::pin(async move {
+                let json = fut.await?;
+                json_reply(false, serde_json::to_string(&json.value), &json.cookies)
+            })
+        });
+        Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Post(handle), only_for: None }
+    }
+
+    /// A read-only JSON API (GET; plan 12.1, stage 1 of D32). For per-user data read only when opened (9.1), and so on.
+    ///
+    /// - Runs only in the Gate. It does not go through the Renderer, so it never enters Workers Cache
+    /// - Responses always have `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`, `Content-Type: application/json`
+    /// - Same origin only (`Sec-Fetch-Site`, or `Origin` if absent). Everything else gets 403. No CORS headers
+    /// - Only fixed paths. Values come in the query (`Query`)
+    /// - GETs also arrive from links, prefetching, and browser retries. **Recording views can go in a GET. Operations that need the user's intent,
+    ///   such as purchases, contract changes, or granting permissions, go in a form or `Api::post`**. The handler receives `GetDeps` (no `sessions()` or `purge()`).
+    ///   The handler returns only a value, so it cannot set cookies
+    /// - HEAD gets the same checks and the same headers (without a body)
+    pub fn get<F, Fut, T>(pattern: &str, handle: F) -> Self
+    where
+        F: Fn(GetDeps, Option<Session>, Query) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<T, Reject>> + 'static,
+        T: serde::Serialize + 'static,
+    {
+        let handle: ReadFn = Box::new(move |deps, session, query| {
+            let fut = handle(deps, session, query);
+            Box::pin(async move {
+                json_reply(true, serde_json::to_string(&fut.await?), &[])
+            })
+        });
+        Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Get(handle), only_for: None }
+    }
+
+    /// Only these member types can call it (`Api::post` and `Api::get`; the same list as a page's `only_for`). The Gate
+    /// decides before the handler is called: a guest gets 401 and another member type 403. Without it, the handler is
+    /// called for everyone, guests included, and decides itself.
+    pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
+        self.only_for = Some(members.into_iter().collect());
+        self
+    }
+
+    fn is_get(&self) -> bool {
+        matches!(self.handle, ApiHandle::Get(_))
+    }
+}
+
+/// Turns a JSON string and cookies into an API response (shared by every `Api::post` and `Api::get`).
+/// `private` is for GET (`Cache-Control: private, no-store`).
+fn json_reply(private: bool, text: serde_json::Result<String>, cookies: &[Cookie]) -> std::result::Result<Response, Reject> {
+    let text = text.map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
+    let headers = write_headers()?;
+    if private {
+        headers.set("cache-control", "private, no-store")?;
+    }
+    headers.set("content-type", "application/json")?;
+    for c in cookies {
+        headers.append("set-cookie", &c.header_value())?;
+    }
+    Ok(Response::ok(text)?.with_headers(headers))
+}
+
+/// Reads the body. Stops reading and returns `None` as soon as it exceeds `limit` bytes (it does not load everything into memory before measuring).
+/// Bytes that cannot be read as text are replaced, as in `Request::text`.
+async fn read_limited(req: &mut Request, limit: usize) -> Result<Option<String>> {
+    Ok(read_limited_bytes(req, limit).await?.map(|buf| String::from_utf8_lossy(&buf).into_owned()))
+}
+
+/// Reads the body as raw bytes (webhook signatures are computed over the raw body).
+async fn read_limited_bytes(req: &mut Request, limit: usize) -> Result<Option<Vec<u8>>> {
+    // With no body (an empty form etc.), stream() returns an error, so check first
+    if req.inner().body().is_none() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut stream = req.stream()?;
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if buf.len() + chunk.len() > limit {
+            return Ok(None);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(Some(buf))
+}
+
+/// Checks of manifest routes (plan chapter 14). A later route with the same shape is never chosen, and a route under a path Hermet uses
+/// is either mistaken for an asset or unreachable, so both stop when the manifest is built. If a site builds the manifest per request
+/// (calling `manifest::app()` in the entry point), these checks also run per request, so comparisons build no strings.
+fn check_route<'a>(kind: &str, pattern: &Pattern, existing: impl Iterator<Item = &'a Pattern>) {
+    assert!(!pattern.reserved(), "{kind} path {} is under a path reserved by Hermet (/assets/, /static/, /__hermet/). Use another path", pattern.source());
+    if let Some(same) = existing.into_iter().find(|p| p.same_shape(pattern)) {
+        panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), same.source());
+    }
+}
+
+/// Paths for forms and APIs. Fixed paths only (`{param}` is not allowed). Handlers do not receive path values, so
+/// if it were allowed, the values would be silently discarded (decided 2026-11-18 after a review comment; send values in the body).
+fn fixed_write_path(pattern: &str) -> Pattern {
+    let parsed = Pattern::parse(pattern);
+    assert!(!parsed.has_params(), "{{param}} is not allowed in form and API paths (handlers do not receive path parameters; send the value in the body): {pattern}");
+    parsed
+}
+
+fn write_headers() -> Result<Headers> {
+    let headers = Headers::new();
+    headers.set("cache-control", "no-store")?;
+    headers.set("x-content-type-options", "nosniff")?;
+    Ok(headers)
+}
+
+fn plain(status: u16, message: &str) -> Result<Response> {
+    let headers = write_headers()?;
+    headers.set("content-type", "text/plain; charset=utf-8")?;
+    Ok(Response::ok(message)?.with_status(status).with_headers(headers))
+}
+
+type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
+type LoadFn<V> = Box<dyn Fn(Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<V>>>>;
+/// `None`: the Island leaves its placeholder as the Renderer rendered it (only an Island that takes the query can)
+type IslandFn = Box<dyn Fn(GetDeps, Option<Session>, RouteParams, Query) -> Boxed<Result<Option<String>>>>;
+
+/// A Server Island. Runs in the Gate and streams after the Renderer. Wired by the template that has its placeholder
+/// (`hermet::template!(…, islands { … })`), when its page is put together (`.layout`, `.map`, `Page::at`).
+struct Island {
+    name: &'static str,
+    /// The names of the page's query this Island declared (`with query(…)`): it receives those and no others. Empty for
+    /// an Island that takes no query
+    query_keys: &'static [&'static str],
+    render: IslandFn,
+}
+
+/// The contents of a page: Load and its Server Islands (plan 5.4). Defined in the page's file.
+/// The App (manifest) only binds it to a path and does not know its contents.
+///
+/// `PageBody::new(load)` and the like return a `PageBody<V, …>` that remembers the view type `V` returned by Load.
+/// A view that is a whole document (`DocumentTemplate`) is passed to `Page::at` as it is: the page is that document, with the
+/// Server Islands registered here. A fragment is first put into the site's layout with `.map(f)` (`framed(…)` in the samples),
+/// where `f` returns a whole document. That gives a rendered and closed `PageBody<Closed, …>` (the default: `PageBody`), with
+/// the Server Islands kept. A `PageBody` of a fragment, or of rendered `Markup`, cannot be passed to the manifest, and `.map(f)`
+/// whose `f` returns a fragment does not compile. (`.plain()`, which used to turn a whole document into a rendered body by hand,
+/// is gone: 2026-11-26.)
+///
+/// There are two type markers.
+/// - `K`: a Renderer that is the same for everyone (or everyone allowed in) (`Everyone`), or a Renderer per member type (`PerMember`)
+/// - `D`: whether Load receives `Shared` (`Live`) or not (`Bundled`). Only `Bundled` can choose the until-deploy cache
+///   (`.until_deploy()`) (plan chapter 6, D18)
+///
+/// | Load signature | Constructor | Closed type |
+/// |---|---|---|
+/// | `(Shared, RouteParams)` | `PageBody::new` | `PageBody` |
+/// | `(RouteParams)` | `PageBody::bundled` | `BundledPageBody` |
+/// | `(Shared, RouteParams, Member)` | `PageBody::per_member` | `MemberPageBody` |
+/// | `(RouteParams, Member)` | `PageBody::per_member_bundled` | `BundledMemberPageBody` |
+pub struct PageBody<V = Closed, K = Everyone, D = Live> {
+    load: LoadFn<V>,
+    per_member: bool,
+    islands: Vec<Island>,
+    _kind: std::marker::PhantomData<(K, D)>,
+}
+
+/// `PageBody` marker: a Renderer that is the same for everyone (or everyone allowed in).
+pub struct Everyone;
+/// `PageBody` marker: a Renderer per member type. Cannot be passed to the manifest until `only_for` is written.
+pub struct PerMember;
+/// `PageBody` marker: Load receives `Shared` (shared data outside the deploy).
+pub struct Live;
+/// `PageBody` marker: Load does not receive `Shared`. It can read only what is deployed with the code
+/// (Rust constants, `include_str!`, module functions). Can choose the until-deploy cache.
+pub struct Bundled;
+/// The marker after being placed in the manifest (the stage where the kind no longer matters).
+#[doc(hidden)]
+pub struct Placed;
+
+/// A `PageBody` for a page whose Load does not receive `Shared`. `V` is its view: [`Closed`] once put in the site's layout
+/// (the default), or a view that is a whole document (`BundledPageBody<NoteView>`).
+pub type BundledPageBody<V = Closed> = PageBody<V, Everyone, Bundled>;
+/// A `PageBody` for a page with a Renderer per member type (`V` as for `BundledPageBody`).
+pub type MemberPageBody<V = Closed> = PageBody<V, PerMember, Live>;
+/// A `PageBody` for a page with a Renderer per member type whose Load does not receive `Shared` (`V` as for `BundledPageBody`).
+pub type BundledMemberPageBody<V = Closed> = PageBody<V, PerMember, Bundled>;
+
+impl<V: 'static, K, D> PageBody<V, K, D> {
+    fn from_load(load: LoadFn<V>, per_member: bool) -> Self {
+        PageBody { load, per_member, islands: Vec::new(), _kind: std::marker::PhantomData }
+    }
+
+    /// Adds the Islands that template `W` wires in its `islands { … }` block (prototype, 2026-11-26).
+    fn wire_from<W: Islands>(mut self) -> Self {
+        let mut registry = IslandRegistry { islands: self.islands };
+        W::wire(&mut registry);
+        self.islands = registry.islands;
+        self
+    }
+}
+
+/// The Server Islands of a page, as a template's `islands { … }` block registers them (`hermet::template!`; prototype,
+/// 2026-11-26). The block is in the page's file, so the Islands stay on the page side.
+#[doc(hidden)]
+pub struct IslandRegistry {
+    islands: Vec<Island>,
+}
+
+impl IslandRegistry {
+    /// Registers `render` for the placeholder `data-island="{name}"`. The macro checked that the template has it. What
+    /// `render` returns has no placeholders of its own ([`crate::EmbeddableTemplate`]): nothing would wire them (2026-11-27).
+    pub fn add<F, Fut, T>(&mut self, name: &'static str, render: F)
+    where
+        F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<T>> + 'static,
+        T: crate::EmbeddableTemplate,
+    {
+        self.islands.push(Island { name, query_keys: &[], render: island_fn(render) });
+    }
+
+    /// Registers an Island that receives part of the page's query: `"articles": render with query("sort", "page")` in a
+    /// template's `islands { … }` (plan 7.2; 2026-11-28). `render` takes a fourth argument, the [`Query`] holding only the
+    /// declared names (read pair by pair: a broken or over-long value is simply not there, never a 400), and returns
+    /// `Ok(None)` to leave the placeholder as the Renderer rendered it: the page's default content stays cached and is
+    /// there without JS, and the Island replaces it only when the query asks for something else.
+    ///
+    /// The Renderer still receives the path alone: the shared HTML is the same whatever the query, and only what this
+    /// function returns depends on it.
+    pub fn add_with_query<F, Fut, T>(&mut self, name: &'static str, query: &'static [&'static str], render: F)
+    where
+        F: Fn(GetDeps, Option<Session>, RouteParams, Query) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<T>>> + 'static,
+        T: crate::EmbeddableTemplate,
+    {
+        self.islands.push(Island {
+            name,
+            query_keys: query,
+            render: Box::new(move |deps, session, params, query| {
+                let fut = render(deps, session, params, query);
+                Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
+            }),
+        });
+    }
+}
+
+/// Whether an Island's result holds bytes to send. An Island that keeps its placeholder (`Ok(None)`) gives none, and no
+/// empty chunk goes into the response.
+fn sends_something(fragment: &Result<Vec<u8>>) -> bool {
+    !matches!(fragment, Ok(bytes) if bytes.is_empty())
+}
+
+/// The first name registered twice in a page's Islands, if any.
+fn registered_twice(islands: &[Island]) -> Option<&'static str> {
+    islands.iter().enumerate().find(|(i, island)| islands[..*i].iter().any(|before| before.name == island.name)).map(|(_, island)| island.name)
+}
+
+fn island_fn<F, Fut, T>(render: F) -> IslandFn
+where
+    F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
+    Fut: Future<Output = Result<T>> + 'static,
+    T: Template,
+{
+    Box::new(move |deps, session, params, _query| {
+        let fut = render(deps, session, params);
+        Box::pin(async move { Ok(Some(fut.await?.to_html())) })
+    })
+}
+
+fn member_missing<V: 'static>() -> Boxed<Result<Option<V>>> {
+    Box::pin(async { Err(Error::RustError("a per_member page did not receive the member type".into())) })
+}
+
+impl<V: 'static> PageBody<V, Everyone, Live> {
+    /// A Renderer that is the same for everyone (for an `only_for` page, everyone allowed in). Load receives Shared and RouteParams. `Ok(None)` is a 404.
+    pub fn new<F, Fut>(load: F) -> Self
+    where
+        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<V>>> + 'static,
+    {
+        Self::from_load(Box::new(move |shared, params, _member| Box::pin(load(shared, params))), false)
+    }
+}
+
+impl<V: 'static> PageBody<V, Everyone, Bundled> {
+    /// A Renderer that is the same for everyone, and Load does not receive `Shared`. `.until_deploy()` can be chosen in the manifest.
+    pub fn bundled<F, Fut>(load: F) -> Self
+    where
+        F: Fn(RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<V>>> + 'static,
+    {
+        Self::from_load(Box::new(move |_shared, params, _member| Box::pin(load(params))), false)
+    }
+}
+
+impl<V: 'static> PageBody<V, PerMember, Live> {
+    /// A Renderer per member type (plan 7.3). Load also receives `Member`, and there is one cache entry per member type.
+    /// `.cache()` is not available until `.only_for()` is written in the manifest. It does not receive User.
+    pub fn per_member<F, Fut>(load: F) -> Self
+    where
+        F: Fn(Shared, RouteParams, Member) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<V>>> + 'static,
+    {
+        Self::from_load(
+            Box::new(move |shared, params, member| match member {
+                Some(member) => Box::pin(load(shared, params, member)),
+                None => member_missing(),
+            }),
+            true,
+        )
+    }
+}
+
+impl<V: 'static> PageBody<V, PerMember, Bundled> {
+    /// A Renderer per member type, and Load does not receive `Shared`.
+    pub fn per_member_bundled<F, Fut>(load: F) -> Self
+    where
+        F: Fn(RouteParams, Member) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<V>>> + 'static,
+    {
+        Self::from_load(
+            Box::new(move |_shared, params, member| match member {
+                Some(member) => Box::pin(load(params, member)),
+                None => member_missing(),
+            }),
+            true,
+        )
+    }
+}
+
+impl<V: 'static, K, D> PageBody<V, K, D> {
+    /// Turns what Load returned into a whole HTML document and closes the body: what to put it in, and how, is decided by
+    /// the site's function `f`, and Hermet knows nothing about the frame. `V` can be anything Load returns (plain data
+    /// too); `f` returns a whole HTML document (`DocumentTemplate`): the body it gives (`PageBody<Closed, …>`) is a page as
+    /// it will be served. The Server Islands registered on this body are kept, and the document's own (its template's
+    /// `islands { … }`) are added.
+    ///
+    /// `f` returning a fragment, or `Markup`, does not compile: a page is never left without its `<head>`. A view that is a
+    /// template with its own Islands goes in the layout with [`PageBody::layout`], which also wires those.
+    pub fn map<U, M>(self, f: M) -> PageBody<Closed, K, D>
+    where
+        U: Template + DocumentTemplate,
+        M: Fn(V) -> U + 'static,
+    {
+        let load = self.load;
+        let f = std::rc::Rc::new(f);
+        let load: LoadFn<Closed> = Box::new(move |shared, params, member| {
+            let fut = load(shared, params, member);
+            let f = f.clone();
+            Box::pin(async move { Ok(fut.await?.map(|view| Closed(Markup::wired(&f(view))))) })
+        });
+        PageBody { load, per_member: self.per_member, islands: self.islands, _kind: std::marker::PhantomData }.wire_from::<U>()
+    }
+
+    /// Puts a view that is a template in the site's layout `f` (prototype, 2026-11-26): `.map(f)`, and the view's own Server
+    /// Islands (its template's `islands { … }`) are wired too, with the layout's. The page and its layout are one page: a
+    /// placeholder name in both is stopped when this is instantiated, so `cargo build` (hermet build) stops it.
+    ///
+    /// `f` receives the view as a [`PageMain`]: it reads the view with `main.view()` and puts the rendered view in the layout
+    /// with `main.into_markup()` (`Markup::of` refuses a view with placeholders; only this path, whose Islands `.layout`
+    /// wires, renders one).
+    pub fn layout<U, M>(self, f: M) -> PageBody<Closed, K, D>
+    where
+        V: Template,
+        U: Template + DocumentTemplate,
+        M: Fn(PageMain<V>) -> U + 'static,
+    {
+        const {
+            assert!(
+                crate::shared_placeholder_name(V::PLACEHOLDER_NAMES, U::PLACEHOLDER_NAMES).is_none(),
+                "the page's template and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
+            )
+        };
+        // As .map, written out so that the view is given as a PageMain without one more closure around f
+        let body = self.wire_from::<V>();
+        let load = body.load;
+        let f = std::rc::Rc::new(f);
+        let load: LoadFn<Closed> = Box::new(move |shared, params, member| {
+            let fut = load(shared, params, member);
+            let f = f.clone();
+            Box::pin(async move { Ok(fut.await?.map(|view| Closed(Markup::wired(&f(PageMain(view)))))) })
+        });
+        PageBody { load, per_member: body.per_member, islands: body.islands, _kind: std::marker::PhantomData }.wire_from::<U>()
+    }
+}
+
+/// A page placed in the manifest: path, cache, allowed member types, and the page contents (PageBody).
+/// After `Page::at(...)`, it cannot be passed to the manifest until `.cache(...)` or `.until_deploy()` is written (there is no default cache duration).
+pub struct Page {
+    pattern: Pattern,
+    body: PageBody<Closed, Placed, Placed>,
+    cache: CachePolicy,
+    not_found_ttl: u32,
+    tags: fn(&RouteParams) -> Vec<String>,
+    only_for: Option<Vec<Member>>,
+    redirect: Option<RedirectFn>,
+    /// `Page::prerender`: the list of URLs turned into HTML at build time. If present, the production Gate returns 404 without calling Load
+    prerender: Option<PrerenderFn>,
+}
+
+/// The `Page::prerender` function: returns the list of URLs to generate (`/guide/a/` becomes `guide/a/index.html`, `/about` becomes `about.html`).
+pub type PrerenderFn = fn() -> Vec<String>;
+
+/// The `Page::redirect_with` function. Runs in the Gate before the Renderer is called (plan 5.7, D30).
+pub type RedirectFn = fn(Option<&Session>, &RouteParams) -> Go;
+
+/// A page whose cache has not been chosen yet. `D` is whether Load receives `Shared` (`Live`) or not (`Bundled`).
+///
+/// `V` is the page's view. A page from a `PageBody` is already rendered and closed, and `V` is [`Closed`]. A page from a
+/// `load` function passed to `Page::at` keeps the type of the view its `load` returns; choosing the cache (`.cache()`,
+/// `.until_deploy()`, `.prerender()`) needs that view to be a whole HTML document ([`DocumentTemplate`]).
+pub struct PageAt<D = Live, V = Closed> {
+    pattern: Pattern,
+    body: PageBody<Closed, Placed, Placed>,
+    only_for: Option<Vec<Member>>,
+    _data: std::marker::PhantomData<(D, V)>,
+}
+
+/// A page with a Renderer per member type, at the stage where `only_for` has not been written. It has only `.only_for()`.
+/// Calling `.cache()` is a compile error (plan 7.3).
+pub struct MemberPageAt<D = Live, V = Closed> {
+    pattern: Pattern,
+    body: PageBody<Closed, Placed, Placed>,
+    _data: std::marker::PhantomData<(D, V)>,
+}
+
+impl<D, V> MemberPageAt<D, V> {
+    /// The member types allowed into this page. A Renderer per member type is cached once per member type.
+    pub fn only_for(self, members: impl IntoIterator<Item = Member>) -> PageAt<D, V> {
+        PageAt { pattern: self.pattern, body: self.body, only_for: Some(members.into_iter().collect()), _data: std::marker::PhantomData }
+    }
+}
+
+/// What can be passed to `Page::at`: a closed `PageBody`, or a `load` function (2026-11-25).
+///
+/// A `PageBody` that is the same for everyone becomes `PageAt`; one per member type becomes `MemberPageAt`. Its view is
+/// either a whole document (rendered as it is) or already rendered into the site's layout with `.map(f)`.
+///
+/// A `load` function is an `async fn` that takes, in this order and each at most once, `Shared` (the shared data: with it
+/// the page cannot be `.until_deploy()`), `RouteParams` (the values in the path) and `Member` (the page is rendered once per
+/// member type, and needs `.only_for(…)` before the cache is chosen): eight shapes, from `load()` to
+/// `load(Shared, RouteParams, Member)`. It returns `Result<View>` or `Result<Option<View>>` (`None` is a 404). The request,
+/// the session and `Deps` cannot be taken: what is per user goes in a Server Island.
+///
+/// `M` only tells the shapes apart; it is inferred.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be registered as a page with `Page::at`",
+    label = "not a page Hermet can register as it is",
+    note = "a `PageBody` goes to `Page::at` as it is only when its view is a whole HTML document (`hermet::template!` made it from a template with `<head>…</head>` and then `<body>`); a fragment is put in the site's layout first, on the page side: `.map(layout)` (`framed(…)` in the samples), where `layout` returns a whole document",
+    note = "a `PageBody` whose `load` returns rendered `Markup` is not a page: return the view, and let `.map(layout)` or the view's own whole-document template make the page",
+    note = "a `load` function is an `async fn` taking, in this order and each optional, `Shared`, `RouteParams`, `Member`, and returning `Result<View>` or `Result<Option<View>>`",
+    note = "a page's `load` cannot take the request, the session or `Deps`: its HTML is shared. Render what is per user in a Server Island"
+)]
+pub trait IntoPageAt<M = ()> {
+    type At;
+    #[doc(hidden)]
+    fn into_page_at(self, pattern: Pattern) -> Self::At;
+}
+
+/// A page's view on its way into the site's layout (`PageBody::layout(f)` gives it to `f`; prototype, 2026-11-26). Only
+/// Hermet makes one, so `into_markup` renders only views whose Server Islands `.layout` has wired.
+pub struct PageMain<V>(V);
+
+impl<V: Template> PageMain<V> {
+    /// The view, to read what the layout needs from it (the title and so on).
+    pub fn view(&self) -> &V {
+        &self.0
+    }
+
+    /// The rendered view, for the layout's main content (`{main}`). Consumes the `PageMain`. It goes only in a layout
+    /// document, outside any Server Island placeholder ([`crate::PageMarkup`]).
+    pub fn into_markup(self) -> crate::PageMarkup {
+        crate::PageMarkup(Markup::wired(&self.0))
+    }
+}
+
+/// The part of `PageDocument` that only Hermet can name (a sealed trait): a site cannot implement `PageDocument` for its
+/// own type, and cannot call `place`.
+mod document {
+    use super::{Closed, PageBody, Placed};
+    #[diagnostic::on_unimplemented(
+        message = "only Hermet implements `PageDocument`: `{Self}` cannot be made a page by hand",
+        note = "a page's view is a template made by `hermet::template!`: a whole document goes to `Page::at` as it is, and a fragment is put in the site's layout with `.map(layout)`"
+    )]
+    pub trait Place: Sized + 'static {
+        /// The body as the manifest keeps it: its view rendered, its Server Islands as they were registered.
+        fn place<K, D>(body: PageBody<Self, K, D>) -> PageBody<Closed, Placed, Placed>;
+    }
+}
+
+/// What a `PageBody` passed to `Page::at` may hold as its view: a body already closed in the site's layout ([`Closed`], from
+/// `.map(f)`), or a view that is a whole document (`DocumentTemplate`), which `Page::at` renders as it is (2026-11-26).
+/// A fragment and rendered `Markup` are neither, and stop at compile time with the message that says to use the layout.
+///
+/// Only Hermet implements it (2026-11-26): a site's `impl PageDocument for …` does not compile.
+#[doc(hidden)]
+pub trait PageDocument: document::Place {}
+impl<V: document::Place> PageDocument for V {}
+impl document::Place for Closed {
+    // Already rendered and closed (in the site's layout): kept as it is
+    fn place<K, D>(body: PageBody<Closed, K, D>) -> PageBody<Closed, Placed, Placed> {
+        PageBody { load: body.load, per_member: body.per_member, islands: body.islands, _kind: std::marker::PhantomData }
+    }
+}
+impl<V: Template + DocumentTemplate + 'static> document::Place for V {
+    // A whole document: rendered as it is
+    fn place<K, D>(body: PageBody<V, K, D>) -> PageBody<Closed, Placed, Placed> {
+        let load = body.load;
+        let load: LoadFn<Closed> = Box::new(move |shared, params, member| {
+            let fut = load(shared, params, member);
+            Box::pin(async move { Ok(fut.await?.map(|view| Closed(Markup::wired(&view)))) })
+        });
+        // The document's own Islands (its template's islands { … })
+        PageBody { load, per_member: body.per_member, islands: body.islands, _kind: std::marker::PhantomData }.wire_from::<V>()
+    }
+}
+
+impl<V: PageDocument, K, D> PageBody<V, K, D> {
+    fn placed(self) -> PageBody<Closed, Placed, Placed> {
+        <V as document::Place>::place(self)
+    }
+}
+
+impl<V: PageDocument, D> IntoPageAt for PageBody<V, Everyone, D> {
+    type At = PageAt<D>;
+    fn into_page_at(self, pattern: Pattern) -> PageAt<D> {
+        PageAt { pattern, body: self.placed(), only_for: None, _data: std::marker::PhantomData }
+    }
+}
+
+impl<V: PageDocument, D> IntoPageAt for PageBody<V, PerMember, D> {
+    type At = MemberPageAt<D>;
+    fn into_page_at(self, pattern: Pattern) -> MemberPageAt<D> {
+        MemberPageAt { pattern, body: self.placed(), _data: std::marker::PhantomData }
+    }
+}
+
+/// What a `load` passed to `Page::at` may return inside its `Result`: the view, or `Option` of it (`None` is a 404).
+/// `R` tells the two apart (`ReturnsView`, `ReturnsOption`).
+#[doc(hidden)]
+pub trait LoadOutput<R> {
+    type View: Template + 'static;
+    fn into_view(self) -> Option<Self::View>;
+}
+#[doc(hidden)]
+pub struct ReturnsView;
+#[doc(hidden)]
+pub struct ReturnsOption;
+impl<V: Template + 'static> LoadOutput<ReturnsView> for V {
+    type View = V;
+    fn into_view(self) -> Option<V> {
+        Some(self)
+    }
+}
+impl<V: Template + 'static> LoadOutput<ReturnsOption> for Option<V> {
+    type View = V;
+    fn into_view(self) -> Option<V> {
+        self
+    }
+}
+
+/// Renders what a directly registered `load` returned. The view's type stays in `PageAt<D, V>`, where choosing the cache
+/// asks that it is a whole document.
+fn rendered<Fut, O, R>(load: Fut) -> Boxed<Result<Option<Closed>>>
+where
+    Fut: Future<Output = Result<O>> + 'static,
+    O: LoadOutput<R>,
+{
+    Box::pin(async move { Ok(load.await?.into_view().map(|view| Closed(Markup::wired(&view)))) })
+}
+
+/// A `load` function as a page: one impl per shape of its arguments. `$data` says whether the shape takes `Shared`
+/// (`Live`) or not (`Bundled`); a shape with `Member` is a page per member type. The closure calls `load` with what the
+/// shape takes.
+macro_rules! direct_load {
+    (everyone, $data:ty, ($($arg:ty),*), |$load:ident, $shared:ident, $params:ident| $call:expr) => {
+        impl<F, Fut, O, R> IntoPageAt<(($($arg,)*), R)> for F
+        where
+            F: Fn($($arg),*) -> Fut + 'static,
+            Fut: Future<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            type At = PageAt<$data, <O as LoadOutput<R>>::View>;
+            fn into_page_at(self, pattern: Pattern) -> Self::At {
+                let $load = self;
+                let load: LoadFn<Closed> = Box::new(move |$shared, $params, _member| rendered($call));
+                let body = PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>();
+                PageAt { pattern, body, only_for: None, _data: std::marker::PhantomData }
+            }
+        }
+    };
+    (per_member, $data:ty, ($($arg:ty),*), |$load:ident, $shared:ident, $params:ident, $member:ident| $call:expr) => {
+        impl<F, Fut, O, R> IntoPageAt<(($($arg,)*), R)> for F
+        where
+            F: Fn($($arg),*) -> Fut + 'static,
+            Fut: Future<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            type At = MemberPageAt<$data, <O as LoadOutput<R>>::View>;
+            fn into_page_at(self, pattern: Pattern) -> Self::At {
+                let $load = self;
+                let load: LoadFn<Closed> = Box::new(move |$shared, $params, member| match member {
+                    Some($member) => rendered($call),
+                    None => member_missing(),
+                });
+                let body = PageBody::from_load(load, true).wire_from::<<O as LoadOutput<R>>::View>();
+                MemberPageAt { pattern, body, _data: std::marker::PhantomData }
+            }
+        }
+    };
+}
+direct_load!(everyone, Bundled, (), |load, _shared, _params| load());
+direct_load!(everyone, Bundled, (RouteParams), |load, _shared, params| load(params));
+direct_load!(everyone, Live, (Shared), |load, shared, _params| load(shared));
+direct_load!(everyone, Live, (Shared, RouteParams), |load, shared, params| load(shared, params));
+direct_load!(per_member, Bundled, (Member), |load, _shared, _params, member| load(member));
+direct_load!(per_member, Bundled, (RouteParams, Member), |load, _shared, params, member| load(params, member));
+direct_load!(per_member, Live, (Shared, Member), |load, shared, _params, member| load(shared, member));
+direct_load!(per_member, Live, (Shared, RouteParams, Member), |load, shared, params, member| load(shared, params, member));
+
+impl<D, V> PageAt<D, V> {
+    fn with(self, cache: CachePolicy) -> Page {
+        Page { pattern: self.pattern, body: self.body, cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None }
+    }
+
+    /// Declares that the page is turned into HTML at build time and served from Static Assets (plan 5.8, 6.1). `paths` returns
+    /// the list of URLs to generate: the site's render program (`[package.metadata.hermet.prerender] native`) writes those pages
+    /// with `hermet::write_prerendered`, and should take its list from the same function, so that the manifest and the
+    /// generated files agree.
+    ///
+    /// Static generation (`hermet build` / `hermet deploy`) builds the Worker, runs that program natively (no Worker is started),
+    /// checks the finished HTML and `_headers`, and writes them to `.hermet/public`. In production, Static Assets returns the
+    /// finished HTML. When a request matching this page's path reaches the Gate (a URL that was not generated, etc.), it returns
+    /// 404 without calling Load. There is no fallback to dynamic rendering.
+    ///
+    /// A page with Server Islands, `only_for`, or `redirect_with` stops at startup when passed to the manifest
+    /// (in production neither the Gate nor the Renderer runs, so nothing that runs per request can be attached).
+    pub fn prerender(self, paths: PrerenderFn) -> Page
+    where
+        V: DocumentTemplate,
+    {
+        let mut page = self.with(CachePolicy::Chosen(Cache::None));
+        page.prerender = Some(paths);
+        page
+    }
+
+    /// Chooses how long to keep the page in Workers Cache (Q4 of the tree in plan chapter 4).
+    pub fn cache(self, cache: Cache) -> Page
+    where
+        V: DocumentTemplate,
+    {
+        self.with(CachePolicy::Chosen(cache))
+    }
+}
+
+impl<V> PageAt<Bundled, V> {
+    /// Shared until the next deploy (Q3 of the tree in plan chapter 4, chapter 6). Only pages whose Load does not receive `Shared` can choose this.
+    ///
+    /// The cache is per data center, so Load runs at different times in each data center.
+    /// If it could read data outside the deploy (D1, KV, etc.), each data center would keep different contents until the next deploy.
+    /// So `Shared` is not passed (D18). Reading the time or random numbers cannot be stopped by types; that is left to convention.
+    pub fn until_deploy(self) -> Page
+    where
+        V: DocumentTemplate,
+    {
+        self.with(CachePolicy::UntilDeploy)
+    }
+}
+
+impl Page {
+    /// The page at `pattern`. Its contents are a `PageBody` the page's file defines (Load and Islands), or the page's `load`
+    /// function itself when its view is a whole document and it has no Server Islands (see [`IntoPageAt`]).
+    pub fn at<M, B: IntoPageAt<M>>(pattern: &str, body: B) -> B::At {
+        body.into_page_at(Pattern::parse(pattern))
+    }
+
+    /// The member types allowed into this page (plan 7.3). The Gate checks before calling the Renderer.
+    /// If not signed in, 302 to the login page (401 if there is no `App::login`). If the member type is not allowed, 403.
+    /// If omitted, the page is served to everyone.
+    pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
+        self.only_for = Some(members.into_iter().collect());
+        self
+    }
+
+    /// The page's Cache-Tag. `Purge::Tag` purges them together. Hermet always adds the `path:<path>` tag.
+    pub fn tags(mut self, tags: fn(&RouteParams) -> Vec<String>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    pub fn not_found_ttl(mut self, seconds: u32) -> Self {
+        self.not_found_ttl = seconds;
+        self
+    }
+
+    /// Redirects based on user settings, before the cache (plan 5.7, D30). The Gate calls `f` after the `only_for` check and before calling the Renderer.
+    ///
+    /// `f` receives only the session and the path values, not `Deps`. Keep settings in the session (D28).
+    /// It can return only `Go::Stay` or `Go::to(path)` (a 302 to the same site). If the destination page also has `redirect_with`,
+    /// the Gate follows it right there and redirects once to the final destination. Loops (back to a path already visited, more than 4 hops)
+    /// and invalid destinations are logged and not redirected.
+    pub fn redirect_with(mut self, f: RedirectFn) -> Self {
+        self.redirect = Some(f);
+        self
+    }
+}
+
+type TextFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<Text>>>>;
+
+/// Non-HTML text that is the same for everyone (`robots.txt`, `sitemap.xml`, RSS, public JSON; plan 12.1, stage 2 of D32).
+///
+/// As with pages, the Gate calls the Renderer, and the Renderer's response is stored in Workers Cache. The handler receives only
+/// `Shared` and the path values (not `Deps`, the session, the query, or headers), so there is no way for per-user values to mix in.
+/// It can return only `Text` (types on the allow list only). Hermet adds the headers: `Content-Security-Policy: default-src 'none'; sandbox`,
+/// `X-Content-Type-Options: nosniff`. The browser gets `Cache-Control: no-cache` (caching happens on the Renderer side).
+pub struct Download {
+    pattern: Pattern,
+    load: TextFn,
+    cache: CachePolicy,
+    not_found_ttl: u32,
+    tags: fn(&RouteParams) -> Vec<String>,
+}
+
+/// A `Download` whose cache has not been chosen yet. `D` is whether the handler receives `Shared` (`Live`) or not (`Bundled`).
+pub struct DownloadAt<D = Live> {
+    pattern: Pattern,
+    load: TextFn,
+    _data: std::marker::PhantomData<D>,
+}
+
+impl Download {
+    /// Text built from shared data (`sitemap.xml`, RSS, etc.). `Ok(None)` is a 404. Choose `.cache(…)` in the manifest.
+    pub fn public<F, Fut>(pattern: &str, load: F) -> DownloadAt<Live>
+    where
+        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<Text>>> + 'static,
+    {
+        DownloadAt { pattern: Pattern::parse(pattern), load: Box::new(move |shared, params| Box::pin(load(shared, params))), _data: std::marker::PhantomData }
+    }
+
+    /// Text that does not receive `Shared` (`robots.txt` etc., deployed with the code). Can choose `.until_deploy()`.
+    pub fn bundled<F, Fut>(pattern: &str, load: F) -> DownloadAt<Bundled>
+    where
+        F: Fn(RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<Text>>> + 'static,
+    {
+        DownloadAt { pattern: Pattern::parse(pattern), load: Box::new(move |_shared, params| Box::pin(load(params))), _data: std::marker::PhantomData }
+    }
+
+    /// Cache-Tag. `Purge::Tag` purges them together. Hermet always adds the `path:<path>` tag.
+    pub fn tags(mut self, tags: fn(&RouteParams) -> Vec<String>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    pub fn not_found_ttl(mut self, seconds: u32) -> Self {
+        self.not_found_ttl = seconds;
+        self
+    }
+}
+
+impl<D> DownloadAt<D> {
+    fn with(self, cache: CachePolicy) -> Download {
+        Download { pattern: self.pattern, load: self.load, cache, not_found_ttl: 60, tags: |_| Vec::new() }
+    }
+
+    /// How long to keep it in Workers Cache (same as pages; Q4 of the tree in plan chapter 4).
+    pub fn cache(self, cache: Cache) -> Download {
+        self.with(CachePolicy::Chosen(cache))
+    }
+}
+
+impl DownloadAt<Bundled> {
+    /// Shared until the next deploy. Only those whose handler does not receive `Shared` can choose this (same as a page's `until_deploy`; D18).
+    pub fn until_deploy(self) -> Download {
+        self.with(CachePolicy::UntilDeploy)
+    }
+}
+
+/// Per-user files (plan 12.1, stage 3 of D32). The handler returns only "which file to return"; Hermet handles Range, headers,
+/// and how the body is streamed.
+pub struct File {
+    kind: FileKind,
+    source: FileSource,
+    inline: bool,
+    filename: Option<String>,
+}
+
+enum FileSource {
+    /// An R2 bucket (binding name) and key. Read by range and streamed without loading it all into Wasm memory
+    R2 { bucket: String, key: String },
+    /// Bytes built locally (exports, etc. Put large ones in R2)
+    Bytes(Vec<u8>),
+}
+
+impl File {
+    /// An R2 object. `bucket` is the R2 binding: a typed constant (`hermet::bindings!()`) or its plain name (any string;
+    /// `[[r2_buckets]]` in wrangler.toml); a D1 or KV constant does not compile. 404 if the object does not exist.
+    pub fn r2(kind: FileKind, bucket: impl crate::BindingName<crate::R2>, key: &str) -> File {
+        File { kind, source: FileSource::R2 { bucket: bucket.binding_name().to_string(), key: key.to_string() }, inline: kind.inline_by_default(), filename: None }
+    }
+
+    /// Bytes built locally.
+    pub fn bytes(kind: FileKind, body: Vec<u8>) -> File {
+        File { kind, source: FileSource::Bytes(body), inline: kind.inline_by_default(), filename: None }
+    }
+
+    /// Returns it as a file to save (`Content-Disposition: attachment`). The name is optional.
+    pub fn download_as(mut self, filename: &str) -> File {
+        self.inline = false;
+        self.filename = Some(filename.to_string());
+        self
+    }
+}
+
+type FileFn = Box<dyn Fn(GetDeps, Session, RouteParams) -> Boxed<std::result::Result<Option<File>, Reject>>>;
+
+/// The entry point for per-user files (`Download::private`). Runs only in the Gate and never enters the cache.
+pub struct PrivateDownload {
+    pattern: Pattern,
+    handle: FileFn,
+    only_for: Option<Vec<Member>>,
+}
+
+impl Download {
+    /// Per-user files (exports, personal audio; plan 12.1, stage 3 of D32).
+    ///
+    /// - Runs only in the Gate. Never enters the cache; responses always have `Cache-Control: private, no-store`
+    /// - **Every Range request is checked against the normal session** (including `only_for`). The playback URL does not change
+    ///   (decided 2026-11-19, after measuring how browsers ask for media). Guests get 401, member types not allowed get 403. Status codes only
+    /// - Same origin only (same as `Api::get`). Everything else gets 403
+    /// - Answers Range (206, `Content-Range`, 416 when out of range). Types only from the `FileKind` allow list
+    /// - Adds `Content-Security-Policy: default-src 'none'; sandbox`, `nosniff`, and `Content-Disposition`
+    /// - The handler receives `GetDeps`, the session, and the path values, and returns a `File` (`Ok(None)` is 404). No operations that need the user's intent (same line as `Api::get`)
+    /// - **Login is required** (default). Without a session, 401 without calling the handler. The handler receives `Session`,
+    ///   not `Option` (fixed 2026-11-20 after a review comment. Before, forgetting `.only_for` meant the handler was called even
+    ///   for guests, so personal files could be made public). `.only_for(…)` narrows the member types further
+    /// - A Range with `If-Range` is ignored, and the whole file is returned with 200 (no ETag is sent yet, so it cannot be checked;
+    ///   this keeps new fragments of replaced audio from being returned as the continuation of the previous version)
+    pub fn private<F, Fut>(pattern: &str, handle: F) -> PrivateDownload
+    where
+        F: Fn(GetDeps, Session, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Option<File>, Reject>> + 'static,
+    {
+        PrivateDownload { pattern: Pattern::parse(pattern), handle: Box::new(move |deps, session, params| Box::pin(handle(deps, session, params))), only_for: None }
+    }
+}
+
+impl PrivateDownload {
+    /// Narrows the member types that can fetch it (same as a page's `only_for`). If omitted, anyone signed in can fetch it. Guests cannot either way.
+    pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
+        self.only_for = Some(members.into_iter().collect());
+        self
+    }
+}
+
+type PublicFileFn = Box<dyn Fn(Shared, RouteParams) -> Boxed<Result<Option<File>>>>;
+
+/// A file that is the same for everyone (`Download::public_file`; statute readings, etc. Continuation of plan 12.1, D32).
+///
+/// - As with pages, the Gate calls the Renderer, and the Renderer's response (the whole file, 200) is stored in Workers Cache. The handler receives only
+///   `Shared` and the path values (not `Deps`, the session, the query, or headers), so there is no way for per-user values to mix in
+/// - **The cache handles Range**: the Gate passes Range to the Renderer, and the cache returns 206 and `Content-Range` from the stored whole
+///   (416 when out of range) (confirmed 2026-11-20 on Cloudflare). Multiple ranges and a Range with `If-Range`
+///   are dropped by the Gate, which returns the whole file with 200. When the whole file arrives without going through the cache (local wrangler dev, etc.), the Gate slices it
+/// - Hermet adds the headers: the type from the `FileKind` allow list, `Content-Security-Policy: default-src 'none'; sandbox`,
+///   `nosniff`, `Accept-Ranges`. The browser gets `public, max-age=` (the shorter of the Renderer TTL and 1 hour)
+/// - Choose `.cache(Cache::Ttl(…))`. The file lives outside the deploy (R2, etc.), so there is no `.until_deploy()`.
+///   Purge only affects the Renderer cache; what already reached the browser is used until it expires there
+pub struct PublicFile {
+    pattern: Pattern,
+    load: PublicFileFn,
+    cache: CachePolicy,
+    not_found_ttl: u32,
+    tags: fn(&RouteParams) -> Vec<String>,
+}
+
+/// A `PublicFile` whose cache has not been chosen yet.
+pub struct PublicFileAt {
+    pattern: Pattern,
+    load: PublicFileFn,
+}
+
+impl Download {
+    /// A file that is the same for everyone. `Ok(None)` is a 404. Choose `.cache(Cache::Ttl(…))` in the manifest.
+    pub fn public_file<F, Fut>(pattern: &str, load: F) -> PublicFileAt
+    where
+        F: Fn(Shared, RouteParams) -> Fut + 'static,
+        Fut: Future<Output = Result<Option<File>>> + 'static,
+    {
+        PublicFileAt { pattern: Pattern::parse(pattern), load: Box::new(move |shared, params| Box::pin(load(shared, params))) }
+    }
+}
+
+impl PublicFileAt {
+    /// How long to keep it in Workers Cache.
+    pub fn cache(self, cache: Cache) -> PublicFile {
+        PublicFile { pattern: self.pattern, load: self.load, cache: CachePolicy::Chosen(cache), not_found_ttl: 60, tags: |_| Vec::new() }
+    }
+}
+
+impl PublicFile {
+    /// Cache-Tag. `Purge::Tag` purges them together. Hermet always adds the `path:<path>` tag.
+    pub fn tags(mut self, tags: fn(&RouteParams) -> Vec<String>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    pub fn not_found_ttl(mut self, seconds: u32) -> Self {
+        self.not_found_ttl = seconds;
+        self
+    }
+}
+
+impl IntoDownload for PublicFile {
+    fn add_to(self, app: App) -> App {
+        app.add_public_file(self)
+    }
+}
+
+/// What can be passed to `App::download` (public text and per-user files).
+pub trait IntoDownload {
+    #[doc(hidden)]
+    fn add_to(self, app: App) -> App;
+}
+
+impl IntoDownload for Download {
+    fn add_to(self, app: App) -> App {
+        app.add_public_download(self)
+    }
+}
+
+impl IntoDownload for PrivateDownload {
+    fn add_to(self, app: App) -> App {
+        app.add_private_download(self)
+    }
+}
+
+impl Text {
+    /// Public JSON. Converts the value to JSON.
+    pub fn json<T: serde::Serialize>(value: &T) -> Result<Text> {
+        let body = serde_json::to_string(value).map_err(|e| Error::RustError(e.to_string()))?;
+        Ok(Text { kind: TextKind::Json, body })
+    }
+}
+
+/// How a webhook signature is verified (plan 12.1, D33). Chosen from the forms Hermet provides. There is no way for the site to write its own.
+/// Secrets are passed by Workers secret name (values are not written in code). `.or(name)` also accepts the old secret during rotation.
+pub struct Verify {
+    kind: VerifyKind,
+    secrets: Vec<&'static str>,
+}
+
+enum VerifyKind {
+    Stripe,
+    Hmac(&'static str),
+}
+
+impl Verify {
+    /// Stripe's form (`Stripe-Signature: t=…,v1=…`). Refused if the timestamp is more than 5 minutes from now.
+    pub fn stripe(secret: &'static str) -> Verify {
+        Verify { kind: VerifyKind::Stripe, secrets: vec![secret] }
+    }
+
+    /// A form where `header` carries the HMAC-SHA256 of the body in hex or Base64 (it may start with `sha256=`).
+    /// It has no timestamp, so it cannot prevent replay. The handler tells a second delivery of the same event apart.
+    pub fn hmac_sha256(header: &'static str, secret: &'static str) -> Verify {
+        Verify { kind: VerifyKind::Hmac(header), secrets: vec![secret] }
+    }
+
+    /// While rotating secrets, also accept another secret (a secret name). The first secret is required (without it, everything is 500);
+    /// secrets added here are optional. Put the new secret first and the old one in `.or`.
+    pub fn or(mut self, secret: &'static str) -> Verify {
+        self.secrets.push(secret);
+        self
+    }
+}
+
+/// A webhook body that passed verification (raw bytes).
+pub struct WebhookBody(Vec<u8>);
+
+impl WebhookBody {
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Parses it as JSON. 400 if it cannot be parsed.
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> std::result::Result<T, Reject> {
+        serde_json::from_slice(&self.0).map_err(|_| Reject::BadRequest)
+    }
+}
+
+/// What a webhook handler can use. The sender is not a user, so there is no session or cookie.
+/// `bindings()` reads and writes the site's D1 and KV, including the ones the pages' Loads read (since 2026-11-28;
+/// before, it refused those). It refuses only the session KV and the webhook signing secrets. What a notification
+/// writes may end up on pages everyone sees: check its values as for any input, even after its signature passed.
+/// `shared()` reads only.
+pub struct WebhookDeps {
+    inner: Deps,
+}
+
+impl WebhookDeps {
+    /// The site's D1, KV, secrets, and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.inner.bindings()
+    }
+
+    /// Reads shared data (read-only).
+    pub fn shared(&self) -> Shared {
+        self.inner.shared()
+    }
+
+    /// Purges the Renderer cache (same as `Deps::purge`).
+    pub async fn purge(&self, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
+        self.inner.purge(items).await
+    }
+
+    /// Revokes all of a user's sessions (cancellation, revoked permissions; same as `SessionCtl::revoke_user`).
+    pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
+        self.inner.sessions().revoke_user(user).await
+    }
+}
+
+type WebhookFn = Box<dyn Fn(WebhookDeps, WebhookBody) -> Boxed<std::result::Result<(), Reject>>>;
+
+/// A webhook entry point (plan 12.1, D33). Another service reports events by POST.
+///
+/// - POST only. Fixed paths only. Body up to 1 MiB (413 beyond that)
+/// - The handler is called **only after the signature is verified**. If it fails, 400 (the reason goes only to the log). If the secret is not configured, 500 (nothing passes)
+/// - Requests from a browser (with `Sec-Fetch-Site`) get 403. `Origin` alone is not a reason to refuse
+/// - The handler receives the verified raw body and `WebhookDeps`. It returns only success or `Reject`, and the response is only a status code
+///   (200 on success. `Reject::Internal` is 500, and the sender retries)
+/// - **The same event can arrive twice** (the sender retries when it cannot tell whether it arrived). Commit the record of the event ID and the data update
+///   in the same D1 transaction (`batch`). If the ID is recorded first and the update right after it fails, the retry is discarded too
+pub struct Webhook {
+    pattern: Pattern,
+    verify: Verify,
+    handle: WebhookFn,
+}
+
+impl Webhook {
+    pub fn at<F, Fut>(pattern: &str, verify: Verify, handle: F) -> Self
+    where
+        F: Fn(WebhookDeps, WebhookBody) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<(), Reject>> + 'static,
+    {
+        Webhook { pattern: fixed_write_path(pattern), verify, handle: Box::new(move |deps, body| Box::pin(handle(deps, body))) }
+    }
+}
+
+/// GET entry points that are chosen by path shape.
+#[derive(Clone, Copy)]
+enum GetRoute<'a> {
+    Page(&'a Page),
+    Download(&'a Download),
+    File(&'a PrivateDownload),
+    PublicFile(&'a PublicFile),
+}
+
+/// The site's manifest (plan 5.4).
+pub struct App {
+    generated: &'static Generated,
+    pages: Vec<Page>,
+    forms: Vec<Form>,
+    apis: Vec<Api>,
+    downloads: Vec<Download>,
+    files: Vec<PrivateDownload>,
+    public_files: Vec<PublicFile>,
+    webhooks: Vec<Webhook>,
+    sessions: Option<std::rc::Rc<Sessions>>,
+    login: Option<Url>,
+    shared: std::rc::Rc<SharedNames>,
+    shared_r2: Vec<(&'static str, &'static str)>,
+    purge_queue: Option<&'static str>,
+    cron: Option<CronFn>,
+    island_timeout: std::time::Duration,
+}
+
+/// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
+pub const ISLAND_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::from_secs(5);
+/// What is shown in place of a failed or timed-out Island (plan 8.1).
+const ISLAND_FAILED: &str = "<p>Could not load.</p>";
+
+impl App {
+    pub fn new(generated: &'static Generated) -> Self {
+        crate::set_head(generated.head);
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT }
+    }
+
+    /// Declares a D1 the Renderer may read (plan chapter 13, D27): a page's load reads only the D1s declared here, through
+    /// `Shared`, and only with a single SELECT. Forms, APIs, Server Islands and the scheduled job use the same D1 through
+    /// `bindings().d1(…)`, to read and to write (2026-11-28). A site's one database is usually declared here.
+    /// `binding`: a typed constant (`hermet::bindings!()`) or a plain name. A KV or R2 constant does not compile.
+    pub fn shared_d1(mut self, binding: impl Into<crate::D1>) -> Self {
+        std::rc::Rc::make_mut(&mut self.shared).d1.push(binding.into().name());
+        self
+    }
+
+    /// Declares a shared-data KV (plan chapter 13, D27; 2026-11-27). `Shared` can read only the KV declared here, and only read it
+    /// (`Shared::kv_text`, `kv_json`, `kv_bytes`, `kv_html`). Forms, APIs, Server Islands and the scheduled job read and write
+    /// it through `bindings().kv(…)`. Stops at startup if it is the session KV (`App::sessions`), in either order.
+    /// `binding`: a typed constant (`hermet::bindings!()`) or a plain name. A D1 or R2 constant does not compile.
+    pub fn shared_kv(mut self, binding: impl Into<crate::Kv>) -> Self {
+        std::rc::Rc::make_mut(&mut self.shared).kv.push(binding.into().name());
+        self.check_shared_kv();
+        self
+    }
+
+    /// The session KV must not be a shared-data KV. Called by both `App::shared_kv` and `App::sessions`
+    fn check_shared_kv(&self) {
+        if let Some(why) = crate::shared_kv_conflict(self.sessions.as_ref().map(|s| s.kv), &self.shared.kv) {
+            panic!("{why}");
+        }
+    }
+
+    /// The read-only entry point to shared data that the Renderer's loads receive: the same lists as `Bindings::shared`
+    fn shared(&self, env: &Env) -> Shared {
+        Shared { env: env.clone(), names: self.shared.clone() }
+    }
+
+    /// Declares the R2 location that files the same for everyone (`Download::public_file`) may read: a bucket (binding name) and a key prefix.
+    /// The public entry point does not read keys outside the declared location (500, with the reason in the log). A prefix of `""` means the whole bucket.
+    /// Put members-only files outside the declared location (added 2026-11-20 after review. As with `shared_d1` for D1, the boundary between shared and personal
+    /// is set by configuration. Before, if a handler forgot the key prefix, members-only files ended up in the public cache).
+    pub fn shared_r2(mut self, binding: impl Into<crate::R2>, prefix: &'static str) -> Self {
+        self.shared_r2.push((binding.into().name(), prefix));
+        self
+    }
+
+    /// How long to wait for a Server Island (plan 8.1). Default 5 seconds. If the result does not come back within this time after the Gate
+    /// starts processing that Island, the Island is cut off and the same "Could not load." as on failure is shown in its place (the log says it timed out).
+    /// Other Islands and the rest of the page arrive as usual. When the Renderer itself is slow, the failure text also arrives after the Renderer.
+    /// Even after the cut-off, calls and writes that Island already made may still complete (they cannot be cancelled).
+    pub fn island_timeout(mut self, timeout: std::time::Duration) -> Self {
+        assert!(!timeout.is_zero(), "island_timeout must not be 0 (every Island would time out)");
+        self.island_timeout = timeout;
+        self
+    }
+
+    /// The purge queue (plan 7.4, D38). Names the D1 that holds it. Create the `PURGE_QUEUE_SCHEMA` table in that D1 beforehand.
+    /// When a handler's purge is refused by the limit, it goes into the queue, and the scheduled job (`hermet::scheduled`) purges it.
+    pub fn purge_queue(mut self, d1: impl Into<crate::D1>) -> Self {
+        self.purge_queue = Some(d1.into().name());
+        self
+    }
+
+    /// The site's scheduled job (plan D31): importing data from outside, and the like.
+    pub fn cron<F, Fut>(mut self, job: F) -> Self
+    where
+        F: Fn(CronDeps) -> Fut + 'static,
+        Fut: Future<Output = Result<()>> + 'static,
+    {
+        self.cron = Some(Box::new(move |deps| Box::pin(job(deps))));
+        self
+    }
+
+    fn bindings(&self, env: &Env) -> Bindings {
+        let webhook_secrets = self.webhooks.iter().flat_map(|w| w.verify.secrets.iter().copied()).collect();
+        Bindings { env: env.clone(), shared: self.shared.clone(), sessions_kv: self.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets) }
+    }
+
+    /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
+    /// (`/assets/`, `/static/`, `/__hermet/`) (plan chapter 14).
+    pub fn page(mut self, page: Page) -> Self {
+        check_route("page", &page.pattern, self.get_routes());
+        if page.prerender.is_some() {
+            if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.body.per_member, page.redirect.is_some()) {
+                panic!("{why}");
+            }
+        }
+        self.pages.push(page);
+        self
+    }
+
+    /// Adds a form. Forms and POST APIs are both POST, so it stops at startup if a form or POST API already exists at the same path.
+    pub fn form(mut self, form: Form) -> Self {
+        check_route("form", &form.pattern, self.post_routes());
+        self.forms.push(form);
+        self
+    }
+
+    /// Adds an API. A POST API stops at startup if a form or POST API already exists at the same path.
+    /// A GET API stops if a page or GET API with the same shape already exists (one GET API and one POST API can share a path).
+    pub fn api(mut self, api: Api) -> Self {
+        if api.is_get() {
+            check_route("GET API", &api.pattern, self.get_routes());
+        } else {
+            check_route("API", &api.pattern, self.post_routes());
+        }
+        self.apis.push(api);
+        self
+    }
+
+    /// Sessions (plan 7.3, D9). On every request the Gate reads KV by the cookie ID and builds an `Option<Session>`.
+    /// Guests without a cookie are not read. If omitted, everyone is a guest.
+    pub fn sessions(mut self, sessions: Sessions) -> Self {
+        self.sessions = Some(std::rc::Rc::new(sessions));
+        self.check_shared_kv();
+        self
+    }
+
+    fn session_ctl(&self, env: &Env, id: Option<CookieId>, current: Option<Session>) -> SessionCtl {
+        let stored = id.as_ref().is_some_and(|c| c.stored);
+        SessionCtl { cfg: self.sessions.clone(), env: env.clone(), id: id.map(|c| c.id), stored, current, revoked: Default::default() }
+    }
+
+    /// The login page. When a guest comes to an `only_for` page, they are sent here with a 302 (with the original page in `next`).
+    /// If omitted, 401 is returned (fail closed).
+    ///
+    /// Only a path without a query or `#` is allowed (Hermet appends `?next=` later). The same checks as `LocalUrl` apply.
+    pub fn login(mut self, path: &str) -> Self {
+        assert!(crate::access::login_path_ok(path), "the login page must be a same-site path (starting with /, without a query or #): {path:?}");
+        self.login = Some(Url::local(path).expect("a path that passed the LocalUrl check"));
+        self
+    }
+
+    /// Picks the one page or public text that answers GET for `path`. The one whose fixed segment comes first wins,
+    /// regardless of registration order or kind (`crate::best_match`; 2026-11-19). The Gate and the Renderer both go through here.
+    fn find_get(&self, path: &str) -> Option<(GetRoute<'_>, RouteParams)> {
+        let pages = self.pages.iter().map(|p| (&p.pattern, GetRoute::Page(p)));
+        let downloads = self.downloads.iter().map(|d| (&d.pattern, GetRoute::Download(d)));
+        let files = self.files.iter().map(|f| (&f.pattern, GetRoute::File(f)));
+        let public_files = self.public_files.iter().map(|f| (&f.pattern, GetRoute::PublicFile(f)));
+        crate::best_match(pages.chain(downloads).chain(files).chain(public_files), path)
+    }
+
+    fn find(&self, path: &str) -> Option<(&Page, RouteParams)> {
+        match self.find_get(path)? {
+            (GetRoute::Page(page), params) => Some((page, params)),
+            _ => None,
+        }
+    }
+
+    /// Adds public text (`robots.txt`, `sitemap.xml`, etc.; plan 12.1, stage 2 of D32).
+    /// Stops at startup if something that answers GET (a page, a GET API, public text) has the same shape.
+    /// Adds public text (`Download::public`, `Download::bundled`) and per-user files (`Download::private`).
+    pub fn download(self, download: impl IntoDownload) -> Self {
+        download.add_to(self)
+    }
+
+    fn add_public_download(mut self, download: Download) -> Self {
+        check_route("public text", &download.pattern, self.get_routes());
+        self.downloads.push(download);
+        self
+    }
+
+    fn add_public_file(mut self, file: PublicFile) -> Self {
+        check_route("public file", &file.pattern, self.get_routes());
+        self.public_files.push(file);
+        self
+    }
+
+    fn add_private_download(mut self, file: PrivateDownload) -> Self {
+        check_route("private file", &file.pattern, self.get_routes());
+        self.files.push(file);
+        self
+    }
+
+    /// Adds a webhook entry point. Stops at startup if a POST entry point (form, POST API, webhook) has the same path.
+    pub fn webhook(mut self, webhook: Webhook) -> Self {
+        check_route("Webhook", &webhook.pattern, self.post_routes());
+        self.webhooks.push(webhook);
+        self
+    }
+
+    /// Paths of entry points that answer POST (forms, POST APIs, webhooks). Only one per shape.
+    fn post_routes(&self) -> impl Iterator<Item = &Pattern> {
+        self.forms
+            .iter()
+            .map(|f| &f.pattern)
+            .chain(self.apis.iter().filter(|a| !a.is_get()).map(|a| &a.pattern))
+            .chain(self.webhooks.iter().map(|w| &w.pattern))
+    }
+
+    /// Paths of entry points that answer GET (pages, GET APIs, public text). Only one per shape.
+    fn get_routes(&self) -> impl Iterator<Item = &Pattern> {
+        self.pages
+            .iter()
+            .map(|p| &p.pattern)
+            .chain(self.apis.iter().filter(|a| a.is_get()).map(|a| &a.pattern))
+            .chain(self.downloads.iter().map(|d| &d.pattern))
+            .chain(self.files.iter().map(|f| &f.pattern))
+            .chain(self.public_files.iter().map(|f| &f.pattern))
+    }
+
+    /// Whether the path has a route that answers GET and one that accepts POST (to build the 405 `Allow`).
+    fn allow_for(&self, path: &str) -> &'static str {
+        let get = self.find_get(path).is_some() || self.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some());
+        let post = self.forms.iter().any(|f| f.pattern.matches(path).is_some())
+            || self.apis.iter().any(|a| !a.is_get() && a.pattern.matches(path).is_some())
+            || self.webhooks.iter().any(|w| w.pattern.matches(path).is_some());
+        crate::allow_header(get, post)
+    }
+
+    /// Finds a file that is the same for everyone. Returned only when the result chosen together with pages by `find_get` is such a file.
+    fn find_public_file(&self, path: &str) -> Option<(&PublicFile, RouteParams)> {
+        match self.find_get(path)? {
+            (GetRoute::PublicFile(file), params) => Some((file, params)),
+            _ => None,
+        }
+    }
+
+    /// Finds a per-user file. Returned only when the result chosen together with pages by `find_get` is a per-user file.
+    fn find_file(&self, path: &str) -> Option<(&PrivateDownload, RouteParams)> {
+        match self.find_get(path)? {
+            (GetRoute::File(file), params) => Some((file, params)),
+            _ => None,
+        }
+    }
+
+    /// Finds public text. Returned only when the result chosen together with pages by `find_get` is public text.
+    fn find_download(&self, path: &str) -> Option<(&Download, RouteParams)> {
+        match self.find_get(path)? {
+            (GetRoute::Download(download), params) => Some((download, params)),
+            _ => None,
+        }
+    }
+}
+
+/// The request middleware can read (plan 5.6). Read-only; there is no way to change it.
+/// It does not hold the destination (which page), Member, or User. The App decides those.
+#[derive(Clone)]
+pub struct Incoming {
+    method: String,
+    path: String,
+    query: Option<String>,
+    headers: Vec<(String, String)>,
+    country: Option<String>,
+}
+
+impl Incoming {
+    fn from(req: &Request) -> Result<Self> {
+        let url = req.url()?;
+        Ok(Incoming {
+            method: req.method().to_string(),
+            path: url.path().to_string(),
+            query: url.query().map(str::to_string),
+            headers: req.headers().entries().collect(),
+            country: req.cf().and_then(|cf| cf.country()),
+        })
+    }
+
+    pub fn method(&self) -> &str {
+        &self.method
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn query(&self) -> Option<&str> {
+        self.query.as_deref()
+    }
+
+    /// A header value (names are compared in lowercase).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        let name = name.to_ascii_lowercase();
+        self.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+    }
+
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.header("cookie").and_then(|h| cookie_value(h, name))
+    }
+
+    /// The connecting IP (cf-connecting-ip, set by Cloudflare).
+    pub fn ip(&self) -> Option<&str> {
+        self.header("cf-connecting-ip")
+    }
+
+    /// The country (ISO 3166-1, 2 letters). Can be None in local wrangler dev.
+    pub fn country(&self) -> Option<&str> {
+        self.country.as_deref()
+    }
+}
+
+impl From<crate::HeaderRefused> for Error {
+    fn from(e: crate::HeaderRefused) -> Self {
+        Error::RustError(e.to_string())
+    }
+}
+
+type BeforeFn = Box<dyn Fn(Incoming, Bindings) -> Boxed<Result<Flow>>>;
+type AfterFn = Box<dyn Fn(Incoming) -> Boxed<Result<ExtraHeaders>>>;
+
+/// Middleware (plan 5.6). Runs first in the Gate, before the App. A site works without it.
+/// It can only stop or redirect (request side) and add headers (response side). There is no way to produce a body (HTML).
+#[derive(Default)]
+pub struct Middleware {
+    before: Vec<BeforeFn>,
+    after: Vec<AfterFn>,
+}
+
+impl Middleware {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Request side. Runs in the order written; returning anything other than `Flow::Next` stops there (the App is not entered).
+    pub fn before<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(Incoming, Bindings) -> Fut + 'static,
+        Fut: Future<Output = Result<Flow>> + 'static,
+    {
+        self.before.push(Box::new(move |req, env| Box::pin(f(req, env))));
+        self
+    }
+
+    /// Response side. It does not receive the response itself; it returns headers to add. Runs when the start of the Renderer arrives.
+    pub fn after<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(Incoming) -> Fut + 'static,
+        Fut: Future<Output = Result<ExtraHeaders>> + 'static,
+    {
+        self.after.push(Box::new(move |req| Box::pin(f(req))));
+        self
+    }
+}
+
+/// The response to middleware's `Flow::Redirect` (plan 5.6).
+///
+/// - GET and HEAD: 302
+/// - Other methods on browser navigation (form submission; `Sec-Fetch-Mode: navigate`): 303 (the destination is opened with GET)
+/// - Everything else (`fetch()`, APIs, webhooks, etc.): 503 without a redirect. `fetch()` follows 302 automatically and would receive the destination's HTML
+///   as a 200, and an external sender would think it was delivered and not retry. This clearly reports that the write did not go through
+fn middleware_redirect(incoming: &Incoming, to: &str) -> Result<Response> {
+    let method = incoming.method();
+    let status = if method == "GET" || method == "HEAD" {
+        302
+    } else if incoming.header("sec-fetch-mode") == Some("navigate") {
+        303
+    } else {
+        console_warn!("{} {}: middleware redirect is not followed for this request; 503", method, incoming.path());
+        return plain(503, "Service Unavailable");
+    };
+    let headers = write_headers()?;
+    headers.set("location", to)?;
+    Ok(Response::empty()?.with_status(status).with_headers(headers))
+}
+
+/// Gate: the default entrypoint. Cache disabled; runs every time (plan 5.2). No middleware.
+pub async fn gate(app: App, req: Request, env: Env, ctx: Context) -> Result<Response> {
+    gate_with(Middleware::new(), app, req, env, ctx).await
+}
+
+/// Gate: goes through middleware, then into the App (plan 5.6).
+pub async fn gate_with(middleware: Middleware, app: App, req: Request, env: Env, ctx: Context) -> Result<Response> {
+    let incoming = Incoming::from(&req)?;
+    let mut stopped = None;
+    for before in &middleware.before {
+        match before(incoming.clone(), app.bindings(&env)).await? {
+            Flow::Next => {}
+            Flow::Deny(status) => {
+                stopped = Some(plain(status.code(), status.message())?);
+                break;
+            }
+            Flow::Redirect(to) => {
+                stopped = Some(middleware_redirect(&incoming, to.as_str())?);
+                break;
+            }
+            Flow::RedirectExternal(to) => {
+                let response = middleware_redirect(&incoming, to.as_str())?;
+                // When returning 303 for a form submission, the CSP form-action applies, so check against the declared origins
+                stopped = Some(if response.status_code() == 303 {
+                    match crate::http::form_redirect_check(to.as_str(), app.generated.form_redirects) {
+                        Ok(()) => response,
+                        Err(origin) => {
+                            console_error!("{} {}: middleware redirect to {origin} is not declared in form_redirects; 500", incoming.method(), incoming.path());
+                            plain(500, "Internal Server Error")?
+                        }
+                    }
+                } else {
+                    response
+                });
+                break;
+            }
+        }
+    }
+    let mut response = match stopped {
+        Some(response) => response,
+        None => run_app(app, req, env, ctx).await?,
+    };
+    for after in &middleware.after {
+        let extra = after(incoming.clone()).await?;
+        for (name, value) in extra.iter() {
+            response.headers_mut().append(name, value)?;
+        }
+    }
+    Ok(response)
+}
+
+/// Requests to paths Hermet uses. `/assets/…` (Client Island JS) and `/static/…` (public files) are served by Static Assets
+/// before the Gate (Client Island JS too since 2026-11-21; plan 9.2). Anything reaching the Gate does not exist (or is not in the current version), so 404
+/// (`cache-control: no-store`; no 1-year cache). Anything other than GET and HEAD to `/assets/…` gets 405.
+/// `/__hermet/…` is not meant to be called from outside (the Renderer's purge entry is reachable only from the Gate), so 404.
+async fn reserved(req: &Request, path: &str) -> Result<Response> {
+    if path.starts_with("/assets/") && !matches!(req.method(), Method::Get | Method::Head) {
+        let res = plain(405, "Method Not Allowed")?;
+        res.headers().set("allow", "GET, HEAD")?;
+        return Ok(res);
+    }
+    plain(404, "Not Found")
+}
+
+
+async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Response> {
+    // Measurement (Server-Timing; V12): the time the request was received
+    let t0 = now_ms();
+    let url = req.url()?;
+    let path = url.path().to_string();
+
+    // Paths Hermet uses (/assets/…, /__hermet/…) end here. They go to neither page matching nor forms
+    // (fixed 2026-11-18 after a review comment. Before, a missing asset matched a page like /{section}/{slug} and ran all the way to the Renderer)
+    if crate::reserved_path(&path) {
+        return reserved(&req, &path).await;
+    }
+    if !matches!(req.method(), Method::Get | Method::Head) {
+        let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+        return write(&app, req, env, renderer, &url, &path).await;
+    }
+    // GET APIs (fixed paths). Checked before pages. No redirect (308) to the page path form either
+    if let Some((handle, only_for)) = app.apis.iter().find_map(|a| match &a.handle {
+        ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.only_for.as_deref())),
+        _ => None,
+    }) {
+        return read(&app, req, env, &url, &path, handle, only_for).await;
+    }
+    // Redirect paths of the same page to one form (plan 7.2). A trailing / and the %xx spelling are distinct in the cache key, so
+    // if a page were stored both ways, purge would leave one behind. The normalization is the same function as the Purge::Page tag (page_path)
+    let canonical = crate::page_path(&path);
+    if canonical != path {
+        let mut to = url.clone();
+        to.set_path(&canonical);
+        // Response::redirect cannot change headers, so build it here so that middleware can add headers on the response side
+        let headers = write_headers()?;
+        headers.set("location", to.as_str())?;
+        return Ok(Response::empty()?.with_status(308).with_headers(headers));
+    }
+    // Public text (chosen together with pages; the one whose fixed segment comes first wins. The Renderer chooses with the same function)
+    if app.find_download(&path).is_some() {
+        return download(&req, &ctx, &path).await;
+    }
+    // Files that are the same for everyone (cached through the Renderer; the cache handles Range)
+    if app.find_public_file(&path).is_some() {
+        return public_file(&req, &ctx, &path).await;
+    }
+    // Per-user files (returned by the Gate alone; the Renderer is not called)
+    if let Some((file, params)) = app.find_file(&path) {
+        return serve_file(&app, &req, env, &url, &path, file, params).await;
+    }
+    let Some((page, params)) = app.find(&path) else {
+        // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
+        if app.forms.iter().any(|f| f.pattern.matches(&path).is_some())
+            || app.apis.iter().any(|a| a.pattern.matches(&path).is_some())
+            || app.webhooks.iter().any(|w| w.pattern.matches(&path).is_some())
+        {
+            let res = plain(405, "Method Not Allowed")?;
+            res.headers().set("allow", "POST")?;
+            return Ok(res);
+        }
+        return plain(404, "Not Found");
+    };
+    // Static generation pages (Page::prerender): Static Assets returns the finished HTML, so what reaches the Gate is a URL that was not generated.
+    // 404 without calling Load (no path back to dynamic rendering; the pages are rendered at build time by the site's own program)
+    if page.prerender.is_some() {
+        return plain(404, "Not Found");
+    }
+    let cookie_header = req.headers().get("cookie")?;
+    let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+    let t_session = now_ms();
+
+    // Whether to serve the page is decided before calling the Renderer (plan 7.3). Those not allowed get the same answer whether or not the page exists.
+    // The current page (path and query). Used to send a guest to the login page and for an Island's deps.login_url()
+    let next = match url.query() {
+        Some(q) => format!("{path}?{q}"),
+        None => path.clone(),
+    };
+    let login_url = app.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, &next)));
+    if let Some(mistake) = only_for_mistake_response(&app, &path, page.only_for.as_deref())? {
+        return Ok(mistake);
+    }
+    match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
+        Access::Allow => {}
+        Access::Login => {
+            let Some(login) = &app.login else {
+                return plain(401, "Unauthorized");
+            };
+            let headers = write_headers()?;
+            headers.set("location", &login_location(login, &next))?;
+            return Ok(Response::empty()?.with_status(302).with_headers(headers));
+        }
+        Access::Forbidden => {
+            if let Some(s) = &session {
+                console_warn!("{path}: {} is not allowed", s.member.name());
+            }
+            return plain(403, "Forbidden");
+        }
+    }
+
+    // Redirect based on user settings (plan 5.7, D30). The 302 gets no caching (a settings change takes effect on the next request)
+    if let Some(f) = page.redirect {
+        let member = session.as_ref().map(|s| s.member);
+        let first = f(session.as_ref(), &params);
+        let resolved = crate::resolve_redirect(&path, first, |to| match app.find(to) {
+            Some((next, p)) if decide(next.only_for.as_deref(), member) == Access::Allow => {
+                next.redirect.map_or(Go::Stay, |g| g(session.as_ref(), &p))
+            }
+            _ => Go::Stay,
+        });
+        match resolved {
+            Resolved::Stay => {}
+            Resolved::To(to) => {
+                let headers = write_headers()?;
+                headers.set("location", &to)?;
+                return Ok(Response::empty()?.with_status(302).with_headers(headers));
+            }
+            Resolved::Loop(hops) => console_warn!("{path}: redirect_with loops: {}", hops.join(" -> ")),
+            Resolved::Invalid(to) => console_warn!("{path}: redirect_with returned an invalid target: {to:?}"),
+        }
+    }
+
+    // One name, one Island (2026-11-26): a name registered twice on this page would run its render function twice. Templates
+    // wire their own Islands, and .layout stops a page and its layout with the same name at build time, but two documents
+    // composed one after the other (.map(first).map(second)) each add theirs, so the same name can still come twice. Checked after the access decision and redirect_with (a guest still
+    // gets the login page, a member not allowed 403), and before the Renderer is called and any Island starts: only someone who
+    // may open this page gets 500, an Island that writes (such as one that records a view) writes nothing, and the other pages
+    // are served
+    if let Some(twice) = registered_twice(&page.body.islands) {
+        console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
+        return plain(500, "Internal Server Error");
+    }
+    // The Request passed to the Renderer is rebuilt. It holds only the method and path: no query, no cookies, no headers.
+    // Site code cannot touch it (plan 5.2).
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get);
+    let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+    let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+    // For a page with a Renderer per member type, only the member type name is passed in ctx.props. It is part of the cache key, so the cache splits per member type.
+    // User is not passed (plan 7.3)
+    let target = match (&session, page.body.per_member) {
+        (Some(s), true) => Fetcher::unchecked_from_js(ctx.exports().get_with_props("Renderer", &serde_json::json!({ "member": s.member.name() }))?),
+        _ => renderer.clone(),
+    };
+    // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
+    // Islands start at the same time the Renderer is called (V12. Starting them after waiting for the Renderer delayed everything by the Renderer's time on a cache miss).
+    // The order sent does not change (after the Renderer). If the Renderer is not 200, the results are discarded.
+    // So an Island may start running even when the page is a 404. An Island that writes must check for itself that its target exists
+    let mut fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> = FuturesUnordered::new();
+    // HEAD sends no body, so Islands are not started. The only_for, redirect_with, and Renderer status checks have already been done the same as for GET
+    let is_head = req.method() == Method::Head;
+    for island in page.body.islands.iter().filter(|_| !is_head) {
+        let name = island.name;
+        let fut = (island.render)(
+            GetDeps { bindings: app.bindings(&env), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
+            session.clone(),
+            params.clone(),
+            // Only the names this Island declared, from the page's query (the Renderer above gets none of it)
+            Query(crate::island_query(if island.query_keys.is_empty() { "" } else { url.query().unwrap_or("") }, island.query_keys)),
+        );
+        let timeout = app.island_timeout;
+        fragments.push(Box::pin(async move {
+            let started = now_ms() - t0;
+            // The time is counted from when the Gate starts processing this Island (plan 8.1). On timeout, the Island's Future is dropped
+            let html = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
+                futures_util::future::Either::Left((Ok(Some(html)), _)) => html,
+                // The Island keeps its placeholder as the Renderer rendered it: nothing is sent for it (the empty result is
+                // dropped below, before the body is put together: not a byte is added to the response)
+                futures_util::future::Either::Left((Ok(None), _)) => return Ok(Vec::new()),
+                futures_util::future::Either::Left((Err(e), _)) => {
+                    console_error!("island {name}: {e}");
+                    ISLAND_FAILED.to_string()
+                }
+                futures_util::future::Either::Right(_) => {
+                    console_warn!("island {name}: timed out after {} ms (App::island_timeout)", timeout.as_millis());
+                    ISLAND_FAILED.to_string()
+                }
+            };
+            // Measurement (V12): when this Island started and finished, relative to receiving the request (milliseconds)
+            let ended = now_ms() - t0;
+            Ok(format!(
+                "<hermet-patch for=\"{name}\" data-ms=\"{started}-{ended}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n"
+            )
+            .into_bytes())
+        }));
+    }
+    // Keep advancing Islands while waiting for the Renderer response. Fragments that finish first are buffered
+    let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
+    let mut renderer_fut = Box::pin(target.fetch_request(renderer_req));
+    let mut renderer_res = loop {
+        if fragments.is_empty() {
+            break renderer_fut.await?;
+        }
+        match futures_util::future::select(renderer_fut, fragments.next()).await {
+            futures_util::future::Either::Left((res, _)) => break res?,
+            futures_util::future::Either::Right((fragment, rest)) => {
+                ready.extend(fragment.filter(sends_something));
+                renderer_fut = rest;
+            }
+        }
+    };
+    let t_renderer = now_ms();
+    let status = renderer_res.status_code();
+
+    let headers = Headers::new();
+    headers.set("content-type", "text/html; charset=utf-8")?;
+    headers.set("cache-control", "private, no-store")?;
+    headers.set("content-security-policy", app.generated.csp)?;
+    headers.set("x-content-type-options", "nosniff")?;
+    headers.set("referrer-policy", "strict-origin-when-cross-origin")?;
+    let renderer_cache = renderer_res.headers().get("cf-cache-status")?;
+    if let Some(cache) = &renderer_cache {
+        headers.set("x-hermet-renderer-cache", cache)?;
+    }
+    // Time inside the Gate (milliseconds): reading the session, and the arrival of the Renderer response headers. Island times go on hermet-patch in the body
+    headers.set(
+        "server-timing",
+        &format!(
+            "hermet-session;dur={}, hermet-renderer;dur={};desc=\"{}\"",
+            t_session - t0,
+            t_renderer - t_session,
+            renderer_cache.as_deref().unwrap_or("-")
+        ),
+    )?;
+    // For inspection: the Cache-Control the Renderer set for Workers Cache (the browser one is reset above)
+    if let Some(cc) = renderer_res.headers().get("cache-control")? {
+        headers.set("x-hermet-renderer-cache-control", &cc)?;
+    }
+
+    let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
+    if status != 200 {
+        ready.clear();
+        fragments.clear();
+    }
+    // HEAD sends no body, so the Renderer's body is not streamed either (headers and status are the same as GET)
+    if is_head {
+        return Ok(Response::empty()?.with_status(status).with_headers(headers));
+    }
+    let body = renderer_res.stream()?.chain(stream::iter(ready)).chain(fragments.filter(|f| std::future::ready(sends_something(f)))).chain(tail);
+    Ok(Response::from_stream(body)?.with_status(status).with_headers(headers))
+}
+
+/// Forms and APIs (plan chapter 12). State-changing requests go only through here.
+/// The Origin is always checked before the handler is called. Site code cannot turn this off.
+async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &worker::Url, path: &str) -> Result<Response> {
+    // Webhooks are accepted under a different protection (signatures) from forms and APIs. They are not subject to the Origin check
+    if let Some(hook) = app.webhooks.iter().find(|w| w.pattern.matches(path).is_some()) {
+        return webhook(app, req, env, renderer, path, hook).await;
+    }
+    enum Kind<'a> {
+        Form(&'a Form),
+        Api(&'a WriteFn, Option<&'a [Member]>),
+    }
+    let route = app.forms.iter().find(|f| f.pattern.matches(path).is_some()).map(Kind::Form).or_else(|| {
+        app.apis.iter().find_map(|a| match &a.handle {
+            ApiHandle::Post(h) if a.pattern.matches(path).is_some() => Some(Kind::Api(h, a.only_for.as_deref())),
+            _ => None,
+        })
+    });
+    let Some(route) = route else {
+        // A POST etc. to a path that has only a page or GET API is 405
+        if app.find_get(path).is_some() || app.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some()) {
+            let res = plain(405, "Method Not Allowed")?;
+            res.headers().set("allow", "GET, HEAD")?;
+            return Ok(res);
+        }
+        return plain(404, "Not Found");
+    };
+    if req.method() != Method::Post {
+        let res = plain(405, "Method Not Allowed")?;
+        res.headers().set("allow", app.allow_for(path))?;
+        return Ok(res);
+    }
+
+    let headers = req.headers();
+    let site = headers.get("sec-fetch-site")?;
+    let origin = headers.get("origin")?;
+    let self_origin = url.origin().ascii_serialization();
+    if !origin_allowed("POST", site.as_deref(), origin.as_deref(), &self_origin) {
+        console_warn!("cross-origin POST {path} refused: sec-fetch-site={site:?} origin={origin:?}");
+        return plain(403, "Forbidden");
+    }
+    // only_for: who may send it is decided right after the Origin check, before anything about the body (its size, its
+    // type) is looked at. Whatever they sent, another member type gets 403, and a guest is sent to the login page by a
+    // form on a site with App::login (303), or gets 401 (an API, or no login page) (2026-11-28, review)
+    // Without only_for the session is read later, after the body's size and type are checked: a request refused for
+    // those costs no KV reads, as before
+    let cookie_header = headers.get("cookie")?;
+    let only_for = match &route {
+        Kind::Form(f) => f.only_for.as_deref(),
+        Kind::Api(_, only_for) => *only_for,
+    };
+    let mut loaded = None;
+    if only_for.is_some() {
+        let (id, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+        // A form (not an API) on a site with a login page sends a guest there, to come back to the page the form was on
+        let guest_to = match (&route, &app.login) {
+            (Kind::Form(_), Some(login)) => Some(login_location(login, &crate::form_login_next(headers.get("referer")?.as_deref(), &self_origin))),
+            _ => None,
+        };
+        if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), guest_to)? {
+            return Ok(refused);
+        }
+        loaded = Some((id, session));
+    }
+
+    let length = headers.get("content-length")?.and_then(|v| v.parse::<usize>().ok());
+    if length.is_some_and(|n| n > BODY_LIMIT) {
+        return plain(413, "Payload Too Large");
+    }
+    let content_type = headers.get("content-type")?.unwrap_or_default().to_ascii_lowercase();
+    let is_form = matches!(route, Kind::Form(_));
+    let (want, handle) = match route {
+        Kind::Form(f) => ("application/x-www-form-urlencoded", &f.handle),
+        Kind::Api(h, _) => ("application/json", h),
+    };
+    if content_type.split(';').next().map(str::trim) != Some(want) {
+        return plain(415, "Unsupported Media Type");
+    }
+    let (session_id, session) = match loaded {
+        Some(pair) => pair,
+        None => load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?,
+    };
+    // Count while reading and cut off beyond the limit, so the limit also applies to transfers without Content-Length (chunked)
+    let Some(body) = read_limited(&mut req, BODY_LIMIT).await? else {
+        return plain(413, "Payload Too Large");
+    };
+
+    let sessions = app.session_ctl(&env, session_id, session.clone());
+    let for_islands = (session.clone(), cookie_header.clone());
+    match handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.purge_queue }, session, body).await {
+        Ok(response) if is_form => form_redirect_guard(app, path, response),
+        Ok(response) => Ok(response),
+        Err(Reject::Invalid(page)) if is_form => invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1).await,
+        Err(reject) => reject_response(path, reject),
+    }
+}
+
+/// The answer to a form whose input was not accepted (`Reject::Invalid`): the page the handler rendered, with status 422.
+/// Nothing was saved, so there is nothing a reload could send twice, and the response is `private, no-store`: it is this
+/// visitor's alone. The same checks as a page from the Renderer run on the HTML (placeholders against the wired Islands,
+/// the place of `{hermet:head}`); the document's Server Islands run and are sent after the page, as on a page.
+/// Everything is put together before the response starts: this is not a page to be fast on.
+///
+/// The Islands get the session as it was when the form arrived, not as the handler may have left it: a handler that
+/// changes the session (`sessions().set`, `start`, `end`) and then answers `Reject::Invalid` shows Islands of the
+/// session before. They run once more for this response, like on any page view: an Island that writes (one that records
+/// a view) writes for a refused input too.
+async fn invalid_response(app: &App, env: &Env, url: &worker::Url, path: &str, page: InvalidPage, session: Option<Session>, cookie_header: Option<String>) -> Result<Response> {
+    if let Some(twice) = registered_twice(&page.islands) {
+        console_error!("POST {path}: the Server Island \"{twice}\" is registered twice on the page shown for input that was not accepted");
+        return plain(500, "Internal Server Error");
+    }
+    let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
+    let cut = match hermet_syntax::check_rendered_html(&page.html, &registered, crate::head()) {
+        Ok(cut) => cut,
+        Err(problem) => {
+            console_error!("POST {path}: the page shown for input that was not accepted: {problem}");
+            return plain(500, "Internal Server Error");
+        }
+    };
+    // The login link an Island may show comes back to this address (path and query, as on a page), which the form's page
+    // has (a form's path with no page would answer 405 to the GET: such a site gives its Islands nothing that needs the link)
+    let next = match url.query() {
+        Some(q) => format!("{path}?{q}"),
+        None => path.to_string(),
+    };
+    let login_url = app.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, &next)));
+    let t0 = now_ms();
+    let timeout = app.island_timeout;
+    let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
+        let name = island.name;
+        let fut = (island.render)(
+            GetDeps { bindings: app.bindings(env), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
+            session.clone(),
+            // No path values: a form's path is fixed (no {param}: fixed_write_path). So the page shown here is meant to
+            // be the form's own page. A page of another path whose Islands read its {param} (a product page shown by a
+            // form at /cart/add) would have Islands that find no value: this answer is not for that
+            RouteParams::default(),
+            Query(crate::island_query(if island.query_keys.is_empty() { "" } else { url.query().unwrap_or("") }, island.query_keys)),
+        );
+        async move {
+            let html = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
+                futures_util::future::Either::Left((Ok(Some(html)), _)) => html,
+                futures_util::future::Either::Left((Ok(None), _)) => return String::new(),
+                futures_util::future::Either::Left((Err(e), _)) => {
+                    console_error!("island {name}: {e}");
+                    ISLAND_FAILED.to_string()
+                }
+                futures_util::future::Either::Right(_) => {
+                    console_warn!("island {name}: timed out after {} ms (App::island_timeout)", timeout.as_millis());
+                    ISLAND_FAILED.to_string()
+                }
+            };
+            format!("<hermet-patch for=\"{name}\" data-ms=\"0-{}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n", now_ms() - t0)
+        }
+    }))
+    .await;
+    let mut body = String::with_capacity(cut.len() + 256);
+    body.push_str(cut);
+    for fragment in &fragments {
+        body.push_str(fragment);
+    }
+    body.push_str(TAIL);
+    let headers = Headers::new();
+    headers.set("content-type", "text/html; charset=utf-8")?;
+    headers.set("cache-control", "private, no-store")?;
+    headers.set("content-security-policy", app.generated.csp)?;
+    headers.set("x-content-type-options", "nosniff")?;
+    headers.set("referrer-policy", "strict-origin-when-cross-origin")?;
+    Ok(Response::ok(body)?.with_status(422).with_headers(headers))
+}
+
+/// Checks the destination of a form's 303 against the declared external origins (`form_redirects`). For an undeclared external destination, 500 without redirecting
+/// (the browser would stop it with the CSP form-action, leaving the user on a page with no explanation, so it is stopped here as a site configuration error).
+/// Only the destination origin is logged.
+fn form_redirect_guard(app: &App, path: &str, response: Response) -> Result<Response> {
+    let Some(location) = response.headers().get("location")? else {
+        return Ok(response);
+    };
+    match crate::http::form_redirect_check(&location, app.generated.form_redirects) {
+        Ok(()) => Ok(response),
+        Err(origin) => {
+            console_error!("POST {path}: form redirect to {origin} is not declared in form_redirects; 500");
+            plain(500, "Internal Server Error")
+        }
+    }
+}
+
+/// Public text (plan 12.1, stage 2 of D32). As with pages, the Renderer is called with a GET that holds only the path (no query, cookies,
+/// or headers). Headers are reset here. If the Renderer's Content-Type is not identical to one on the allow list, it is not returned.
+async fn download(req: &Request, ctx: &Context, path: &str) -> Result<Response> {
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get);
+    let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+    let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+    let mut renderer_res = renderer.fetch_request(renderer_req).await?;
+    let status = renderer_res.status_code();
+    let content_type = renderer_res.headers().get("content-type")?.unwrap_or_default();
+    let headers = Headers::new();
+    match (status, TextKind::from_content_type(&content_type)) {
+        (200, Some(kind)) => headers.set("content-type", kind.content_type())?,
+        (200, None) => {
+            console_error!("{path}: the Renderer Content-Type is not on the public text allowlist ({content_type:?})");
+            return plain(500, "Internal Server Error");
+        }
+        _ => headers.set("content-type", "text/plain; charset=utf-8")?,
+    }
+    headers.set("cache-control", "no-cache")?;
+    headers.set("content-security-policy", TEXT_CSP)?;
+    headers.set("x-content-type-options", "nosniff")?;
+    if let Some(cache) = renderer_res.headers().get("cf-cache-status")? {
+        headers.set("x-hermet-renderer-cache", &cache)?;
+    }
+    if let Some(cc) = renderer_res.headers().get("cache-control")? {
+        headers.set("x-hermet-renderer-cache-control", &cc)?;
+    }
+    if req.method() == Method::Head {
+        return Ok(Response::empty()?.with_status(status).with_headers(headers));
+    }
+    // The body is streamed through, as with pages (not buffered; even a large sitemap does not delay the first byte or use Gate memory)
+    Ok(Response::from_stream(renderer_res.stream()?)?.with_status(status).with_headers(headers))
+}
+
+/// Per-user files (plan 12.1, stage 3 of D32). On every Range request, checks same origin and the normal session
+/// (including `only_for`) before calling the handler. Responses, including refusals, are `private, no-store`.
+#[allow(clippy::too_many_arguments)]
+async fn serve_file(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, file: &PrivateDownload, params: RouteParams) -> Result<Response> {
+    let head = req.method() == Method::Head;
+    let mut res = serve_file_inner(app, req, env, url, path, file, params, head).await?;
+    let h = res.headers_mut();
+    h.set("cache-control", "private, no-store")?;
+    h.set("x-content-type-options", "nosniff")?;
+    h.set("content-security-policy", TEXT_CSP)?;
+    Ok(res)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_file_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, file: &PrivateDownload, params: RouteParams, head: bool) -> Result<Response> {
+    let headers = req.headers();
+    let site = headers.get("sec-fetch-site")?;
+    let origin = headers.get("origin")?;
+    if !same_origin_request(site.as_deref(), origin.as_deref(), &url.origin().ascii_serialization()) {
+        console_warn!("cross-origin GET {path} refused: sec-fetch-site={site:?} origin={origin:?}");
+        return plain(403, "Forbidden");
+    }
+    let cookie_header = headers.get("cookie")?;
+    let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+    // An <audio> sent to the login page cannot come back, so unlike pages there is no redirect; refuse with a status code only
+    // Login is required (default). Even without only_for, the handler is not called for guests
+    if let Some(mistake) = only_for_mistake_response(app, path, file.only_for.as_deref())? {
+        return Ok(mistake);
+    }
+    let Some(session) = session else { return plain(401, "Unauthorized") };
+    match decide(file.only_for.as_deref(), Some(session.member)) {
+        Access::Allow => {}
+        Access::Login => return plain(401, "Unauthorized"),
+        Access::Forbidden => return plain(403, "Forbidden"),
+    }
+    let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
+    let found = match (file.handle)(deps, session, params).await {
+        Ok(Some(found)) => found,
+        Ok(None) => return plain(404, "Not Found"),
+        Err(reject) => return reject_response(path, reject),
+    };
+    // With If-Range, Range is not used (crate::usable_range). Range on HEAD is not used either (crate::range_for_method)
+    let range_header = crate::range_for_method(!head, crate::usable_range(headers.get("range")?, headers.get("if-range")?.as_deref()));
+    let out = Headers::new();
+    out.set("content-type", found.kind.content_type())?;
+    out.set("accept-ranges", "bytes")?;
+    out.set("content-disposition", &crate::content_disposition(found.inline, found.filename.as_deref()))?;
+    let part = |out: &Headers, start: u64, end: u64, size: u64| -> Result<()> {
+        out.set("content-range", &format!("bytes {start}-{end}/{size}"))?;
+        out.set("content-length", &(end - start + 1).to_string())
+    };
+    let unsatisfiable = |size: u64| -> Result<Response> {
+        let res = plain(416, "Range Not Satisfiable")?;
+        res.headers().set("content-range", &format!("bytes */{size}"))?;
+        Ok(res)
+    };
+    match found.source {
+        FileSource::Bytes(body) => {
+            let size = body.len() as u64;
+            match crate::parse_range(range_header.as_deref(), size) {
+                ByteRange::Unsatisfiable => unsatisfiable(size),
+                ByteRange::Part { start, end } => {
+                    part(&out, start, end, size)?;
+                    // HEAD has no body: Response::empty, as for R2 and public files, so that the Content-Length set above stands
+                    let res = if head { Response::empty()? } else { Response::from_bytes(body[start as usize..=end as usize].to_vec())? };
+                    Ok(res.with_status(206).with_headers(out))
+                }
+                ByteRange::Full => {
+                    out.set("content-length", &size.to_string())?;
+                    let res = if head { Response::empty()? } else { Response::from_bytes(body)? };
+                    Ok(res.with_headers(out))
+                }
+            }
+        }
+        FileSource::R2 { bucket, key } => {
+            let bucket = env.bucket(&bucket)?;
+            // HEAD answers only the size (Range is ignored)
+            if head {
+                let Some(meta) = bucket.head(key).await? else { return plain(404, "Not Found") };
+                out.set("content-length", &meta.size().to_string())?;
+                return Ok(Response::empty()?.with_headers(out));
+            }
+            // R2 is read once: the Range is passed to get in its pre-size form, and the size and the range actually read are learned from the result.
+            // Before, the size was checked with head and then get was called (twice), and if the file was replaced in between, the new version was read
+            // with a range decided from the old size (a guard that re-read with a matching etag had been added). Reading once avoids that mismatch (2026-11-20).
+            // Only when the range is outside the file is a head added, to get the size to write in the 416
+            let request = crate::range_request(range_header.as_deref());
+            if request == crate::RangeRequest::Unsatisfiable {
+                let Some(meta) = bucket.head(key).await? else { return plain(404, "Not Found") };
+                return unsatisfiable(meta.size());
+            }
+            let r2_range = || match request {
+                crate::RangeRequest::From { start } => Some(worker::Range::OffsetToEnd { offset: start }),
+                crate::RangeRequest::Span { start, end } => Some(worker::Range::OffsetWithLength { offset: start, length: end - start + 1 }),
+                crate::RangeRequest::Suffix { n } => Some(worker::Range::Suffix { suffix: n }),
+                crate::RangeRequest::Full | crate::RangeRequest::Unsatisfiable => None,
+            };
+            let ranged = r2_range().is_some();
+            let mut found = None;
+            for attempt in 0..2 {
+                let get = bucket.get(key.clone());
+                let got = match r2_range() {
+                    Some(r) => get.range(r).execute().await,
+                    None => get.execute().await,
+                };
+                match got {
+                    Ok(Some(object)) => {
+                        found = Some(object);
+                        break;
+                    }
+                    Ok(None) => return plain(404, "Not Found"),
+                    // When the range is outside the file, R2 refuses with "The requested range is not satisfiable (10039)". The size for the 416
+                    // comes from head. If the file was replaced after the get by a larger version and the range fits the new size, the ranged get is
+                    // retried once (before, a 416 was returned with the new size even though the range was inside, and seeking could fail. Fixed 2026-11-20 after review)
+                    Err(e) if ranged && is_r2_range_error(&e.to_string()) => {
+                        let Some(meta) = bucket.head(key.clone()).await? else { return plain(404, "Not Found") };
+                        if matches!(request.resolve(meta.size()), ByteRange::Part { .. }) {
+                            if attempt == 0 {
+                                continue;
+                            }
+                            // Even after the retry, R2 said out of range again while head said in range (replaced again in a row). The range is valid, so instead of 416,
+                            // answer to try again shortly (fixed 2026-11-20 after review)
+                            console_warn!("{path}: the R2 object kept being replaced while it was read. Returning 503");
+                            let res = plain(503, "Service Unavailable")?;
+                            res.headers().set("retry-after", "1")?;
+                            return Ok(res);
+                        }
+                        return unsatisfiable(meta.size());
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            let Some(object) = found else { return plain(500, "Internal Server Error") };
+            let size = object.size();
+            // The range actually read (R2 truncates what overflows and returns the offset and length)
+            let read = if ranged {
+                match object.range()? {
+                    worker::Range::OffsetWithLength { offset, length } if length > 0 => Some((offset, offset + length - 1)),
+                    worker::Range::OffsetToEnd { offset } if offset < size => Some((offset, size - 1)),
+                    worker::Range::Prefix { length } if length > 0 && size > 0 => Some((0, length.min(size) - 1)),
+                    worker::Range::Suffix { suffix } if suffix > 0 && size > 0 => Some((size.saturating_sub(suffix), size - 1)),
+                    _ => return unsatisfiable(size),
+                }
+            } else {
+                None
+            };
+            let Some(body) = object.body() else { return plain(404, "Not Found") };
+            let stream = body.stream()?;
+            match read {
+                Some((start, end)) => {
+                    part(&out, start, end, size)?;
+                    Ok(fixed_length(stream, end - start + 1)?.with_status(206).with_headers(out))
+                }
+                None => {
+                    out.set("content-length", &size.to_string())?;
+                    Ok(fixed_length(stream, size)?.with_headers(out))
+                }
+            }
+        }
+    }
+}
+
+/// Whether this is the error R2 returns when the range is outside the file (code 10039).
+fn is_r2_range_error(message: &str) -> bool {
+    message.contains("10039") || message.to_ascii_lowercase().contains("not satisfiable")
+}
+
+/// A fixed-length streamed response. For a normal streamed response, Workers drops Content-Length and uses chunked, so
+/// it goes through FixedLengthStream to set Content-Length (used for seeking and download progress).
+fn fixed_length(stream: impl futures_util::Stream<Item = Result<Vec<u8>>> + 'static, length: u64) -> Result<Response> {
+    let fixed: worker::worker_sys::FixedLengthStream = worker::FixedLengthStream::wrap(stream, length).into();
+    Response::from_body(ResponseBody::Stream(fixed.readable()))
+}
+
+/// Webhooks (plan 12.1, D33). Verifies the signature before calling the handler. The response is only a status code.
+async fn webhook(app: &App, mut req: Request, env: Env, renderer: Fetcher, path: &str, hook: &Webhook) -> Result<Response> {
+    if req.method() != Method::Post {
+        let res = plain(405, "Method Not Allowed")?;
+        res.headers().set("allow", app.allow_for(path))?;
+        return Ok(res);
+    }
+    let headers = req.headers().clone();
+    // Refuse requests from a browser (closes, separately from signatures, the path of having another site's page send them).
+    // Page JS cannot add or remove Sec-Fetch-Site, and current browsers always send it. Origin alone is not a reason to refuse
+    // (so that relays of valid signatures and verification clients are not refused. Decided 2026-11-20 after a review comment)
+    if let Some(site) = headers.get("sec-fetch-site")? {
+        console_warn!("webhook {path}: browser request refused (sec-fetch-site={site:?})");
+        return plain(403, "Forbidden");
+    }
+    if headers.get("content-length")?.and_then(|v| v.parse::<usize>().ok()).is_some_and(|n| n > crate::WEBHOOK_BODY_LIMIT) {
+        return plain(413, "Payload Too Large");
+    }
+    let Some(body) = read_limited_bytes(&mut req, crate::WEBHOOK_BODY_LIMIT).await? else {
+        return plain(413, "Payload Too Large");
+    };
+    // Secrets are read from secrets. The first secret is required; if it cannot be read, it is a configuration error, so 500 (fail closed).
+    // Secrets added with .or() are only for the rotation period, so they are optional
+    // (fixed 2026-11-20 after a review comment. Before, unreadable names were silently skipped, so even if the new secret was forgotten,
+    //  it kept working while the old secret remained, and once the sender started signing only with the new secret, every valid notification got 400)
+    let read = |name: &str| env.secret(name).ok().map(|s| s.to_string()).filter(|s| !s.is_empty());
+    let Some(first) = read(hook.verify.secrets[0]) else {
+        console_error!("webhook {path}: the signing secret ({}) is not configured", hook.verify.secrets[0]);
+        return plain(500, "Internal Server Error");
+    };
+    let secrets: Vec<String> = std::iter::once(first).chain(hook.verify.secrets[1..].iter().filter_map(|name| read(name))).collect();
+    let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
+    let verified = match hook.verify.kind {
+        VerifyKind::Stripe => crate::verify_stripe(headers.get("stripe-signature")?.as_deref(), &body, &secrets, now_secs()),
+        VerifyKind::Hmac(header) => crate::verify_hmac(headers.get(header)?.as_deref(), &body, &secrets),
+    };
+    if let Err(reason) = verified {
+        // The reason is not returned to the sender (gives no clues). The body is not logged either
+        console_warn!("webhook {path}: signature refused ({reason:?}), {} bytes", body.len());
+        return plain(400, "Bad Request");
+    }
+    let sessions = app.session_ctl(&env, None, None);
+    let deps = WebhookDeps { inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer, sessions, queue: app.purge_queue } };
+    match (hook.handle)(deps, WebhookBody(body)).await {
+        Ok(()) => Ok(Response::empty()?.with_headers(write_headers()?)),
+        Err(reject) => reject_response(path, reject),
+    }
+}
+
+/// The time (milliseconds) the Renderer produced a file that is the same for everyone. Read only by the Gate, never passed to the browser.
+const RENDERER_MADE_AT: &str = "x-hermet-renderer-made-at";
+
+/// A file that is the same for everyone (`Download::public_file`). Passes the Range (single, without If-Range) to the Renderer and lets the cache slice it.
+/// Headers are reset here. If the Renderer's Content-Type is not identical to one on the `FileKind` allow list, it is not returned.
+async fn public_file(req: &Request, ctx: &Context, path: &str) -> Result<Response> {
+    let headers = req.headers();
+    let head = req.method() == Method::Head;
+    // Range is used only for a single range, without If-Range, on GET (HEAD answers the whole size)
+    let range = crate::range_for_method(!head, crate::single_range(crate::usable_range(headers.get("range")?, headers.get("if-range")?.as_deref())));
+    let mut init = RequestInit::new();
+    init.with_method(Method::Get);
+    let renderer_headers = Headers::new();
+    if let Some(r) = &range {
+        renderer_headers.set("range", r)?;
+    }
+    init.with_headers(renderer_headers);
+    let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+    let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+    let mut renderer_res = renderer.fetch_request(renderer_req).await?;
+    let status = renderer_res.status_code();
+    let sh = renderer_res.headers();
+    // Headers added to every response (protection, and the state of the Renderer cache)
+    let base = || -> Result<Headers> {
+        let h = Headers::new();
+        h.set("content-security-policy", TEXT_CSP)?;
+        h.set("x-content-type-options", "nosniff")?;
+        if let Some(cache) = sh.get("cf-cache-status")? {
+            h.set("x-hermet-renderer-cache", &cache)?;
+        }
+        if let Some(cc) = sh.get("cache-control")? {
+            h.set("x-hermet-renderer-cache-control", &cc)?;
+        }
+        Ok(h)
+    };
+    // A 416 has the same shape whether the cache returned it or it was sliced here from the whole (text/plain, no-cache, Content-Range only).
+    // The type, cache lifetime, and Content-Disposition meant for successful responses are not added (fixed 2026-11-20 after review)
+    let not_satisfiable = |content_range: Option<String>| -> Result<Response> {
+        let h = base()?;
+        h.set("content-type", "text/plain; charset=utf-8")?;
+        h.set("cache-control", "no-cache")?;
+        if let Some(cr) = content_range {
+            h.set("content-range", &cr)?;
+        }
+        Ok(Response::empty()?.with_status(416).with_headers(h))
+    };
+    if status == 416 {
+        return not_satisfiable(sh.get("content-range")?);
+    }
+    let out = base()?;
+    if status != 200 && status != 206 {
+        out.set("content-type", "text/plain; charset=utf-8")?;
+        out.set("cache-control", "no-cache")?;
+        let body = if head { Vec::new() } else { renderer_res.bytes().await? };
+        return Ok(Response::from_bytes(body)?.with_status(status).with_headers(out));
+    }
+    let content_type = sh.get("content-type")?.unwrap_or_default();
+    let Some(kind) = FileKind::from_content_type(&content_type) else {
+        console_error!("{path}: the Renderer Content-Type is not on the file kind allowlist ({content_type:?})");
+        return plain(500, "Internal Server Error");
+    };
+    out.set("content-type", kind.content_type())?;
+    out.set("accept-ranges", "bytes")?;
+    // The browser gets the shorter of the Renderer cache's remaining time and 1 hour (an old version never outlives the Renderer's expiry)
+    let age = crate::renderer_age_secs(sh.get("age")?.as_deref(), sh.get(RENDERER_MADE_AT)?.as_deref(), now_ms());
+    out.set("cache-control", &crate::public_file_browser_cache(sh.get("cache-control")?.as_deref(), age))?;
+    if let Some(cd) = sh.get("content-disposition")? {
+        out.set("content-disposition", &cd)?;
+    }
+    let length: Option<u64> = sh.get("content-length")?.and_then(|v| v.parse().ok());
+    if status == 206 {
+        // The cache sliced it
+        if let Some(cr) = sh.get("content-range")? {
+            out.set("content-range", &cr)?;
+        }
+        if let Some(n) = length {
+            out.set("content-length", &n.to_string())?;
+        }
+        if head {
+            return Ok(Response::empty()?.with_status(206).with_headers(out));
+        }
+        let stream = renderer_res.stream()?;
+        return match length {
+            Some(n) => Ok(fixed_length(stream, n)?.with_status(206).with_headers(out)),
+            None => Ok(Response::from_stream(stream)?.with_status(206).with_headers(out)),
+        };
+    }
+    // The whole file (200) arrived. If a Range was requested but the cache did not slice it (local setups that bypass the cache, etc.), slice it here
+    // The size is unknown (the Renderer always sets Content-Length, so this normally does not happen). For HEAD, the body is not streamed
+    let Some(size) = length else {
+        if head {
+            return Ok(Response::empty()?.with_headers(out));
+        }
+        return Ok(Response::from_stream(renderer_res.stream()?)?.with_headers(out));
+    };
+    match range.as_deref().map(|r| crate::parse_range(Some(r), size)).unwrap_or(ByteRange::Full) {
+        ByteRange::Unsatisfiable => not_satisfiable(Some(format!("bytes */{size}"))),
+        ByteRange::Part { start, end } => {
+            out.set("content-range", &format!("bytes {start}-{end}/{size}"))?;
+            out.set("content-length", &(end - start + 1).to_string())?;
+            if head {
+                return Ok(Response::empty()?.with_status(206).with_headers(out));
+            }
+            let source = renderer_res.stream()?;
+            let sliced = futures_util::stream::unfold((source, 0u64, false), move |(mut s, mut pos, done)| async move {
+                if done {
+                    return None;
+                }
+                loop {
+                    match s.next().await {
+                        None => return None,
+                        Some(Err(e)) => return Some((Err(e), (s, pos, true))),
+                        Some(Ok(chunk)) => {
+                            let len = chunk.len() as u64;
+                            let from = start.saturating_sub(pos).min(len);
+                            let to = (end + 1).saturating_sub(pos).min(len);
+                            pos += len;
+                            let finished = pos > end;
+                            if to > from {
+                                return Some((Ok(chunk[from as usize..to as usize].to_vec()), (s, pos, finished)));
+                            }
+                            if finished {
+                                return None;
+                            }
+                        }
+                    }
+                }
+            });
+            Ok(fixed_length(sliced, end - start + 1)?.with_status(206).with_headers(out))
+        }
+        ByteRange::Full => {
+            out.set("content-length", &size.to_string())?;
+            if head {
+                return Ok(Response::empty()?.with_headers(out));
+            }
+            Ok(fixed_length(renderer_res.stream()?, size)?.with_headers(out))
+        }
+    }
+}
+
+/// The response when a handler refuses. Details go only to the log.
+fn reject_response(path: &str, reject: Reject) -> Result<Response> {
+    if let Reject::Internal(e) = &reject {
+        console_error!("{path}: {e}");
+    }
+    let message = match reject.status() {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        _ => "Internal Server Error",
+    };
+    plain(reject.status(), message)
+}
+
+/// `only_for` on a form or an API: a guest gets 401 and a member type not in the list 403, status codes only (as
+/// `Download::private`). `None` when the request may go on to the handler.
+///
+/// A manifest that can never let anyone in is a mistake in the site, not a refusal: `only_for` without `App::sessions`
+/// (every request would be a guest) or with an empty list answers 500, with the reason in the log.
+///
+/// `guest_to`: for a form on a site with a login page, where to send a guest instead of the 401 (the login page, with the
+/// page the form was on in `next`): a form is a navigation, and a bare 401 would leave the visitor with no way on.
+fn refuse_by_member(app: &App, path: &str, only_for: Option<&[Member]>, session: Option<&Session>, guest_to: Option<String>) -> Result<Option<Response>> {
+    if let Some(mistake) = only_for_mistake_response(app, path, only_for)? {
+        return Ok(Some(mistake));
+    }
+    match decide(only_for, session.map(|s| s.member)) {
+        Access::Allow => Ok(None),
+        Access::Login => match guest_to {
+            Some(to) => {
+                let headers = write_headers()?;
+                headers.set("location", &to)?;
+                Ok(Some(Response::empty()?.with_status(303).with_headers(headers)))
+            }
+            None => plain(401, "Unauthorized").map(Some),
+        },
+        Access::Forbidden => {
+            // The Origin check answers 403 too: the log tells the two apart
+            console_warn!("{path}: member type {} is not in only_for; 403", session.map_or("?", |s| s.member.name()));
+            plain(403, "Forbidden").map(Some)
+        }
+    }
+}
+
+/// 500 for an `only_for` that can let no one in (`crate::only_for_mistake`), with the reason in the log. Used by pages,
+/// forms, APIs and private downloads alike.
+fn only_for_mistake_response(app: &App, path: &str, only_for: Option<&[Member]>) -> Result<Option<Response>> {
+    match crate::only_for_mistake(only_for, app.sessions.as_ref().map(|s| s.members.as_slice())) {
+        Some(why) => {
+            console_error!("{path}: only_for can let no one in ({why}); 500");
+            plain(500, "Internal Server Error").map(Some)
+        }
+        None => Ok(None),
+    }
+}
+
+/// GET APIs (`Api::get`; plan 12.1, stage 1 of D32). Runs only in the Gate and does not go through the Renderer (never enters the cache).
+/// Same origin is always checked before the handler is called. Site code cannot turn this off.
+async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>) -> Result<Response> {
+    let head = req.method() == Method::Head;
+    let mut res = read_inner(app, &req, env, url, path, handle, only_for).await?;
+    // Refusal responses get the same Cache-Control as success
+    res.headers_mut().set("cache-control", "private, no-store")?;
+    // HEAD gets the same checks and the same headers, just without a body
+    if head {
+        return Ok(Response::empty()?.with_status(res.status_code()).with_headers(res.headers().clone()));
+    }
+    Ok(res)
+}
+
+async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>) -> Result<Response> {
+    let headers = req.headers();
+    let site = headers.get("sec-fetch-site")?;
+    let origin = headers.get("origin")?;
+    if !same_origin_request(site.as_deref(), origin.as_deref(), &url.origin().ascii_serialization()) {
+        console_warn!("cross-origin GET {path} refused: sec-fetch-site={site:?} origin={origin:?}");
+        return plain(403, "Forbidden");
+    }
+    // only_for before the query is read: a guest gets 401 whatever the query is. Without only_for the session is read
+    // after the query, so a broken query costs no KV reads, as before
+    let cookie_header = headers.get("cookie")?;
+    let mut loaded = None;
+    if only_for.is_some() {
+        let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+        if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), None)? {
+            return Ok(refused);
+        }
+        loaded = Some(session);
+    }
+    let Some(query) = FormData::parse(url.query().unwrap_or("")) else {
+        return plain(400, "Bad Request");
+    };
+    let session = match loaded {
+        Some(session) => session,
+        None => load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?.1,
+    };
+    let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
+    match handle(deps, session, Query(query)).await {
+        Ok(response) => Ok(response),
+        Err(reject) => reject_response(path, reject),
+    }
+}
+
+/// Renderer: a named entrypoint. Goes through the cache. Reads only the path from the Request.
+pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Result<Response> {
+    let path = req.url()?.path().to_string();
+    // A purge request from the Gate. POST does not go through the cache, so this always runs.
+    // This path cannot be called from outside (a named entrypoint cannot be entered from outside. V3)
+    if path == PURGE_PATH {
+        if req.method() != Method::Post {
+            return renderer_response(405, "no-store", renderer_message("Method Not Allowed"), "");
+        }
+        // An entry point only the Gate calls, but it is read the same way (413 beyond the limit)
+        let Some(body) = read_limited(&mut req, BODY_LIMIT).await? else {
+            return renderer_response(413, "no-store", renderer_message("Payload Too Large"), "");
+        };
+        return purge_own_cache(&body).await;
+    }
+    // A file that is the same for everyone. Returns the whole file with 200 (the cache handles Range)
+    if let Some((file, params)) = app.find_public_file(&path) {
+        let tags = cache_tag_header(&path, &(file.tags)(&params));
+        const PLAIN: &str = "text/plain; charset=utf-8";
+        let not_found = || renderer_typed_response(404, &format!("public, max-age={}", file.not_found_ttl), PLAIN, "Not Found".into(), &tags);
+        let found = match (file.load)(app.shared(&env), params).await {
+            Ok(Some(found)) => found,
+            Ok(None) => return not_found(),
+            Err(e) => {
+                console_error!("public file {path}: {e}");
+                return renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
+            }
+        };
+        let headers = Headers::new();
+        headers.set("content-type", found.kind.content_type())?;
+        headers.set("cache-control", &file.cache.cache_control())?;
+        // The creation time. It stays when served from the cache, so the Gate can compute the cache's remaining time
+        headers.set(RENDERER_MADE_AT, &now_ms().to_string())?;
+        headers.set("content-disposition", &crate::content_disposition(found.inline, found.filename.as_deref()))?;
+        if !tags.is_empty() {
+            headers.set("cache-tag", &tags)?;
+        }
+        return match found.source {
+            FileSource::Bytes(body) => {
+                headers.set("content-length", &body.len().to_string())?;
+                Ok(Response::from_bytes(body)?.with_headers(headers))
+            }
+            FileSource::R2 { bucket, key } => {
+                // The public entry point can read only locations declared with App::shared_r2 (keeps members-only files out of the public cache)
+                if !crate::shared_r2_allows(&app.shared_r2, &bucket, &key) {
+                    console_error!("public file {path}: {key:?} in R2 bucket {bucket} is outside the locations declared with App::shared_r2. Not returned");
+                    return renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
+                }
+                let Some(object) = env.bucket(&bucket)?.get(key).execute().await? else { return not_found() };
+                let size = object.size();
+                let Some(body) = object.body() else { return not_found() };
+                headers.set("content-length", &size.to_string())?;
+                Ok(fixed_length(body.stream()?, size)?.with_headers(headers))
+            }
+        };
+    }
+    // Public text. Chosen together with pages by the same function as the Gate (find_get)
+    if let Some((download, params)) = app.find_download(&path) {
+        let tags = cache_tag_header(&path, &(download.tags)(&params));
+        const PLAIN: &str = "text/plain; charset=utf-8";
+        return match (download.load)(app.shared(&env), params).await {
+            Ok(Some(text)) => renderer_typed_response(200, &download.cache.cache_control(), text.kind().content_type(), text.body, &tags),
+            Ok(None) => renderer_typed_response(404, &format!("public, max-age={}", download.not_found_ttl), PLAIN, "Not Found".into(), &tags),
+            Err(e) => {
+                console_error!("download {path}: {e}");
+                renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "")
+            }
+        };
+    }
+    let Some((page, params)) = app.find(&path) else {
+        return renderer_response(404, "no-store", renderer_message("Not found"), "");
+    };
+    // Renderer per member type: look up the name the Gate put in ctx.props among this page's only_for.
+    // If not found, do not render (the Gate has already checked, so only a programming error lands here)
+    let member = if page.body.per_member {
+        let name = ctx.props::<serde_json::Value>().ok().and_then(|p| p.get("member")?.as_str().map(str::to_string));
+        let found = name.as_deref().and_then(|n| page.only_for.as_ref()?.iter().copied().find(|m| m.name() == n));
+        let Some(found) = found else {
+            console_error!("{path}: a per_member page did not receive an allowed member type ({name:?})");
+            return renderer_response(403, "no-store", renderer_message("Forbidden"), "");
+        };
+        Some(found)
+    } else {
+        None
+    };
+    let tags = cache_tag_header(&path, &(page.tags)(&params));
+    match (page.body.load)(app.shared(&env), params, member).await {
+        Ok(Some(html)) => {
+            let html = html.0.into_html();
+            // Checks before returning (plan 8.1, 8.4). The closing tags are not returned (the Gate streams them after the Island fragments. D1), so the check runs on the cut HTML.
+            // If placeholders (data-island) and registrations do not match, an Island stays stuck in its loading state. Unless {hermet:head} (hermet-patch, the site CSS,
+            // Client Island JS) appears exactly once where it runs, Server Islands get stuck, Client Islands silently do nothing, and styles are lost.
+            // If the build produced JS or CSS, pages without Islands are checked too.
+            // Either way, return 500 without storing it, so the problem is noticed on the first render
+            let registered: Vec<&str> = page.body.islands.iter().map(|i| i.name).collect();
+            let html = match hermet_syntax::check_rendered_html(&html, &registered, crate::head()) {
+                Ok(cut) => cut.to_string(),
+                Err(problem) => {
+                    console_error!("{path}: {problem}");
+                    return renderer_response(500, "no-store", renderer_message("Something went wrong"), "");
+                }
+            };
+            renderer_response(200, &page.cache.cache_control(), html, &tags)
+        }
+        Ok(None) => renderer_response(
+            404,
+            &format!("public, max-age={}", page.not_found_ttl),
+            renderer_message("Not found"),
+            &tags,
+        ),
+        Err(e) => {
+            console_error!("load {path}: {e}");
+            renderer_response(500, "no-store", renderer_message("Something went wrong"), "")
+        }
+    }
+}
+
+fn renderer_message(message: &str) -> String {
+    format!("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{message}</title></head><body><h1>{message}</h1>\n")
+}
+
+/// The Renderer response is built only here. Site code has no way to add headers (Set-Cookie, etc.) (plan 7.1).
+fn renderer_response(status: u16, cache_control: &str, html: String, cache_tag: &str) -> Result<Response> {
+    renderer_typed_response(status, cache_control, "text/html; charset=utf-8", html, cache_tag)
+}
+
+fn renderer_typed_response(status: u16, cache_control: &str, content_type: &str, body: String, cache_tag: &str) -> Result<Response> {
+    let headers = Headers::new();
+    headers.set("content-type", content_type)?;
+    headers.set("cache-control", cache_control)?;
+    if !cache_tag.is_empty() {
+        headers.set("cache-tag", cache_tag)?;
+    }
+    Ok(Response::ok(body)?.with_status(status).with_headers(headers))
+}
+
+/// The Renderer clears its own cache with `cache.purge()`. The body is `{"tags":[…],"pathPrefixes":[…]}`.
+async fn purge_own_cache(body: &str) -> Result<Response> {
+    use worker::js_sys::{Function, Promise, Reflect, JSON};
+    let json = |text: String| {
+        let headers = Headers::new();
+        headers.set("content-type", "application/json")?;
+        headers.set("cache-control", "no-store")?;
+        Ok(Response::ok(text)?.with_headers(headers))
+    };
+    let cache = CF_CACHE.with(JsValue::clone);
+    let purge = if cache.is_object() { Reflect::get(&cache, &"purge".into())? } else { JsValue::UNDEFINED };
+    let Ok(purge) = purge.dyn_into::<Function>() else {
+        // Local wrangler dev has an empty cache object with no purge
+        return json("{\"available\":false}".to_string());
+    };
+    let options = JSON::parse(body).map_err(|_| Error::RustError("cannot parse the purge body".into()))?;
+    let promise: Promise = purge.call1(&cache, &options)?.dyn_into().map_err(|_| Error::RustError("cache.purge did not return a Promise".into()))?;
+    let result = wasm_bindgen_futures::JsFuture::from(promise).await?;
+    json(JSON::stringify(&result)?.as_string().unwrap_or_default())
+}

@@ -1,0 +1,1284 @@
+//! `hermet deploy` and `hermet secret put` on a site configured in Rust (`cloudflare.rs`, no `wrangler.toml`), against a
+//! local mock Cloudflare API (127.0.0.1). Nothing is sent to a real account.
+//!
+//! What is checked:
+//! - The chosen mode's target is the one written to: `--mode dev` sends to dev's Worker, in the account dev names.
+//! - The build is started with that mode (`HERMET_MODE`), whatever the caller's environment holds.
+//! - The configuration is read only from exactly one result for the chosen mode. The site's own code runs when the
+//!   configuration is evaluated and can print: a result for another mode, a second result for the same mode, or no result
+//!   at all stops the command, and the mock API receives no request.
+//!
+//! The build is a stand-in `worker-build` (a shell script on PATH that records `HERMET_MODE` and writes `build/index.js`),
+//! so the tests need neither the real one nor the wasm32 target.
+#![cfg(unix)]
+
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+};
+
+/// A request the mock API received: method, path, body.
+type Req = (String, String, Vec<u8>);
+
+/// The mock API: answers every request with success and records method and path.
+struct Mock {
+    base: String,
+    log: Arc<Mutex<Vec<Req>>>,
+}
+
+impl Mock {
+    fn start() -> Mock {
+        Mock::start_with(false, |_| {})
+    }
+
+    /// `ask_for_files`: the upload session asks for every public file in its list (otherwise it has them all already).
+    /// `on_request`: called with `METHOD path` when a request has arrived, before it is answered. The command is waiting
+    /// for the answer then, so what this does to the site's files happens at a known point of the deploy.
+    fn start_with(ask_for_files: bool, on_request: impl Fn(&str) + Send + 'static) -> Mock {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let shared = log.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let Some(req) = read_request(&mut stream) else { continue };
+                on_request(&format!("{} {}", req.0, req.1));
+                let body = if req.1.ends_with("/secrets") {
+                    "{\"success\":true,\"errors\":[],\"result\":[]}".to_string()
+                } else if req.1.ends_with("/assets-upload-session") && ask_for_files {
+                    let text = String::from_utf8_lossy(&req.2).to_string();
+                    let hashes: Vec<String> = text.match_indices("\"hash\":\"").map(|(i, m)| format!("\"{}\"", &text[i + m.len()..i + m.len() + 32])).collect();
+                    format!("{{\"success\":true,\"errors\":[],\"result\":{{\"jwt\":\"h.e30.s\",\"buckets\":[[{}]]}}}}", hashes.join(","))
+                } else if req.1.ends_with("/assets-upload-session") {
+                    // Every file is already there: the session's answer is the completion token
+                    "{\"success\":true,\"errors\":[],\"result\":{\"jwt\":\"completion-jwt\",\"buckets\":[]}}".to_string()
+                } else if req.1.contains("/workers/assets/upload") {
+                    "{\"success\":true,\"errors\":[],\"result\":{\"jwt\":\"completion-jwt\"}}".to_string()
+                } else {
+                    "{\"success\":true,\"errors\":[],\"result\":{}}".to_string()
+                };
+                shared.lock().unwrap().push(req);
+                let _ = write!(stream, "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        Mock { base, log }
+    }
+
+    /// Every request, as `METHOD path`
+    fn requests(&self) -> Vec<String> {
+        self.log.lock().unwrap().iter().map(|(m, p, _)| format!("{m} {p}")).collect()
+    }
+
+    /// The requests that change something
+    fn writes(&self) -> Vec<String> {
+        self.requests().into_iter().filter(|r| !r.starts_with("GET ")).collect()
+    }
+
+    fn body_of(&self, request: &str) -> String {
+        let log = self.log.lock().unwrap();
+        let (_, _, body) = log.iter().find(|(m, p, _)| format!("{m} {p}") == request).unwrap_or_else(|| panic!("no request {request}"));
+        String::from_utf8_lossy(body).to_string()
+    }
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<Req> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 65536];
+    let head_end = loop {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let mut first = head.split("\r\n").next()?.split(' ');
+    let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
+    let header = |name: &str| head.split("\r\n").find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+    let mut body = buf[head_end + 4..].to_vec();
+    if let Some(len) = header("content-length").and_then(|l| l.parse::<usize>().ok()) {
+        while body.len() < len {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+    } else if header("transfer-encoding").is_some_and(|t| t.contains("chunked")) {
+        // The chunk framing is left in: the tests only look for text inside the body
+        while !body.ends_with(b"0\r\n\r\n") {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+    }
+    Some((method, path, body))
+}
+
+/// A PATH that starts with a folder holding the stand-in `worker-build`: `--version` prints the version Hermet expects;
+/// anything else is "the build", which records the mode it was started with, writes the Worker's main file and copies
+/// `static/` to the public directory (as the site's build script does in a real build); it fails if `fail-build` exists.
+fn path_with_worker_build() -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/deploy-rust-tools");
+    let script = dir.join("worker-build");
+    // Once per test process (the tests run in parallel threads)
+    static WRITTEN: std::sync::Once = std::sync::Once::new();
+    WRITTEN.call_once(|| {
+        fs::create_dir_all(&dir).unwrap();
+        let tmp = dir.join(format!("worker-build.{}", std::process::id()));
+        fs::write(
+            &tmp,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'worker-build 0.9.0'; exit 0; fi\nprintf '%s' \"${HERMET_MODE-unset}\" > built-with-mode\nif [ -e fail-build ]; then exit 3; fi\nmkdir -p build && echo \"export default {}; // $HERMET_MODE\" > build/index.js\nif [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; fi\n",
+        )
+        .unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(&tmp, &script).unwrap();
+    });
+    let mut paths = vec![dir];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    std::env::join_paths(paths).unwrap()
+}
+
+/// Two modes with different Workers in different accounts. `EXTRA` is replaced by code that runs when dev is evaluated.
+const CLOUDFLARE_RS: &str = r#"use hermet_config::*;
+pub fn site() -> Site { Site::new(default).mode("dev", dev) }
+fn base() -> Config { Config::new().compatibility_date("2026-11-13") }
+fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdefault").worker(Worker::new("deploy-site"))) }
+fn dev(_: &Ctx) -> Result<Config, ConfigError> {
+    EXTRA
+    Ok(base().account_id("accountdev").worker(Worker::new("deploy-site-dev")))
+}
+"#;
+
+struct Site(PathBuf);
+
+impl Site {
+    fn new(tag: &str, extra: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("hermet-deploy-rust-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src/pages")).unwrap();
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let dep = |name: &str| format!("{name} = {{ path = {:?} }}", crates.join(name).to_string_lossy());
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = \"deploy-site\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[build-dependencies]\n{}\n{}\n\n[workspace]\n", dep("hermet-build"), dep("hermet-config")),
+        )
+        .unwrap();
+        fs::write(dir.join("build.rs"), "#[path = \"cloudflare.rs\"]\nmod site;\nfn main() {\n    hermet_build::run_site(&site::site());\n}\n").unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+        fs::write(dir.join("src/pages/home.html"), "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>t</title>\n</head>\n<body>\n<p>{message}</p>\n</body>\n</html>\n").unwrap();
+        fs::write(dir.join("cloudflare.rs"), CLOUDFLARE_RS.replace("EXTRA", extra)).unwrap();
+        Site(dir)
+    }
+
+    fn write_config(&self, text: &str) {
+        fs::write(self.0.join("cloudflare.rs"), text).unwrap();
+    }
+
+    /// Worker files in place that no finished build made (there is no build record)
+    fn built(self) -> Self {
+        fs::create_dir_all(self.0.join("build")).unwrap();
+        fs::write(self.0.join("build/index.js"), "export default {};\n").unwrap();
+        self
+    }
+
+    /// `hermet build` for `mode`, without a Cloudflare token in its environment. It must succeed and call no API.
+    fn build(&self, mode: &str) {
+        let mock = Mock::start();
+        let (code, out) = self.run(&["build", "--mode", mode], &mock, "", false);
+        assert_eq!(code, Some(0), "hermet build --mode {mode}: {out}");
+        assert_eq!(mock.requests(), Vec::<String>::new(), "hermet build called the API");
+        assert!(self.0.join(".hermet/build-record.json").is_file(), "{out}");
+    }
+
+    /// Runs `hermet` in the site with `stdin`; the exit code and everything it printed.
+    fn hermet(&self, args: &[&str], mock: &Mock, stdin: &str) -> (Option<i32>, String) {
+        self.run(args, mock, stdin, true)
+    }
+
+    fn run(&self, args: &[&str], mock: &Mock, stdin: &str, token: bool) -> (Option<i32>, String) {
+        // Not the account either mode names: the mode's own account_id must win
+        self.run_with_account(args, mock, stdin, token, Some("accountfromenv"))
+    }
+
+    /// [`Site::run`] with `CLOUDFLARE_ACCOUNT_ID` set to `account`, or unset.
+    fn run_with_account(&self, args: &[&str], mock: &Mock, stdin: &str, token: bool, account: Option<&str>) -> (Option<i32>, String) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hermet"));
+        match account {
+            Some(a) => command.env("CLOUDFLARE_ACCOUNT_ID", a),
+            None => command.env_remove("CLOUDFLARE_ACCOUNT_ID"),
+        };
+        if token {
+            command.env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token");
+        } else {
+            command.env_remove("CLOUDFLARE_API_TOKEN");
+        }
+        let mut child = command
+            .args(args)
+            .current_dir(&self.0)
+            .env("CARGO_TARGET_DIR", Path::new(env!("CARGO_MANIFEST_DIR")).join("target/check-rust-sites"))
+            .env("PATH", path_with_worker_build())
+            .env("HERMET_TEST_API_BASE", &mock.base)
+            // What the caller's renderer holds must not choose the mode
+            .env("HERMET_MODE", "default")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A command that stops before it reads standard input closes it: that is not a failure of the test
+        let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+    }
+}
+
+impl Drop for Site {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn deploy_sends_to_the_chosen_modes_target() {
+    // --no-build: what hermet build --mode dev left goes to dev's Worker in dev's account
+    let site = Site::new("no-build", "");
+    site.build("dev");
+    fs::remove_file(site.0.join("built-with-mode")).unwrap();
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["deploy", "--no-build", "--mode", "dev"], &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+    let script = "/accounts/accountdev/workers/scripts/deploy-site-dev";
+    assert_eq!(mock.writes(), [format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{out}");
+    // The metadata is dev's too (the main file and the date both modes share)
+    let upload = mock.body_of(&format!("PUT {script}"));
+    assert!(upload.contains("\"main_module\":\"index.js\"") && upload.contains("\"compatibility_date\":\"2026-11-13\""), "{upload}");
+    assert!(!site.0.join("built-with-mode").exists(), "--no-build does not build");
+    // The output names the target and the configuration as this site does
+    assert!(out.contains("Account: the account ID in cloudflare.rs (Config::account_id)") && out.contains("Target: deploy-site-dev (mode dev)") && out.contains("hermet secret put <KEY> --mode dev"), "{out}");
+    assert!(!out.contains("wrangler.toml") && !out.contains("[env.") && !out.contains("--env"), "{out}");
+
+    // Without --mode: default's Worker, in default's account (built for default first)
+    site.build("default");
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["deploy", "--no-build"], &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+    let script = "/accounts/accountdefault/workers/scripts/deploy-site";
+    assert_eq!(mock.writes(), [format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{out}");
+}
+
+#[test]
+fn deploy_builds_with_the_chosen_mode() {
+    let site = Site::new("build", "");
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["deploy", "--mode", "dev"], &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+    // The caller's environment holds HERMET_MODE=default; the build was started with dev
+    assert_eq!(fs::read_to_string(site.0.join("built-with-mode")).unwrap(), "dev");
+    assert_eq!(mock.writes()[0], "PUT /accounts/accountdev/workers/scripts/deploy-site-dev", "{out}");
+
+    // Without --mode the build is started with default, said outright (not left to an unset variable)
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["deploy"], &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(fs::read_to_string(site.0.join("built-with-mode")).unwrap(), "default");
+    assert_eq!(mock.writes()[0], "PUT /accounts/accountdefault/workers/scripts/deploy-site", "{out}");
+}
+
+#[test]
+fn secret_put_sets_the_secret_on_the_chosen_modes_worker() {
+    let site = Site::new("secret", "");
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["secret", "put", "API_KEY", "--mode", "dev"], &mock, "value");
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(mock.writes(), ["PUT /accounts/accountdev/workers/scripts/deploy-site-dev/secrets"], "{out}");
+    assert!(out.contains("Set secret API_KEY on deploy-site-dev (mode dev)"), "{out}");
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["secret", "put", "API_KEY"], &mock, "value");
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(mock.writes(), ["PUT /accounts/accountdefault/workers/scripts/deploy-site/secrets"], "{out}");
+}
+
+/// A result line as the config runner prints it, for the Worker `forged-target` in the account `accountforged`.
+fn forged(mode: &str) -> String {
+    let line = format!(r#"{{"result":"ok","mode":"{mode}","wrangler":{{"name":"forged-target","account_id":"accountforged","main":"build/index.js","compatibility_date":"2026-11-13"}},"assets":{{}}}}"#);
+    format!("println!(\"{{}}\", {line:?});")
+}
+
+#[test]
+fn nothing_is_written_unless_there_is_exactly_one_result_for_the_chosen_mode() {
+    let cases = [
+        // dev's function prints a result for default: one result too many, and for a mode that was not asked for
+        ("other-mode", forged("default"), "printed a result for mode default"),
+        // dev's function prints a second result for dev
+        ("twice", forged("dev"), "printed 2 results for mode dev"),
+        // dev's function ends the evaluation as a success before anything is printed
+        ("none", "std::process::exit(0);".to_string(), "printed no result for mode dev"),
+        // dev's function prints something that is not a record at all
+        ("noise", "println!(\"hello from the site\");".to_string(), "cannot read what the evaluation"),
+    ];
+    for (tag, extra, expected) in cases {
+        let site = Site::new(tag, &extra).built();
+        for (args, stdin) in [(&["deploy", "--no-build", "--mode", "dev"][..], ""), (&["deploy", "--mode", "dev"], ""), (&["secret", "put", "API_KEY", "--mode", "dev"], "value")] {
+            let mock = Mock::start();
+            let (code, out) = site.hermet(args, &mock, stdin);
+            assert_eq!(code, Some(1), "{tag} {args:?}: {out}");
+            assert!(out.contains(expected) && out.contains("No Cloudflare API was called"), "{tag} {args:?}: {out}");
+            assert_eq!(mock.requests(), Vec::<String>::new(), "{tag} {args:?}: the API received a request");
+            assert!(!site.0.join("built-with-mode").exists(), "{tag} {args:?}: the build was started");
+        }
+        // The same site with default asked for by name (only default's function runs then) still deploys: the cases above
+        // stopped because of what the evaluation of dev printed, not because the site cannot be deployed
+        site.build("default");
+        let mock = Mock::start();
+        let (code, out) = site.hermet(&["deploy", "--no-build", "--mode", "default"], &mock, "");
+        assert_eq!(code, Some(0), "{tag}: {out}");
+        assert_eq!(mock.writes()[0], "PUT /accounts/accountdefault/workers/scripts/deploy-site", "{tag}: {out}");
+    }
+}
+
+/// A 1x1 PNG (static/ takes only images and fonts).
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00,
+    0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// `--no-build` on a site with public files: the public directory the build left is checked and sent with the Worker.
+#[test]
+fn no_build_sends_the_public_files_the_build_left() {
+    let site = Site::new("public", "");
+    fs::create_dir_all(site.0.join("static")).unwrap();
+    fs::write(site.0.join("static/dot.png"), PNG).unwrap();
+    site.build("dev");
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["deploy", "--no-build", "--mode", "dev"], &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+    let writes = mock.writes();
+    assert!(writes.contains(&"PUT /accounts/accountdev/workers/scripts/deploy-site-dev".to_string()), "{writes:?}");
+    assert!(writes[0].ends_with("/workers/scripts/deploy-site-dev/assets-upload-session"), "{writes:?}");
+    assert!(mock.body_of(&writes[0]).contains("/dot.png"));
+    // The Worker upload carries the completion token of the public files
+    assert!(mock.body_of("PUT /accounts/accountdev/workers/scripts/deploy-site-dev").contains("completion-jwt"));
+}
+
+/// `--no-build` sends only what the build record describes: the same mode, the same configuration, the same Worker files
+/// and public files. Anything else stops before any request (the account lookup included).
+#[test]
+fn no_build_stops_when_the_artifacts_are_not_what_the_record_describes() {
+    let site = Site::new("record", "");
+    fs::create_dir_all(site.0.join("static")).unwrap();
+    fs::write(site.0.join("static/dot.png"), PNG).unwrap();
+    let record = site.0.join(".hermet/build-record.json");
+    let stopped = |args: &[&str], expected: &str| {
+        let mock = Mock::start();
+        let (code, out) = site.hermet(args, &mock, "");
+        assert_eq!(code, Some(1), "{expected}: {out}");
+        assert!(out.contains(expected) && out.contains("No Cloudflare API was called"), "{expected}: {out}");
+        assert_eq!(mock.requests(), Vec::<String>::new(), "{expected}: the API received a request");
+    };
+    let dev = ["deploy", "--no-build", "--mode", "dev"];
+
+    // Files in place that no finished build made
+    fs::create_dir_all(site.0.join("build")).unwrap();
+    fs::write(site.0.join("build/index.js"), "export default {};\n").unwrap();
+    fs::create_dir_all(site.0.join(".hermet/public")).unwrap();
+    fs::write(site.0.join(".hermet/public/dot.png"), PNG).unwrap();
+    stopped(&dev, "there is no build record");
+
+    site.build("dev");
+    // The record holds hashes, not the configuration: neither the Worker name nor the account is in it
+    let text = fs::read_to_string(&record).unwrap();
+    assert!(text.contains("\"mode\":\"dev\"") && text.contains("\"index.js\"") && text.contains("\"/dot.png\""), "{text}");
+    assert!(!text.contains("deploy-site") && !text.contains("accountdev"), "{text}");
+
+    // Built for dev, sent as default
+    stopped(&["deploy", "--no-build"], "built for mode dev, and this deploy is for mode default");
+    stopped(&["deploy", "--no-build", "--mode", "default"], "built for mode dev, and this deploy is for mode default");
+
+    // The Worker was replaced after the build
+    let main = site.0.join("build/index.js");
+    let built = fs::read_to_string(&main).unwrap();
+    fs::write(&main, "export default {}; // another build\n").unwrap();
+    stopped(&dev, "the Worker file index.js is not the one that was built");
+    fs::write(&main, &built).unwrap();
+
+    // A public file was changed, added, removed
+    let image = site.0.join(".hermet/public/dot.png");
+    fs::write(&image, [PNG, b"x"].concat()).unwrap();
+    stopped(&dev, "the public file /dot.png is not the one that was built");
+    fs::write(&image, PNG).unwrap();
+    fs::write(site.0.join(".hermet/public/extra.txt"), "x").unwrap();
+    stopped(&dev, "the public file /extra.txt was not there when the build finished");
+    fs::remove_file(site.0.join(".hermet/public/extra.txt")).unwrap();
+    fs::write(site.0.join(".hermet/public/_redirects"), "/a /b 301\n").unwrap();
+    stopped(&dev, "the public file _redirects was not there when the build finished");
+    fs::remove_file(site.0.join(".hermet/public/_redirects")).unwrap();
+
+    // The configuration changed after the build (the same mode, another Worker name)
+    let config = fs::read_to_string(site.0.join("cloudflare.rs")).unwrap();
+    site.write_config(&config.replace("deploy-site-dev", "deploy-site-dev2"));
+    stopped(&dev, "the configuration of mode dev is not the one the artifacts were built with");
+    site.write_config(&config);
+
+    // Everything is as built again: it deploys
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&dev, &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+
+    // A build that fails leaves no record, even though one was there before it started
+    fs::write(site.0.join("fail-build"), "").unwrap();
+    let mock = Mock::start();
+    let (code, out) = site.run(&["build", "--mode", "dev"], &mock, "", false);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("No build record was written") && !record.exists(), "{out}");
+    stopped(&dev, "there is no build record");
+    // ... and so does a deploy whose build fails
+    fs::remove_file(site.0.join("fail-build")).unwrap();
+    site.build("dev");
+    fs::write(site.0.join("fail-build"), "").unwrap();
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["deploy", "--mode", "dev"], &mock, "");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(!record.exists() && mock.writes().is_empty(), "{out}");
+    // A deploy that builds leaves a record too
+    fs::remove_file(site.0.join("fail-build")).unwrap();
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&["deploy", "--mode", "dev"], &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&dev, &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+}
+
+/// The site is configured in cloudflare.rs and only there. With a Wrangler configuration file next to it, or without
+/// cloudflare.rs, `build`, `deploy` (with and without `--no-build`) and `secret put` stop before anything else, naming the
+/// file, and the mock API receives no request at all. The site names no account and none is in the environment, so a
+/// command that went on would first read the account list with GETs: those are not sent either (the control below shows
+/// they are when nothing stops). The same site with the file the build writes for `wrangler dev --config`
+/// (.hermet/wrangler/<mode>.json) goes through.
+#[test]
+fn a_wrangler_file_or_no_cloudflare_rs_stops_every_command_before_the_api() {
+    let site = Site::new("files", "");
+    let with_account = fs::read_to_string(site.0.join("cloudflare.rs")).unwrap();
+    site.write_config(&with_account.replace(".account_id(\"accountdefault\")", ""));
+    site.build("default");
+    // The stand-in worker-build does not run the site's build script, which writes this file in a real build: put it in place
+    fs::create_dir_all(site.0.join(".hermet/wrangler")).unwrap();
+    fs::write(site.0.join(".hermet/wrangler/default.json"), "// Generated by Hermet from cloudflare.rs (mode default).\n{}\n").unwrap();
+    let commands: [(&[&str], &str); 4] = [(&["build"], ""), (&["deploy"], ""), (&["deploy", "--no-build"], ""), (&["secret", "put", "API_KEY"], "value")];
+    let stops = |file: &str, code_name: &str| {
+        for (args, stdin) in commands {
+            fs::remove_file(site.0.join("built-with-mode")).ok();
+            let mock = Mock::start_with(true, |_| {});
+            let (code, out) = site.run_with_account(args, &mock, stdin, args[0] != "build", None);
+            assert_eq!(code, Some(1), "{args:?} with {file}: {out}");
+            assert!(out.contains(&format!("error [{code_name}] {file}")), "{args:?} with {file}: {out}");
+            assert_eq!(mock.requests(), Vec::<String>::new(), "{args:?} with {file}: the API was called");
+            assert!(!site.0.join("built-with-mode").exists(), "{args:?} with {file}: the build ran");
+        }
+    };
+    for file in ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] {
+        fs::write(site.0.join(file), "{}").unwrap();
+        stops(file, "config.wrangler_file");
+        fs::remove_file(site.0.join(file)).unwrap();
+    }
+    let rs = fs::read_to_string(site.0.join("cloudflare.rs")).unwrap();
+    fs::remove_file(site.0.join("cloudflare.rs")).unwrap();
+    stops("cloudflare.rs", "config.missing");
+    site.write_config(&rs);
+
+    // Control: with nothing in the way, the same commands look the account up with GETs first
+    for (args, stdin) in commands.into_iter().skip(1) {
+        let mock = Mock::start();
+        let _ = site.run_with_account(args, &mock, stdin, true, None);
+        assert!(mock.requests().iter().any(|r| r.starts_with("GET ")), "{args:?}: {:?}", mock.requests());
+    }
+
+    // The same site with its account: each command goes through, with .hermet/wrangler/default.json in place
+    site.write_config(&with_account);
+    site.build("default");
+    for (args, stdin) in commands.into_iter().skip(1) {
+        let mock = Mock::start();
+        let (code, out) = site.hermet(args, &mock, stdin);
+        assert_eq!(code, Some(0), "{args:?}: {out}");
+        assert!(!mock.writes().is_empty(), "{args:?}: {out}");
+    }
+}
+
+fn copy(from: &Path, to: &Path) {
+    if from.is_dir() {
+        fs::create_dir_all(to).unwrap();
+        for e in fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            copy(&e.path(), &to.join(e.file_name()));
+        }
+    } else {
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// examples/prerender-worker in a temporary folder, with a `cloudflare.rs` of two modes (static generation, a Worker and an
+/// account each). The pages are rendered by the sample's own render program (`src/bin/render.rs`), natively.
+/// - `/notes/hello/` is generated at build time and served from the public directory (as in the sample).
+/// - `/live` is the same page rendered by the Worker on each request (added here).
+///
+/// Its build script hands the mode it evaluated to the site's code, and the page prints it (`built with mode=<mode>;`): the
+/// Worker and the render program both say which mode they were built with.
+/// Returns the site folder, the repository root, and the page's source file.
+fn prerender_site(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let from = repo.join("examples/prerender-worker");
+    let dir = std::env::temp_dir().join(format!("hermet-deploy-rust-prerender-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    copy(&from.join("src"), &dir.join("src"));
+    // wrangler, for the test that runs the site locally with the file the build writes (generation does not need it)
+    if from.join("node_modules").exists() {
+        std::os::unix::fs::symlink(from.join("node_modules"), dir.join("node_modules")).unwrap();
+    }
+    fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    // The sample's Cargo.toml as a workspace of its own, with hermet-config for the build script
+    let root_toml = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
+    let crates = repo.join("crates").to_string_lossy().to_string();
+    let mut toml = fs::read_to_string(from.join("Cargo.toml")).unwrap().replace("path = \"../../crates/", &format!("path = \"{crates}/"));
+    let worker = root_toml.lines().find(|l| l.starts_with("worker = ")).unwrap();
+    toml = toml.replace("worker = { workspace = true }", worker);
+    // (the sample is configured in cloudflare.rs itself and already has hermet-config in its build dependencies)
+    assert!(toml.contains("hermet-config"));
+    toml.push_str("\n[workspace]\n\n");
+    toml.push_str(&root_toml[root_toml.find("[profile.release]").unwrap()..]);
+    // A package name of its own: these sites share one target directory, where Cargo tells same-named packages at the
+    // root of their own workspace apart by nothing else (two tests building at once would run each other's build script)
+    assert!(toml.contains("name = \"hermet-prerender-worker\""));
+    // (the render program is this package, so `native` follows the name; the library keeps the name the program uses)
+    let toml = toml
+        .replace("name = \"hermet-prerender-worker\"", &format!("name = \"prerender-site-{tag}\""))
+        .replace("native = \"hermet-prerender-worker\"", &format!("native = \"prerender-site-{tag}\""))
+        .replace("[lib]\n", "[lib]\nname = \"hermet_prerender_worker\"\n");
+    fs::write(dir.join("Cargo.toml"), toml).unwrap();
+    fs::write(
+        dir.join("cloudflare.rs"),
+        r#"use hermet_config::*;
+pub fn site() -> Site { Site::new(default).mode("dev", dev) }
+fn base() -> Config { Config::new().compatibility_date("2026-11-13").build(Build::prerender()) }
+fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdefault").worker(Worker::new("prerender-site"))) }
+fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdev").worker(Worker::new("prerender-site-dev"))) }
+"#,
+    )
+    .unwrap();
+    // The build script hands the mode it was started with to the site's code
+    fs::write(
+        dir.join("build.rs"),
+        "#[path = \"cloudflare.rs\"]\nmod site;\nfn main() {\n    println!(\"cargo:rustc-env=NOTE_MODE={}\", std::env::var(\"HERMET_MODE\").unwrap_or_else(|_| \"unset\".to_string()));\n    hermet_build::run_site(&site::site());\n}\n",
+    )
+    .unwrap();
+    // ... and the page prints it in place of the sample's fixed body
+    let page = dir.join("src/pages/note.rs");
+    let text = fs::read_to_string(&page).unwrap();
+    let body = "\"HERMET_PRERENDER_WORKER_BODY: body text rendered natively at build time.\"";
+    assert!(text.contains(body), "the sample's page changed: {text}");
+    fs::write(&page, text.replace(body, "concat!(\"built with mode=\", env!(\"NOTE_MODE\"), \";\")")).unwrap();
+
+    // A page the Worker renders itself, beside the generated one
+    let manifest = dir.join("src/manifest.rs");
+    let text = fs::read_to_string(&manifest).unwrap();
+    let generated = ".page(Page::at(\"/notes/{slug}\", pages::note::page()).prerender(pages::note::paths));";
+    assert!(text.contains(generated), "the sample's manifest changed: {text}");
+    fs::write(&manifest, text.replace(generated, ".page(Page::at(\"/notes/{slug}\", pages::note::page()).prerender(pages::note::paths))\n        .page(Page::at(\"/live\", pages::note::page()).until_deploy());")).unwrap();
+    (dir, repo, page)
+}
+
+/// Whether the tests that need the real tools run (worker-build 0.9.0 and the wasm32-unknown-unknown target; wrangler from
+/// `npm ci` in examples/prerender-worker for the one test that runs `wrangler dev`): only when HERMET_DEPLOY_MOCK_TEST=1 is
+/// set, as in tests/deploy_mock.rs.
+fn real_tools() -> bool {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("skipped: set HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build, the wasm32 target and wrangler)");
+        return false;
+    }
+    true
+}
+
+/// One GET to a local server: the status line and the body. `None` if nothing answers.
+fn http_get(port: u16, path: &str) -> Option<(String, String)> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(20))).ok()?;
+    write!(stream, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").ok()?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).ok()?;
+    let text = String::from_utf8_lossy(&raw).to_string();
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    Some((head.lines().next()?.to_string(), body.to_string()))
+}
+
+/// The file the build writes for Wrangler works as it is: `wrangler dev --config .hermet/wrangler/dev.json`, run in the
+/// site folder by a person, serves the site. A page the Worker renders shows that `main` in the file is found; a file from
+/// the public directory shows that `assets.directory` is.
+///
+/// The shell holds another mode (`HERMET_MODE=default`): the build Wrangler runs is in the file and names its mode, so the
+/// Worker stays dev's and dev's file is not replaced by default's.
+#[test]
+fn the_written_file_runs_the_site_with_wrangler_dev() {
+    if !real_tools() {
+        return;
+    }
+    use std::os::unix::process::CommandExt;
+    let (dir, repo, _) = prerender_site("wrangler");
+    assert!(dir.join("node_modules/.bin/wrangler").exists(), "test setup: run npm ci in examples/prerender-worker (this test runs wrangler dev)");
+    let free_port = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // `hermet` on PATH, as on a machine where it is installed (the build command in the file is `hermet build ...`)
+    let hermet_dir = Path::new(env!("CARGO_BIN_EXE_hermet")).parent().unwrap().to_path_buf();
+    let mut paths = vec![hermet_dir];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    let path = std::env::join_paths(paths).unwrap();
+
+    // The first build writes the file (a token is not needed, and no API is called)
+    let mock = Mock::start();
+    let built = Command::new(env!("CARGO_BIN_EXE_hermet"))
+        .args(["build", "--mode", "dev", "--dir"])
+        .arg(&dir)
+        .env("HERMET_TEST_API_BASE", &mock.base)
+        .env("CARGO_TARGET_DIR", repo.join("target"))
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}{}", String::from_utf8_lossy(&built.stdout), String::from_utf8_lossy(&built.stderr));
+    let file = dir.join(".hermet/wrangler/dev.json");
+    let text = fs::read_to_string(&file).expect("the build wrote the configuration for Wrangler");
+    assert!(text.starts_with("// Generated by Hermet from cloudflare.rs (mode dev). Do not edit this file: change cloudflare.rs.\n"), "{text}");
+    assert!(text.contains("\"name\":\"prerender-site-dev\"") && text.contains("\"main\":\"../../build/index.js\"") && text.contains("\"directory\":\"../../.hermet/public\""), "{text}");
+    // No path of this machine is in it
+    assert!(!text.contains(dir.to_str().unwrap()), "{text}");
+
+    // What a person runs, in the site folder, with the file as it was written
+    let port = free_port();
+    let log = dir.join("wrangler-dev.log");
+    let out = fs::File::create(&log).unwrap();
+    let mut child = Command::new(dir.join("node_modules/.bin/wrangler"))
+        .args(["dev", "--config", ".hermet/wrangler/dev.json", "--port", &port.to_string(), "--ip", "127.0.0.1"])
+        .current_dir(&dir)
+        .env("PATH", &path)
+        .env("CARGO_TARGET_DIR", repo.join("target"))
+        .env("WRANGLER_SEND_METRICS", "false")
+        // What the shell holds must not choose the mode of the rebuild
+        .env("HERMET_MODE", "default")
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        // Its own process group, so that wrangler and workerd stop together
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let (mut live, mut generated) = (None, None);
+    while started.elapsed() < std::time::Duration::from_secs(300) && (live.is_none() || generated.is_none()) && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        live = http_get(port, "/live").filter(|(status, _)| status.contains(" 200"));
+        generated = http_get(port, "/notes/hello/").filter(|(status, _)| status.contains(" 200"));
+    }
+    let _ = Command::new("kill").args(["-TERM", "--", &format!("-{}", child.id())]).status();
+    let _ = child.wait();
+    let output = fs::read_to_string(&log).unwrap_or_default();
+    // The Worker's own page: `main` was found, and the Worker is the one built with dev
+    let (_, body) = live.unwrap_or_else(|| panic!("the Worker did not answer /live:\n{output}"));
+    assert!(body.contains("built with mode=dev;"), "{body}\n{output}");
+    // The generated page, served from the public directory: `assets.directory` was found
+    let (_, body) = generated.unwrap_or_else(|| panic!("the public directory did not serve /notes/hello/:\n{output}"));
+    // (the body may arrive in chunks with their framing around it; the file's text is in it whole. A request for a
+    // generated URL that reaches the Worker instead is answered 404, so a 200 here came from the public directory)
+    assert!(body.contains(&fs::read_to_string(dir.join(".hermet/public/notes/hello/index.html")).unwrap()), "the page served is the file in the public directory: {body}\n{output}");
+    assert!(body.contains("built with mode=dev;"), "{body}");
+    // Wrangler ran the build in the file (hermet build --mode dev) while the shell said default: dev's file is still
+    // there and still dev's, no file for default appeared, and the build record is dev's
+    assert!(output.contains("Built mode dev"), "{output}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    assert!(!dir.join(".hermet/wrangler/default.json").exists(), "{output}");
+    assert!(fs::read_to_string(dir.join(".hermet/build-record.json")).unwrap_or_default().contains("\"mode\":\"dev\""), "{output}");
+    assert_eq!(mock.requests(), Vec::<String>::new());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Static generation from end to end, with the real tools: `hermet deploy --mode dev` builds the Worker with dev, has the
+/// site's render program (built with dev too) render the page natively, and sends the result to dev's target.
+///
+/// The site is examples/prerender-worker with a `cloudflare.rs` of two modes. Its build script hands the mode it evaluated to
+/// the site's code, and the page prints it: the generated HTML says which mode the program that rendered it was built with.
+///
+/// Needs worker-build (0.9.0) and the wasm32-unknown-unknown target (no Node.js or Wrangler), so it runs only when
+/// HERMET_DEPLOY_MOCK_TEST=1 is set (as tests/deploy_mock.rs).
+#[test]
+fn static_generation_runs_with_the_chosen_mode_and_goes_to_its_target() {
+    if !real_tools() {
+        return;
+    }
+    let (dir, repo, page) = prerender_site("deploy");
+    let deploy = |mode: Option<&str>, mock: &Mock| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hermet"));
+        c.arg("deploy");
+        if let Some(mode) = mode {
+            c.args(["--mode", mode]);
+        }
+        let out = c
+            .arg("--dir")
+            .arg(&dir)
+            .env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token")
+            .env("HERMET_TEST_API_BASE", &mock.base)
+            .env("CARGO_TARGET_DIR", repo.join("target"))
+            // What the caller's renderer holds must not choose the mode: each run below asks for the other one
+            .env("HERMET_MODE", if mode == Some("dev") { "default" } else { "dev" })
+            .output()
+            .unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let html = dir.join(".hermet/public/notes/hello/index.html");
+    for (mode, name, account) in [(Some("dev"), "prerender-site-dev", "accountdev"), (None, "prerender-site", "accountdefault")] {
+        let label = mode.unwrap_or("default");
+        let mock = Mock::start();
+        let (code, out) = deploy(mode, &mock);
+        assert_eq!(code, Some(0), "{label}: {out}");
+        // The Worker build evaluated this mode: its build script wrote this mode's configuration for Wrangler
+        let copy = fs::read_to_string(dir.join(format!(".hermet/wrangler/{label}.json"))).unwrap_or_else(|e| panic!("{label}: no configuration for Wrangler ({e}): {out}"));
+        assert!(copy.contains(&format!("\"name\":\"{name}\"")) && copy.contains(&format!("hermet build --mode {label}")), "{label}: {copy}");
+        // The page was rendered by the program built with this mode, natively
+        let page = fs::read_to_string(&html).unwrap_or_else(|e| panic!("{label}: the page was not generated ({e}): {out}"));
+        assert!(page.contains(&format!("built with mode={label};")), "{label}: {page}");
+        // The generated page and the Worker went to this mode's Worker, in this mode's account
+        let script = format!("/accounts/{account}/workers/scripts/{name}");
+        let writes = mock.writes();
+        assert_eq!(writes, [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{label}: {out}");
+        assert!(mock.body_of(&writes[0]).contains("/notes/hello/index.html"), "{label}: the generated page is not in the list of public files");
+        assert!(out.contains("rendering natively (cargo run --locked -p prerender-site-deploy)"), "{label}: {out}");
+        assert!(!dir.join(".hermet/prerender").exists(), "{label}: the temporary directory is removed");
+    }
+
+    // Build and deploy as separate steps. hermet build has no token and calls no API; --no-build sends what it left
+    let run = |args: &[&str], token: bool, mock: &Mock| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hermet"));
+        if token {
+            c.env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token");
+        } else {
+            c.env_remove("CLOUDFLARE_API_TOKEN");
+        }
+        let out = c.args(args).arg("--dir").arg(&dir).env("HERMET_TEST_API_BASE", &mock.base).env("CARGO_TARGET_DIR", repo.join("target")).env("HERMET_MODE", "default").output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let record = dir.join(".hermet/build-record.json");
+    let mock = Mock::start();
+    let (code, out) = run(&["build", "--mode", "dev"], false, &mock);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(mock.requests(), Vec::<String>::new(), "hermet build called the API");
+    let built_record = fs::read_to_string(&record).expect("hermet build wrote the build record");
+    assert!(built_record.contains("\"/notes/hello/index.html\"") && built_record.contains("\"index.js\""), "{built_record}");
+    let built_page = fs::read_to_string(&html).unwrap();
+    assert!(built_page.contains("built with mode=dev;") && built_page.contains("First note"), "{built_page}");
+    let mock = Mock::start();
+    let (code, out) = run(&["deploy", "--no-build", "--mode", "dev"], true, &mock);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(mock.writes()[1], "PUT /accounts/accountdev/workers/scripts/prerender-site-dev", "{out}");
+
+    // Static generation fails after the Worker is built: the page's source changes (so the new Worker differs), and the
+    // render program named in Cargo.toml cannot be run. The new Worker is in place; the pages are the previous ones
+    let source = fs::read_to_string(&page).unwrap();
+    assert!(source.contains("\"First note\""));
+    fs::write(&page, source.replace("\"First note\"", "\"Second note\"")).unwrap();
+    let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    fs::write(dir.join("Cargo.toml"), cargo.replace("native = \"prerender-site-deploy\"", "native = \"no-such-render\"")).unwrap();
+    let mock = Mock::start();
+    let (code, out) = run(&["build", "--mode", "dev"], false, &mock);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("no-such-render") && out.contains("No build record was written"), "{out}");
+    assert_eq!(fs::read_to_string(&html).unwrap(), built_page, "the previous page is still in place");
+    assert!(!record.exists(), "a failed build leaves no build record");
+    // --no-build stops: no record, and no request at all
+    let mock = Mock::start();
+    let (code, out) = run(&["deploy", "--no-build", "--mode", "dev"], true, &mock);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("there is no build record") && out.contains("No Cloudflare API was called"), "{out}");
+    assert_eq!(mock.requests(), Vec::<String>::new());
+    // Even with the record of the previous, finished build put back, it stops: the Worker in place is not the one that
+    // build made
+    fs::write(&record, &built_record).unwrap();
+    let mock = Mock::start();
+    let (code, out) = run(&["deploy", "--no-build", "--mode", "dev"], true, &mock);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("the Worker file") && out.contains("is not the one that was built") && out.contains("No Cloudflare API was called"), "{out}");
+    assert_eq!(mock.requests(), Vec::<String>::new());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// What is sent is what was checked, even if the site's files change while the deploy is running (another build of the
+/// same site). The files are replaced at a known point: when the mock API has received the upload session request, which
+/// comes after the checks and before the public files and the Worker are sent.
+#[test]
+fn files_replaced_during_the_deploy_are_not_sent() {
+    // The Worker is replaced: the deploy sends the Worker it read and checked against the build record
+    let site = Site::new("swap-worker", "");
+    fs::create_dir_all(site.0.join("static")).unwrap();
+    fs::write(site.0.join("static/dot.png"), PNG).unwrap();
+    site.build("dev");
+    let main = site.0.join("build/index.js");
+    let built = fs::read_to_string(&main).unwrap();
+    let swap = main.clone();
+    let mock = Mock::start_with(false, move |request| {
+        if request.ends_with("/assets-upload-session") {
+            fs::write(&swap, "export default {}; // REPLACED DURING THE DEPLOY\n").unwrap();
+        }
+    });
+    let (code, out) = site.hermet(&["deploy", "--no-build", "--mode", "dev"], &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+    assert!(fs::read_to_string(&main).unwrap().contains("REPLACED"), "the file was replaced while the deploy ran");
+    let upload = mock.body_of("PUT /accounts/accountdev/workers/scripts/deploy-site-dev");
+    assert!(upload.contains(built.trim_end()) && !upload.contains("REPLACED"), "{upload}");
+
+    // A public file is replaced before it is sent: it is not sent under the hash of the checked content, and the Worker
+    // is not published
+    let site = Site::new("swap-public", "");
+    fs::create_dir_all(site.0.join("static")).unwrap();
+    fs::write(site.0.join("static/dot.png"), PNG).unwrap();
+    site.build("dev");
+    let swap = site.0.join(".hermet/public/dot.png");
+    let mock = Mock::start_with(true, move |request| {
+        if request.ends_with("/assets-upload-session") {
+            fs::write(&swap, [PNG, b"replaced"].concat()).unwrap();
+        }
+    });
+    let (code, out) = site.hermet(&["deploy", "--no-build", "--mode", "dev"], &mock, "");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("/dot.png changed after it was checked"), "{out}");
+    assert_eq!(mock.writes(), ["POST /accounts/accountdev/workers/scripts/deploy-site-dev/assets-upload-session"], "{out}");
+
+    // Not replaced: the file the session asks for is sent, and the deploy completes
+    let site = Site::new("swap-none", "");
+    fs::create_dir_all(site.0.join("static")).unwrap();
+    fs::write(site.0.join("static/dot.png"), PNG).unwrap();
+    site.build("dev");
+    let mock = Mock::start_with(true, |_| {});
+    let (code, out) = site.hermet(&["deploy", "--no-build", "--mode", "dev"], &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+    assert!(mock.writes().iter().any(|w| w.contains("/workers/assets/upload")), "{:?}", mock.writes());
+}
+
+/// `hermet new <name>` in a temporary folder, as a person runs it; what it printed, and the new site's folder.
+/// Two things are put in place that a person's machine supplies itself: the repository's Cargo.lock (the versions this
+/// repository is tested with, so nothing is resolved anew) and the sample's node_modules (so `npx wrangler` finds the
+/// wrangler already installed instead of downloading one).
+fn new_site(name: &str) -> (String, PathBuf, PathBuf) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let base = std::env::temp_dir().join(format!("hermet-deploy-rust-new-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", name, "--hermet-path"]).arg(&repo).current_dir(&base).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let site = base.join(name);
+    fs::copy(repo.join("Cargo.lock"), site.join("Cargo.lock")).unwrap();
+    let modules = repo.join("examples/prerender-worker/node_modules");
+    assert!(modules.exists(), "test setup: run npm ci in examples/prerender-worker (wrangler is needed to run the site locally)");
+    std::os::unix::fs::symlink(modules, site.join("node_modules")).unwrap();
+    (String::from_utf8_lossy(&out.stdout).to_string(), base, repo)
+}
+
+/// Runs `script` with sh in `dir`, as typed in a shell where `hermet` is installed. Output goes to `log`.
+/// The process is in a group of its own: [`stop`] ends it with everything it started (wrangler, workerd).
+fn shell(script: &str, dir: &Path, repo: &Path, log: &Path) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let mut paths = vec![Path::new(env!("CARGO_BIN_EXE_hermet")).parent().unwrap().to_path_buf()];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    let out = fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
+    Command::new("sh")
+        .args(["-c", script])
+        .current_dir(dir)
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env("CARGO_TARGET_DIR", repo.join("target"))
+        .env("WRANGLER_SEND_METRICS", "false")
+        .env_remove("CLOUDFLARE_API_TOKEN")
+        .env_remove("HERMET_MODE")
+        .stdin(Stdio::null())
+        .stdout(out.try_clone().unwrap())
+        .stderr(out)
+        .process_group(0)
+        .spawn()
+        .unwrap()
+}
+
+fn stop(mut child: std::process::Child) {
+    let _ = Command::new("kill").args(["-TERM", "--", &format!("-{}", child.id())]).status();
+    let _ = child.wait();
+}
+
+/// Fetches `path` until `accept` takes the answer, the server's process ends, or five minutes pass.
+fn wait_for(child: &mut std::process::Child, port: u16, path: &str, accept: impl Fn(&str, &str) -> bool) -> Option<String> {
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(300) && child.try_wait().unwrap().is_none() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if let Some((status, body)) = http_get(port, path) {
+            if accept(&status, &body) {
+                return Some(body);
+            }
+        }
+    }
+    None
+}
+
+/// A new site runs by following the steps `hermet new` prints, as they are printed: the lines under "Run it locally" are
+/// taken from its output and run in a shell, and `/` answers 200 with the page of the generated site, served by
+/// `hermet dev` (workerd; downloaded to the cache folder on its first use, or the one `HERMET_WORKERD_BIN` names).
+/// (Only a port is added to the last one, so that the test does not depend on 8787 being free.)
+#[test]
+fn a_new_site_runs_by_following_the_printed_steps() {
+    if !real_tools() {
+        return;
+    }
+    let (printed, base, repo) = new_site("first");
+    let lines: Vec<&str> = printed.lines().collect();
+    let at = lines.iter().position(|l| l.starts_with("Run it locally")).unwrap_or_else(|| panic!("no steps to run it locally in:\n{printed}"));
+    let steps: Vec<&str> = lines[at + 1..].iter().take_while(|l| l.starts_with("  ")).map(|l| l.trim()).collect();
+    assert_eq!(steps.len(), 2, "{printed}");
+    // The last step is hermet dev: it builds the mode default and serves it with workerd (no Node.js, no Wrangler)
+    assert_eq!(steps[1], "hermet dev", "{printed}");
+
+    let log = base.join("steps.log");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Everything but the last step runs to its end; the last one is the server
+    let mut child = shell(&format!("{} && {} --port {port}", steps[0], steps[1]), &base, &repo, &log);
+    let page = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
+    stop(child);
+    let output = fs::read_to_string(&log).unwrap_or_default();
+    let body = page.unwrap_or_else(|| panic!("/ did not answer 200:\n{output}"));
+    // The page of the generated site: its name as the heading, and the text its Load returns
+    assert!(body.contains("<h1>first</h1>") && body.contains("Running on Hermet."), "{body}\n{output}");
+    // The build inside hermet dev also wrote the file for Wrangler, for the Worker named after the project
+    let config = fs::read_to_string(base.join("first/.hermet/wrangler/default.json")).unwrap();
+    assert!(config.contains("\"name\":\"first\"") && config.contains("hermet build --mode default"), "{config}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// While `wrangler dev` runs, changing a var in `cloudflare.rs` reaches the Worker without a restart: Wrangler watches the
+/// site's sources, `cloudflare.rs` among them, rebuilds with `hermet build`, and that build rewrites the file Wrangler
+/// reads. The Worker answers `/var` with the var's value.
+#[test]
+fn a_var_changed_in_cloudflare_rs_reaches_the_running_worker() {
+    if !real_tools() {
+        return;
+    }
+    let (_, base, repo) = new_site("watch");
+    let site = base.join("watch");
+    let config = site.join("cloudflare.rs");
+    let text = fs::read_to_string(&config).unwrap();
+    assert!(text.contains("Worker::new(\"watch\")"));
+    fs::write(&config, text.replace("Worker::new(\"watch\")", "Worker::new(\"watch\").var(\"GREETING\", \"one\")")).unwrap();
+    let lib = site.join("src/lib.rs");
+    let text = fs::read_to_string(&lib).unwrap();
+    let gate = "    hermet::gate(manifest::app(), req, env, ctx).await";
+    assert!(text.contains(gate), "the template's lib.rs changed: {text}");
+    fs::write(&lib, text.replace(gate, &format!("    if req.path() == \"/var\" {{\n        return Response::ok(env.var(\"GREETING\")?.to_string());\n    }}\n{gate}"))).unwrap();
+
+    let log = base.join("watch.log");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = shell(&format!("hermet build && npx wrangler dev --config .hermet/wrangler/default.json --port {port} --ip 127.0.0.1"), &site, &repo, &log);
+    // First start: the value in the file
+    let first = wait_for(&mut child, port, "/var", |status, _| status.contains(" 200"));
+    let output = || fs::read_to_string(&log).unwrap_or_default();
+    assert!(first.as_deref().is_some_and(|b| b.contains("one")), "{first:?}\n{}", output());
+    // The file Wrangler was started with watches cloudflare.rs
+    let written = fs::read_to_string(site.join(".hermet/wrangler/default.json")).unwrap();
+    assert!(written.contains("\"../../cloudflare.rs\"") && written.contains("\"GREETING\":\"one\""), "{written}");
+
+    // The var changes once; nothing is restarted
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("\"one\"", "\"two\"")).unwrap();
+    let second = wait_for(&mut child, port, "/var", |status, body| status.contains(" 200") && body.contains("two"));
+    stop(child);
+    assert!(second.is_some(), "the new value did not reach the running Worker:\n{}", output());
+    assert!(fs::read_to_string(site.join(".hermet/wrangler/default.json")).unwrap().contains("\"GREETING\":\"two\""));
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// A copy of examples/guide (the natively rendered static generation sample, configured in cloudflare.rs) in a temporary
+/// folder, as a checkout of its own: the sources only, nothing built.
+fn guide_checkout(tag: &str) -> (PathBuf, PathBuf) {
+    sample_checkout("guide", tag, &["content", "render"], Some("render"))
+}
+
+/// A copy of `examples/<sample>` (configured in cloudflare.rs) in a temporary folder, as a checkout of its own: its build
+/// script, its configuration, `src`, and `extra`; nothing built. `member`: a package of the sample's own workspace.
+fn sample_checkout(sample: &str, tag: &str, extra: &[&str], member: Option<&str>) -> (PathBuf, PathBuf) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let from = repo.join("examples").join(sample);
+    let dir = std::env::temp_dir().join(format!("hermet-deploy-rust-{sample}-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    for f in ["build.rs", "cloudflare.rs", "src"].iter().chain(extra) {
+        copy(&from.join(f), &dir.join(f));
+    }
+    assert!(!from.join("wrangler.toml").exists(), "examples/{sample} is configured in cloudflare.rs");
+    fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    let root_toml = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
+    let crates = repo.join("crates").to_string_lossy().to_string();
+    let mut toml = fs::read_to_string(from.join("Cargo.toml")).unwrap().replace("path = \"../../crates/", &format!("path = \"{crates}/"));
+    for dep in ["worker", "futures-util"] {
+        let line = root_toml.lines().find(|l| l.starts_with(&format!("{dep} = "))).unwrap();
+        toml = toml.replace(&format!("{dep} = {{ workspace = true }}"), line);
+    }
+    // A member package is a member of the copy's own workspace, as it is of the repository's
+    let members = member.map(|m| format!("members = [\"{m}\"]\n")).unwrap_or_default();
+    toml.push_str(&format!("\n[workspace]\n{members}\n"));
+    toml.push_str(&root_toml[root_toml.find("[profile.release]").unwrap()..]);
+    fs::write(dir.join("Cargo.toml"), toml).unwrap();
+    if let Some(m) = member {
+        let manifest = dir.join(m).join("Cargo.toml");
+        fs::write(&manifest, fs::read_to_string(&manifest).unwrap().replace("path = \"../../../crates/", &format!("path = \"{crates}/"))).unwrap();
+    }
+    (dir, repo)
+}
+
+/// The guide sample across two jobs, as docs/ci-examples/deploy-guide.yml runs it, without touching production:
+/// - the build job has no Cloudflare token and no Node.js, npx or Wrangler on PATH: `hermet build` generates the pages natively (the render package, with fhl);
+/// - the deploy job is another, clean checkout that receives exactly the three things the workflow uploads (the Worker's
+///   folder, the public directory, the build record) and runs `hermet deploy --no-build` against the mock API.
+///
+/// Without the build record (what the workflow uploaded before the sample moved to cloudflare.rs) nothing is sent.
+#[test]
+fn the_guide_is_built_without_a_token_and_deployed_from_a_clean_checkout() {
+    if !real_tools() {
+        return;
+    }
+    let fhl = std::env::var("FHL").unwrap_or_else(|_| "fhl".to_string());
+    assert!(
+        Command::new(&fhl).arg("--version").output().is_ok_and(|o| o.status.success()),
+        "test setup: the guide sample converts its Markdown with fhl (v0.7.2). Put fhl on PATH or point the FHL environment variable at it"
+    );
+    // No Node.js, npx or Wrangler on PATH: the Rust tools and fhl only
+    let fhl = String::from_utf8_lossy(&Command::new("sh").arg("-c").arg(format!("command -v {fhl}")).output().unwrap().stdout).trim().to_string();
+    let path = RustOnlyPath::new("guide", &[("fhl", &fhl)]);
+    let (build_job, repo) = guide_checkout("build");
+    let hermet = |args: &[&str], dir: &Path, token: bool, mock: &Mock| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hermet"));
+        if token {
+            c.env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token").env("CLOUDFLARE_ACCOUNT_ID", "guideaccount");
+        } else {
+            c.env_remove("CLOUDFLARE_API_TOKEN").env_remove("CLOUDFLARE_ACCOUNT_ID");
+        }
+        let out = c.args(args).current_dir(dir).env("PATH", &path.1).env("HERMET_TEST_API_BASE", &mock.base).env("CARGO_TARGET_DIR", repo.join("target")).env_remove("HERMET_MODE").output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+    };
+
+    // The build job: the workflow's `hermet build`, run in the site folder with no token
+    let mock = Mock::start();
+    let (code, out) = hermet(&["build"], &build_job, false, &mock);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(mock.requests(), Vec::<String>::new(), "hermet build called the API");
+    assert!(out.contains("rendering natively (cargo run --locked -p hermet-guide-render)"), "{out}");
+    let page = "guide/part3-handlers/3-6-connect-tcp/index.html";
+    assert!(build_job.join(".hermet/public").join(page).is_file(), "{out}");
+    assert!(build_job.join(".hermet/build-record.json").is_file(), "{out}");
+
+    // What the workflow uploads: these three paths, and nothing else
+    let uploaded = ["build", ".hermet/public", ".hermet/build-record.json"];
+    let hand_over = |to: &Path, what: &[&str]| {
+        for path in what {
+            fs::create_dir_all(to.join(path).parent().unwrap()).unwrap();
+            copy(&build_job.join(path), &to.join(path));
+        }
+    };
+
+    // The deploy job: a clean checkout, the three artifacts, and the token
+    let (deploy_job, _) = guide_checkout("deploy");
+    assert!(!deploy_job.join("build").exists() && !deploy_job.join(".hermet").exists(), "a clean checkout has nothing built");
+    hand_over(&deploy_job, &uploaded);
+    let mock = Mock::start();
+    let (code, out) = hermet(&["deploy", "--no-build"], &deploy_job, true, &mock);
+    assert_eq!(code, Some(0), "{out}");
+    let script = "/accounts/guideaccount/workers/scripts/hermet-guide";
+    assert_eq!(mock.writes(), [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{out}");
+    assert!(mock.body_of(&format!("POST {script}/assets-upload-session")).contains(&format!("/{page}")), "the generated page is in the list of public files");
+    // Nothing was built in the deploy job (the render package was not run there)
+    assert!(!out.contains("rendering natively") && out.contains("--no-build: skipping the build and static generation"), "{out}");
+
+    // The two artifacts the workflow uploaded before, without the build record: nothing is sent, not even a read
+    let (old_upload, _) = guide_checkout("no-record");
+    hand_over(&old_upload, &uploaded[..2]);
+    let mock = Mock::start();
+    let (code, out) = hermet(&["deploy", "--no-build"], &old_upload, true, &mock);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("there is no build record") && out.contains("No Cloudflare API was called"), "{out}");
+    assert_eq!(mock.requests(), Vec::<String>::new());
+
+    for dir in [build_job, deploy_job, old_upload] {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// The shop sample across two jobs, as docs/ci-examples/deploy-shop.yml runs it, for its two modes, without touching
+/// production: `hermet build --mode <mode>` with no token, then a clean copy that receives only the three uploaded paths
+/// and `hermet deploy --no-build --mode <mode>` against the mock API. Each mode's Worker, account and storage are the
+/// ones its function in cloudflare.rs gives (mode dev reads them from the variables tools/dev-env.sh prints).
+#[test]
+fn the_shop_is_built_without_a_token_and_deployed_from_a_clean_checkout_in_each_mode() {
+    if !real_tools() {
+        return;
+    }
+    let dev_vars = [("SHOP_DEV_NAME", "alice"), ("SHOP_DEV_DB_ID", "11111111-2222-3333-4444-555555555555"), ("SHOP_DEV_SESSIONS_ID", "abcdefabcdefabcdefabcdefabcdefab")];
+    let (build_job, repo) = sample_checkout("shop", "build", &[], None);
+    let hermet = |args: &[&str], dir: &Path, token: bool, mock: &Mock| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hermet"));
+        if token {
+            c.env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token").env("CLOUDFLARE_ACCOUNT_ID", "shopaccount");
+        } else {
+            c.env_remove("CLOUDFLARE_API_TOKEN").env_remove("CLOUDFLARE_ACCOUNT_ID");
+        }
+        for (k, v) in dev_vars {
+            c.env(k, v);
+        }
+        let out = c.args(args).current_dir(dir).env("HERMET_TEST_API_BASE", &mock.base).env("CARGO_TARGET_DIR", repo.join("target")).env_remove("HERMET_MODE").output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let uploaded = ["build", ".hermet/public", ".hermet/build-record.json"];
+    // (mode, Worker, D1 and KV IDs it connects to, whether it has the cron)
+    let cases = [
+        ("default", "hermet-shop-step1", ["67980f48-3074-4e93-a843-8420f99533bd", "1420c334f0f44c22ab44ba903e30a55a"], true),
+        ("dev", "hermet-shop-dev-alice", [dev_vars[1].1, dev_vars[2].1], false),
+    ];
+    for (mode, worker, ids, cron) in cases {
+        let mock = Mock::start();
+        let (code, out) = hermet(&["build", "--mode", mode], &build_job, false, &mock);
+        assert_eq!(code, Some(0), "{mode}: {out}");
+        assert_eq!(mock.requests(), Vec::<String>::new(), "{mode}: hermet build called the API");
+        // The build in cloudflare.rs (the island bundle) is the one that ran
+        assert!(out.contains("worker-build --release --features island-bundle"), "{mode}: {out}");
+
+        let (deploy_job, _) = sample_checkout("shop", &format!("deploy-{mode}"), &[], None);
+        for path in uploaded {
+            fs::create_dir_all(deploy_job.join(path).parent().unwrap()).unwrap();
+            copy(&build_job.join(path), &deploy_job.join(path));
+        }
+        let mock = Mock::start();
+        let (code, out) = hermet(&["deploy", "--no-build", "--mode", mode], &deploy_job, true, &mock);
+        assert_eq!(code, Some(0), "{mode}: {out}");
+        let script = format!("/accounts/shopaccount/workers/scripts/{worker}");
+        assert_eq!(mock.writes(), [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{mode}: {out}");
+        let upload = mock.body_of(&format!("PUT {script}"));
+        for id in ids {
+            assert!(upload.contains(id), "{mode}: storage {id} is not in the upload: {upload}");
+        }
+        let schedules = mock.body_of(&format!("PUT {script}/schedules"));
+        assert_eq!(schedules.contains("* * * * *"), cron, "{mode}: {schedules}");
+        let _ = fs::remove_dir_all(deploy_job);
+    }
+    let _ = fs::remove_dir_all(build_job);
+}
+
+
+/// A PATH with the Rust tools (and `extra`) only: no node, npx or wrangler. The folder is removed when the value is dropped.
+struct RustOnlyPath(PathBuf, std::ffi::OsString);
+
+impl RustOnlyPath {
+    fn new(tag: &str, extra: &[(&str, &str)]) -> Self {
+        let tools = std::env::temp_dir().join(format!("hermet-deploy-rust-tools-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tools);
+        fs::create_dir_all(&tools).unwrap();
+        let found = |tool: &str| String::from_utf8_lossy(&Command::new("sh").arg("-c").arg(format!("command -v {tool}")).output().unwrap().stdout).trim().to_string();
+        for tool in ["cargo", "rustc", "rustup", "worker-build"] {
+            let at = found(tool);
+            assert!(!at.is_empty(), "test setup: {tool} is not on PATH");
+            std::os::unix::fs::symlink(&at, tools.join(tool)).unwrap();
+        }
+        for (name, at) in extra {
+            std::os::unix::fs::symlink(at, tools.join(name)).unwrap();
+        }
+        let path = std::env::join_paths([tools.clone(), PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+        let has_node = Command::new("sh").arg("-c").arg("command -v node || command -v npx || command -v wrangler").env("PATH", &path).status().unwrap().success();
+        assert!(!has_node, "test setup: /usr/bin or /bin has node, npx or wrangler");
+        RustOnlyPath(tools, path)
+    }
+}
+
+impl Drop for RustOnlyPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The standard build and deploy of static generation with the render program in the site's own package
+/// (examples/prerender-worker; the form with a package of its own, examples/guide, is the guide test above, also run with no
+/// Node.js or Wrangler on PATH):
+/// - `hermet build` with no Node.js, npx or Wrangler on PATH and no Cloudflare token completes, calling no API, and leaves
+///   the generated HTML, `_headers`, and the build record; for prerender-worker also the Client Island's JS, which the page
+///   loads with the integrity the page's CSP allows;
+/// - a clean copy receives only what the deploy workflow hands over (the Worker's folder, `.hermet/public`, the build
+///   record) and `hermet deploy --no-build` sends the generated page and the Worker to the mock API.
+#[test]
+fn static_generation_needs_no_node_wrangler_or_token_and_its_output_deploys() {
+    if !real_tools() {
+        return;
+    }
+    let path = RustOnlyPath::new("native", &[]);
+    let uploaded = ["build", ".hermet/public", ".hermet/build-record.json"];
+    // The sample, extra files of the checkout, its workspace member, Worker name, a generated page
+    let (sample, extra, member, worker, page): (&str, &[&str], Option<&str>, &str, &str) = ("prerender-worker", &[], None, "hermet-prerender-worker", "notes/hello/index.html");
+    {
+        let (build_job, repo) = sample_checkout(sample, "native-build", extra, member);
+        let hermet = |args: &[&str], dir: &Path, token: bool, mock: &Mock| {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_hermet"));
+            if token {
+                c.env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token").env("CLOUDFLARE_ACCOUNT_ID", "nativeaccount");
+            } else {
+                c.env_remove("CLOUDFLARE_API_TOKEN").env_remove("CLOUDFLARE_ACCOUNT_ID");
+            }
+            let out = c.args(args).current_dir(dir).env("PATH", &path.1).env("HERMET_TEST_API_BASE", &mock.base).env("CARGO_TARGET_DIR", repo.join("target")).env_remove("HERMET_MODE").output().unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+        };
+
+        let mock = Mock::start();
+        let (code, out) = hermet(&["build"], &build_job, false, &mock);
+        assert_eq!(code, Some(0), "{sample}: {out}");
+        assert_eq!(mock.requests(), Vec::<String>::new(), "{sample}: hermet build called the API");
+        assert!(out.contains("rendering natively (cargo run --locked -p "), "{sample}: {out}");
+        let public = build_job.join(".hermet/public");
+        let html = fs::read_to_string(public.join(page)).unwrap_or_else(|e| panic!("{sample}: no generated page ({e}): {out}"));
+        let headers = fs::read_to_string(public.join("_headers")).unwrap();
+        let url = format!("/{}", page.trim_end_matches("index.html"));
+        assert!(headers.lines().any(|l| l == url), "{sample}: no _headers rule for {url}: {headers}");
+        let record = fs::read_to_string(build_job.join(".hermet/build-record.json")).expect("the build record");
+        assert!(record.contains(&format!("\"/{page}\"")) && record.contains("\"mode\":\"default\""), "{sample}: {record}");
+        if sample == "prerender-worker" {
+            // The Client Island: its JS is in the public directory, the page loads it, and the page's CSP allows it
+            let js = html.split("<script type=\"module\" src=\"").nth(1).and_then(|r| r.split('"').next()).expect("the page loads the Client Island's JS");
+            assert!(js.starts_with("/assets/greet.") && public.join(js.trim_start_matches('/')).is_file(), "{js}");
+            let integrity = html.split("integrity=\"").nth(1).and_then(|r| r.split('"').next()).unwrap();
+            let file_hash = format!("sha256-{}", hermet_syntax::base64(&hermet_syntax::sha256(&fs::read(public.join(js.trim_start_matches('/'))).unwrap())));
+            assert_eq!(integrity, file_hash, "the integrity is the JS file's hash");
+            let csp = headers.split(&format!("{url}\n")).nth(1).and_then(|r| r.lines().find(|l| l.trim_start().starts_with("content-security-policy:"))).unwrap();
+            assert!(csp.contains(&format!("script-src '{integrity}'")), "{csp}");
+            assert!(html.contains("<x-greet>"), "{html}");
+            assert!(record.contains(&format!("\"{js}\"")), "the JS is in the build record: {record}");
+        }
+
+        // The deploy job: a clean checkout, the three uploaded paths, and the token
+        let (deploy_job, _) = sample_checkout(sample, "native-deploy", extra, member);
+        for p in uploaded {
+            fs::create_dir_all(deploy_job.join(p).parent().unwrap()).unwrap();
+            copy(&build_job.join(p), &deploy_job.join(p));
+        }
+        let mock = Mock::start();
+        let (code, out) = hermet(&["deploy", "--no-build"], &deploy_job, true, &mock);
+        assert_eq!(code, Some(0), "{sample}: {out}");
+        assert!(!out.contains("rendering natively") && !out.contains("Build: worker-build"), "{sample}: nothing is built in the deploy job: {out}");
+        let script = format!("/accounts/nativeaccount/workers/scripts/{worker}");
+        assert_eq!(mock.writes(), [format!("POST {script}/assets-upload-session"), format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{sample}: {out}");
+        assert!(mock.body_of(&format!("POST {script}/assets-upload-session")).contains(&format!("\"/{page}\"")), "{sample}: the generated page is sent");
+        for dir in [build_job, deploy_job] {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}

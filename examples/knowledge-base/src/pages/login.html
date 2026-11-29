@@ -1,0 +1,8 @@
+<h1>Log in</h1>
+<p>This is a demo: enter a name, there is no password. The sample posts belong to <strong>alice</strong>, <strong>bob</strong> and <strong>carol</strong>; any other name has none.</p>
+<form class="login" method="post" action="/login">
+  <label for="login-name">Name</label>
+  <input id="login-name" type="text" name="name" required maxlength="32" pattern="[A-Za-z0-9_\-]+" autocomplete="username">
+  {next_field}
+  <button type="submit">Log in</button>
+</form>

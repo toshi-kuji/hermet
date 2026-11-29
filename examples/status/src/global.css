@@ -1,0 +1,109 @@
+/* Site-wide styles of the status demo (one stylesheet in {hermet:head}; plan 11.1). System fonts only: nothing to download. */
+:root {
+  color-scheme: light dark;
+  /* Text colours keep 4.5:1 or more on --card and --bg (WCAG AA for normal text; dark too) */
+  --bg: #f6f7f9;
+  --card: #ffffff;
+  --text: #1d2330;
+  --muted: #5e6675;
+  --line: #e2e5ea;
+  --accent: #2f5bd3;
+  --ok: #1a7a42;
+  --warn: #8f5b00;
+  --bad: #c53030;
+  --maint: #4a6fa5;
+  --note-bg: #fff8e6;
+  --note-line: #f0d48a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #12151b;
+    --card: #1b2029;
+    --text: #e6e9ef;
+    --muted: #9aa3b2;
+    --line: #2c3340;
+    --accent: #7fa2ff;
+    --ok: #4cc488;
+    --warn: #e0a84a;
+    --bad: #f07070;
+    --maint: #86a8dc;
+    --note-bg: #2a2416;
+    --note-line: #6b5a2a;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+a { color: var(--accent); }
+nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  align-items: center;
+  padding: 12px max(16px, calc((100% - 860px) / 2));
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+}
+nav a { text-decoration: none; color: var(--muted); }
+nav a:first-child { color: var(--text); font-weight: 700; margin-right: auto; }
+nav a:hover { color: var(--accent); }
+.demo {
+  max-width: 860px;
+  margin: 16px auto 0;
+  padding: 10px 14px;
+  background: var(--note-bg);
+  border: 1px solid var(--note-line);
+  border-radius: 8px;
+  font-size: 14px;
+}
+.demo + main { margin-top: 0; }
+main { max-width: 860px; margin: 0 auto; padding: 8px 16px 48px; }
+.demo { margin-left: max(16px, calc((100% - 828px) / 2)); margin-right: max(16px, calc((100% - 828px) / 2)); }
+h1 { font-size: 28px; line-height: 1.25; margin: 28px 0 8px; }
+h2 { font-size: 18px; margin: 32px 0 10px; }
+small { color: var(--muted); }
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+}
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { padding: 10px 14px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+th { font-size: 13px; font-weight: 600; color: var(--muted); background: color-mix(in srgb, var(--card) 85%, var(--line)); }
+.state { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.state::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+[data-status="operational"] .state { color: var(--ok); }
+[data-status="operational"] .state::before { background: var(--ok); }
+[data-status="degraded_performance"] .state { color: var(--warn); }
+[data-status="degraded_performance"] .state::before { background: var(--warn); }
+[data-status="partial_outage"] .state,
+[data-status="major_outage"] .state { color: var(--bad); }
+[data-status="partial_outage"] .state::before,
+[data-status="major_outage"] .state::before { background: var(--bad); }
+[data-status="under_maintenance"] .state { color: var(--maint); }
+[data-status="under_maintenance"] .state::before { background: var(--maint); }
+.overall { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; margin: 0 0 8px; color: var(--muted); }
+.overall strong { color: var(--text); }
+.incidents { list-style: none; margin: 0; padding: 0; }
+.incidents li { padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.incidents li:last-child { border-bottom: 0; }
+.incidents small { display: block; margin: 2px 0 6px; }
+.incidents .latest { display: block; }
+.when { white-space: nowrap; }
+.links { padding-left: 20px; }
+.links li { margin: 6px 0; }
+.lead { font-size: 18px; color: var(--muted); }
+.foot { margin-top: 28px; }
+@media (max-width: 560px) {
+  h1 { font-size: 24px; }
+  nav a:first-child { flex-basis: 100%; }
+  table { font-size: 14px; }
+  th, td { padding: 8px 10px; }
+}

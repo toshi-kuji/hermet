@@ -1,0 +1,5 @@
+build/
+dist/
+.hermet/
+static/fonts/
+.dev.vars

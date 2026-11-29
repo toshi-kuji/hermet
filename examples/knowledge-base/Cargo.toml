@@ -1,0 +1,27 @@
+[package]
+name = "hermet-knowledge-base"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A knowledge base (stage 1): published articles rendered on the server, a keyword search through a GET API, and each signed-in user's posts as a CSV download"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+serde = { version = "1", features = ["derive"] }
+
+# Only the Worker build uses worker (the tests of src/search.rs and src/csv.rs run natively)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+
+[features]
+# The check route /checks/route-param/{id} (always 500), only in the build for checks. Off by default: not in the
+# production build. Enabled by mode local-checks in cloudflare.rs (hermet build --mode local-checks)
+local-checks = []
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

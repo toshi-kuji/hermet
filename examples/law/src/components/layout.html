@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title} | hermet law</title>
+<link rel="icon" href="{mark}" type="image/png">
+<style>
+.top { background: #1d2a24; color: #f4f1ea; }
+.top nav { max-width: 760px; margin: 0 auto; padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
+.top a { color: #f4f1ea; text-decoration: none; }
+.brand { font-weight: 700; margin-right: auto; display: flex; gap: 8px; align-items: center; }
+.account { display: flex; gap: 12px; align-items: center; }
+.account form { margin: 0; }
+.account button { font: inherit; padding: 0 8px; background: none; color: #f4f1ea; border: 1px solid #6b7a70; border-radius: 4px; cursor: pointer; }
+.page { max-width: 760px; margin: 0 auto; padding: 24px 16px; }
+</style>
+{hermet:head}
+</head>
+<body>
+<header class="top">
+  <nav>
+    <a class="brand" href="/laws"><img src="{mark}" alt="" width="22" height="22">hermet law</a>
+    <a href="/laws">Statutes</a>
+    <span class="account" data-island="header"><a href="/login">Log in</a></span>
+  </nav>
+</header>
+<main class="page">
+{main}
+</main>
+</body>
+</html>

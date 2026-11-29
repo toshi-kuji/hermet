@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "examples/shop", "examples/law", "examples/guide", "examples/guide/render", "examples/prerender-worker", "examples/prerender-refusals", "examples/shared-kv-checks", "examples/status", "examples/min-form", "examples/knowledge-base"]
+# Plain `cargo test` / `cargo build` cover only crates. The examples are Workers-only, so worker-build builds them
+default-members = ["crates/*"]
+# crates/hermet-cli is a separate workspace. If the CLI's local-only dependencies (HTTP and TLS) shared this Cargo.lock,
+# Cargo would unify their features across every user, and they would leak into the check of crates that go into the site's Wasm (scripts/check-deps.cjs)
+exclude = ["crates/hermet-cli"]
+
+[workspace.dependencies]
+# Head of workers-rs PR #1079 (includes #1078). Replace with a released version once merged.
+worker = { git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0", features = ["d1"] }
+futures-util = { version = "0.3.31", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

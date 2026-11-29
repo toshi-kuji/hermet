@@ -1,0 +1,1355 @@
+//! CSS bundling (plan 11.1, D39). Extracts the `<style>` written in HTML files, renames per-file class names (local classes),
+//! and combines everything into one CSS file for the site. The macros (HTML side) and the build (CSS side) apply the same function
+//! (`scope_file`) to the same file, so the renamed names always match without passing a mapping between them.
+//!
+//! No CSS parser crate is used (plan 3.3). Only a narrow subset that Hermet can read reliably is accepted; anything else is an error:
+//! - Allowed: style rules, `@media`, `@keyframes`, comments
+//! - Selectors: element names, `*`, `.class`, attribute selectors (except ones targeting `class`), a fixed set of pseudo-classes and pseudo-elements,
+//!   descendant and child combinators (whitespace, `>`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
+//! - Not allowed: `!important` (only in `global.css`), `url(…)`, ID selectors, sibling combinators (`+`, `~`), functional
+//!   pseudo-classes such as `:is()` (except numeric expressions such as `:nth-child()`), nesting, other `@` rules, `\` escapes
+//!
+//! Styling is declarative (plan chapter 9): state is written as `data-*` and `aria-*`, and CSS reads the attributes. So a local class
+//! that is in the CSS but never appears in a `class` attribute in the same file (a typo, or a class meant to be toggled by JS) is an error.
+
+use crate::{hex, html, sha256, SyntaxError};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The result of converting one HTML file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scoped {
+    /// The HTML with Light DOM `<style>` removed and local classes in `class` attributes renamed
+    pub html: String,
+    /// The file's CSS (with local classes renamed). Empty if there is no `<style>`
+    pub css: String,
+    /// Local classes (original names)
+    pub classes: BTreeSet<String>,
+    /// `@keyframes` names (not renamed; a collision within the site is an error)
+    pub keyframes: BTreeSet<String>,
+    /// Contents of the `<style>` left in the HTML (inside declarative Shadow DOM). Hashed for CSP
+    pub inline_styles: Vec<String>,
+}
+
+/// The renamed name of a local class, derived from the path relative to the project's `src/` and the original name.
+pub fn local_class_name(rel: &str, class: &str) -> String {
+    let digest = sha256(format!("{rel}\0{class}").as_bytes());
+    format!("{class}_{}", &hex(&digest)[..6])
+}
+
+/// Converts one file. `src` is the HTML after `<script>` has been extracted (it may contain template interpolation `{…}`).
+pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
+    let (html, styles, inline_styles) = extract_light_styles(src)?;
+    let mut classes = BTreeSet::new();
+    let mut keyframes = BTreeSet::new();
+    // First pass: check that it can be read, and collect local classes
+    for (css, line) in &styles {
+        parse_stylesheet(css, *line, &mut |c| {
+            classes.insert(c.to_string());
+            c.to_string()
+        }, &mut keyframes)?;
+    }
+    // An unquoted class attribute is not rewritten, so its styles would silently stop applying. Reject it
+    if let Some(&at) = unquoted_class_attrs(&html).first() {
+        return Err(SyntaxError { line: html[..at].matches('\n').count() + 1, msg: "quote the class attribute (an unquoted class cannot be rewritten to local class names)".into() });
+    }
+    // Words that appear in the HTML class attributes
+    let used = class_tokens(&html);
+    for c in &classes {
+        if !used.contains(c) {
+            let line = styles.first().map_or(1, |(_, l)| *l);
+            return Err(SyntaxError {
+                line,
+                msg: format!(
+                    "the CSS class .{c} does not appear in any class attribute in this file (a typo, or a class meant to be toggled from JS; express state with data-* or aria-* and select it with [data-…])"
+                ),
+            });
+        }
+    }
+    // Second pass: build the renamed CSS
+    let rename = |c: &str| local_class_name(rel, c);
+    let mut css = String::new();
+    let mut ignore = BTreeSet::new();
+    for (text, line) in &styles {
+        css.push_str(&parse_stylesheet(text, *line, &mut |c| rename(c), &mut ignore)?);
+    }
+    let html = rewrite_class_attrs(&html, &classes, &rename);
+    Ok(Scoped { html, css, classes, keyframes, inline_styles })
+}
+
+/// Combines the site's CSS into one file. `files` is (path relative to `src/`, conversion result). `global` is the content of `global.css`.
+/// Layers are ordered `@layer global, layout, components, pages;`, and the layer is decided from the path (`layer_of`).
+/// Within a layer, files are ordered by path. A local class with the same name as a `global.css` class, overlapping `@keyframes` names,
+/// and collisions between renamed names are errors.
+pub fn site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<String, String> {
+    if let Some(g) = global {
+        check_global(g).map_err(|e| format!("global.css: {e}"))?;
+    }
+    let (global_classes, global_keyframes) = global.map(lenient_names).unwrap_or_default();
+    let mut problems = Vec::new();
+    let mut keyframes: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut generated: BTreeMap<String, (&str, &str)> = BTreeMap::new();
+    for (rel, scoped) in files {
+        for c in &scoped.classes {
+            if global_classes.contains(c) {
+                problems.push(format!("{rel}: the local class .{c} has the same name as a class in global.css. Rename one of them"));
+            }
+            let name = local_class_name(rel, c);
+            if let Some((other, oc)) = generated.insert(name.clone(), (rel, c)) {
+                problems.push(format!(".{c} in {rel} and .{oc} in {other} were given the same name {name}"));
+            }
+        }
+        for k in &scoped.keyframes {
+            if global_keyframes.contains(k) {
+                problems.push(format!("{rel}: @keyframes {k} has the same name as one in global.css"));
+            }
+            if let Some(other) = keyframes.insert(k, rel) {
+                problems.push(format!("{rel}: @keyframes {k} has the same name as one in {other} (all CSS is merged into one stylesheet, so names must be unique within the site)"));
+            }
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    let mut out = String::from("@layer global, layout, components, pages;\n");
+    if let Some(g) = global {
+        out.push_str(&format!("@layer global {{\n{g}\n}}\n"));
+    }
+    for layer in ["layout", "components", "pages"] {
+        let mut list: Vec<&(String, Scoped)> = files.iter().filter(|(rel, s)| layer_of(rel) == layer && !s.css.is_empty()).collect();
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        if list.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("@layer {layer} {{\n"));
+        for (rel, s) in list {
+            out.push_str(&format!("/* {rel} */\n{}\n", s.css.trim()));
+        }
+        out.push_str("}\n");
+    }
+    Ok(out)
+}
+
+/// Minimal checks on `global.css` (2026-11-18, added after review feedback). `global.css` is wrapped in `@layer global { … }`
+/// without parsing its content, so if braces are unbalanced, `@layer global` closes there and later rules end up outside the layer.
+/// Normal declarations outside any layer beat every layer, so the rule that components and pages can override global would silently flip.
+/// - Strings and comments are closed. The depth of `{` and `}` never goes negative and returns to 0 at the end
+/// - No `@import`, `@charset`, or `@namespace` (they are invalid inside `@layer` and silently ignored)
+/// - No `url(…)` (with CSP `default-src 'none'`, neither images nor fonts can load)
+pub fn check_global(css: &str) -> Result<(), String> {
+    // Strings and comments are closed, and {} () [] are balanced (stops both an extra } closing @layer global and an unclosed ( swallowing what follows)
+    check_brackets(css)?;
+    let plain = strip_strings_and_comments(css).to_ascii_lowercase();
+    for at in ["@import", "@charset", "@namespace"] {
+        if plain.contains(at) {
+            return Err(format!("{at} is not allowed (it is invalid inside @layer and would be silently ignored)"));
+        }
+    }
+    // url() is allowed only inside top-level @font-face, after the build has rewritten it to a font in static/ (2026-11-18)
+    for u in font_face_urls(css)? {
+        if !u.path.starts_with("/static/") {
+            return Err(format!("url({:?}) is not allowed (url() in @font-face must be a path relative to static/ pointing at a font; the build rewrites it)", u.path));
+        }
+    }
+    Ok(())
+}
+
+/// One `url(…)` in the CSS. The range is from the start of `url(` to just after `)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UrlRef {
+    pub start: usize,
+    pub end: usize,
+    pub path: String,
+}
+
+/// Finds every `url(…)`. Allowed only in quoted form inside a top-level `@font-face { … }`.
+/// `url(` anywhere else, or unquoted, is an error (2026-11-18. So fonts are served from the same site. plan 11.2).
+/// Strings and comments are not read.
+pub fn font_face_urls(css: &str) -> Result<Vec<UrlRef>, String> {
+    let b = css.as_bytes();
+    let line = |at: usize| css[..at].matches('\n').count() + 1;
+    let mut found = Vec::new();
+    // The prelude of the open block (the text before `{`)
+    let mut stack: Vec<String> = Vec::new();
+    let mut prelude = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b[i..].starts_with(b"/*") => {
+                i = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+                continue;
+            }
+            q @ (b'"' | b'\'') => {
+                let end = css[i + 1..].find(q as char).map_or(b.len(), |e| i + 1 + e + 1);
+                prelude.push_str(&css[i..end]);
+                i = end;
+                continue;
+            }
+            // { } ; are not added to the prelude (so the previous } does not leak into the next rule's prelude)
+            b'{' => {
+                stack.push(prelude.trim().to_ascii_lowercase());
+                prelude.clear();
+                i += 1;
+                continue;
+            }
+            b'}' => {
+                stack.pop();
+                prelude.clear();
+                i += 1;
+                continue;
+            }
+            b';' => {
+                prelude.clear();
+                i += 1;
+                continue;
+            }
+            _ if b[i..].len() >= 4 && b[i..i + 4].eq_ignore_ascii_case(b"url(") && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'-' | b'_'))) => {
+                if !(stack.len() == 1 && stack[0] == "@font-face") {
+                    return Err(format!("line {}: url(…) is allowed only inside a top-level @font-face (images and other sites cannot be loaded)", line(i)));
+                }
+                let mut j = i + 4;
+                while j < b.len() && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let Some(&q) = b.get(j).filter(|c| matches!(c, b'"' | b'\'')) else {
+                    return Err(format!("line {}: quote the argument of url()", line(i)));
+                };
+                let Some(close) = css[j + 1..].find(q as char).map(|e| j + 1 + e) else {
+                    return Err(format!("line {}: the quote in url() is not closed", line(i)));
+                };
+                let path = css[j + 1..close].to_string();
+                let mut k = close + 1;
+                while k < b.len() && b[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if b.get(k) != Some(&b')') {
+                    return Err(format!("line {}: url() is not closed", line(i)));
+                }
+                found.push(UrlRef { start: i, end: k + 1, path });
+                i = k + 1;
+                continue;
+            }
+            _ => {}
+        }
+        let ch = css[i..].chars().next().unwrap();
+        prelude.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok(found)
+}
+
+/// Separates top-level `@font-face { … }` from the other rules. Returns (`@font-face` only, the rest).
+/// Used to put just the font declarations in a separate, cached file (2026-11-19. The comparison in plan 11.2).
+/// `{` and `}` inside strings and comments are not counted.
+pub fn split_font_faces(css: &str) -> (String, String) {
+    let b = css.as_bytes();
+    let (mut fonts, mut rest) = (String::new(), String::new());
+    let mut depth = 0usize;
+    let mut rule_start = 0usize;
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b[i..].starts_with(b"/*") => {
+                i = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+                continue;
+            }
+            q @ (b'"' | b'\'') => {
+                i = css[i + 1..].find(q as char).map_or(b.len(), |e| i + 1 + e + 1);
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    let rule = &css[rule_start..=i];
+                    // Skip comments and whitespace before the rule
+                    let mut head = rule.trim_start();
+                    while let Some(after) = head.strip_prefix("/*") {
+                        head = after.find("*/").map_or("", |e| &after[e + 2..]).trim_start();
+                    }
+                    if head.to_ascii_lowercase().starts_with("@font-face") {
+                        fonts.push_str(rule.trim());
+                        fonts.push('\n');
+                    } else {
+                        rest.push_str(rule);
+                    }
+                    rule_start = i + 1;
+                }
+            }
+            b';' if depth == 0 => {
+                rest.push_str(&css[rule_start..=i]);
+                rule_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    rest.push_str(&css[rule_start..]);
+    (fonts, rest)
+}
+
+/// Rewrites `url("fonts/x.woff2")` in `@font-face` (a path relative to static/) to the serving path returned by `resolve`.
+/// An error if `resolve` returns `None` (missing, or not a font).
+pub fn rewrite_font_urls(css: &str, resolve: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+    let mut out = String::new();
+    let mut last = 0;
+    for u in font_face_urls(css)? {
+        let Some(to) = resolve(&u.path) else {
+            return Err(format!("line {}: the font in url({:?}) is not in static/ (use a path relative to static/, .woff2 or .woff)", css[..u.start].matches('\n').count() + 1, u.path));
+        };
+        out.push_str(&css[last..u.start]);
+        out.push_str(&format!("url(\"{to}\")"));
+        last = u.end;
+    }
+    out.push_str(&css[last..]);
+    Ok(out)
+}
+
+/// Whether brackets (`{}`, `()`, `[]`) are balanced (not counting inside strings and comments). For an unclosed `(` or `[`,
+/// the browser keeps reading until it closes, so in the combined CSS it can swallow rules from later files
+/// (2026-11-18, added after review feedback). If unbalanced, returns a message with the line number.
+pub fn check_brackets(css: &str) -> Result<(), String> {
+    match bracket_problem(css) {
+        None => Ok(()),
+        Some((at, msg)) => Err(format!("line {}: {msg}", css[..at].matches('\n').count() + 1)),
+    }
+}
+
+/// If brackets are unbalanced, the position (byte offset in `css`) and a message. The caller converts it to a line in the file.
+/// The character after `\` is skipped (`\"` in a string, `\(` or `\[` in a name are neither brackets nor quotes. 2026-11-18).
+fn bracket_problem(css: &str) -> Option<(usize, String)> {
+    let b = css.as_bytes();
+    let mut stack: Vec<(u8, usize)> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => {
+                i += 2;
+                continue;
+            }
+            q @ (b'"' | b'\'') => {
+                let start = i;
+                i += 1;
+                loop {
+                    match b.get(i) {
+                        None | Some(b'\n') => return Some((start, "unclosed string".into())),
+                        Some(b'\\') => i += 2,
+                        Some(&c) if c == q => {
+                            i += 1;
+                            break;
+                        }
+                        _ => i += 1,
+                    }
+                }
+                continue;
+            }
+            b'/' if b[i..].starts_with(b"/*") => {
+                let Some(e) = css[i + 2..].find("*/") else { return Some((i, "unclosed comment".into())) };
+                i += 2 + e + 2;
+                continue;
+            }
+            c @ (b'{' | b'(' | b'[') => stack.push((c, i)),
+            c @ (b'}' | b')' | b']') => {
+                let open = match c {
+                    b'}' => b'{',
+                    b')' => b'(',
+                    _ => b'[',
+                };
+                match stack.pop() {
+                    Some((o, _)) if o == open => {}
+                    Some((o, at)) => {
+                        return Some((at, format!("{1} appears before this {0} is closed", o as char, c as char)));
+                    }
+                    None => return Some((i, format!("unmatched {}", c as char))),
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    stack.last().map(|(o, at)| (*at, format!("this {} is not closed (browsers keep reading until it closes, swallowing the rules of the files that follow)", *o as char)))
+}
+
+/// The file's layer, from its folder (the path relative to src/): a file directly in `components/` whose name starts
+/// with `layout` (in any case: `layout.html`, `Layout_wide.html`) is layout; under `pages/` it is pages; everything else
+/// is components. A file in a folder under `components/` is a part of that component whatever its name
+/// (`components/card/layout_row.html` is components): parts live in their owner's folder, and a name there must not
+/// change the layer (2026-11-28).
+pub fn layer_of(rel: &str) -> &'static str {
+    let direct = rel.strip_prefix("components/").filter(|name| !name.contains('/'));
+    if direct.is_some_and(|name| name.get(..6).is_some_and(|start| start.eq_ignore_ascii_case("layout"))) {
+        "layout"
+    } else if rel.starts_with("pages/") {
+        "pages"
+    } else {
+        "components"
+    }
+}
+
+// ---- HTML side ----
+
+/// Extracts the `<style>` for Light DOM. A `<style>` inside `<template>` is kept if it is declarative Shadow DOM (`shadowrootmode`)
+/// (hashed for CSP), and is an error inside an ordinary `<template>` (when cloned, unrenamed styles would end up in Light DOM).
+/// Returns (the HTML without `<style>`, the extracted CSS and lines, the contents of the kept `<style>`).
+/// Tags are read with `html::start_tag` (`<style>` inside an attribute value is text. 2026-11-18).
+fn extract_light_styles(src: &str) -> Result<(String, Vec<(String, usize)>, Vec<String>), SyntaxError> {
+    let lower = src.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut styles = Vec::new();
+    let mut inline = Vec::new();
+    // For each open <template>, whether it is DSD
+    let mut templates: Vec<bool> = Vec::new();
+    let mut last = 0;
+    let mut i = 0;
+    let line_at = |p: usize| src[..p].matches('\n').count() + 1;
+    while i < b.len() {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
+            i = lower[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            continue;
+        }
+        if html::is_end_tag(&lower, i, "template") {
+            templates.pop();
+            i = html::end_tag_end(&lower, i);
+            continue;
+        }
+        let Some(tag) = html::start_tag(&lower, i) else {
+            i += 1;
+            continue;
+        };
+        match tag.name {
+            "template" => {
+                templates.push(html::is_dsd(&lower, &tag));
+                i = tag.end;
+            }
+            "style" => {
+                let Some(close) = html::find_end_tag(&lower, "style", tag.end) else {
+                    return Err(SyntaxError { line: line_at(i), msg: "<style> is not closed".into() });
+                };
+                let Some(end) = html::plain_end_tag_end(&lower, close, "style") else {
+                    return Err(SyntaxError { line: line_at(close), msg: html::broken_end_tag("style") });
+                };
+                let body = &src[tag.end..close];
+                match templates.last() {
+                    Some(true) => inline.push(body.to_string()),
+                    Some(false) => {
+                        return Err(SyntaxError { line: line_at(i), msg: "<style> is not allowed inside an ordinary <template> (cloning it would insert untransformed styles)".into() })
+                    }
+                    None => {
+                        // Reject attributes (any kind of whitespace). <style > with no attributes is allowed
+                        if !tag.attrs.is_empty() {
+                            return Err(SyntaxError { line: line_at(i), msg: "attributes are not allowed on <style>".into() });
+                        }
+                        out.push_str(&src[last..i]);
+                        // Keep as many newlines as were removed (so template error line numbers do not shift)
+                        out.push_str(&"\n".repeat(src[i..end].matches('\n').count()));
+                        styles.push((body.to_string(), line_at(tag.end)));
+                        last = end;
+                    }
+                }
+                i = end;
+            }
+            // Skip other start tags whole, including attribute values (<style> or <template> inside an attribute value is text)
+            _ => i = tag.end,
+        }
+    }
+    out.push_str(&src[last..]);
+    Ok((out, styles, inline))
+}
+
+/// Returns the value ranges of (quoted) `class` attributes on start tags, in order. Excludes the inside of declarative Shadow DOM
+/// (styles there are not renamed, so classes are not renamed either).
+fn class_attr_ranges(html: &str) -> Vec<(usize, usize)> {
+    class_attrs(html).0
+}
+
+/// Position of an unquoted `class` attribute (if any, `scope_file` rejects it).
+fn unquoted_class_attrs(html: &str) -> Vec<usize> {
+    class_attrs(html).1
+}
+
+fn class_attrs(html: &str) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let lower = html.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let mut out = Vec::new();
+    let mut unquoted = Vec::new();
+    // For each open <template>, whether it is DSD
+    let mut tpl: Vec<bool> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"<!--") {
+            i = lower[i + 4..].find("-->").map_or(b.len(), |e| i + 4 + e + 3);
+            continue;
+        }
+        if html::is_end_tag(&lower, i, "template") {
+            tpl.pop();
+            i = html::end_tag_end(&lower, i);
+            continue;
+        }
+        let Some(tag) = html::start_tag(&lower, i) else {
+            i += 1;
+            continue;
+        };
+        // Ignore tags inside DSD (when any open template is DSD). The start tag of the DSD template itself is checked
+        let inside_dsd = tpl.contains(&true);
+        if !inside_dsd {
+            if let Some(class) = tag.attr("class") {
+                match class.value {
+                    Some(range) if class.quoted => out.push(range),
+                    Some((start, _)) => unquoted.push(start),
+                    None => {}
+                }
+            }
+        }
+        if tag.name == "template" {
+            tpl.push(html::is_dsd(&lower, &tag));
+        }
+        i = tag.end;
+    }
+    (out, unquoted)
+}
+
+/// Words that appear in `class` attributes (excluding words containing interpolation `{…}`).
+fn class_tokens(html: &str) -> BTreeSet<String> {
+    class_attr_ranges(html)
+        .into_iter()
+        .flat_map(|(a, b)| html[a..b].split_ascii_whitespace().filter(|t| !t.contains(['{', '}'])).map(str::to_string).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Renames local classes in a `class` attribute. Other words (`global.css` classes, interpolation) stay as they are.
+fn rewrite_class_attrs(html: &str, local: &BTreeSet<String>, rename: &dyn Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    for (a, b) in class_attr_ranges(html) {
+        out.push_str(&html[last..a]);
+        let value = &html[a..b];
+        let mut k = 0;
+        // Keep whitespace as is and replace only the words
+        while k < value.len() {
+            let rest = &value[k..];
+            let ws = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
+            out.push_str(&rest[..ws]);
+            k += ws;
+            let rest = &value[k..];
+            let word_len = rest.find(|c: char| c.is_ascii_whitespace()).unwrap_or(rest.len());
+            let word = &rest[..word_len];
+            if local.contains(word) {
+                out.push_str(&rename(word));
+            } else {
+                out.push_str(word);
+            }
+            k += word_len;
+        }
+        last = b;
+    }
+    out.push_str(&html[last..]);
+    out
+}
+
+// ---- CSS side ----
+
+struct Reader<'a> {
+    s: &'a str,
+    b: &'a [u8],
+    i: usize,
+    line0: usize,
+}
+
+impl<'a> Reader<'a> {
+    /// Returns an error at the line of `pos` (byte offset in the CSS).
+    fn err_at(&self, pos: usize, msg: impl Into<String>) -> SyntaxError {
+        SyntaxError { line: self.line0 + self.s[..pos.min(self.s.len())].matches('\n').count(), msg: msg.into() }
+    }
+    fn err(&self, msg: impl Into<String>) -> SyntaxError {
+        SyntaxError { line: self.line0 + self.s[..self.i.min(self.s.len())].matches('\n').count(), msg: msg.into() }
+    }
+    /// Skips whitespace and comments
+    fn skip(&mut self) -> Result<(), SyntaxError> {
+        loop {
+            while self.i < self.b.len() && self.b[self.i].is_ascii_whitespace() {
+                self.i += 1;
+            }
+            if self.b[self.i..].starts_with(b"/*") {
+                let Some(e) = self.s[self.i + 2..].find("*/") else { return Err(self.err("unclosed comment")) };
+                self.i += 2 + e + 2;
+                continue;
+            }
+            return Ok(());
+        }
+    }
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+    fn ident(&mut self) -> &'a str {
+        let start = self.i;
+        while self.i < self.b.len() && (self.b[self.i].is_ascii_alphanumeric() || matches!(self.b[self.i], b'-' | b'_')) {
+            self.i += 1;
+        }
+        &self.s[start..self.i]
+    }
+    /// Reads until one of `until` (does not look inside strings and comments). An error if `{` comes first (when `stop_at_brace` is false).
+    fn scan_until(&mut self, until: &[u8]) -> Result<(usize, usize), SyntaxError> {
+        let start = self.i;
+        while self.i < self.b.len() {
+            let c = self.b[self.i];
+            if until.contains(&c) {
+                return Ok((start, self.i));
+            }
+            match c {
+                b'"' | b'\'' => {
+                    let Some(e) = self.s[self.i + 1..].find(c as char) else { return Err(self.err("unclosed string")) };
+                    self.i += 1 + e + 1;
+                }
+                b'/' if self.b[self.i..].starts_with(b"/*") => {
+                    let Some(e) = self.s[self.i + 2..].find("*/") else { return Err(self.err("unclosed comment")) };
+                    self.i += 2 + e + 2;
+                }
+                b'\\' => return Err(self.err("CSS \\ escapes are not allowed")),
+                _ => self.i += 1,
+            }
+        }
+        Ok((start, self.i))
+    }
+}
+
+/// Reads CSS and returns it with local classes renamed by `rename`. Adds `@keyframes` names to `keyframes`.
+fn parse_stylesheet(css: &str, line0: usize, rename: &mut dyn FnMut(&str) -> String, keyframes: &mut BTreeSet<String>) -> Result<String, SyntaxError> {
+    let mut r = Reader { s: css, b: css.as_bytes(), i: 0, line0 };
+    let out = parse_items(&mut r, rename, keyframes, false)?;
+    if r.i < r.b.len() {
+        return Err(r.err("unmatched }"));
+    }
+    Ok(out)
+}
+
+fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str) -> String, keyframes: &mut BTreeSet<String>, nested: bool) -> Result<String, SyntaxError> {
+    let mut out = String::new();
+    loop {
+        r.skip()?;
+        match r.peek() {
+            None => {
+                if nested {
+                    return Err(r.err("{ is not closed"));
+                }
+                return Ok(out);
+            }
+            Some(b'}') if nested => return Ok(out),
+            Some(b'}') => return Err(r.err("unmatched }")),
+            Some(b'@') => {
+                r.i += 1;
+                let name = r.ident().to_ascii_lowercase();
+                match name.as_str() {
+                    "media" => {
+                        let (a, b) = r.scan_until(b"{;}")?;
+                        if r.peek() != Some(b'{') {
+                            return Err(r.err("missing { after @media"));
+                        }
+                        if let Some((at, msg)) = bracket_problem(&r.s[a..b]) {
+                            return Err(r.err_at(a + at, format!("brackets in the @media condition: {msg}")));
+                        }
+                        let prelude = r.s[a..b].trim().to_string();
+                        if prelude.to_ascii_lowercase().contains("url(") {
+                            return Err(r.err("url(…) is not allowed"));
+                        }
+                        r.i += 1;
+                        let inner = parse_items(r, rename, keyframes, true)?;
+                        r.i += 1; // }
+                        out.push_str(&format!("@media {prelude}{{{inner}}}\n"));
+                    }
+                    "keyframes" => {
+                        r.skip()?;
+                        let kname = r.ident().to_string();
+                        if kname.is_empty() {
+                            return Err(r.err("missing @keyframes name"));
+                        }
+                        r.skip()?;
+                        if r.peek() != Some(b'{') {
+                            return Err(r.err("missing { after the @keyframes name"));
+                        }
+                        let start = r.i;
+                        r.i += 1;
+                        // The content is a sequence of "from / to / % { declarations }"
+                        loop {
+                            r.skip()?;
+                            match r.peek() {
+                                Some(b'}') => {
+                                    r.i += 1;
+                                    break;
+                                }
+                                None => return Err(r.err("@keyframes is not closed")),
+                                _ => {
+                                    let (a, b) = r.scan_until(b"{};")?;
+                                    if r.peek() != Some(b'{') || !r.s[a..b].trim().bytes().all(|c| c.is_ascii_alphanumeric() || b"%., ".contains(&c)) {
+                                        return Err(r.err("@keyframes may contain only from, to, percentages, and { declarations }"));
+                                    }
+                                    r.i += 1;
+                                    declarations(r)?;
+                                    r.i += 1;
+                                }
+                            }
+                        }
+                        keyframes.insert(kname.clone());
+                        out.push_str(&format!("@keyframes {kname} {}\n", &r.s[start + r.s[start..].find('{').unwrap()..r.i]));
+                    }
+                    "" => return Err(r.err("missing name after @")),
+                    other => {
+                        return Err(r.err(format!(
+                            "@{other} is not allowed in component and page CSS (only @media and @keyframes are; the build adds @layer; put @supports, @font-face, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)"
+                        )))
+                    }
+                }
+            }
+            Some(_) => {
+                let (a, b) = r.scan_until(b"{;}")?;
+                if r.peek() != Some(b'{') {
+                    return Err(r.err("missing { after the selector"));
+                }
+                let selector = transform_selectors(r, &r.s[a..b], rename)?;
+                r.i += 1;
+                let decls = declarations(r)?;
+                r.i += 1; // }
+                out.push_str(&format!("{selector}{{{decls}}}\n"));
+            }
+        }
+    }
+}
+
+/// Declarations from after `{` to before `}`. `{` is not allowed inside (nesting). Neither are `!important` and `url(`.
+fn declarations(r: &mut Reader) -> Result<String, SyntaxError> {
+    let (a, b) = r.scan_until(b"{}")?;
+    match r.peek() {
+        Some(b'{') => return Err(r.err("CSS nesting is not allowed (write selectors at a single level)")),
+        None => return Err(r.err("{ is not closed")),
+        _ => {}
+    }
+    let text = &r.s[a..b];
+    if let Some((at, msg)) = bracket_problem(text) {
+        return Err(r.err_at(a + at, format!("brackets in a declaration: {msg}")));
+    }
+    let plain = strip_strings_and_comments(text).to_ascii_lowercase();
+    // There may be whitespace, newlines, or tabs between ! and important
+    if plain.split('!').skip(1).any(|rest| rest.trim_start().starts_with("important")) {
+        return Err(r.err("!important is not allowed in component and page CSS (global.css only; it reverses @layer order, so pages could no longer override shared styles)"));
+    }
+    if plain.contains("url(") {
+        return Err(r.err("url(…) is not allowed"));
+    }
+    Ok(text.trim().to_string())
+}
+
+fn strip_strings_and_comments(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                let q = b[i] as char;
+                i = s[i + 1..].find(q).map_or(b.len(), |e| i + 1 + e + 1);
+                out.push_str("\"\"");
+            }
+            b'/' if b[i..].starts_with(b"/*") => i = s[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2),
+            _ => {
+                let ch = s[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    out
+}
+
+const PSEUDO_CLASSES: &[&str] = &[
+    "hover", "focus", "focus-visible", "focus-within", "active", "visited", "link", "disabled", "enabled", "checked",
+    "required", "optional", "invalid", "valid", "placeholder-shown", "empty", "first-child", "last-child", "only-child",
+    "first-of-type", "last-of-type", "only-of-type", "target", "defined", "open",
+];
+const PSEUDO_ELEMENTS: &[&str] = &["before", "after", "placeholder", "marker", "selection", "first-line", "first-letter", "backdrop"];
+const PSEUDO_FUNCTIONS: &[&str] = &["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"];
+
+/// Reads a selector list and returns it with local classes renamed.
+fn transform_selectors(r: &Reader, text: &str, rename: &mut dyn FnMut(&str) -> String) -> Result<String, SyntaxError> {
+    // Remove comments (not replaced with whitespace: .card/**/:hover is the card's own hover, not a descendant). Split the list on , only outside [ ], ( ), and quotes
+    let text = remove_comments(text).map_err(|msg| r.err(format!("selector {:?}: {msg}", text.trim())))?;
+    let mut out = Vec::new();
+    for branch in split_top_level_commas(&text) {
+        out.push(transform_branch(r, branch.trim(), rename)?);
+    }
+    Ok(out.join(", "))
+}
+
+/// Removes comments from a selector (strings are left alone). A comment is not whitespace, so surrounding whitespace is kept as is
+/// (2026-11-18, fixed after review feedback. Before, it was replaced with whitespace and .card/**/:hover became a descendant hover).
+/// Forms where removing the comment joins two names (.card/**/h2 becomes .cardh2) change the meaning, so they are rejected.
+fn remove_comments(s: &str) -> Result<String, String> {
+    let name = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                let q = b[i] as char;
+                let end = s[i + 1..].find(q).map_or(b.len(), |e| i + 1 + e + 1);
+                out.push_str(&s[i..end]);
+                i = end;
+            }
+            b'/' if b[i..].starts_with(b"/*") => {
+                let end = s[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+                if name(out.chars().last()) && name(s[end..].chars().next()) {
+                    return Err("a comment used to separate names is not supported (removing it would join the names; add a space)".into());
+                }
+                i = end;
+            }
+            _ => {
+                let ch = s[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Splits on `,` outside `[ ]`, `( )`, and quotes.
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let b = s.as_bytes();
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut quote: Option<u8> = None;
+    let mut start = 0;
+    for (i, &c) in b.iter().enumerate() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b'[' | b'(') => depth += 1,
+            (None, b']' | b')') => depth -= 1,
+            (None, b',') if depth == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&s[start..]);
+    parts
+}
+
+fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> String) -> Result<String, SyntaxError> {
+    let err = |msg: String| r.err(format!("selector {sel:?}: {msg}"));
+    if sel.is_empty() {
+        return Err(err("empty".into()));
+    }
+    let b = sel.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut first_compound = true;
+    let mut first_has_class = false;
+    let read_ident = |i: &mut usize| -> &str {
+        let start = *i;
+        while *i < b.len() && (b[*i].is_ascii_alphanumeric() || matches!(b[*i], b'-' | b'_')) {
+            *i += 1;
+        }
+        &sel[start..*i]
+    };
+    while i < b.len() {
+        match b[i] {
+            c if c.is_ascii_whitespace() || c == b'>' => {
+                // Combinators: whitespace (descendant) and > (child)
+                let mut child = false;
+                while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'>') {
+                    if b[i] == b'>' {
+                        if child {
+                            return Err(err("consecutive >".into()));
+                        }
+                        child = true;
+                    }
+                    i += 1;
+                }
+                if first_compound && !first_has_class {
+                    return Err(err("the first compound has no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
+                }
+                first_compound = false;
+                out.push_str(if child { " > " } else { " " });
+            }
+            b'+' | b'~' => return Err(err("sibling combinators (+, ~) are not allowed".into())),
+            b'.' => {
+                i += 1;
+                let name = read_ident(&mut i);
+                if name.is_empty() {
+                    return Err(err("missing class name after .".into()));
+                }
+                if first_compound {
+                    first_has_class = true;
+                }
+                out.push('.');
+                out.push_str(&rename(name));
+            }
+            b'#' => return Err(err("ID selectors are not allowed (use a class)".into())),
+            b'*' => {
+                out.push('*');
+                i += 1;
+            }
+            b'[' => {
+                // Look for a ] outside quotes (so a value like [data-sep="]"] is not cut in the middle)
+                let Some(end) = attr_end(sel, i) else { return Err(err("[ is not closed".into())) };
+                let inner = &sel[i + 1..end];
+                let name: String = inner.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+                if name.is_empty() {
+                    return Err(err("missing attribute name".into()));
+                }
+                if name.eq_ignore_ascii_case("class") {
+                    return Err(err("attribute selectors on class are not allowed (the string inside is not renamed, so the CSS would stop matching; express state with data-* or aria-*)".into()));
+                }
+                let rest = inner[name.len()..].trim();
+                if !rest.is_empty() {
+                    let ops = ["~=", "|=", "^=", "$=", "*=", "="];
+                    let Some(op) = ops.iter().find(|o| rest.starts_with(**o)) else { return Err(err(format!("unsupported attribute operator {rest:?}"))) };
+                    let value = rest[op.len()..].trim();
+                    let value = value.strip_suffix(" i").or_else(|| value.strip_suffix(" s")).unwrap_or(value).trim();
+                    let quoted = (value.starts_with('"') && value.ends_with('"') || value.starts_with('\'') && value.ends_with('\'')) && value.len() >= 2;
+                    let ident = !value.is_empty() && value.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_');
+                    if !quoted && !ident {
+                        return Err(err(format!("quote the attribute value {value:?}")));
+                    }
+                    if quoted && value[1..value.len() - 1].contains([']', '\\']) {
+                        return Err(err("] and \\ are not allowed in an attribute value".into()));
+                    }
+                }
+                out.push_str(&sel[i..=end]);
+                i = end + 1;
+            }
+            b':' => {
+                let element = b.get(i + 1) == Some(&b':');
+                i += if element { 2 } else { 1 };
+                let name = read_ident(&mut i).to_ascii_lowercase();
+                if element && name == "highlight" {
+                    // ::highlight(name) (CSS Custom Highlight API. 2026-11-18). The name is registered in JS CSS.highlights and is a
+                    // page-wide name, so it is not renamed like a local class. Only one identifier is allowed in the parentheses
+                    if b.get(i) != Some(&b'(') {
+                        return Err(err("::highlight must be written as ::highlight(name)".into()));
+                    }
+                    let Some(end) = sel[i..].find(')').map(|e| i + e) else { return Err(err("( is not closed".into())) };
+                    let arg = sel[i + 1..end].trim();
+                    let ident = arg.bytes().next().is_some_and(|c| c.is_ascii_alphabetic() || c == b'_' || c == b'-')
+                        && arg.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
+                    if !ident {
+                        return Err(err(format!("::highlight() takes a single name (starting with a letter; only alphanumerics, -, and _): {arg:?}")));
+                    }
+                    out.push_str(&format!("::highlight({arg})"));
+                    i = end + 1;
+                } else if element {
+                    if !PSEUDO_ELEMENTS.contains(&name.as_str()) {
+                        return Err(err(format!("the pseudo-element ::{name} is not supported yet")));
+                    }
+                    out.push_str(&format!("::{name}"));
+                } else if b.get(i) == Some(&b'(') {
+                    if !PSEUDO_FUNCTIONS.contains(&name.as_str()) {
+                        return Err(err(format!(":{name}() is not supported yet")));
+                    }
+                    let Some(end) = sel[i..].find(')').map(|e| i + e) else { return Err(err("( is not closed".into())) };
+                    let arg = sel[i + 1..end].trim();
+                    if arg.is_empty() || !arg.bytes().all(|c| c.is_ascii_digit() || b"n+- ".contains(&c)) && arg != "odd" && arg != "even" {
+                        return Err(err(format!(":{name}() takes only an An+B expression (2n+1, odd, even, and so on)")));
+                    }
+                    out.push_str(&format!(":{name}({arg})"));
+                    i = end + 1;
+                } else {
+                    if !PSEUDO_CLASSES.contains(&name.as_str()) {
+                        return Err(err(format!("the pseudo-class :{name} is not supported yet")));
+                    }
+                    out.push_str(&format!(":{name}"));
+                }
+            }
+            c if c.is_ascii_alphabetic() => {
+                let name = read_ident(&mut i);
+                out.push_str(name);
+            }
+            b'\\' => return Err(err("\\ escapes are not allowed".into())),
+            c => return Err(err(format!("unexpected {:?}", c as char))),
+        }
+    }
+    if first_compound && !first_has_class {
+        return Err(err("no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
+    }
+    Ok(out)
+}
+
+/// From the position of `[`, finds the position of the `]` outside quotes.
+fn attr_end(sel: &str, open: usize) -> Option<usize> {
+    let b = sel.as_bytes();
+    let mut quote: Option<u8> = None;
+    for (k, &c) in b.iter().enumerate().skip(open + 1) {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b']') => return Some(k),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Loosely collects `global.css` class names and `@keyframes` names (global.css is not checked and is included as is, so this reads it only to detect name collisions).
+fn lenient_names(css: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let text = strip_strings_and_comments(css);
+    let b = text.as_bytes();
+    let mut classes = BTreeSet::new();
+    let mut keyframes = BTreeSet::new();
+    let mut prelude_start = 0;
+    // Only look at "the chunk before {" (a selector or @ rule). A . inside declarations is ignored
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'{' => {
+                let prelude = text[prelude_start..i].trim();
+                if let Some(rest) = prelude.strip_prefix("@keyframes") {
+                    keyframes.insert(rest.trim().to_string());
+                } else if !prelude.starts_with('@') {
+                    let pb = prelude.as_bytes();
+                    let mut k = 0;
+                    while k < pb.len() {
+                        if pb[k] == b'.' && pb.get(k + 1).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_' || *c == b'-') {
+                            let s = k + 1;
+                            k += 1;
+                            while k < pb.len() && (pb[k].is_ascii_alphanumeric() || matches!(pb[k], b'-' | b'_')) {
+                                k += 1;
+                            }
+                            classes.insert(prelude[s..k].to_string());
+                        } else {
+                            k += 1;
+                        }
+                    }
+                }
+                prelude_start = i + 1;
+            }
+            b'}' => {
+                prelude_start = i + 1;
+            }
+            b';' => prelude_start = i + 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    (classes, keyframes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope(src: &str) -> Result<Scoped, SyntaxError> {
+        scope_file("components/Counter.html", src)
+    }
+
+    #[test]
+    fn scopes_classes_in_css_and_html() {
+        let s = scope("<style>\n.counter { display: flex }\n.counter button, .counter > .label { min-width: 2rem }\n</style>\n<div class=\"counter big\"><span class=\"label\">{x}</span><button>-</button></div>").unwrap();
+        let c = local_class_name("components/Counter.html", "counter");
+        let l = local_class_name("components/Counter.html", "label");
+        assert!(c.starts_with("counter_") && c.len() == "counter_".len() + 6);
+        assert!(!s.html.contains("<style"), "{}", s.html);
+        assert!(s.html.contains(&format!("class=\"{c} big\"")), "{}", s.html);
+        assert!(s.html.contains(&format!("class=\"{l}\"")), "{}", s.html);
+        assert!(s.html.contains("{x}"), "interpolation is kept as is");
+        assert!(s.css.contains(&format!(".{c}{{display: flex}}")), "{}", s.css);
+        assert!(s.css.contains(&format!(".{c} button, .{c} > .{l}{{")), "{}", s.css);
+        assert_eq!(s.classes, ["counter", "label"].into_iter().map(String::from).collect());
+        // Same file and same class always give the same name (they match even if the macros and the build call it separately)
+        assert_eq!(scope("<style>.counter{a:b}</style><p class=\"counter\">").unwrap().html, format!("<p class=\"{c}\">"));
+        // A different file gives a different name
+        assert_ne!(local_class_name("components/Other.html", "counter"), c);
+    }
+
+    #[test]
+    fn keeps_dsd_styles_and_placeholders() {
+        let s = scope("<x-c><template shadowrootmode=\"open\"><style>:host{display:block}</style><b class=\"in\"></b></template></x-c><style>.box{a:b}</style><p class=\"box {kind}\"></p>").unwrap();
+        assert_eq!(s.inline_styles, vec![":host{display:block}".to_string()]);
+        assert!(s.html.contains("<style>:host{display:block}</style>"), "the DSD <style> is kept");
+        assert!(s.html.contains("class=\"in\""), "classes inside DSD are not renamed");
+        assert!(s.html.contains(&format!("class=\"{} {{kind}}\"", local_class_name("components/Counter.html", "box"))), "{}", s.html);
+        // Classes inside an ordinary <template> are renamed, because it is cloned into Light DOM
+        let t = scope("<style>.row{a:b}</style><template><li class=\"row\"></li></template>").unwrap();
+        assert!(t.html.contains(&local_class_name("components/Counter.html", "row")));
+    }
+
+    #[test]
+    fn refuses_what_it_cannot_read() {
+        for (bad, why) in [
+            ("<style>.c{color:red !important}</style><p class=c>", "!important"),
+            ("<style>.c{background:url(x.png)}</style><p class=\"c\">", "url"),
+            ("<style>button{a:b}</style>", "no local class in the first compound"),
+            ("<style>.c, button{a:b}</style><p class=\"c\">", "one branch has no local class"),
+            ("<style>div .c{a:b}</style><p class=\"c\">", "no local class in the first compound"),
+            ("<style>.c + .d{a:b}</style><p class=\"c d\">", "sibling combinator"),
+            ("<style>.c ~ p{a:b}</style><p class=\"c\">", "sibling combinator"),
+            ("<style>#x{a:b}</style>", "ID"),
+            ("<style>.c[class~=\"c\"]{a:b}</style><p class=\"c\">", "attribute selector on class"),
+            ("<style>.c:is(.d){a:b}</style><p class=\"c d\">", ":is()"),
+            ("<style>.c:nth-child(.d){a:b}</style><p class=\"c d\">", "selector inside :nth-child"),
+            ("<style>.c{a:b; .d{e:f}}</style><p class=\"c d\">", "nesting"),
+            ("<style>@import \"x.css\";</style>", "@import"),
+            ("<style>@layer x{.c{a:b}}</style><p class=\"c\">", "@layer"),
+            ("<style>@font-face{font-family:x}</style>", "@font-face"),
+            ("<style>.c{a:b}</style><p class=\"other\">", "class in the CSS but not in any class attribute"),
+            ("<style>.c.open{a:b}</style><p class=\"c\">", "class meant to be toggled by JS"),
+            ("<style>.c{a:b}", "<style> not closed"),
+            ("<style>.c{a:b}</style><template><style>.d{}</style></template><p class=\"c\">", "<style> inside an ordinary <template>"),
+            ("<style>.c\\:x{a:b}</style>", "escape"),
+            ("<style media=\"print\">.c{a:b}</style><p class=\"c\">", "<style> attribute"),
+            ("<style>.c{a:b}}</style><p class=\"c\">", "extra }"),
+        ] {
+            assert!(scope(bad).is_err(), "{why}: {bad}");
+        }
+    }
+
+    #[test]
+    fn reads_what_it_promises() {
+        let s = scope(
+            "<style>/* comment */\n.c::before{content:\"} { !important url(\"}\n.c[data-open], .c[aria-expanded=\"true\"] > span:first-child{a:b}\n.c li:nth-child(2n+1):hover{a:b}\n@media (min-width: 40em){.c{a:b}}\n@keyframes spin{from{transform:rotate(0)}to{transform:rotate(1turn)}}\n.c *{a:b}\n</style><ul class=\"c\"></ul>",
+        )
+        .unwrap();
+        assert!(s.keyframes.contains("spin"));
+        let c = local_class_name("components/Counter.html", "c");
+        assert!(s.css.contains(&format!(".{c}[data-open], .{c}[aria-expanded=\"true\"] > span:first-child")), "{}", s.css);
+        assert!(s.css.contains("@media (min-width: 40em){"), "{}", s.css);
+        assert!(s.css.contains("content:\"} { !important url(\""), "strings are neither rewritten nor checked: {}", s.css);
+    }
+
+    #[test]
+    fn review_cases_2026_11_18() {
+        let c = local_class_name("components/Counter.html", "card");
+        // Comments in selectors and , inside attribute values can be read
+        let s = scope("<style>.card /* heading */ h2{a:b}\n.card,\n/* note */\n.card p{a:b}\n.card[data-sep=\",\"]{a:b}</style><div class=\"card\">").unwrap();
+        assert!(s.css.contains(&format!(".{c} h2{{")), "{}", s.css);
+        assert!(s.css.contains(&format!(".{c}, .{c} p{{")), "{}", s.css);
+        assert!(s.css.contains(&format!(".{c}[data-sep=\",\"]{{")), "{}", s.css);
+        // !important does not slip through with whitespace between ! and important (newlines, tabs, two or more)
+        for bad in ["!\nimportant", "!\timportant", "!  important", "! IMPORTANT"] {
+            assert!(scope(&format!("<style>.card{{color:red {bad}}}</style><p class=\"card\">")).is_err(), "{bad:?}");
+        }
+        assert!(scope("<style>@media (URL(x)){.card{a:b}}</style><p class=\"card\">").is_err(), "URL( in @media, uppercase too");
+        // <style> attributes are rejected regardless of the kind of whitespace. <style > with no attributes is allowed
+        assert!(scope("<style\nmedia=\"print\">.card{a:b}</style><p class=\"card\">").is_err());
+        assert!(scope("<style\tid=\"x\">.card{a:b}</style><p class=\"card\">").is_err());
+        assert!(scope("<style >.card{a:b}</style><p class=\"card\">").is_ok());
+        // </styles> is not an end tag (reads up to the </style> after it)
+        assert!(scope("<style>.card{content:\"</styles>\"}</style><p class=\"card\">").is_ok());
+        // Unquoted class attributes are rejected (they cannot be rewritten, so styles would stop applying)
+        assert!(scope("<style>.card{a:b}</style><div class=\"card\"><p class=card></p></div>").is_err());
+    }
+
+    #[test]
+    fn comments_do_not_change_what_a_selector_matches() {
+        let c = local_class_name("components/Counter.html", "card");
+        // A comment is not whitespace: .card/**/:hover is the card's own hover (not a descendant)
+        let s = scope("<style>.card/**/:hover{a:b}\n.card /**/ h2{a:b}\n.card/* x */ > p{a:b}</style><div class=\"card\">").unwrap();
+        assert!(s.css.contains(&format!(".{c}:hover{{")), "{}", s.css);
+        assert!(s.css.contains(&format!(".{c} h2{{")), "{}", s.css);
+        assert!(s.css.contains(&format!(".{c} > p{{")), "{}", s.css);
+        // Joining names with a comment changes the meaning, so it is rejected (.card/**/h2 is not .cardh2)
+        assert!(scope("<style>.card/**/h2{a:b}</style><div class=\"card\">").is_err());
+    }
+
+    #[test]
+    fn dsd_is_read_from_the_attribute() {
+        // Declarative Shadow DOM only when the shadowrootmode attribute is open or closed
+        let note = scope("<style>.row{a:b}</style><template data-note=\"shadowrootmode\"><li class=\"row\"></li></template>").unwrap();
+        assert!(note.html.contains(&local_class_name("components/Counter.html", "row")), "classes inside an ordinary <template> are renamed: {}", note.html);
+        assert!(scope("<template data-note=\"shadowrootmode\"><style>.x{}</style></template>").is_err(), "<style> inside an ordinary <template> is rejected");
+        assert!(scope("<template shadowrootmode=\"bogus\"><style>.x{}</style></template>").is_err(), "a value other than open or closed means an ordinary <template>");
+        for dsd in ["<template shadowrootmode=\"open\">", "<template shadowrootmode='closed'>", "<template SHADOWROOTMODE=OPEN>", "<template data-a=\"1\" shadowrootmode=\"open\">"] {
+            let s = scope(&format!("<x-c>{dsd}<style>:host{{}}</style><b class=\"in\"></b></template></x-c>")).unwrap();
+            assert_eq!(s.inline_styles, vec![":host{}".to_string()], "{dsd}");
+            assert!(s.html.contains("class=\"in\""), "{dsd}");
+        }
+    }
+
+    #[test]
+    fn unbalanced_parens_and_brackets_are_refused() {
+        // An unclosed ( or [ makes the browser read on until it closes, which can swallow rules from later files in the combined CSS
+        for bad in [
+            "<style>.card{color:rgb(0,0,0;}</style><p class=\"card\">",
+            "<style>.card{width:calc((1px + 2px);}</style><p class=\"card\">",
+            "<style>.card{grid-template-areas:[a;}</style><p class=\"card\">",
+            "<style>.card{width:calc(1px));}</style><p class=\"card\">",
+            "<style>@media (min-width: 40em{.card{a:b}}</style><p class=\"card\">",
+        ] {
+            assert!(scope(bad).is_err(), "{bad}");
+        }
+        assert!(scope("<style>.card{color:rgb(0,0,0);content:\"(\"}</style><p class=\"card\">").is_ok(), "( inside a string is not counted");
+        let files = vec![(String::from("pages/A.html"), scope_file("pages/A.html", "<style>.x{a:b}</style><p class=\"x\">").unwrap())];
+        for bad in ["body{color:rgb(0,0,0;}", "a{b:[c}", "a{b:c)}"] {
+            assert!(site_css(&files, Some(bad)).is_err(), "global.css: {bad}");
+        }
+        assert!(site_css(&files, Some("a::before{content:\"(\"}")).is_ok());
+    }
+
+    #[test]
+    fn bracket_check_reads_escapes_and_reports_the_file_line() {
+        let files = vec![(String::from("pages/A.html"), scope_file("pages/A.html", "<style>.x{a:b}</style><p class=\"x\">").unwrap())];
+        // The character after \ is neither a bracket nor a quote (only global.css can use \)
+        assert!(site_css(&files, Some(r#"a::before{content:"\"("}"#)).is_ok());
+        assert!(site_css(&files, Some(r".w-\[1px\]{width:1px} .a\({b:c}")).is_ok());
+        assert!(site_css(&files, Some(r#"a{b:rgb(0,0,0;}"#)).is_err());
+        // The line is the file line of the unclosed ( (not a line inside the declaration block or the line where the block ends)
+        let e = scope_file("pages/A.html", "<p class=\"c\"></p>\n<style>\n.c{\n  a:b;\n  color:rgb(0,0,0;\n}\n</style>").unwrap_err();
+        assert_eq!(e.line, 5, "{e:?}");
+        assert!(!e.msg.contains("line "), "only one line number: {e:?}");
+        let e = scope_file("pages/A.html", "<p class=\"c\"></p>\n<style>\n@media (min-width:\n  40em{.c{a:b}}\n</style>").unwrap_err();
+        assert_eq!(e.line, 3, "{e:?}");
+    }
+
+    #[test]
+    fn style_text_inside_attribute_values_is_not_css() {
+        // <style> inside an attribute value is text to an HTML parser. It is not extracted as CSS
+        let s = scope("<style>.card{a:b}</style><p class=\"card\" title=\"example <style>.card{color:red}</style>\">x</p>").unwrap();
+        assert!(s.html.contains("title=\"example <style>.card{color:red}</style>\""), "{}", s.html);
+        assert!(!s.css.contains("color:red"), "{}", s.css);
+        // <template shadowrootmode> inside an attribute value is not a tag either
+        let t = scope("<style>.row{a:b}</style><p title='<template shadowrootmode=\"open\">'></p><li class=\"row\"></li>").unwrap();
+        assert!(t.html.contains(&local_class_name("components/Counter.html", "row")), "{}", t.html);
+    }
+
+    #[test]
+    fn global_css_is_checked() {
+        let f = |rel: &str, src: &str| (rel.to_string(), scope_file(rel, src).unwrap());
+        let files = vec![f("pages/A.html", "<style>.x{a:b}</style><p class=\"x\">")];
+        assert!(site_css(&files, Some("body{margin:0}\n@supports (display:grid){.g{display:grid}}\n@font-face{font-family:x;src:local(x)}")).is_ok());
+        for (bad, why) in [
+            ("body{margin:0}}\na{color:red}", "extra } (@layer global closes early and the rest ends up outside the layer)"),
+            ("body{margin:0", "{ not closed"),
+            ("body{margin:0} /* forgot to close", "comment not closed"),
+            ("a::before{content:\"x}", "string not closed"),
+            ("@import \"x.css\";", "@import"),
+            ("@charset \"utf-8\";", "@charset"),
+            ("@namespace svg url(x);", "@namespace"),
+            ("@font-face{font-family:x;src:url(x.woff2)}", "url("),
+            ("body{background:URL(x.png)}", "URL("),
+        ] {
+            assert!(site_css(&files, Some(bad)).is_err(), "{why}: {bad}");
+        }
+    }
+
+    #[test]
+    fn font_face_urls_only() {
+        // Only quoted url() inside @font-face. The build rewrites it to a static/ path (2026-11-18)
+        let css = "@font-face { font-family: \"Serif\"; src: url(\"fonts/a.woff2\") format(\"woff2\"), url( 'fonts/b.woff' ); unicode-range: U+3000-30FF; }\nbody { font-family: Serif; }";
+        let resolve = |p: &str| match p {
+            "fonts/a.woff2" => Some("/static/fonts/a.0123456789abcdef.woff2".to_string()),
+            "fonts/b.woff" => Some("/static/fonts/b.0123456789abcdef.woff".to_string()),
+            _ => None,
+        };
+        let out = rewrite_font_urls(css, &resolve).unwrap();
+        assert!(out.contains("url(\"/static/fonts/a.0123456789abcdef.woff2\") format(\"woff2\")") && out.contains("url(\"/static/fonts/b.0123456789abcdef.woff\");"), "{out}");
+        assert!(check_global(&out).is_ok());
+        // The form before rewriting (a relative path) is stopped by check_global (it is not shipped without going through the build)
+        assert!(check_global(css).is_err());
+        // Outside @font-face, nested, unquoted, missing file, not closed
+        for bad in [
+            "body { background: url(\"img/a.png\"); }",
+            "@media screen { @font-face { src: url(\"fonts/a.woff2\"); } }",
+            "@font-face { src: url(fonts/a.woff2); }",
+            "@font-face { src: url(\"fonts/none.woff2\"); }",
+            "@font-face { src: url(\"fonts/a.woff2\"; }",
+            "@font-face { src: URL(\"https://evil.example/a.woff2\"); }",
+        ] {
+            assert!(rewrite_font_urls(bad, &resolve).is_err(), "{bad}");
+        }
+        // Two @font-face in a row are read correctly (the previous } does not leak into the next prelude)
+        let two = "@font-face { src: url(\"fonts/a.woff2\"); }\n@font-face { src: url(\"fonts/b.woff\"); }";
+        assert_eq!(font_face_urls(two).unwrap().len(), 2);
+        // url( inside strings and comments is not read
+        assert!(font_face_urls("/* url(x) */ a::after { content: \"url(x)\"; }").unwrap().is_empty());
+    }
+
+    #[test]
+    fn split_font_faces_only_top_level() {
+        let css = "/* c { } */\n@font-face { font-family: A; src: url(\"/static/a.woff2\"); }\nbody { content: \"}\"; }\n@media print { body { color: red; } }\n@font-face{font-family:B}";
+        let (fonts, rest) = split_font_faces(css);
+        assert_eq!(fonts.matches("@font-face").count(), 2, "{fonts}");
+        assert!(!rest.contains("@font-face") && rest.contains("body { content: \"}\"; }") && rest.contains("@media print"), "{rest}");
+    }
+
+    #[test]
+    fn highlight_pseudo_element() {
+        // Component CSS can use ::highlight(name) too. The name is not renamed (to match the CSS.highlights name. 2026-11-18)
+        let s = scope_file("pages/A.html", "<p class=\"body\">x</p><style>.body::highlight(hl-yellow) { background: #ff0; } .body ::highlight( hl_2 ) { color: red; }</style>").unwrap();
+        let body = local_class_name("pages/A.html", "body");
+        assert!(s.css.contains(&format!(".{body}::highlight(hl-yellow)")), "{}", s.css);
+        assert!(s.css.contains(&format!(".{body} ::highlight(hl_2)")), "{}", s.css);
+        assert!(!s.css.contains("::highlight(hl-yellow_"), "the name is not renamed: {}", s.css);
+        // Only one name inside the parentheses
+        for bad in ["::highlight", "::highlight()", "::highlight(a, b)", "::highlight(.a)", "::highlight(1a)", "::highlight(a b)", "::highlight(\"a\")", "::highlight(a"] {
+            let src = format!("<p class=\"body\">x</p><style>.body{bad} {{ color: red; }}</style>");
+            assert!(scope_file("pages/A.html", &src).is_err(), "{bad}");
+        }
+        // global.css could already use it (its selectors are not parsed)
+        assert!(check_global("::highlight(hl-yellow) { background: #ff0; }").is_ok());
+    }
+
+    #[test]
+    fn site_css_layers_and_conflicts() {
+        let f = |rel: &str, src: &str| (rel.to_string(), scope_file(rel, src).unwrap());
+        let files = vec![
+            f("pages/List.html", "<style>.grid{a:b}</style><div class=\"grid\">"),
+            f("components/Layout.html", "<style>.frame{a:b}</style><div class=\"frame\">"),
+            f("components/Toc.html", "<style>.toc{a:b}</style><nav class=\"toc\">"),
+        ];
+        let css = site_css(&files, Some("body{margin:0}\n.btn{a:b}\n@media (prefers-reduced-motion: reduce){*{animation:none !important}}")).unwrap();
+        let at = |s: &str| css.find(s).unwrap_or_else(|| panic!("{s} missing: {css}"));
+        assert!(css.starts_with("@layer global, layout, components, pages;"));
+        assert!(at("@layer global {") < at("@layer layout {") && at("@layer layout {") < at("@layer components {") && at("@layer components {") < at("@layer pages {"));
+        assert!(at("frame_") > at("@layer layout {") && at("toc_") > at("@layer components {") && at("grid_") > at("@layer pages {"));
+        // A local class and a global.css class with the same name
+        let clash = vec![f("components/Buy.html", "<style>.btn{a:b}</style><button class=\"btn\">")];
+        assert!(site_css(&clash, Some(".btn{a:b}")).unwrap_err().contains(".btn"));
+        // Overlapping @keyframes names
+        let k = |rel: &str| f(rel, "<style>@keyframes spin{from{a:b}}.x{animation:spin 1s}</style><p class=\"x\">");
+        assert!(site_css(&[k("components/A.html"), k("components/B.html")], None).unwrap_err().contains("spin"));
+        assert!(site_css(&[k("components/A.html")], Some("@keyframes spin{from{a:b}}")).unwrap_err().contains("spin"));
+        // The layer comes from the folder: directly in components/, a name that starts with layout (in any case) is layout
+        assert_eq!(layer_of("components/LayoutWide.html"), "layout");
+        assert_eq!(layer_of("components/layout.html"), "layout");
+        assert_eq!(layer_of("components/layout_wide.html"), "layout");
+        assert_eq!(layer_of("components/Badge.html"), "components");
+        assert_eq!(layer_of("components/shop/cart.html"), "components");
+        // A part in a component's folder is that component's, whatever its name: only files directly in components/ are layout
+        assert_eq!(layer_of("components/card/layout_row.html"), "components");
+        assert_eq!(layer_of("components/layout/row.html"), "components");
+        assert_eq!(layer_of("pages/product.html"), "pages");
+        // A page called layout is still a page (only components/ has the layout layer)
+        assert_eq!(layer_of("pages/layout.html"), "pages");
+    }
+
+    /// Sibling combinators (~, +): rejected in a component <style> (scoped), but allowed in global.css (2026-11-21. Requested by learn-workers-rs;
+    /// checked with the JS-free menu `.nav-toggle:checked ~ .renderer .sidebar`). global.css selectors are output as is (names are not renamed).
+    /// A class defined in a component <style> gets renamed, so targeting it by the same name from global.css stops the build as a name collision
+    /// (rather than silently not matching). To target something, use a class defined in global.css or an element name
+    #[test]
+    fn sibling_combinator_in_global_css() {
+        let f = |rel: &str, src: &str| (rel.to_string(), scope_file(rel, src).unwrap());
+        let menu = ".nav-toggle:checked ~ .renderer .sidebar{display:block}\n.nav-toggle + label{cursor:pointer}";
+        assert!(check_global(menu).is_ok());
+        // If it does not overlap a component class (frame), it is output as is
+        let files = vec![f("components/Layout.html", "<style>.frame{a:b}</style><div class=\"frame\">")];
+        let css = site_css(&files, Some(menu)).unwrap();
+        assert!(css.contains(".nav-toggle:checked ~ .renderer .sidebar{display:block}"), "{css}");
+        assert!(css.contains(".nav-toggle + label{cursor:pointer}"), "{css}");
+        // If a component <style> defines sidebar, it collides with .sidebar in global.css and the build stops
+        let clash = vec![f("components/Layout.html", "<style>.sidebar{a:b}</style><aside class=\"sidebar\">")];
+        assert!(site_css(&clash, Some(menu)).unwrap_err().contains(".sidebar"));
+        // In a component <style>, the sibling combinator itself is rejected
+        assert!(scope_file("components/Menu.html", "<style>.a ~ .b{a:b}</style><p class=\"a b\">").is_err());
+    }
+}

@@ -1,0 +1,141 @@
+//! Experiment (2026-11-21): bundle the site's Client Island JS into one external JS file (feature `experimental-island-bundle`).
+//!
+//! By default each Client Island is served as its own `<script type="module">`. Bundling reduces the JS the browser fetches
+//! from the network on a first view that needs JS from one file per Client Island to one. The comparison on 2026-11-21 (plan 9.2, V9) decided not to make it the default
+//! (no consistent improvement in FCP or in the time until Client Islands are usable, while enabling it adds about 20 seconds to the first build and about 82 crates of dependencies).
+//! It is currently an experimental feature used in production by the shop; official support will be decided once another site has a concrete need.
+//!
+//! Each Client Island is wrapped in `(async () => { try { … } catch (e) { reportError(e); } })();`. Verified properties (2026-11-21, Chromium):
+//! - Each Client Island has its own variable scope and does not collide with other Client Islands
+//! - While one Client Island is in an `await`, later Client Islands can start initializing
+//! - A runtime exception stops only that Client Island and becomes an `error` event through `reportError`
+//! - `this` is `undefined` and `arguments` is still a ReferenceError (arrow functions, so the same as in the outer module)
+//!
+//! Execution order is not guaranteed to match separate modules. Work an earlier Client Island schedules with `queueMicrotask()`
+//! runs before later Client Islands when they are separate modules, but in one bundle the later Client Islands' synchronous initialization runs first.
+//!
+//! A single syntax error breaks the whole bundle. So both the original Client Islands and the bundle are checked as ES Modules
+//! (syntax, including early errors such as `let a; let a;`). Code whose meaning changes when wrapped is rejected at build time:
+//! - `import` and `export` declarations: not allowed inside a function (even today, `import` is blocked by CSP, and `export` has no consumer)
+//! - `import.meta`: its value changes from the Client Island file's URL to the bundle's URL
+//! - A leading `#!` line: a syntax error once moved inside a function
+
+use oxc_allocator::Allocator;
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::SourceType;
+
+/// Name of the bundle asset (`/assets/islands.<hash>.js`).
+pub const BUNDLE_STEM: &str = "islands";
+
+/// Parses `src` as an ES Module and returns any syntax error, including early errors. `None` if there is no problem.
+fn module_problem(src: &str) -> Option<String> {
+    module_check(src).err()
+}
+
+struct ModuleFacts {
+    has_module_syntax: bool,
+    has_import_meta: bool,
+    has_hashbang: bool,
+}
+
+fn module_check(src: &str) -> Result<ModuleFacts, String> {
+    let alloc = Allocator::default();
+    let parsed = Parser::new(&alloc, src, SourceType::mjs()).parse();
+    if let Some(e) = parsed.diagnostics.first() {
+        return Err(e.to_string());
+    }
+    let semantic = SemanticBuilder::new().with_check_syntax_error(true).build(&parsed.program);
+    if let Some(e) = semantic.diagnostics.first() {
+        return Err(e.to_string());
+    }
+    Ok(ModuleFacts {
+        has_module_syntax: parsed.module_record.has_module_syntax,
+        has_import_meta: !parsed.module_record.import_metas.is_empty(),
+        has_hashbang: parsed.program.hashbang.is_some(),
+    })
+}
+
+/// Checks an original Client Island. Only code that parses as an ES Module and keeps its meaning when wrapped passes.
+pub fn check_island(script: &str) -> Result<(), String> {
+    let facts = module_check(script).map_err(|e| format!("cannot parse the Client Island <script> as an ES module: {e}"))?;
+    if facts.has_module_syntax {
+        return Err("import and export declarations are not allowed when Client Island JS is bundled (experimental-island-bundle)".into());
+    }
+    if facts.has_import_meta {
+        return Err("import.meta is not allowed when Client Island JS is bundled (experimental-island-bundle); its value would become the bundle URL".into());
+    }
+    if facts.has_hashbang {
+        return Err("a leading #! line is not allowed when Client Island JS is bundled (experimental-island-bundle)".into());
+    }
+    Ok(())
+}
+
+/// Wraps one Client Island as a section of the bundle. Adds a newline after the body so it closes even if the last line is a comment.
+fn wrap(name: &str, body: &str) -> String {
+    format!("// island: {name}\n(async () => {{ try {{\n{body}\n}} catch (e) {{ reportError(e); }} }})();\n")
+}
+
+/// Bundles the Client Islands (name and JS) into one, in order. The bundle is also checked as an ES Module; if it does not parse, returns which Client Island broke it.
+pub fn bundle(islands: &[(String, String)]) -> Result<String, String> {
+    let out: String = islands.iter().map(|(name, body)| wrap(name, body)).collect();
+    if let Some(e) = module_problem(&out) {
+        // Which Client Island: check each wrapped section on its own
+        let culprit = islands.iter().find(|(name, body)| module_problem(&wrap(name, body)).is_some()).map(|(name, _)| name.as_str());
+        return Err(match culprit {
+            Some(name) => format!("after bundling the Client Island JS, the section for {name} does not parse as an ES module: {e}"),
+            None => format!("after bundling, the Client Island JS does not parse as an ES module: {e}"),
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn isl(name: &str, body: &str) -> (String, String) {
+        (name.to_string(), body.to_string())
+    }
+
+    #[test]
+    fn bundles_and_keeps_each_island_in_its_own_scope() {
+        let out = bundle(&[
+            isl("a", "const shared = 1; await new Promise((r) => setTimeout(r, 1));"),
+            isl("b", "const shared = 2; // last line is a comment"),
+        ])
+        .unwrap();
+        assert_eq!(out.matches("(async () => { try {").count(), 2, "{out}");
+        assert!(out.starts_with("// island: a\n"), "{out}");
+        assert!(out.contains("// island: b\n"), "{out}");
+        assert!(module_problem(&out).is_none());
+    }
+
+    #[test]
+    fn original_islands_must_be_modules_that_survive_wrapping() {
+        assert!(check_island("customElements.define('x-a', class extends HTMLElement {});").is_ok());
+        assert!(check_island("await fetch('/api/x');").is_ok());
+        for bad in [
+            "log.push('x';",            // syntax error
+            "let a; let a;",            // early error (duplicate declaration)
+            "with (a) {}",              // modules are strict
+            "break;",                   // break outside a loop
+            "return;",                  // top-level return (would pass once moved inside a function)
+            "import './x.js';",         // import declaration
+            "export const x = 1;",      // export declaration
+            "const u = import.meta.url;", // value changes
+            "#!/usr/bin/env node\nconst a = 1;", // syntax error once moved inside a function
+        ] {
+            assert!(check_island(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_bundle_itself_is_checked() {
+        // Forms that fail the original Client Island check are also stopped by the bundle check alone (verified on the final output)
+        let err = bundle(&[isl("ok", "const a = 1;"), isl("shebang", "#!/usr/bin/env node\nconst b = 1;")]).unwrap_err();
+        assert!(err.contains("shebang"), "{err}");
+        let err = bundle(&[isl("ok", "const a = 1;"), isl("exp", "export const b = 1;")]).unwrap_err();
+        assert!(err.contains("exp"), "{err}");
+    }
+}

@@ -1,0 +1,1 @@
+{ "name": "r2-diff", "main": "worker.js", "compatibility_date": "2026-11-13", "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "r2-diff" }] }

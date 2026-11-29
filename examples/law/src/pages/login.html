@@ -1,0 +1,7 @@
+<h1>Log in</h1>
+<p>This is a demo. Enter a name to log in.</p>
+<form method="post" action="/login">
+  <label>Name <input type="text" name="name" required maxlength="32" pattern="[A-Za-z0-9_\-]+" autocomplete="username"></label>
+  {next_field}
+  <button type="submit">Log in</button>
+</form>

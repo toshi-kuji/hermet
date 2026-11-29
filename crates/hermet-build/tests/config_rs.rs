@@ -1,0 +1,179 @@
+//! The site configuration in Rust (cloudflare.rs) through the path the CLI and the build take: evaluated, written in
+//! Wrangler's shape, and read back as one resolved environment. The prototype's site (tests/fixtures/config_rs_site.rs)
+//! and the samples' configurations are evaluated as the Rust they are.
+
+#[path = "fixtures/config_rs_site.rs"]
+mod site;
+// The samples' configurations (declared here, not inside `mod samples`: a path attribute inside an inline module is resolved
+// from a folder named after the module, which does not exist)
+#[path = "../../../examples/shop/cloudflare.rs"]
+mod sample_shop;
+#[path = "../../../examples/law/cloudflare.rs"]
+mod sample_law;
+#[path = "../../../examples/guide/cloudflare.rs"]
+mod sample_guide;
+#[path = "../../../examples/prerender-worker/cloudflare.rs"]
+mod sample_prerender_worker;
+#[path = "../../../examples/status/cloudflare.rs"]
+mod sample_status;
+#[path = "../../../examples/min-form/cloudflare.rs"]
+mod sample_min_form;
+#[path = "../../../examples/knowledge-base/cloudflare.rs"]
+mod sample_knowledge_base;
+
+use hermet_build::target::{AssetsUpload, Resolved};
+use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
+
+/// The path the CLI and the build take: evaluate the mode, write it in Wrangler's shape, and read that as one resolved environment.
+/// Everything compared below comes out of this, so a value the writer dropped (a KV ID, say) fails the comparison.
+fn through_the_config(site: &Site, ctx: &Ctx, public_files: bool) -> Resolved {
+    let resolved = evaluate(ctx, site).unwrap_or_else(|e| panic!("mode {}: {e}", ctx.mode()));
+    Resolved::from_config_json(&resolved.to_json(), public_files).unwrap()
+}
+
+#[test]
+fn every_mode_has_the_same_bindings() {
+    let env = [("PARITY_DEV_NAME", "alice"), ("PARITY_DEV_D1_ID", "d"), ("PARITY_DEV_KV_ID", "k")];
+    let site = site::site();
+    assert_eq!(site.mode_names().unwrap(), ["default", "wr", "hm", "dev"]);
+    let all: Vec<_> = site.mode_names().unwrap().iter().map(|m| evaluate(&Ctx::with_env(m, env), &site).unwrap()).collect();
+    assert_eq!(check_same_bindings(&all), Ok(()));
+    assert_eq!(all.last().unwrap().worker_name(), "hermet-parity-dev-alice");
+    // Four modes, four Worker names
+    assert!(shared_worker_names(&all).is_empty());
+}
+
+#[test]
+fn the_entry_refuses_what_is_not_a_resolved_configuration() {
+    for (text, why) in [
+        ("", "cannot read the resolved configuration as JSON"),
+        ("{}", "the resolved configuration has no mode"),
+        (r#"{"mode":"default"}"#, "the resolved configuration has no wrangler settings"),
+        (r#"{"mode":"default","wrangler":{}}"#, "the resolved configuration has no Worker name"),
+        (r#"{"mode":"default","wrangler":{"name":"w","assets":{"directory":"dist"}}}"#, "the resolved configuration must not set assets itself (Hermet adds the public directory)"),
+        // The directory is refused in the settings of the public files too
+        (r#"{"mode":"default","wrangler":{"name":"w"},"assets":{"directory":"dist"}}"#, "the resolved configuration must not set the assets directory (Hermet serves the public files from its own directory)"),
+        // A null would be dropped silently by the structure behind this entry, changing the value
+        (r#"{"mode":"default","wrangler":{"name":"w","vars":{"A":{"k":null}}}}"#, "the resolved configuration contains null, which cannot be represented"),
+        (r#"{"mode":"default","wrangler":{"name":"w","vars":{"A":[1,null,2]}}}"#, "the resolved configuration contains null, which cannot be represented"),
+        // A key twice: the second value would replace the first
+        (r#"{"mode":"default","wrangler":{"name":"w","vars":{"A":{"k":1,"k":2}}}}"#, "the resolved configuration has the key \"k\" twice in one object"),
+        (r#"{"mode":"default","wrangler":{"name":"w","name":"x"}}"#, "the resolved configuration has the key \"name\" twice in one object"),
+    ] {
+        // Whether or not the site has public files
+        for public_files in [false, true] {
+            assert_eq!(Resolved::from_config_json(text, public_files).unwrap_err(), why, "{text}");
+        }
+    }
+}
+
+/// A var's integers arrive in the upload metadata exactly as written, above 2^53 too (a float would round them).
+#[test]
+fn integers_in_vars_are_not_rounded() {
+    use hermet_config::{Config, ConfigError, Json, Worker};
+    fn big(_: &Ctx) -> Result<Config, ConfigError> {
+        let limits = Json::obj([("big", Json::Int(9007199254740993)), ("min", Json::Int(i64::MIN)), ("max", Json::Int(i64::MAX)), ("list", Json::arr([-9007199254740993_i64, 3]))]);
+        Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").var_json("LIMITS", limits)))
+    }
+    let metadata = through_the_config(&Site::new(big), &Ctx::with_env("default", []), false).upload_metadata("index.js", None);
+    assert!(
+        metadata.contains(r#"{"name":"LIMITS","type":"json","json":{"big":9007199254740993,"list":[-9007199254740993,3],"max":9223372036854775807,"min":-9223372036854775808}}"#),
+        "{metadata}"
+    );
+}
+
+/// Public files: the directory is Hermet's and is set only when the site has public files; the site's settings go beside it.
+#[test]
+fn the_public_directory_is_added_only_when_the_site_has_public_files() {
+    use hermet_config::{Assets, Config, ConfigError, Worker};
+    fn with_settings(_: &Ctx) -> Result<Config, ConfigError> {
+        Ok(Config::new().compatibility_date("2026-11-13").assets(Assets::new().binding("ASSETS").not_found_handling("404-page")).worker(Worker::new("w")))
+    }
+    let site = Site::new(with_settings);
+    let ctx = Ctx::with_env("default", []);
+    let without = through_the_config(&site, &ctx, false);
+    assert!(!without.has_assets());
+    assert!(!without.wrangler_json().contains("assets"));
+    let with = through_the_config(&site, &ctx, true);
+    assert!(with.has_assets());
+    assert!(with.wrangler_json().contains(r#""assets":{"binding":"ASSETS","directory":".hermet/public","not_found_handling":"404-page"}"#), "{}", with.wrangler_json());
+    // The binding reaches the upload metadata only together with an upload
+    let uploaded = AssetsUpload { jwt: "token".into(), headers: None, redirects: None };
+    assert!(with.upload_metadata("index.js", Some(&uploaded)).contains(r#"{"name":"ASSETS","type":"assets"}"#));
+}
+
+/// An R2 jurisdiction reaches the upload metadata when set, and is left out otherwise.
+#[test]
+fn an_r2_jurisdiction_reaches_the_upload_metadata() {
+    use hermet_config::{Config, ConfigError, R2Bucket, Worker, R2};
+    const BUCKET: R2 = R2::binding("BUCKET");
+    fn eu(_: &Ctx) -> Result<Config, ConfigError> {
+        Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").r2(BUCKET, R2Bucket::name("data").jurisdiction("eu"))))
+    }
+    fn plain(_: &Ctx) -> Result<Config, ConfigError> {
+        Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").r2(BUCKET, R2Bucket::name("data"))))
+    }
+    let ctx = Ctx::with_env("default", []);
+    let metadata = through_the_config(&Site::new(eu), &ctx, false).upload_metadata("index.js", None);
+    assert!(metadata.contains(r#"{"name":"BUCKET","type":"r2_bucket","bucket_name":"data","jurisdiction":"eu"}"#), "{metadata}");
+    let metadata = through_the_config(&Site::new(plain), &ctx, false).upload_metadata("index.js", None);
+    assert!(metadata.contains(r#"{"name":"BUCKET","type":"r2_bucket","bucket_name":"data"}"#), "{metadata}");
+    assert!(!metadata.contains("jurisdiction"), "{metadata}");
+}
+
+/// The samples: every mode of each one's cloudflare.rs evaluates, has public files' room in the upload, declares the same
+/// bindings as the other modes, and has its own Worker name.
+mod samples {
+    use super::through_the_config;
+    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base};
+    use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
+
+    fn modes<const N: usize>(sample: &str, site: Site, env: [(&str, &str); N]) {
+        let mut all = Vec::new();
+        for mode in site.mode_names().unwrap() {
+            let ctx = Ctx::with_env(&mode, env);
+            // Every sample has public files (Client Island JS, static/, or generated pages)
+            assert!(through_the_config(&site, &ctx, true).has_assets(), "{sample} {mode}");
+            all.push(evaluate(&ctx, &site).unwrap_or_else(|e| panic!("{sample} {mode}: {e}")));
+        }
+        assert_eq!(check_same_bindings(&all), Ok(()), "{sample}");
+        assert!(shared_worker_names(&all).is_empty(), "{sample}");
+    }
+
+    #[test]
+    fn shop() {
+        modes("shop", shop::site(), [("SHOP_DEV_NAME", "alice"), ("SHOP_DEV_DB_ID", "dev-db-id"), ("SHOP_DEV_SESSIONS_ID", "dev-sessions-id")]);
+    }
+
+    #[test]
+    fn law() {
+        modes("law", law::site(), []);
+    }
+
+    #[test]
+    fn guide() {
+        modes("guide", guide::site(), []);
+    }
+
+    #[test]
+    fn prerender_worker() {
+        modes("prerender-worker", prerender_worker::site(), []);
+    }
+
+    #[test]
+    fn status() {
+        modes("status", status::site(), []);
+    }
+
+    #[test]
+    fn min_form() {
+        // The review step is a Client Island, so the site has public files (its JS)
+        modes("min-form", min_form::site(), []);
+    }
+
+    #[test]
+    fn knowledge_base() {
+        // The search and the login's return page are Client Islands, so the site has public files (their JS)
+        modes("knowledge-base", knowledge_base::site(), []);
+    }
+}

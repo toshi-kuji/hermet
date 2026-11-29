@@ -1,0 +1,21 @@
+[package]
+name = "hermet-shared-kv-checks"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Test site for tests/shared-kv.cjs: the read and write boundary of a shared-data KV (App::shared_kv, Shared::kv_*, CronDeps::shared_kv). Not a sample; never deployed"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+serde = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

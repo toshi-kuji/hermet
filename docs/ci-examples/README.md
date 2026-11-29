@@ -1,0 +1,19 @@
+# CI examples: deploying a Hermet site from GitHub Actions
+
+These are the workflows the samples of this repository are deployed with, kept here as examples to copy. They are
+not run from this repository (they are not under `.github/workflows`, and it holds no Cloudflare credentials).
+
+Each one builds in one job (`hermet build`, no token), hands the build to a second job as an artifact, and deploys it
+there with `hermet deploy --no-build`: neither Node.js nor Wrangler is used. To use one, copy it to
+`.github/workflows/` of your repository, change the folder and the names to your site's, and set the repository
+secrets it reads (`CLOUDFLARE_API_TOKEN`, and the account in `CLOUDFLARE_ACCOUNT_ID` or in `cloudflare.rs`). They use
+the composite action `.github/actions/hermet-tools` of this repository to install Rust and `hermet`.
+
+| File | Site |
+|---|---|
+| `deploy-min-form.yml` | `examples/min-form`: the smallest one |
+| `deploy-guide.yml` | `examples/guide`: static generation |
+| `deploy-shop.yml` | `examples/shop`: two modes, D1 and KV |
+| `deploy-law.yml` | `examples/law`: D1, KV and R2 |
+| `deploy-status.yml` | `examples/status`: a scheduled job, migrations applied before the deploy |
+| `deploy-knowledge-base.yml` | `examples/knowledge-base`: two D1 databases |

@@ -1,0 +1,17 @@
+<h1 lang="ja">{title}</h1>
+<p><small><span lang="ja">{law_num}</span> · in force from {enforced}</small></p>
+<section class="favs" data-island="my-favorites"><p><small>Loading favorites…</small></p></section>
+<div class="preamble" lang="ja">{preamble}</div>
+<h2>Contents</h2>
+<ul class="toc" lang="ja">{toc}</ul>
+<p><a href="{first}">Start reading from Article 1</a></p>
+<style>
+.preamble { margin: 16px 0; }
+.toc { list-style: none; margin: 0; padding: 0; }
+.toc li[data-depth="0"] { font-weight: 700; }
+.toc li[data-depth="1"] { padding-left: 1.5em; }
+.toc li[data-depth="2"] { padding-left: 3em; }
+.toc li[data-depth="3"] { padding-left: 4.5em; }
+.toc li[data-depth="4"] { padding-left: 6em; }
+.favs { margin: 12px 0; padding: 8px 14px; background: #fff; border: 1px solid #ddd6c6; border-radius: 8px; }
+</style>

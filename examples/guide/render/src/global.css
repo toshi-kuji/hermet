@@ -1,0 +1,221 @@
+/* Site-wide CSS (plan 11.1, D39). The lower half is the code block colors: the output of fhl --print-css (fhl v0.7.2, default both:default), pasted as is.
+   It applies to the <pre class="highlight"> that fhl emits in the body and to the short token classes (k, s, nf, ...) */
+body { margin: 0; font: 16px/1.8 system-ui, sans-serif; color: #1f2330; background: #fbfaf7; }
+main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+pre.highlight { padding: 12px 16px; border-radius: 8px; overflow-x: auto; font-size: .875rem; line-height: 1.6; }
+table { border-collapse: collapse; }
+th, td { border: 1px solid #d9d6ce; padding: 4px 8px; text-align: left; }
+
+/*
+ * color theme of fhl code blocks: default, both (--theme both:default)
+ * Light colors, switched to dark ones when the viewer's device prefers dark (prefers-color-scheme).
+ * The colors are collected in the CSS variables of :root (--highlight-*); change the values to change the colors.
+ * A code block is <pre class="highlight" data-lang="language name"><code class="language-language name">, and tokens are <span> elements with short class names.
+ */
+:root {
+  --highlight-background: #f7fbfd; /* code block background */
+  --highlight-text: #0f1b24; /* plain text (names, whitespace, and anything not covered by another role) */
+  --highlight-comment: #506273; /* comment */
+  --highlight-keyword: #2348a8; /* keyword (if, func, etc.) */
+  --highlight-type: #006981; /* type and class name */
+  --highlight-string: #1c6d41; /* string */
+  --highlight-escape: #1e3a8a; /* escape and interpolation inside a string (\n, ${x}, etc.) */
+  --highlight-number: #875500; /* number */
+  --highlight-constant: #875500; /* constant (true, nil, constant names, etc.) */
+  --highlight-function: #005f9e; /* function name */
+  --highlight-builtin: #006c65; /* builtin name (print, len, etc.) */
+  --highlight-variable: #3d5a80; /* variable */
+  --highlight-attribute: #3d5a80; /* attribute and property */
+  --highlight-tag: #2348a8; /* tag (HTML element names, YAML keys, etc.) */
+  --highlight-operator: #33424f; /* operator */
+  --highlight-punctuation: #33424f; /* punctuation (brackets, commas, etc.) */
+  --highlight-preproc: #735e00; /* preprocessor (#include, etc.) */
+  --highlight-decorator: #2348a8; /* decorator and annotation (those starting with @) */
+  --highlight-inserted: #1c6d41; /* added diff line */
+  --highlight-deleted: #b8242b; /* removed diff line */
+  --highlight-heading: #005f9e; /* heading (diff file name lines, etc.) */
+  --highlight-muted: #506273; /* muted part (shell prompts and output) */
+  --highlight-error: #b8242b; /* part that could not be tokenized */
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --highlight-background: #0b1720; /* code block background */
+    --highlight-text: #e8f4f8; /* plain text (names, whitespace, and anything not covered by another role) */
+    --highlight-comment: #8ba3b3; /* comment */
+    --highlight-keyword: #e8f4f8; /* keyword (if, func, etc.) */
+    --highlight-type: #4fe3d6; /* type and class name */
+    --highlight-string: #a8e6a1; /* string */
+    --highlight-escape: #a6ecff; /* escape and interpolation inside a string (\n, ${x}, etc.) */
+    --highlight-number: #ffd966; /* number */
+    --highlight-constant: #ffd966; /* constant (true, nil, constant names, etc.) */
+    --highlight-function: #4fd2f5; /* function name */
+    --highlight-builtin: #5dc9e2; /* builtin name (print, len, etc.) */
+    --highlight-variable: #a9c4dc; /* variable */
+    --highlight-attribute: #a9c4dc; /* attribute and property */
+    --highlight-tag: #e8f4f8; /* tag (HTML element names, YAML keys, etc.) */
+    --highlight-operator: #b9cdd8; /* operator */
+    --highlight-punctuation: #b9cdd8; /* punctuation (brackets, commas, etc.) */
+    --highlight-preproc: #ffd966; /* preprocessor (#include, etc.) */
+    --highlight-decorator: #e8f4f8; /* decorator and annotation (those starting with @) */
+    --highlight-inserted: #a8e6a1; /* added diff line */
+    --highlight-deleted: #ff7d86; /* removed diff line */
+    --highlight-heading: #4fd2f5; /* heading (diff file name lines, etc.) */
+    --highlight-muted: #8ba3b3; /* muted part (shell prompts and output) */
+    --highlight-error: #ff7d86; /* part that could not be tokenized */
+  }
+}
+
+/* code block frame: background and plain text color */
+pre.highlight { background-color: var(--highlight-background); color: var(--highlight-text); }
+/* err: part that could not be tokenized (Error) */
+pre.highlight .err { color: var(--highlight-error); }
+/* x: other part (Other) */
+pre.highlight .x { color: var(--highlight-text); }
+/* k: keyword (Keyword) */
+pre.highlight .k { color: var(--highlight-keyword); font-weight: bold; }
+/* kc: constant keyword (true, nil, etc.) (Keyword.Constant) */
+pre.highlight .kc { color: var(--highlight-constant); }
+/* kd: declaration keyword (var, func, etc.) (Keyword.Declaration) */
+pre.highlight .kd { color: var(--highlight-keyword); font-weight: bold; }
+/* kn: namespace keyword (import, package, etc.) (Keyword.Namespace) */
+pre.highlight .kn { color: var(--highlight-keyword); font-weight: bold; }
+/* kp: keyword-like word (Keyword.Pseudo) */
+pre.highlight .kp { color: var(--highlight-keyword); font-weight: bold; }
+/* kr: reserved word (Keyword.Reserved) */
+pre.highlight .kr { color: var(--highlight-keyword); font-weight: bold; }
+/* kt: type keyword (int, string, etc.) (Keyword.Type) */
+pre.highlight .kt { color: var(--highlight-type); }
+/* n: name (Name) */
+pre.highlight .n { color: var(--highlight-text); }
+/* na: attribute name (Name.Attribute) */
+pre.highlight .na { color: var(--highlight-attribute); }
+/* nb: builtin name (Name.Builtin) */
+pre.highlight .nb { color: var(--highlight-builtin); }
+/* bp: special builtin name (self, this, etc.) (Name.Builtin.Pseudo) */
+pre.highlight .bp { color: var(--highlight-builtin); }
+/* nc: class name (Name.Class) */
+pre.highlight .nc { color: var(--highlight-type); }
+/* no: constant name (Name.Constant) */
+pre.highlight .no { color: var(--highlight-constant); }
+/* nd: decorator and annotation (Name.Decorator) */
+pre.highlight .nd { color: var(--highlight-decorator); }
+/* ni: character reference (&amp;, etc.) (Name.Entity) */
+pre.highlight .ni { color: var(--highlight-constant); }
+/* ne: exception name (Name.Exception) */
+pre.highlight .ne { color: var(--highlight-type); }
+/* nf: function name (Name.Function) */
+pre.highlight .nf { color: var(--highlight-function); }
+/* fm: special function name (__init__, etc.) (Name.Function.Magic) */
+pre.highlight .fm { color: var(--highlight-function); }
+/* py: property name (Name.Property) */
+pre.highlight .py { color: var(--highlight-attribute); }
+/* nl: label (Name.Label) */
+pre.highlight .nl { color: var(--highlight-constant); }
+/* nn: namespace and package name (Name.Namespace) */
+pre.highlight .nn { color: var(--highlight-type); }
+/* nx: other name (Name.Other) */
+pre.highlight .nx { color: var(--highlight-text); }
+/* nt: tag (HTML element names, YAML keys, etc.) (Name.Tag) */
+pre.highlight .nt { color: var(--highlight-tag); }
+/* nv: variable (Name.Variable) */
+pre.highlight .nv { color: var(--highlight-variable); }
+/* vc: class variable (Name.Variable.Class) */
+pre.highlight .vc { color: var(--highlight-variable); }
+/* vg: global variable (Name.Variable.Global) */
+pre.highlight .vg { color: var(--highlight-variable); }
+/* vi: instance variable (Name.Variable.Instance) */
+pre.highlight .vi { color: var(--highlight-variable); }
+/* vm: special variable (Name.Variable.Magic) */
+pre.highlight .vm { color: var(--highlight-variable); }
+/* l: literal (a value written out directly) (Literal) */
+pre.highlight .l { color: var(--highlight-constant); }
+/* ld: date (Literal.Date) */
+pre.highlight .ld { color: var(--highlight-number); }
+/* s: string (Literal.String) */
+pre.highlight .s { color: var(--highlight-string); }
+/* sa: string prefix (the r in r"…", etc.) (Literal.String.Affix) */
+pre.highlight .sa { color: var(--highlight-string); }
+/* sb: backtick string (Literal.String.Backtick) */
+pre.highlight .sb { color: var(--highlight-string); }
+/* sc: character (Literal.String.Char) */
+pre.highlight .sc { color: var(--highlight-string); }
+/* dl: string delimiter (Literal.String.Delimiter) */
+pre.highlight .dl { color: var(--highlight-string); }
+/* sd: documentation string (docstring) (Literal.String.Doc) */
+pre.highlight .sd { color: var(--highlight-string); }
+/* s2: double-quoted string (Literal.String.Double) */
+pre.highlight .s2 { color: var(--highlight-string); }
+/* se: escape (\n, etc.) (Literal.String.Escape) */
+pre.highlight .se { color: var(--highlight-escape); }
+/* sh: heredoc (Literal.String.Heredoc) */
+pre.highlight .sh { color: var(--highlight-string); }
+/* si: interpolation inside a string (${x}, etc.) (Literal.String.Interpol) */
+pre.highlight .si { color: var(--highlight-escape); }
+/* sx: other string (Literal.String.Other) */
+pre.highlight .sx { color: var(--highlight-string); }
+/* sr: regular expression (Literal.String.Regex) */
+pre.highlight .sr { color: var(--highlight-string); }
+/* s1: single-quoted string (Literal.String.Single) */
+pre.highlight .s1 { color: var(--highlight-string); }
+/* ss: symbol (:name, etc.) (Literal.String.Symbol) */
+pre.highlight .ss { color: var(--highlight-constant); }
+/* m: number (Literal.Number) */
+pre.highlight .m { color: var(--highlight-number); }
+/* mb: binary number (Literal.Number.Bin) */
+pre.highlight .mb { color: var(--highlight-number); }
+/* mf: floating-point number (Literal.Number.Float) */
+pre.highlight .mf { color: var(--highlight-number); }
+/* mh: hexadecimal number (Literal.Number.Hex) */
+pre.highlight .mh { color: var(--highlight-number); }
+/* mi: integer (Literal.Number.Integer) */
+pre.highlight .mi { color: var(--highlight-number); }
+/* il: long integer (Literal.Number.Integer.Long) */
+pre.highlight .il { color: var(--highlight-number); }
+/* mo: octal number (Literal.Number.Oct) */
+pre.highlight .mo { color: var(--highlight-number); }
+/* o: operator (Operator) */
+pre.highlight .o { color: var(--highlight-operator); }
+/* ow: word operator (and, in, etc.) (Operator.Word) */
+pre.highlight .ow { color: var(--highlight-keyword); }
+/* or: reserved operator (Operator.Reserved) */
+pre.highlight .or { color: var(--highlight-operator); }
+/* p: punctuation (Punctuation) */
+pre.highlight .p { color: var(--highlight-punctuation); }
+/* c: comment (Comment) */
+pre.highlight .c { color: var(--highlight-comment); }
+/* ch: #! on the first line (Comment.Hashbang) */
+pre.highlight .ch { color: var(--highlight-comment); }
+/* cm: multi-line comment (Comment.Multiline) */
+pre.highlight .cm { color: var(--highlight-comment); }
+/* cp: preprocessor (#include, etc.) (Comment.Preproc) */
+pre.highlight .cp { color: var(--highlight-preproc); }
+/* cpf: preprocessor file name (Comment.PreprocFile) */
+pre.highlight .cpf { color: var(--highlight-string); }
+/* c1: single-line comment (Comment.Single) */
+pre.highlight .c1 { color: var(--highlight-comment); }
+/* cs: special comment (Comment.Special) */
+pre.highlight .cs { color: var(--highlight-comment); }
+/* g: other (Generic) */
+pre.highlight .g { color: var(--highlight-text); }
+/* gd: removed diff line (Generic.Deleted) */
+pre.highlight .gd { color: var(--highlight-deleted); }
+/* ge: emphasis (Generic.Emph) */
+pre.highlight .ge { font-style: italic; }
+/* gr: error output (Generic.Error) */
+pre.highlight .gr { color: var(--highlight-error); }
+/* gh: heading (Generic.Heading) */
+pre.highlight .gh { color: var(--highlight-heading); font-weight: bold; }
+/* gi: added diff line (Generic.Inserted) */
+pre.highlight .gi { color: var(--highlight-inserted); }
+/* go: command output (Generic.Output) */
+pre.highlight .go { color: var(--highlight-muted); }
+/* gp: shell prompt (Generic.Prompt) */
+pre.highlight .gp { color: var(--highlight-muted); }
+/* gs: strong emphasis (Generic.Strong) */
+pre.highlight .gs { font-weight: bold; }
+/* gu: subheading (Generic.Subheading) */
+pre.highlight .gu { color: var(--highlight-heading); }
+/* gt: error traceback (Generic.Traceback) */
+pre.highlight .gt { color: var(--highlight-error); }
+/* gl: underline (Generic.Underline) */
+pre.highlight .gl { text-decoration: underline; }

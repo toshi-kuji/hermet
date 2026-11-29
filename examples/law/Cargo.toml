@@ -1,0 +1,36 @@
+[package]
+name = "hermet-law"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Hermet's second sample: part of a site for reading statutes (rebuilt with Hermet, based on the ideas of houbun-app)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Hermet settings. Only the @font-face rules go into a hashed fonts.<hash>.css cached for one year (other CSS is inlined).
+# The main use is reading articles one after another, so we chose the option that makes the second page onward lighter
+# (plan 11.2). The CSS is loaded without blocking rendering (deferred; compared in production on 2026-11-20, the first
+# paint on a first visit was faster than with external)
+[features]
+# A check-only route (/webhooks/or-only), used only by the Worker for local tests. Off by default; not in production builds.
+# Enabled by the build of mode local-checks in cloudflare.rs (hermet build --mode local-checks; tests/webhook-or-only.cjs)
+local-checks = []
+
+[package.metadata.hermet]
+font_css = "deferred"
+# Article read-aloud (members only, /audio/…) plays from the same site (CSP media-src; plan 11.2, D32 stage 3)
+media = ["self"]
+# External sites we may redirect to after a form submission (CSP form-action, and the runtime check). Target of the check route /checks/go-external
+form_redirects = ["https://hermet-shop-step1.zushi323.workers.dev"]
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

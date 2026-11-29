@@ -1,0 +1,11 @@
+<nav class="orders" aria-label="Order">
+  <a href="{newest}" aria-current="{newest_current}">Newest first</a>
+  <a href="{oldest}" aria-current="{oldest_current}">Oldest first</a>
+</nav>
+<ol class="rows">{rows}</ol>
+{empty}
+<nav class="pager" aria-label="Pages">
+  {previous}
+  <span class="pager-page">Page {page}</span>
+  {next}
+</nav>

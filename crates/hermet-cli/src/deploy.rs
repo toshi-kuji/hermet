@@ -1,0 +1,737 @@
+//! `hermet build [--mode <name>]`, `hermet deploy [--mode <name>]` and `hermet secret put <KEY> [--mode <name>]` (Hermet CLI design doc).
+//!
+//! The target is the mode of the site's `cloudflare.rs` given with `--mode` (`default` otherwise). A site without
+//! `cloudflare.rs`, or with a Wrangler configuration file next to it, stops before anything else (no API call, not even a read).
+//! The configuration is evaluated once, by the checks, and that one result is what is sent; it is used only when the
+//! evaluation printed exactly one result, for that mode (the site's own code runs there and can print). The build is started
+//! with that mode (`HERMET_MODE`), and so is static generation: its build, its render program and its assembly.
+//!
+//! Uses neither Wrangler nor Node.js; calls the Cloudflare REST API directly. The API shapes are the ones confirmed in the step 0 prototype.
+//! Both commands pass the same checks as `hermet check --deploy` before calling the API.
+//!
+//! Deploy steps: build -> (with [assets]) public directory check -> public file upload -> Worker upload ->
+//! cron settings -> workers.dev settings.
+//!
+//! How the build runs depends on the site's setup (2026-11-22):
+//! - No public files: worker-build only
+//! - Public files without static generation: worker-build writes the public directory (.hermet/public), which `diagnose_public` then checks
+//! - Static generation (`Build::prerender()` in cloudflare.rs): calls the generator itself (`hermet_build::prerender::generate_resolved`)
+//!   without starting another process (it also runs the build). The whole public directory, after the output is applied, is checked with `diagnose_public`
+//!
+//! `--no-build` (2026-11-22): no build and no static generation. The existing outputs (the main folder and the public directory) go through the same
+//! checks (configuration, public directory, Worker files all present) and are then published. This lets a build job (no token) be separate from
+//! a deploy job (with a token; it never runs the site's build code). Hermet cannot tell which commit the outputs
+//! were built from (passing on what was verified in the same run is the site's responsibility).
+//!
+//! If the configuration checks stop, no Cloudflare API is called. When the account is looked up from the token, GET requests that read the list
+//! are sent before the build, so if the build, generation, or checks stop after that, nothing is written to Cloudflare (only GETs were sent). If the public file upload fails,
+//! the new Worker is not published. If only a later step fails, the steps already applied and the failed step are printed, and the exit code is 1.
+//! Running the same command again completes every step (each step replaces its settings wholesale).
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, ExitCode},
+};
+
+use hermet_build::{
+    credentials,
+    diag::json_string,
+    target::{self, AssetsUpload, Build, Resolved},
+    prerender, Severity, PUBLIC_DIR,
+};
+
+use crate::{
+    api::{Api, Body, Credentials, Reply},
+    assets,
+    json::Json,
+    print_text,
+    record::{self, Record},
+    Args,
+};
+
+/// Reads `--mode` (`default` if omitted; `--env` is another name for it) and `--dir`. The remaining arguments are returned as is.
+pub(crate) fn common<'a>(args: &'a [String], command: &str) -> Result<(Option<String>, PathBuf, Vec<&'a str>), String> {
+    let (mut env, mut dir, mut rest) = (None, PathBuf::from("."), Vec::new());
+    let mut args = Args::new(args);
+    while let Some(arg) = args.next() {
+        match arg {
+            // --env is kept as another name for --mode
+            "--env" | "--mode" => env = Some(args.value(arg)?.to_string()),
+            "--dir" => dir = PathBuf::from(args.value("--dir")?),
+            a if a.starts_with("--") => return Err(format!("{command}: unknown argument: {a}")),
+            a => rest.push(a),
+        }
+    }
+    if !dir.join("Cargo.toml").is_file() {
+        return Err(format!("no Cargo.toml in {}. Run this in the site folder or pass --dir", dir.display()));
+    }
+    Ok((env, dir, rest))
+}
+
+/// What the checks leave for the command to work with.
+pub(crate) struct Checked {
+    /// The deploy target, resolved
+    pub(crate) me: Resolved,
+    /// The worker-build executable the checks verified (only when building)
+    worker_build: Option<PathBuf>,
+    /// The mode `me` is the configuration of. The build is started with it
+    mode: String,
+    /// How the target and the configuration are named in output
+    pub(crate) words: Words,
+}
+
+/// How a command's output names the deploy target and the configuration (`mode dev`, `--mode dev`, `cloudflare.rs`).
+pub(crate) struct Words {
+    /// The target: `mode X` (`mode default` when none was given)
+    pub(crate) target: String,
+    /// The flag that selects it in a command shown as a hint (empty when none was given)
+    pub(crate) flag: String,
+    /// How the configuration sets the account
+    account: &'static str,
+}
+
+impl Words {
+    fn of(mode: &str, given: Option<&str>) -> Words {
+        Words { target: format!("mode {mode}"), flag: given.map(|m| format!(" --mode {m}")).unwrap_or_default(), account: crate::api::IN_CLOUDFLARE_RS }
+    }
+}
+
+/// Pre-deploy checks: the same ones as `hermet check --deploy`. If there are problems, prints them and returns `None` (no API calls).
+/// When building (`will_build`), also checks the worker-build version and origin and keeps the absolute path of the executable
+/// chosen then (the build runs with this path; it is not looked up again). Otherwise (`secret put` and `deploy --no-build`) the
+/// build-related checks are skipped: nothing is built, so the command does not matter.
+///
+/// First of all, the site must be configured in `cloudflare.rs` and only there ([`target::diagnose_config_files`]): if not,
+/// nothing else runs (not the configuration, not the build) and no API is called.
+///
+/// The configuration is evaluated once here, for the chosen mode, and that one result is both what the checks ran on and
+/// what is sent ([`crate::gather_rust`] takes it only when the evaluation printed exactly one result, for that mode). It is
+/// not evaluated again and no stored file is read.
+pub(crate) fn guard(dir: &Path, env: Option<&str>, will_build: bool, stopped: &str) -> Result<Option<Checked>, String> {
+    let files = target::diagnose_config_files(dir);
+    if !files.is_empty() {
+        print_text(&files);
+        println!("Problems: {}. {stopped}", files.len());
+        return Ok(None);
+    }
+    let (mut found, resolved) = crate::gather_rust(dir, env, true, false);
+    let mut worker_build = None;
+    if will_build {
+        let (tool, path) = match &resolved {
+            Some(me) => crate::worker_build_tool_of(dir, me, true),
+            None => (Vec::new(), None),
+        };
+        found.extend(tool);
+        worker_build = path;
+    } else {
+        found.retain(|d| d.code != "deploy.build_command");
+    }
+    let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
+    print_text(&found);
+    if errors > 0 {
+        println!("Problems: {errors}. {stopped}");
+        return Ok(None);
+    }
+    let mode = env.unwrap_or("default").to_string();
+    let Some(me) = resolved else {
+        // Not reachable through gather_rust (no result for the mode is an error there); kept so that a target is never guessed
+        println!("Problems: the configuration of mode {mode} was not evaluated. {stopped}");
+        return Ok(None);
+    };
+    // The resolved environment says which mode it is. It must be the one asked for
+    let got = me.env.as_deref().unwrap_or("default");
+    if got != mode {
+        println!("Problems: asked for mode {mode}, but the evaluated configuration is of mode {got}. {stopped}");
+        return Ok(None);
+    }
+    let words = Words::of(&mode, env);
+    Ok(Some(Checked { me, worker_build, mode, words }))
+}
+
+/// The target Worker name. Checked again before it goes into the API path (`/workers/scripts/<name>`)
+/// (the checks (`guard`) verify the same thing; this guard keeps the path from being built if this is called without them).
+fn worker_name(me: &Resolved) -> Result<String, String> {
+    let name = me.name.clone().ok_or("cannot determine the Worker name")?;
+    match target::worker_name_problem(&name) {
+        Some(problem) => Err(problem),
+        None => Ok(name),
+    }
+}
+
+/// Chooses the account (the configuration's account ID -> environment variable -> the single account visible to the token).
+/// If none is chosen, prints why and returns `None` (no API call that changes the Worker).
+pub(crate) fn connect(credentials: Credentials, me: &Resolved, words: &Words) -> Option<Api> {
+    match credentials.account(me.account_id(), words.account) {
+        Ok((api, source)) => {
+            println!("Account: {}", source.label(words.account));
+            Some(api)
+        }
+        Err(why) => {
+            println!("Failed: {why}");
+            None
+        }
+    }
+}
+
+/// Prepares the build command to run without a shell, in an environment with Cloudflare credentials removed.
+/// Cloudflare credentials are used only by the CLI that calls the API. The build runs the site's `build.rs`, so they are not passed
+/// (2026-11-22. Before, they were inherited as is, and the site's build could read the token). The selection is in `hermet_build::credentials`.
+///
+/// `mode`: passed to the site's build script as `HERMET_MODE`, always, so that the Worker is built with the mode that was
+/// checked and is deployed, not `default` or whatever the caller's environment happens to hold.
+fn build_process(argv: &[String], dir: &Path, mode: &str) -> Command {
+    let mut command = credentials::command(&argv[0]);
+    command.args(&argv[1..]).current_dir(dir).env(hermet_build::MODE_ENV, mode);
+    command
+}
+
+/// Said when a command stops before it has called Cloudflare.
+pub(crate) const NO_API: &str = "No Cloudflare API was called";
+
+/// Runs the site's build: worker-build, or static generation. `false` if it failed (the reason is printed, ending with `stopped`).
+/// `worker_build` is the executable the checks ([`guard`]) verified; `mode` is the mode being built.
+fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str, stopped: &str) -> Result<bool, String> {
+    match target::build_command(&me.table)? {
+        // Build: run worker-build and its arguments without a shell
+        Build::WorkerBuild(argv) => {
+            println!("Build: {}", argv.join(" "));
+            // Run the same executable (absolute path) whose version and origin the checks (guard) looked at. Do not look it up again
+            let mut argv = argv.clone();
+            match worker_build {
+                Some(bin) => argv[0] = bin.to_string_lossy().into_owned(),
+                None => return Err("the worker-build executable was not determined (the checks did not run)".to_string()),
+            }
+            let status = build_process(&argv, dir, mode).status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+            if !status.success() {
+                println!("Failed: build. {stopped}");
+                return Ok(false);
+            }
+        }
+        // Static generation: call the generator itself (build, render, assemble, check the final HTML, apply). No other process is started for it
+        Build::Prerender => {
+            println!("Static generation");
+            let progress = |line: &str| println!("  static generation: {line}");
+            // Pass on the worker-build (the one the site's generation settings point to) whose version and origin the checks (guard) looked at
+            let opts = prerender::Options { progress: &progress };
+            // Generation works from the resolved environment the checks ran on and starts the build and the rendering with its mode
+            let result = prerender::generate_resolved(dir, &opts, worker_build, me);
+            if let Err(failures) = result {
+                println!("Failed: static generation. The new HTML and _headers were not applied. {stopped}");
+                for f in &failures {
+                    println!("  - {}", f.message);
+                }
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// What a deploy sends, read from the site folder.
+struct Artifacts {
+    /// With public files: the list to send, and the contents of `_headers` and `_redirects` (sent as Worker settings)
+    public: Option<(Vec<assets::Entry>, Option<String>, Option<String>)>,
+    /// The Worker's files by module name (the main module and everything it imports), with their contents: read once,
+    /// so what is checked against the build record is what is sent
+    modules: BTreeMap<String, Module>,
+    /// The module name of `main`
+    main_module: String,
+}
+
+impl Artifacts {
+    /// The build record of these artifacts, for the mode `mode`.
+    fn record(&self, mode: &str, me: &Resolved) -> Record {
+        let public = self.public.as_ref().map(|(entries, headers, redirects)| (entries.as_slice(), headers.as_deref(), redirects.as_deref()));
+        Record::of(mode, me, &self.modules, public)
+    }
+}
+
+/// Checks the public directory and reads what is to be sent. `None` if something is wrong or missing (the reason is printed,
+/// ending with `stopped`). Nothing is written anywhere.
+fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result<Option<Artifacts>, String> {
+    // Public files: with [assets], check the whole public directory and build the list to send
+    let public_dir = dir.join(PUBLIC_DIR);
+    let public = if me.has_assets() {
+        let problems = prerender::diagnose_public(&public_dir);
+        if !problems.is_empty() {
+            for d in &problems {
+                println!("error [{}] {}/{}: {}", d.code, PUBLIC_DIR, d.file, d.message);
+            }
+            println!("Failed: public-directory check ({} problems). {stopped}", problems.len());
+            return Ok(None);
+        }
+        let entries = match assets::manifest(&public_dir) {
+            Ok(e) => e,
+            Err(why) => {
+                println!("Failed: listing the public files ({why}). {stopped}");
+                return Ok(None);
+            }
+        };
+        // Read _headers and _redirects (serving rules, put into the Worker metadata) before writing anything to Cloudflare. Only a missing file means "not set".
+        // If they cannot be read (not UTF-8, no permission), stop (fixed in review on 2026-11-22. Before, they were read after the upload,
+        // and an unreadable file was treated as "not set", so the Worker was sent with its rules dropped)
+        let mut meta_files = [None, None];
+        for (slot, f) in meta_files.iter_mut().zip(["_headers", "_redirects"]) {
+            *slot = match fs::read_to_string(public_dir.join(f)) {
+                Ok(text) => Some(text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    println!("Failed: cannot read {PUBLIC_DIR}/{f} ({e}). {stopped}");
+                    return Ok(None);
+                }
+            };
+        }
+        let [headers, redirects] = meta_files;
+        println!("Public files: {} files, {} bytes ({PUBLIC_DIR}; _headers and _redirects are sent as Worker settings)", entries.len(), entries.iter().map(|e| e.size).sum::<u64>());
+        Some((entries, headers, redirects))
+    } else {
+        None
+    };
+
+    let main = dir.join(me.main().ok_or("main is not set")?);
+    // If Worker files are missing, stop (not an argument error, so the exit code is 1)
+    let modules = match collect_modules(&main) {
+        Ok(m) => m,
+        Err(why) => {
+            println!("Failed: cannot collect the Worker files ({why}). {stopped}");
+            if no_build {
+                println!("  --no-build expects the built artifacts (the folder of main and, with [assets], {PUBLIC_DIR}) to be in place");
+            }
+            return Ok(None);
+        }
+    };
+    let main_module = main.file_name().and_then(|n| n.to_str()).ok_or("cannot read the name of main")?.to_string();
+    Ok(Some(Artifacts { public, modules, main_module }))
+}
+
+/// One mode's build, read from the site folder, for `hermet dev`.
+pub(crate) struct Built {
+    pub(crate) me: Resolved,
+    pub(crate) mode: String,
+    /// The Worker's files by module name, with their contents
+    pub(crate) modules: BTreeMap<String, Module>,
+    /// The module name of `main`
+    pub(crate) main_module: String,
+    /// With public files: their list, and the contents of `_headers` and `_redirects`
+    pub(crate) public: Option<(Vec<assets::Entry>, Option<String>, Option<String>)>,
+}
+
+/// What `hermet dev` runs: the output of `hermet build` for the mode. Without `no_build` it is built here exactly as
+/// `hermet build` does (same checks, same build, the record written); with it, the build in place is read and must be
+/// one build's output for this mode and configuration (the build record, as for `hermet deploy --no-build`).
+/// `None` if something stopped it (the reason is printed).
+///
+/// `unsupported`: what `hermet dev` cannot serve in this configuration, if anything. It is asked right after the
+/// checks, before the build record is removed and before anything is built: a site it cannot serve is not built first.
+pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
+    const STOPPED: &str = "Nothing was started";
+    let Some(Checked { me, worker_build, mode, .. }) = guard(dir, env, !no_build, STOPPED)? else {
+        return Ok(None);
+    };
+    if let Some(why) = unsupported(&me, &mode)? {
+        println!("Failed: {why}. {STOPPED}");
+        return Ok(None);
+    }
+    let found = if no_build {
+        let Some(found) = artifacts(dir, &me, true, STOPPED)? else {
+            return Ok(None);
+        };
+        if let Err(why) = found.record(&mode, &me).check(dir) {
+            println!("Failed: {why}. {STOPPED}");
+            println!("  build again with hermet build --mode {mode}, or run hermet dev without --no-build");
+            return Ok(None);
+        }
+        found
+    } else {
+        record::remove(dir)?;
+        if !run_build(dir, &me, worker_build.as_deref(), &mode, STOPPED)? {
+            return Ok(None);
+        }
+        let Some(found) = artifacts(dir, &me, false, STOPPED)? else {
+            return Ok(None);
+        };
+        found.record(&mode, &me).write(dir)?;
+        found
+    };
+    let Artifacts { public, modules, main_module } = found;
+    Ok(Some(Built { me, mode, modules, main_module, public }))
+}
+
+/// `hermet build [--mode <name>]`: builds a site configured in Rust for one mode, without a Cloudflare token and without
+/// calling any API. Runs the same checks as `hermet check --deploy`, then the same build as `hermet deploy` (worker-build, or
+/// static generation), checks the output as a deploy would, and writes the build record ([`crate::record`]).
+/// `hermet deploy --no-build --mode <name>` then sends exactly that output.
+pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
+    const STOPPED: &str = "No build record was written";
+    let (env, dir, rest) = common(args, "build")?;
+    if let Some(extra) = rest.first() {
+        return Err(format!("build: unexpected argument: {extra}"));
+    }
+    let Some(Checked { me, worker_build, mode, .. }) = guard(&dir, env.as_deref(), true, "Nothing was built")? else {
+        return Ok(ExitCode::from(1));
+    };
+    // From here until the record is written again, what is in the site folder is not one finished build's output
+    record::remove(&dir)?;
+    if !run_build(&dir, &me, worker_build.as_deref(), &mode, STOPPED)? {
+        return Ok(ExitCode::from(1));
+    }
+    let Some(built) = artifacts(&dir, &me, false, STOPPED)? else {
+        return Ok(ExitCode::from(1));
+    };
+    built.record(&mode, &me).write(&dir)?;
+    println!("Built mode {mode}: {} Worker files{}", built.modules.len(), built.public.as_ref().map(|(e, _, _)| format!(", {} public files", e.len())).unwrap_or_default());
+    println!("Build record: {} (it describes the folder of main{}; deploy them together with hermet deploy --no-build --mode {mode})", record::FILE, if built.public.is_some() { format!(" and {PUBLIC_DIR}") } else { String::new() });
+    Ok(ExitCode::SUCCESS)
+}
+
+pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
+    // Take out --no-build before common rejects it as an unknown argument
+    let no_build = args.iter().any(|a| a == "--no-build");
+    let args: Vec<String> = args.iter().filter(|a| *a != "--no-build").cloned().collect();
+    let (env, dir, rest) = common(&args, "deploy")?;
+    if let Some(extra) = rest.first() {
+        return Err(format!("deploy: unexpected argument: {extra}"));
+    }
+    let credentials = Credentials::from_env()?;
+    if no_build {
+        println!("--no-build: skipping the build and static generation. Deploying the existing build/ and {PUBLIC_DIR} as they are");
+    }
+    let Some(Checked { me, worker_build, mode, words }) = guard(&dir, env.as_deref(), !no_build, NO_API)? else {
+        return Ok(ExitCode::from(1));
+    };
+    let name = worker_name(&me)?;
+    let script = format!("/workers/scripts/{name}");
+    // Build the cron body before sending anything (a bad shape stops here; never silently send an empty array, which would clear the schedules)
+    let schedules = me.schedules_json()?;
+    const NOTHING_WRITTEN: &str = "Nothing was written to Cloudflare";
+    let (api, Artifacts { public: asset_entries, modules, main_module }) = if no_build {
+        // The artifacts in place are read and checked against the build record before the account is looked up: if they
+        // are not one build's output for this mode and configuration, no API is called at all
+        let Some(found) = artifacts(&dir, &me, true, NOTHING_WRITTEN)? else {
+            return Ok(ExitCode::from(1));
+        };
+        if let Err(why) = found.record(&mode, &me).check(&dir) {
+            println!("Failed: {why}. {NO_API}");
+            println!("  build again with hermet build --mode {mode} (with the same environment variables as this deploy), and pass the folder of main, {PUBLIC_DIR} and {} on together", record::FILE);
+            return Ok(ExitCode::from(1));
+        }
+        let Some(api) = connect(credentials, &me, &words) else {
+            return Ok(ExitCode::from(1));
+        };
+        (api, found)
+    } else {
+        // Choose the account before the build (if none is chosen, do not build either)
+        let Some(api) = connect(credentials, &me, &words) else {
+            return Ok(ExitCode::from(1));
+        };
+        record::remove(&dir)?;
+        if !run_build(&dir, &me, worker_build.as_deref(), &mode, NOTHING_WRITTEN)? {
+            return Ok(ExitCode::from(1));
+        }
+        let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
+            return Ok(ExitCode::from(1));
+        };
+        // The build is complete: the record says so, as after hermet build (a later --no-build can send the same output)
+        built.record(&mode, &me).write(&dir)?;
+        (api, built)
+    };
+    let public = dir.join(PUBLIC_DIR);
+    println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
+
+    let mut done: Vec<&str> = Vec::new();
+    let fail = |step: &str, why: String, done: &[&str]| {
+        println!("Failed: {step} ({why})");
+        println!("  steps already applied: {}", if done.is_empty() { "none".to_string() } else { done.join(", ") });
+        println!("  run the same command again to complete all steps");
+        Ok(ExitCode::from(1))
+    };
+    let step = |r: Result<Reply, String>| match r {
+        Ok(reply) if reply.ok() => Ok(reply),
+        Ok(reply) => Err(reply.describe()),
+        Err(e) => Err(e),
+    };
+
+    // Step 0: public files (only with [assets]). If it fails, the Worker is not sent (the new Worker is not published)
+    let uploaded = match &asset_entries {
+        None => None,
+        Some((entries, headers, redirects)) => match assets::upload(&api, &name, &public, entries) {
+            Ok(u) => {
+                // The parity CI records the mode and count actually used from this line (a script that compares deploys reads it)
+                match u.mode {
+                    Some(mode) => println!("Uploaded public files: sent {} (mode: {}, {} requests; {} were already on Cloudflare)", u.sent, mode.label(), u.requests, entries.len() - u.sent.min(entries.len())),
+                    None => println!("Uploaded public files: sent 0 (the manifest has {}; nothing to send, so the upload session response is the completion token)", entries.len()),
+                }
+                done.push("public file upload");
+                // Use the contents read during the checks as is (do not read them again)
+                Some(AssetsUpload { jwt: u.jwt, headers: headers.clone(), redirects: redirects.clone() })
+            }
+            Err(why) => return fail("public file upload (no new Worker was published)", why, &done),
+        },
+    };
+
+    // Step 1: the Worker (JS and Wasm sent as multiple modules, not bundled). With public files, also their completion token, _headers, and _redirects
+    let metadata = me.upload_metadata(&main_module, uploaded.as_ref());
+    let form: Vec<(String, &[u8], &'static str)> = modules.iter().map(|(n, m)| (n.clone(), m.bytes.as_slice(), m.mime)).collect();
+    if let Err(why) = step(api.call("PUT", &script, &[], Body::Form { metadata: &metadata, modules: &form })) {
+        return fail("Worker upload", why, &done);
+    }
+    done.push("Worker upload");
+
+    // Step 2: cron (replaces the previous settings wholesale; empty clears them)
+    if let Err(why) = step(api.call("PUT", &format!("{script}/schedules"), &[], Body::Json(&schedules))) {
+        return fail("cron triggers", why, &done);
+    }
+    done.push("cron triggers");
+
+    // Step 3: workers.dev and preview URLs
+    if let Err(why) = step(api.call("POST", &format!("{script}/subdomain"), &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"], Body::Json(&me.subdomain_json()))) {
+        return fail("workers.dev settings", why, &done);
+    }
+
+    report(&api, &me, &name, &script, &words);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Output on success. A failure to fetch anything here does not fail the deploy (the three steps are already applied).
+fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words) {
+    let crons = me.crons().unwrap_or_default();
+    println!("Deployed: {name}");
+    // Fetch the account's subdomain only when a URL is shown
+    let url = if me.workers_dev() {
+        let subdomain = api.call("GET", "/workers/subdomain", &[], Body::None).ok().and_then(|r| r.result().and_then(|j| j.get("subdomain")).and_then(|s| s.str()).map(str::to_string));
+        match subdomain {
+            Some(s) => format!("https://{name}.{s}.workers.dev"),
+            None => format!("enabled (could not fetch the account subdomain; {name}.<subdomain>.workers.dev)"),
+        }
+    } else {
+        "disabled".to_string()
+    };
+    println!("  workers.dev URL: {url}");
+    println!("  preview URLs: {}", if me.preview_urls() { "enabled" } else { "disabled" });
+    println!("  cron: {}", if crons.is_empty() { "none".to_string() } else { crons.join(", ") });
+    let names = api.call("GET", &format!("{script}/secrets"), &[], Body::None).ok().filter(Reply::ok).and_then(|r| r.result().and_then(secret_names));
+    match names {
+        Some(names) if names.is_empty() => println!("  secrets: none (set the ones you need with hermet secret put <KEY>{})", words.flag),
+        Some(names) => println!("  secrets: {}", names.join(", ")),
+        // Never report a failure or an unexpected response as "none" (so installed Secrets are not mistaken for missing ones. Fixed on 2026-11-21,
+        // after "none" was shown once even though a Secret was set)
+        None => println!("  secrets: could not fetch the list"),
+    }
+}
+
+/// Extracts names from the Secret list response (`result`). `Some` only for the expected shape (an array where every item has a string `name`).
+/// An empty array gives `Some(empty)`. `None` when `result` is not an array or an item has no name.
+pub(crate) fn secret_names(result: &Json) -> Option<Vec<String>> {
+    match result {
+        Json::Arr(items) => items.iter().map(|s| s.get("name").and_then(Json::str).map(str::to_string)).collect(),
+        _ => None,
+    }
+}
+
+/// One file of the Worker: its contents, read once, and the type it is uploaded as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Module {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) mime: &'static str,
+}
+
+/// Follows relative imports from `main` and collects the modules to send: name (path relative to `main`'s folder) -> (file, type).
+/// File names are not hard-coded (so a change in the layout of worker-build's output is less likely to break this).
+/// Non-relative imports such as `cloudflare:workers` are provided by the runtime, so they are not sent.
+pub(crate) fn collect_modules(main: &Path) -> Result<BTreeMap<String, Module>, String> {
+    let main = fs::canonicalize(main).map_err(|e| format!("{} does not exist (check the build output): {e}", main.display()))?;
+    let base = main.parent().ok_or("cannot read the folder of main")?.to_path_buf();
+    let mut found = BTreeMap::new();
+    let mut queue = vec![main];
+    while let Some(file) = queue.pop() {
+        let name = file.strip_prefix(&base).map_err(|_| format!("{} is outside the folder of main", file.display()))?.to_string_lossy().replace('\\', "/");
+        if found.contains_key(&name) {
+            continue;
+        }
+        let mime = match file.extension().and_then(|e| e.to_str()) {
+            Some("js" | "mjs") => "application/javascript+module",
+            Some("wasm") => "application/wasm",
+            _ => return Err(format!("unsupported module type: {name}")),
+        };
+        // Each file is read exactly once: its imports are found in, its record hash is taken of, and the upload sends these bytes
+        let bytes = fs::read(&file).map_err(|e| format!("cannot read {name}: {e}"))?;
+        if mime != "application/wasm" {
+            let text = std::str::from_utf8(&bytes).map_err(|e| format!("cannot read {name}: {e}"))?;
+            for spec in import_specifiers(text).into_iter().filter(|s| s.starts_with('.')) {
+                let next = file.parent().unwrap_or(&base).join(&spec);
+                queue.push(fs::canonicalize(&next).map_err(|e| format!("{spec}, imported by {name}, does not exist: {e}"))?);
+            }
+        }
+        found.insert(name, Module { bytes, mime });
+    }
+    Ok(found)
+}
+
+/// Extracts import targets from JS source: `from "x"`, `import "x"`, `import("x")`.
+/// Does not tell strings or comments apart (it assumes generated JS; if a relative target is missing, the caller stops).
+pub(crate) fn import_specifiers(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    for keyword in ["from", "import"] {
+        let key: Vec<char> = keyword.chars().collect();
+        let mut i = 0;
+        while i + key.len() <= chars.len() {
+            let at_word = chars[i..i + key.len()] == key[..] && (i == 0 || !is_word(chars[i - 1]) && chars[i - 1] != '.');
+            if !at_word {
+                i += 1;
+                continue;
+            }
+            let mut j = i + key.len();
+            while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                j += 1;
+            }
+            if keyword == "import" && chars.get(j) == Some(&'(') {
+                j += 1;
+                while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+                    j += 1;
+                }
+            }
+            if let Some(&quote) = chars.get(j).filter(|c| **c == '"' || **c == '\'') {
+                if let Some(len) = chars[j + 1..].iter().position(|c| *c == quote || *c == '\n') {
+                    if chars[j + 1 + len] == quote {
+                        out.push(chars[j + 1..j + 1 + len].iter().collect());
+                    }
+                }
+            }
+            i += key.len();
+        }
+    }
+    out
+}
+
+/// `hermet secret put <KEY> [--mode <name>]`: the value is read from stdin (so it does not stay on the command line).
+pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
+    let (env, dir, rest) = common(args, "secret put")?;
+    let key = match rest.as_slice() {
+        ["put", key] => *key,
+        _ => return Err("usage: hermet secret put <KEY> [--mode <name>] (the value is read from standard input)".to_string()),
+    };
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.starts_with(|c: char| c.is_ascii_digit()) {
+        return Err(format!("the secret name ({key}) must contain only alphanumeric characters and _ and must not start with a digit"));
+    }
+    let credentials = Credentials::from_env()?;
+    // Same checks as deploy (no build tools needed)
+    let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, NO_API)? else {
+        return Ok(ExitCode::from(1));
+    };
+    let name = worker_name(&me)?;
+    let Some(api) = connect(credentials, &me, &words) else {
+        return Ok(ExitCode::from(1));
+    };
+    let mut value = String::new();
+    std::io::stdin().read_to_string(&mut value).map_err(|e| format!("cannot read the value from standard input: {e}"))?;
+    let value = value.strip_suffix('\n').map(|v| v.strip_suffix('\r').unwrap_or(v)).unwrap_or(&value);
+    if value.is_empty() {
+        return Err("the secret value is empty. Pass it on standard input (for example: printf '%s' \"$VALUE\" | hermet secret put KEY)".to_string());
+    }
+    let body = format!("{{\"name\":{},\"text\":{},\"type\":\"secret_text\"}}", json_string(key), json_string(value));
+    let reply = api.call("PUT", &format!("/workers/scripts/{name}/secrets"), &[], Body::Json(&body))?;
+    if reply.ok() {
+        println!("Set secret {key} on {name} ({})", words.target);
+        return Ok(ExitCode::SUCCESS);
+    }
+    // The Worker does not exist yet (10007). A Secret can only be set once the Worker exists, so ask for a deploy first
+    if reply.codes().contains(&10007) {
+        println!("Failed: the Worker {name} does not exist yet. Nothing was written");
+        println!("  run hermet deploy{} first, then run secret put again", words.flag);
+    } else {
+        println!("Failed: setting the secret ({})", reply.describe());
+    }
+    Ok(ExitCode::from(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CREDENTIALS_SET: [&str; 3] = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_HERMET_TEST_TOKEN", "CF_API_TOKEN"];
+    const CREDENTIALS_CHILD: &str = "HERMET_TEST_CREDENTIALS_CHILD";
+
+    /// Cloudflare credentials are not passed to the build child process (other environment variables are).
+    /// This test process's environment is not changed (set_var is unsafe while other threads read the environment, and the values would linger).
+    /// Instead, this test alone runs again in a separate process with dummy values, and the check happens there (the function below).
+    /// Even on failure, environment variable values are not printed (fixed in review on 2026-11-22. Before, the failure message included the child's full env output)
+    #[cfg(unix)]
+    #[test]
+    fn build_process_drops_cloudflare_credentials() {
+        if std::env::var_os(CREDENTIALS_CHILD).is_some() {
+            return check_build_process_env();
+        }
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "deploy::tests::build_process_drops_cloudflare_credentials", "--test-threads=1"]).env(CREDENTIALS_CHILD, "1").env("HERMET_TEST_KEPT", "kept");
+        for k in CREDENTIALS_SET {
+            c.env(k, "hermet-test-dummy");
+        }
+        // The separate process's output holds only test names and results (no environment variable values)
+        let out = c.output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "the check in a separate process failed: {text}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("1 passed"), "expected exactly this one test to run in the separate process: {text}");
+    }
+
+    /// The body of the separate process. With the dummy values set, it calls `build_process`, checks only whether the names exist inside the child renderer,
+    /// and reports the result only through the exit code: 3 if any planted name is visible, 4 if other environment variables (PATH, HERMET_TEST_KEPT) are gone
+    #[cfg(unix)]
+    fn check_build_process_env() {
+        for k in CREDENTIALS_SET {
+            assert!(std::env::var_os(k).is_some(), "precondition: this process has {k}");
+        }
+        let script = format!(
+            "for v in {}; do eval \"[ -z \\\"\\${{$v+x}}\\\" ]\" || exit 3; done; [ -n \"${{PATH+x}}\" ] && [ \"$HERMET_TEST_KEPT\" = kept ] || exit 4",
+            CREDENTIALS_SET.join(" ")
+        );
+        let status = build_process(&["sh".to_string(), "-c".to_string(), script], Path::new("."), "default").status().unwrap();
+        assert_eq!(status.code(), Some(0), "3: a planted name was visible to the child. 4: other environment variables were lost");
+    }
+
+    #[test]
+    fn secret_names_only_from_a_proper_list() {
+        let names = |text: &str| secret_names(&Json::parse(text).unwrap());
+        assert_eq!(names(r#"[]"#), Some(vec![]));
+        assert_eq!(names(r#"[{"name":"A","type":"secret_text"},{"name":"B"}]"#), Some(vec!["A".to_string(), "B".to_string()]));
+        // An unexpected shape is not "none"
+        assert_eq!(names("null"), None);
+        assert_eq!(names(r#"{"name":"A"}"#), None);
+        assert_eq!(names(r#"[{"type":"secret_text"}]"#), None);
+        assert_eq!(names(r#"[{"name":1}]"#), None);
+    }
+
+    #[test]
+    fn finds_import_specifiers() {
+        let js = "import { WorkerEntrypoint } from \"cloudflare:workers\";\nimport * as exports from './index_bg.js';\nimport \"./side.js\";\nexport * from \"./re.js\";\nconst m = await import( \"./lazy.js\" );\nconst platform = x.from(\"y\"); let important = 1; obj.import(\"./no.js\");";
+        assert_eq!(import_specifiers(js), ["cloudflare:workers", "./index_bg.js", "./re.js", "./side.js", "./lazy.js"]);
+    }
+
+    #[test]
+    fn collects_modules_by_following_imports() {
+        let dir = std::env::temp_dir().join(format!("hermet-modules-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("build/snippets/a")).unwrap();
+        fs::write(dir.join("build/index.js"), "import { X } from \"cloudflare:workers\";\nimport * as e from \"./index_bg.js\";").unwrap();
+        fs::write(dir.join("build/index_bg.js"), "import w from \"./index_bg.wasm\";\nimport { f } from \"./snippets/a/inline0.js\";").unwrap();
+        fs::write(dir.join("build/index_bg.wasm"), [0, 97, 115, 109]).unwrap();
+        fs::write(dir.join("build/snippets/a/inline0.js"), "export function f() {}").unwrap();
+        fs::write(dir.join("build/unused.js"), "").unwrap();
+        let found = collect_modules(&dir.join("build/index.js")).unwrap();
+        let listed: Vec<(&str, &str)> = found.iter().map(|(n, m)| (n.as_str(), m.mime)).collect();
+        // The contents are the files' (read once, here)
+        assert_eq!(found["index_bg.wasm"].bytes, [0, 97, 115, 109]);
+        assert_eq!(listed, [("index.js", "application/javascript+module"), ("index_bg.js", "application/javascript+module"), ("index_bg.wasm", "application/wasm"), ("snippets/a/inline0.js", "application/javascript+module")]);
+        // A missing import target, or one outside the main folder, stops
+        fs::write(dir.join("build/index.js"), "import \"./missing.js\";").unwrap();
+        assert!(collect_modules(&dir.join("build/index.js")).unwrap_err().contains("missing.js"));
+        fs::write(dir.join("outside.js"), "").unwrap();
+        fs::write(dir.join("build/index.js"), "import \"../outside.js\";").unwrap();
+        assert!(collect_modules(&dir.join("build/index.js")).unwrap_err().contains("outside"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

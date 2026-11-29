@@ -1,0 +1,434 @@
+//! How long pages are cached, and the Cache-Control the Renderer sets for Workers Cache (the tree in plan chapter 4, chapter 6, 7.1).
+//! It also runs outside Workers, so it is tested natively.
+
+/// TTL (seconds) of the until-deploy cache (`PageAt::until_deploy`). The Worker version is part of the cache key, so every deploy starts empty
+/// (plan chapter 6). It only needs to be longer than the interval between deploys, so it is 1 year.
+pub const UNTIL_DEPLOY_TTL: u32 = 31_536_000;
+
+/// How long to keep a page that reads `Shared` in Workers Cache (principle 1 of plan 3.1; there is no default).
+///
+/// The until-deploy cache is not here. Only Load pages that do not receive `Shared` can choose
+/// `.until_deploy()` in the manifest (plan chapter 6, D18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cache {
+    /// The acceptable staleness can be expressed in seconds (Q4 of the tree)
+    Ttl(u32),
+    /// No staleness is acceptable. It is stored, but checked with the Renderer before every use (no-cache)
+    None,
+}
+
+/// How the cache a page actually uses is decided. Used only inside Hermet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CachePolicy {
+    /// Changes only on deploy (Q3 of the tree). Shared until the next deploy
+    UntilDeploy,
+    /// What was chosen with `Cache`
+    Chosen(Cache),
+}
+
+impl CachePolicy {
+    /// Cache-Control for a page that rendered (200).
+    pub fn cache_control(self) -> String {
+        match self {
+            CachePolicy::UntilDeploy => format!("public, max-age={UNTIL_DEPLOY_TTL}"),
+            CachePolicy::Chosen(Cache::Ttl(ttl)) => format!("public, max-age={ttl}"),
+            CachePolicy::Chosen(Cache::None) => "no-cache".to_string(),
+        }
+    }
+}
+
+/// The tags the Renderer puts on its responses, and how purge is requested (plan 7.4).
+///
+/// Purge only affects the cache of the entrypoint that calls it. So the Gate (forms and APIs)
+/// asks the Renderer with `POST /__hermet/purge`, and the Renderer clears its own cache.
+pub const PURGE_PATH: &str = "/__hermet/purge";
+
+/// The tag put on every Renderer response.
+pub const RENDERER_TAG: &str = "hermet-renderer";
+
+/// What to purge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purge {
+    /// That page only. Purged by the `path:<path>` tag the Renderer puts on every page, so it does not spread by prefix match
+    Page(crate::Url),
+    /// Pages whose path starts with the prefix (`/products/` etc.)
+    Prefix(String),
+    /// A tag declared on a page (`Page::tags`)
+    Tag(String),
+    /// The whole Renderer cache. Used by the scheduled job when the purge queue has grown too long. Can also be queued (plan 7.4, D38)
+    Everything,
+}
+
+/// The purge queue table (plan 7.4, D38). Lives in the shared-data D1; only Hermet reads and writes it.
+/// External import tools write "what to purge" here in the same transaction as the data update.
+pub const PURGE_QUEUE_TABLE: &str = "hermet_purge_queue";
+
+/// SQL that creates the purge queue table.
+pub const PURGE_QUEUE_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS hermet_purge_queue (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  kind TEXT NOT NULL CHECK (kind IN ('page', 'tag', 'prefix', 'everything')),\n  value TEXT NOT NULL,\n  created INTEGER NOT NULL DEFAULT (unixepoch())\n);";
+
+impl Purge {
+    /// Converts to a queue row (kind, value). An invalid target (not `valid`) gives `None`.
+    /// `Everything` becomes a row too (kind is `everything`, value is empty). Before, it did not become a row and was silently lost when queued.
+    pub fn to_row(&self) -> Option<(&'static str, String)> {
+        if !self.valid() {
+            return None;
+        }
+        Some(match self {
+            Purge::Page(url) => ("page", url.as_str().to_string()),
+            Purge::Tag(tag) => ("tag", tag.clone()),
+            // Store the normalized form (what was checked and what is sent are the same)
+            Purge::Prefix(prefix) => ("prefix", normalized_prefix(prefix)?),
+            Purge::Everything => ("everything", String::new()),
+        })
+    }
+
+    /// Restores from a queue row. Unreadable rows and invalid targets give `None` (the scheduled job logs and drops just that row, and processes the others).
+    /// Validity is decided by the same `valid` as when requesting a purge (`purge_body`).
+    pub fn from_row(kind: &str, value: &str) -> Option<Purge> {
+        let purge = match kind {
+            "page" => Purge::Page(crate::Url::local(value)?),
+            "tag" => Purge::Tag(value.to_string()),
+            "prefix" => Purge::Prefix(value.to_string()),
+            "everything" => Purge::Everything,
+            _ => return None,
+        };
+        purge.valid().then_some(purge)
+    }
+
+    /// Whether the target can be purged. `purge_body` and the queue row conversions use the same check for every kind
+    /// (before, only prefix was checked, so an empty tag could normally be requested but got a 400 only when it was queued after hitting the limit).
+    /// - `Page`: a same-site path (starting with `/`). A `Url::https` URL does not match the Renderer's path tag and cannot be restored from a row, so it is refused
+    /// - `Tag`: not empty (unwritable characters or overlong tags are turned into hash tags by `tag_key`, so they can be requested)
+    /// - `Prefix`: the normalized form starts with `/`, with characters and length that can be written in Cache-Tag (`normalized_prefix`)
+    pub fn valid(&self) -> bool {
+        match self {
+            Purge::Page(url) => url.as_str().starts_with('/'),
+            Purge::Everything => true,
+            Purge::Tag(tag) => !tag.is_empty(),
+            Purge::Prefix(prefix) => normalized_prefix(prefix).is_some(),
+        }
+    }
+}
+
+/// Whether a value can be written in Cache-Tag (Cloudflare's rules: printable ASCII, no spaces, up to 1024 characters).
+/// Hermet also refuses the separator `,`, and `"` and `\`, which cause trouble when written into JSON.
+pub fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty() && tag.len() <= 1024 && tag.bytes().all(|c| (0x21..=0x7e).contains(&c) && !matches!(c, b',' | b'"' | b'\\'))
+}
+
+/// The first 128 bits of SHA-256 (32 hex characters).
+fn short_hash(s: &str) -> String {
+    hermet_syntax::hex(&hermet_syntax::sha256(s.as_bytes())[..16])
+}
+
+/// Converts a tag set by the site (`Page::tags`, `Purge::Tag`) into the form written in Cache-Tag.
+///
+/// A writable tag is used as is; an unwritable one (`,`, spaces, too long) becomes `h:<hash>`. Adding and purging both
+/// go through the same conversion, so any tag can always be purged (plan 7.4). Before, unwritable tags were silently dropped,
+/// leaving cache entries that could not be purged by the dropped tag. Tags in the forms Hermet uses (starting with `h:`, `path:`, `hermet-`)
+/// also become `h:<hash>` so they do not mix with the site's tags.
+pub fn tag_key(tag: &str) -> String {
+    let reserved = tag.starts_with("h:") || tag.starts_with("path:") || tag.starts_with("hermet-");
+    if valid_tag(tag) && tag.len() <= 128 && !reserved {
+        tag.to_string()
+    } else {
+        format!("h:{}", short_hash(tag))
+    }
+}
+
+/// The normalized prefix (`normalize_path`). `Some` only if it starts with `/` and has characters and length that can be written in Cache-Tag.
+/// Both the check and the send use the result of this one call.
+fn normalized_prefix(prefix: &str) -> Option<String> {
+    // ? and # cannot start a path, and // can be read as another host, so they are refused (so that it fails with an error instead of silently matching nothing. 2026-11-18)
+    if prefix.contains(['?', '#']) || prefix.starts_with("//") {
+        return None;
+    }
+    let prefix = crate::normalize_path(prefix);
+    (prefix.starts_with('/') && valid_tag(&prefix)).then_some(prefix)
+}
+
+/// A tag pointing to a whole page. The path is normalized (`normalize_path`) and hashed, so even a path containing `,`
+/// or a long path can always be written.
+pub fn path_tag(path: &str) -> String {
+    format!("path:{}", short_hash(&page_path(path)))
+}
+
+/// Normalizes paths pointing to the same page to one form. The Gate redirects with this function too (308 if different), so it matches how the Renderer is looked up: drops everything after `#` and `?`,
+/// normalizes the `%xx` spelling (`normalize_path`), and drops a trailing `/` (kept when the path is just `/`).
+/// Both the Renderer response tag and the `Purge::Page` tag are built from this form, so requesting `/products/1/` or
+/// `/products/1#details` purges the `/products/1` page (plan 7.2, 7.4).
+pub fn page_path(path: &str) -> String {
+    let path = path.split(['#', '?']).next().unwrap_or_default();
+    let path = crate::normalize_path(path);
+    // Drop the trailing /. When it is only / (or // etc.), keep /
+    match path.trim_end_matches('/') {
+        "" => "/".to_string(),
+        trimmed => trimmed.to_string(),
+    }
+}
+
+/// The Cache-Tag of a Renderer response. No tags are dropped.
+pub fn cache_tag_header(path: &str, page_tags: &[String]) -> String {
+    let mut tags = vec![RENDERER_TAG.to_string(), path_tag(path)];
+    for t in page_tags {
+        let key = tag_key(t);
+        if !tags.contains(&key) {
+            tags.push(key);
+        }
+    }
+    tags.join(",")
+}
+
+/// The body the Gate sends to the Renderer (the shape of the `cache.purge()` argument). `None` if there is nothing to purge or a prefix is not a path.
+pub fn purge_body(items: &[Purge]) -> Option<String> {
+    if items.contains(&Purge::Everything) {
+        return Some("{\"purgeEverything\":true}".to_string());
+    }
+    let mut tags = Vec::new();
+    let mut prefixes = Vec::new();
+    for item in items {
+        // The same check as to_row and from_row (if even one target cannot be requested, the whole request is refused)
+        if !item.valid() {
+            return None;
+        }
+        match item {
+            Purge::Page(url) => tags.push(path_tag(url.as_str())),
+            Purge::Tag(tag) => tags.push(tag_key(tag)),
+            Purge::Everything => {}
+            Purge::Prefix(prefix) => prefixes.push(normalized_prefix(prefix)?),
+        }
+    }
+    if tags.is_empty() && prefixes.is_empty() {
+        return None;
+    }
+    let quote = |v: &[String]| v.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(",");
+    let mut parts = Vec::new();
+    if !tags.is_empty() {
+        parts.push(format!("\"tags\":[{}]", quote(&tags)));
+    }
+    if !prefixes.is_empty() {
+        parts.push(format!("\"pathPrefixes\":[{}]", quote(&prefixes)));
+    }
+    Some(format!("{{{}}}", parts.join(",")))
+}
+
+/// How many targets one purge can request (Cloudflare's limit: up to 100 tags and prefixes combined).
+pub const PURGE_ITEMS_PER_CALL: usize = 100;
+
+/// The body size limit (bytes) for one purge sent to the Renderer. The Renderer entry point stops reading at `BODY_LIMIT` (64 KiB), so this is smaller.
+/// A prefix can be up to 1,024 bytes, so sending 100 at once exceeds 100 KiB and the Renderer refuses with 413 (added 2026-11-18 after a review comment).
+pub const PURGE_BODY_MAX: usize = 60 * 1024;
+
+/// The size of `{"tags":[],"pathPrefixes":[]}` (with some margin).
+const PURGE_BODY_OVERHEAD: usize = 32;
+
+/// The size of one target in the body (`"value",`). `None` for an invalid target.
+fn purge_entry_len(item: &Purge) -> Option<usize> {
+    let value = match item {
+        Purge::Page(url) if item.valid() => path_tag(url.as_str()),
+        Purge::Tag(tag) if item.valid() => tag_key(tag),
+        Purge::Prefix(prefix) => normalized_prefix(prefix)?,
+        Purge::Everything => return Some(0),
+        _ => return None,
+    };
+    Some(value.len() + 3)
+}
+
+/// Counts what goes into one purge. Checks both the count (100) and the body size (`PURGE_BODY_MAX`).
+/// The Gate's `Deps::purge` and the scheduled job split with the same counting (so neither one alone sends an oversized body).
+#[derive(Debug, Clone)]
+pub struct PurgeBatch {
+    count: usize,
+    bytes: usize,
+}
+
+impl Default for PurgeBatch {
+    fn default() -> Self {
+        PurgeBatch { count: 0, bytes: PURGE_BODY_OVERHEAD }
+    }
+}
+
+impl PurgeBatch {
+    /// Whether `item` fits in this batch. If it does, counts it and returns `true`. The first one always fits (`valid` already refuses a target that exceeds the limit on its own).
+    /// An invalid target is not counted and returns `true` (`purge_body` refuses it when sending).
+    pub fn try_add(&mut self, item: &Purge) -> bool {
+        let Some(len) = purge_entry_len(item) else { return true };
+        if self.count > 0 && (self.count + 1 > PURGE_ITEMS_PER_CALL || self.bytes + len > PURGE_BODY_MAX) {
+            return false;
+        }
+        self.count += 1;
+        self.bytes += len;
+        true
+    }
+}
+
+/// Splits `items` into chunks that fit in one purge each (returns each range).
+pub fn purge_batches(items: &[Purge]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut batch = PurgeBatch::default();
+    for (i, item) in items.iter().enumerate() {
+        if !batch.try_add(item) {
+            out.push(start..i);
+            start = i;
+            batch = PurgeBatch::default();
+            let _ = batch.try_add(item);
+        }
+    }
+    if start < items.len() {
+        out.push(start..items.len());
+    }
+    out
+}
+
+/// Whether a purge response means it was refused by the rate limit (plan 7.4, V15).
+/// The form confirmed in production (2026-11-16): `{"success":false,"errors":[{"code":1134,"message":"Unable to purge, rate limit reached. …"}]}`.
+/// Identified by code 1134, and as a fallback also by the text "rate limit".
+pub fn purge_rate_limited(response: &str) -> bool {
+    let compact: String = response.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
+    compact.contains("\"success\":false") && (compact.contains("\"code\":1134") || response.to_ascii_lowercase().contains("rate limit"))
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn purge_batches_fit_count_and_body() {
+        // 100 prefixes of 1,024 bytes: one batch by count, but the body exceeds 100 KiB. Split by the body limit
+        let long: Vec<Purge> = (0..100).map(|n| Purge::Prefix(format!("/{n:03}{}", "a".repeat(1020)))).collect();
+        assert!(long.iter().all(|p| p.valid()), "a 1,024-byte prefix can be requested");
+        assert!(purge_body(&long).unwrap().len() > crate::BODY_LIMIT, "together they exceed the Renderer's limit");
+        let batches = purge_batches(&long);
+        assert!(batches.len() >= 2, "{batches:?}");
+        let mut next = 0;
+        for r in &batches {
+            assert_eq!(r.start, next);
+            next = r.end;
+            let body = purge_body(&long[r.clone()]).unwrap();
+            assert!(body.len() <= PURGE_BODY_MAX && body.len() <= crate::BODY_LIMIT, "{}", body.len());
+            assert!(r.len() <= PURGE_ITEMS_PER_CALL);
+        }
+        assert_eq!(next, long.len());
+        // Short ones are split by count (100)
+        let tags: Vec<Purge> = (0..250).map(|n| Purge::Tag(format!("t{n}"))).collect();
+        assert_eq!(purge_batches(&tags), vec![0..100, 100..200, 200..250]);
+        assert_eq!(purge_batches(&[]), Vec::<std::ops::Range<usize>>::new());
+    }
+
+
+    #[test]
+    fn page_path_matches_gate() {
+        let base = path_tag("/products/1");
+        for same in ["/products/1/", "/products/1//", "/products/1#details", "/products/1?x=1", "/products/%31", "/products/1/?a=1#b"] {
+            assert_eq!(path_tag(same), base, "{same}");
+        }
+        // A value written with %xx or as it is: one page, one tag (Purge::Page of either reaches both requests)
+        assert_eq!(path_tag("/tags/c%2B%2B"), path_tag("/tags/c++"));
+        assert_eq!(page_path("/"), "/");
+        assert_eq!(page_path("//"), "/");
+        assert_eq!(page_path("/?a=1"), "/");
+        assert_ne!(path_tag("/products/2"), base);
+        // The Page in purge_body is requested with the same tag
+        let body = purge_body(&[Purge::Page(crate::Url::local("/products/1/#details").unwrap())]).unwrap();
+        assert!(body.contains(&base), "{body}");
+    }
+
+    #[test]
+    fn queue_rows_round_trip_and_validate() {
+        for p in [
+            Purge::Page(crate::Url::local("/products/1").unwrap()),
+            Purge::Tag("catalog".into()),
+            Purge::Tag("not a valid tag, é".into()),
+            Purge::Prefix("/products/".into()),
+            Purge::Everything,
+        ] {
+            let (kind, value) = p.to_row().expect("becomes a row");
+            assert_eq!(Purge::from_row(kind, &value), Some(p.clone()), "{p:?}");
+            assert!(purge_body(&[p.clone()]).is_some(), "{p:?}");
+        }
+        // An invalid prefix becomes neither a row nor a purge (same check). A row left in the queue drops only that row
+        for bad in ["/a b", "/a,b", "products", "", "/products/?a=1", "/products/#x", "//evil/"] {
+            let p = Purge::Prefix(bad.into());
+            assert!(!p.valid() && p.to_row().is_none() && purge_body(&[p]).is_none(), "{bad}");
+            assert!(Purge::from_row("prefix", bad).is_none(), "{bad}");
+        }
+        assert!(Purge::from_row("prefix", &format!("/{}", "a".repeat(2000))).is_none());
+        assert!(Purge::from_row("tag", "").is_none());
+        // An empty tag and an https Page become neither a purge nor a row (the result does not depend on whether the limit refused it)
+        for p in [Purge::Tag(String::new()), Purge::Page(crate::Url::https("https://shop.example/products/1").unwrap())] {
+            assert!(!p.valid() && p.to_row().is_none() && purge_body(&[p.clone()]).is_none(), "{p:?}");
+            assert!(purge_body(&[Purge::Tag("ok".into()), p.clone()]).is_none(), "{p:?}");
+        }
+        assert!(Purge::from_row("page", "https://shop.example/products/1").is_none());
+        // A prefix is stored in normalized form
+        assert_eq!(Purge::Prefix("/law/%e3%81%82/".into()).to_row(), Some(("prefix", "/law/%E3%81%82/".to_string())));
+        assert!(Purge::from_row("unknown", "/x").is_none());
+        assert!(PURGE_QUEUE_SCHEMA.contains("'everything'"));
+    }
+
+    use super::*;
+    use crate::Url;
+
+    #[test]
+    fn tags_and_purge_body() {
+        let p1 = path_tag("/products/1");
+        assert!(p1.starts_with("path:") && p1.len() == 5 + 32 && valid_tag(&p1));
+        // Unwritable tags are not dropped; they are added as h:<hash>
+        let header = cache_tag_header("/products/1", &["product-1".into(), "bad tag".into(), "x,y".into(), "product-1".into()]);
+        let parts: Vec<&str> = header.split(',').collect();
+        assert_eq!(parts.len(), 5, "{header}");
+        assert_eq!(&parts[..3], &["hermet-renderer", p1.as_str(), "product-1"]);
+        assert!(parts[3].starts_with("h:") && parts[4].starts_with("h:") && parts[3] != parts[4]);
+        // Adding and purging produce the same form
+        let body = purge_body(&[Purge::Tag("x,y".into())]).unwrap();
+        assert_eq!(body, format!(r#"{{"tags":["{}"]}}"#, parts[4]));
+        // Tags that could mix with Hermet's forms are hashed
+        for t in ["hermet-renderer", "path:abc", "h:abc"] {
+            assert!(tag_key(t).starts_with("h:") && tag_key(t) != t, "{t}");
+        }
+        assert_eq!(tag_key(&"a".repeat(128)), "a".repeat(128));
+        assert!(tag_key(&"a".repeat(129)).starts_with("h:"));
+        // A path containing , and differences in % case both become one tag
+        assert!(valid_tag(&path_tag("/products/red,blue")));
+        assert_eq!(path_tag("/a/%e3%81%82"), path_tag("/a/%E3%81%82"));
+        let body = purge_body(&[Purge::Page(Url::local("/products/1?x=1").unwrap()), Purge::Tag("catalog".into()), Purge::Prefix("/products/".into())]);
+        assert_eq!(body.unwrap(), format!(r#"{{"tags":["{p1}","catalog"],"pathPrefixes":["/products/"]}}"#));
+        assert!(valid_tag("path:/a/b") && !valid_tag("") && !valid_tag("a b") && !valid_tag("あ") && !valid_tag("a\"b"));
+        assert!(purge_body(&[]).is_none());
+        assert!(purge_body(&[Purge::Prefix("products".into())]).is_none());
+        assert!(purge_body(&[Purge::Prefix("https://x/".into())]).is_none());
+    }
+
+    #[test]
+    fn rate_limit_response() {
+        let limited = r#"{"success":false,"errors":[{"code":1134,"message":"Unable to purge, rate limit reached. Please wait and consider throttling your request speed"}]}"#;
+        assert!(purge_rate_limited(limited));
+        assert!(purge_rate_limited(r#"{ "success": false, "errors": [ { "code": 1134 } ] }"#));
+        assert!(!purge_rate_limited(r#"{"success":true,"errors":[]}"#));
+        assert!(!purge_rate_limited(r#"{"success":false,"errors":[{"code":1001,"message":"Invalid tag"}]}"#));
+    }
+
+    #[test]
+    fn queue_rows() {
+        let page = Purge::Page(Url::local("/products/a,b").unwrap());
+        assert_eq!(page.to_row(), Some(("page", "/products/a,b".to_string())));
+        assert_eq!(Purge::from_row("page", "/products/a,b"), Some(page));
+        assert_eq!(Purge::from_row("tag", "law-minpo"), Some(Purge::Tag("law-minpo".into())));
+        assert_eq!(Purge::from_row("prefix", "/law/"), Some(Purge::Prefix("/law/".into())));
+        for (k, v) in [("page", "products/1"), ("page", "//evil"), ("tag", ""), ("prefix", "law"), ("x", "y")] {
+            assert_eq!(Purge::from_row(k, v), None, "{k} {v}");
+        }
+        // The purge-everything target becomes a queue row too (before, it did not become a row and was silently lost when queued)
+        assert_eq!(Purge::Everything.to_row(), Some(("everything", String::new())));
+        assert_eq!(Purge::from_row("everything", ""), Some(Purge::Everything));
+        assert_eq!(purge_body(&[Purge::Tag("a".into()), Purge::Everything]).unwrap(), r#"{"purgeEverything":true}"#);
+        assert!(PURGE_QUEUE_SCHEMA.contains(PURGE_QUEUE_TABLE));
+    }
+
+    #[test]
+    fn cache_control_per_choice() {
+        assert_eq!(CachePolicy::UntilDeploy.cache_control(), "public, max-age=31536000");
+        assert_eq!(CachePolicy::Chosen(Cache::Ttl(300)).cache_control(), "public, max-age=300");
+        assert_eq!(CachePolicy::Chosen(Cache::None).cache_control(), "no-cache");
+    }
+}

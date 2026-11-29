@@ -1,0 +1,142 @@
+//! Typed binding names: which storage a name is, in its type.
+//!
+//! A site configured in Rust (`cloudflare.rs`) gets one constant per storage binding from its build
+//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`. The places that take a binding of one kind
+//! (`App::shared_d1`, `Sessions::kv`, `App::shared_r2`, `Bindings::d1`, ...) take that kind's type, so a KV constant passed
+//! where a D1 is expected does not compile.
+//!
+//! A plain name is still accepted everywhere (a site with wrangler.toml writes the names itself); it says nothing about
+//! the kind, as before:
+//! - where a binding is declared in the App manifest (`App::shared_d1`, `Sessions::kv`, ...), a `&'static str`, as those
+//!   always took (`impl Into<D1>`);
+//! - where a binding is used at run time (`Bindings::d1`, `Shared::all`, `File::r2`, ...), any string, borrowed or owned,
+//!   as those always took (`impl BindingName<D1>`): a name that arrives as a function argument or is built at run time.
+
+macro_rules! binding {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct $name(&'static str);
+
+        impl $name {
+            /// A binding of this kind called `name` (the generated constants are made with this).
+            pub const fn binding(name: &'static str) -> Self {
+                $name(name)
+            }
+
+            /// The binding name (`env.NAME` in the Worker).
+            pub const fn name(self) -> &'static str {
+                self.0
+            }
+        }
+
+        impl From<&'static str> for $name {
+            fn from(name: &'static str) -> Self {
+                $name(name)
+            }
+        }
+    };
+}
+
+/// What names a binding of kind `K` (`D1`, `Kv`, `R2`) where one is used at run time: the typed constant of that kind,
+/// or a plain string of any lifetime (`&str`, `&String`, `String`). A typed constant of another kind is not one, so it
+/// does not compile.
+pub trait BindingName<K> {
+    fn binding_name(&self) -> &str;
+}
+
+macro_rules! names {
+    ($kind:ident) => {
+        impl BindingName<$kind> for $kind {
+            fn binding_name(&self) -> &str {
+                self.0
+            }
+        }
+        impl BindingName<$kind> for &str {
+            fn binding_name(&self) -> &str {
+                self
+            }
+        }
+        impl BindingName<$kind> for &String {
+            fn binding_name(&self) -> &str {
+                self
+            }
+        }
+        impl BindingName<$kind> for String {
+            fn binding_name(&self) -> &str {
+                self
+            }
+        }
+    };
+}
+
+binding!(
+    /// The name of a D1 database binding.
+    D1
+);
+names!(D1);
+names!(Kv);
+names!(R2);
+binding!(
+    /// The name of a KV namespace binding.
+    Kv
+);
+binding!(
+    /// The name of an R2 bucket binding.
+    R2
+);
+
+/// The typed constants of the site's storage bindings, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
+/// Use it inside a module of the site:
+///
+/// ```ignore
+/// pub mod bindings {
+///     hermet::bindings!();
+/// }
+/// // bindings::CATALOG is a hermet::D1
+/// ```
+///
+/// The constants are those of the mode being built. Every mode must give a name the same kind (`hermet check` reports
+/// modes that do not), so the site's code means the same thing in each; what a name connects to may differ per mode.
+/// A site with wrangler.toml gets no constants (the file is there and empty).
+#[macro_export]
+macro_rules! bindings {
+    () => {
+        include!(concat!(env!("OUT_DIR"), "/hermet_bindings.rs"));
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plain_name_is_accepted_as_any_kind_and_a_typed_one_keeps_its_name() {
+        fn takes_d1(name: impl Into<D1>) -> &'static str {
+            name.into().name()
+        }
+        const CATALOG: D1 = D1::binding("CATALOG");
+        assert_eq!(takes_d1(CATALOG), "CATALOG");
+        assert_eq!(takes_d1("SHOP_DB"), "SHOP_DB");
+        assert_eq!((Kv::binding("S").name(), R2::binding("F").name()), ("S", "F"));
+    }
+
+    /// Where a binding is used at run time, a name of any lifetime is accepted as it was before the typed constants:
+    /// a borrowed argument, a string built on the spot, an owned one.
+    #[test]
+    fn a_borrowed_or_owned_name_is_accepted_where_a_binding_is_used() {
+        fn uses_r2(bucket: impl BindingName<R2>) -> String {
+            bucket.binding_name().to_string()
+        }
+        fn passes_its_argument_on(bucket: &str) -> String {
+            uses_r2(bucket)
+        }
+        let built = format!("FILES_{}", 2);
+        assert_eq!(passes_its_argument_on(&built), "FILES_2");
+        assert_eq!(uses_r2(&built), "FILES_2");
+        assert_eq!(uses_r2(built.clone()), "FILES_2");
+        assert_eq!(uses_r2(built.as_str()), "FILES_2");
+        assert_eq!(uses_r2("FILES"), "FILES");
+        assert_eq!(uses_r2(R2::binding("FILES")), "FILES");
+    }
+}

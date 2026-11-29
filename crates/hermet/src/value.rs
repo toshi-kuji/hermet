@@ -1,0 +1,580 @@
+//! Values that can be inserted into templates, and escaping (plan 10.3).
+
+/// A renderable template. Site template types implement it with `hermet::template!` (plan 10.3). Inside Hermet,
+/// a rendered `Markup` implements it too (so content chosen by a branch can be returned without a wrapper template).
+///
+/// The implementation's method is named `__hermet_render`, so the name says "do not write this by hand", and it is hidden from the docs.
+/// In Rust, whatever a macro writes into the site's crate, the site's code could also write. So types alone do not close this off:
+/// if the site's `src/` has a hand-written `impl Template` or `__hermet_render`, hermet-build stops the build.
+///
+/// Every template also says which Server Island placeholders it has ([`Islands`], written by the same macro), so a
+/// generic layout function needs no extra bound (prototype, 2026-11-26).
+pub trait Template: Islands {
+    #[doc(hidden)]
+    fn __hermet_render(&self, out: &mut String);
+
+    fn to_html(&self) -> String {
+        let mut out = String::new();
+        self.__hermet_render(&mut out);
+        out
+    }
+}
+
+/// A view that is a whole HTML document: the kind a page may return as it is (2026-11-25).
+///
+/// `hermet::template!` implements it for a template that has `<head>…</head>` and then `<body>` (outside comments,
+/// `<template>`, `<style>`, `<script>` and attribute values). A fragment, such as a page body meant for the site's layout,
+/// does not get it, so registering that page without the layout is a compile error and not a page with no `<head>` at run
+/// time. `Markup` does not implement it either: a `load` cannot return rendered pieces in its place.
+///
+/// Like `Template`, it is written only by the macro: hermet-build stops a hand-written `impl DocumentTemplate` in the site's `src/`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a whole HTML document, so a page cannot return it as it is",
+    label = "this page's view is a fragment: its template has no `<head>…</head>` followed by `<body>`",
+    note = "put the page in the site's layout (for example `framed(PageBody::new(load))`), or make its template a whole document",
+    note = "a page passed to `Page::at` as it is (a `PageBody`, or a `load`) needs a view that `hermet::template!` made from a whole document; a `load` cannot return `Markup`",
+    note = "`PageBody::map(f)` closes the page, so `f` returns a whole document: the site's layout"
+)]
+pub trait DocumentTemplate {}
+
+/// The Server Islands a template wires to its own placeholders (`data-island`), from `hermet::template!(View, "…", islands {
+/// "cart": cart::render, … })` (2026-11-26).
+///
+/// The macro checks the block against the template at compile time: every placeholder outside `<template>` has exactly one
+/// entry and every entry has a placeholder, and no placeholder appears twice. `PLACEHOLDER_NAMES` lists the placeholders, so a page and
+/// its layout can be checked for the same name. A template with placeholders and no block does not compile (2026-11-27:
+/// the block is the only way to register a Server Island).
+#[doc(hidden)]
+pub trait Islands {
+    /// The placeholders (`data-island`) in this template, outside `<template>`, in order.
+    const PLACEHOLDER_NAMES: &'static [&'static str] = &[];
+    /// Registers the Islands of the `islands { … }` block.
+    #[cfg(target_arch = "wasm32")]
+    fn wire(_islands: &mut crate::IslandRegistry) {}
+}
+// Rendered Markup is not a template the macro made: it wires nothing (a page that returns it is refused at `Page::at`)
+impl Islands for Markup {}
+
+/// A template without Server Island placeholders (`data-island`): the only kind `Markup::of` and `Markup::each` embed,
+/// and the only kind a Server Island's render function returns (2026-11-26, the render functions 2026-11-27).
+/// `hermet::template!` implements it for a fragment whose HTML has no placeholder (outside `<template>`): not for a whole
+/// document, which is a page and is never embedded. A hand-written impl stops the build.
+///
+/// An Island returning a template with placeholders would send only the placeholders: the Islands of that template would
+/// not be wired, so nothing would fill them.
+///
+/// A placeholder belongs to a page's or a layout's template, which wires its Island in `islands { … }`. Embedding a
+/// template that has one through `Markup` would lose that wiring (`Markup` keeps no type), and the page would return 500 on
+/// its first render; with this bound it does not compile, at the call that embeds it. A page's view goes in the layout
+/// with `PageBody::layout`, which wires the view's Islands and gives the layout the view as [`crate::PageMain`].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has Server Island placeholders (data-island), or is a whole document: it is not embedded in another template (`Markup::of`, `Markup::each`) or returned by a Server Island",
+    label = "a template with a data-island placeholder, or a whole document",
+    note = "a placeholder is wired only in a page's or a layout's template (`islands {{ … }}`): embedding it in `Markup` would lose the wiring",
+    note = "to put a page's view in the layout, use `body.layout(f)`: `f` receives a `PageMain<View>` and puts `main.into_markup()` in the layout"
+)]
+pub trait EmbeddableTemplate: Template {}
+impl EmbeddableTemplate for Markup {}
+
+/// Whether two placeholder lists share a name (in a `const` block: a page and its layout cannot both have one).
+#[doc(hidden)]
+pub const fn shared_placeholder_name(a: &[&str], b: &[&str]) -> Option<usize> {
+    let mut i = 0;
+    while i < a.len() {
+        let mut j = 0;
+        while j < b.len() {
+            if str_eq(a[i], b[j]) {
+                return Some(i);
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    None
+}
+
+const fn str_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A page body that is rendered and closed: a whole HTML document (2026-11-26).
+///
+/// `PageBody::map(f)` makes it, and only when `f` returns a whole document (`DocumentTemplate`: the site's layout). It is
+/// what `PageBody` holds by default (`PageBody` is `PageBody<Closed>`), and the view of a page registered from a
+/// `PageBody` (`PageAt<D, Closed>`). It cannot be made outside Hermet, so a `load` that returns rendered `Markup`, or a
+/// `.map(f)` whose `f` returns a fragment, does not become one. It is not a `Template`: it cannot be put inside another
+/// template.
+pub struct Closed(
+    // Read by the Renderer, which runs only in the Worker (wasm32)
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] pub(crate) Markup,
+);
+impl DocumentTemplate for Closed {}
+
+/// A marker that keeps `TextValue` and `AttrValue` from being implemented outside Hermet (sealed trait).
+/// This mod is not public, so a site crate cannot implement `Sealed`, and therefore cannot implement either trait.
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A value that can be inserted into element content. Only Hermet can implement it (plan 10.3).
+///
+/// Implementing it for a site type is a compile error:
+///
+/// ```compile_fail,E0277
+/// struct Raw(String);
+/// impl hermet::TextValue for Raw {
+///     fn write_text(&self, out: &mut String) { out.push_str(&self.0) }
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// struct Raw(String);
+/// impl hermet::AttrValue for Raw {
+///     fn write_attr(&self, out: &mut String) { out.push_str(&self.0) }
+/// }
+/// ```
+///
+/// `write_text` receives the output string directly, so if it could be implemented from outside, unescaped values could be inserted
+/// (a loophole even though the build stops hand-written `impl Template`). Convert site-specific types to `String` or a number
+/// before putting them in a template field.
+pub trait TextValue: sealed::Sealed {
+    fn write_text(&self, out: &mut String);
+}
+
+/// A value that can be inserted into a quoted attribute value. Only Hermet can implement it (for the same reason as `TextValue`).
+pub trait AttrValue: sealed::Sealed {
+    fn write_attr(&self, out: &mut String);
+}
+
+impl sealed::Sealed for str {}
+impl sealed::Sealed for String {}
+impl<T: sealed::Sealed + ?Sized> sealed::Sealed for &T {}
+impl sealed::Sealed for Markup {}
+impl sealed::Sealed for TrustedHtml {}
+impl sealed::Sealed for PageMarkup {}
+
+pub fn escape_text(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+pub fn escape_attr(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+impl TextValue for str {
+    fn write_text(&self, out: &mut String) {
+        escape_text(self, out);
+    }
+}
+impl AttrValue for str {
+    fn write_attr(&self, out: &mut String) {
+        escape_attr(self, out);
+    }
+}
+impl TextValue for String {
+    fn write_text(&self, out: &mut String) {
+        escape_text(self, out);
+    }
+}
+impl AttrValue for String {
+    fn write_attr(&self, out: &mut String) {
+        escape_attr(self, out);
+    }
+}
+impl<T: TextValue + ?Sized> TextValue for &T {
+    fn write_text(&self, out: &mut String) {
+        (**self).write_text(out);
+    }
+}
+impl<T: AttrValue + ?Sized> AttrValue for &T {
+    fn write_attr(&self, out: &mut String) {
+        (**self).write_attr(out);
+    }
+}
+
+macro_rules! numbers {
+    ($($t:ty),*) => {$(
+        impl sealed::Sealed for $t {}
+        impl PlaceholderContent for $t {}
+        impl TextValue for $t {
+            fn write_text(&self, out: &mut String) { out.push_str(&self.to_string()); }
+        }
+        impl AttrValue for $t {
+            fn write_attr(&self, out: &mut String) { out.push_str(&self.to_string()); }
+        }
+    )*};
+}
+numbers!(u8, u16, u32, u64, usize, i8, i16, i32, i64, isize);
+
+/// Rendered HTML. Written into content without escaping.
+///
+/// It can only be created by rendering a template, never from a string (plan 10.3:
+/// "types that skip escaping can only be created in fixed places inside Hermet").
+/// It cannot be inserted into attribute values (it does not implement AttrValue).
+pub struct Markup(String);
+
+impl Markup {
+    /// Renders a component or a Client Island. A template with Server Island placeholders is refused ([`EmbeddableTemplate`]).
+    pub fn of<T: EmbeddableTemplate>(template: &T) -> Self {
+        Markup(template.to_html())
+    }
+
+    /// Renders a template whose Server Islands Hermet has wired (a page's view or its layout). Only inside Hermet: the
+    /// public `of` refuses a template with placeholders.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn wired<T: Template>(template: &T) -> Self {
+        Markup(template.to_html())
+    }
+
+    /// Repetition (option A of plan 10.2). Row templates are laid out in Rust. A template with Server Island placeholders
+    /// is refused ([`EmbeddableTemplate`]): the same placeholder would appear once per item.
+    pub fn each<T: EmbeddableTemplate>(items: impl IntoIterator<Item = T>) -> Self {
+        let mut out = String::new();
+        for item in items {
+            item.__hermet_render(&mut out);
+        }
+        Markup(out)
+    }
+
+    pub fn empty() -> Self {
+        Markup(String::new())
+    }
+
+    /// Takes out the rendered HTML. Used only inside Hermet.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn into_html(self) -> String {
+        self.0
+    }
+}
+
+/// Rendered HTML can also be returned as a template as is (a Server Island's `render` can return content chosen by a branch
+/// without wrapping it in a `{body}`-only template. Added 2026-11-20 while investigating D8). `Markup` can only be created by rendering
+/// a template, so the escaping guarantee does not change.
+impl Template for Markup {
+    fn __hermet_render(&self, out: &mut String) {
+        out.push_str(&self.0);
+    }
+}
+
+impl TextValue for Markup {
+    fn write_text(&self, out: &mut String) {
+        out.push_str(&self.0);
+    }
+}
+
+/// Trusted HTML (plan 10.3, D29). Inserted into element content without escaping.
+///
+/// Only `Shared` can create it (columns read from the shared-data D1). Every creation runs the allow-list check
+/// (`hermet_syntax::check_trusted_html`); if it fails, nothing is created. It cannot be created from `Deps`, `Session`, forms, or APIs.
+/// It cannot be inserted into attribute values (it does not implement `AttrValue`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedHtml(String);
+
+impl TrustedHtml {
+    /// Checks and creates. Only called inside Hermet (`Shared`).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(crate) fn checked(html: String) -> Result<TrustedHtml, String> {
+        hermet_syntax::check_trusted_html(&html)?;
+        Ok(TrustedHtml(html))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TextValue for TrustedHtml {
+    fn write_text(&self, out: &mut String) {
+        out.push_str(&self.0);
+    }
+}
+
+/// A page's view, rendered for the layout's main content (`PageMain::into_markup`; 2026-11-27). It goes only in a layout
+/// document, and not inside a Server Island placeholder (`data-island`): the page's own placeholders are in it, and a
+/// placeholder's content is replaced when its Island arrives. `hermet::template!` checks both where it is interpolated
+/// ([`PlaceholderContent`]).
+///
+/// Rendered `Markup` (which has no placeholders) can be made into one (`.into()`), for a layout that a plain-data page
+/// also uses; the other way is not possible.
+pub struct PageMarkup(pub(crate) Markup);
+
+impl From<Markup> for PageMarkup {
+    fn from(markup: Markup) -> Self {
+        PageMarkup(markup)
+    }
+}
+
+impl TextValue for PageMarkup {
+    fn write_text(&self, out: &mut String) {
+        self.0.write_text(out);
+    }
+}
+
+/// What may be interpolated where a Server Island placeholder's content is, or into a fragment (2026-11-27): every value
+/// except the page's own HTML ([`PageMarkup`]). `hermet::template!` requires it of each field interpolated as element content
+/// inside a `data-island` element, and of every field of a template that is not a whole document.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is the page's HTML: it goes only in a layout document, outside any Server Island placeholder (data-island)",
+    label = "the page's HTML interpolated here",
+    note = "a placeholder's content is replaced when its Island arrives, so the page (and its own placeholders) would be lost; and a fragment holding it could be embedded anywhere",
+    note = "put `{{main}}` (the field holding `main.into_markup()`) in the layout's template, outside the elements with data-island"
+)]
+pub trait PlaceholderContent {}
+impl PlaceholderContent for str {}
+impl PlaceholderContent for String {}
+impl<T: PlaceholderContent + ?Sized> PlaceholderContent for &T {}
+impl PlaceholderContent for Markup {}
+impl PlaceholderContent for TrustedHtml {}
+
+/// Called by the code `hermet::template!` generates, for each field that must not hold the page's HTML ([`PlaceholderContent`]).
+#[doc(hidden)]
+#[inline(always)]
+pub fn placeholder_content<T: PlaceholderContent + ?Sized>(_value: &T) {}
+
+fn query_encode(text: &str, out: &mut String) {
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+}
+
+/// A validated URL. Only this type can be inserted into attributes that take URLs (href, src, etc.).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Url(String);
+
+impl Url {
+    /// A same-site path (starting with `/`). `//host` and `\` are refused.
+    pub fn local(path: &str) -> Option<Url> {
+        let ok = path.starts_with('/')
+            && !path.starts_with("//")
+            && !path.contains('\\')
+            && !path.chars().any(char::is_control);
+        ok.then(|| Url(path.to_string()))
+    }
+
+    /// An external https URL. Parsed with a URL parser (the url crate, which follows the WHATWG URL standard);
+    /// only URLs with the https scheme, a host name, and no user name or password are accepted.
+    /// What is stored is the form normalized by the parser (the same form browsers read).
+    pub fn https(url: &str) -> Option<Url> {
+        // Also check the form as written: it starts with lowercase https:// followed directly by a host name.
+        // The URL standard accepts https:///a and reads it as "host a", but it is a typo, so it is refused
+        let written_ok = url.strip_prefix("https://").is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'));
+        if !written_ok || url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('\\') {
+            return None;
+        }
+        let parsed = url::Url::parse(url).ok()?;
+        let ok = parsed.scheme() == "https"
+            && parsed.host_str().is_some_and(|h| !h.is_empty())
+            && parsed.username().is_empty()
+            && parsed.password().is_none();
+        ok.then(|| Url(parsed.to_string()))
+    }
+
+    /// This URL with a query made of the pairs, each name and value percent-encoded (everything but letters, digits and
+    /// `-._~`), so a value that holds `&`, `=`, `#` or a space stays one value. For the links a Server Island builds from
+    /// the query it received (the next page, another order). `None` if the URL already has a query or a fragment. No
+    /// pairs: the URL as it is.
+    pub fn with_query(&self, pairs: &[(&str, &str)]) -> Option<Url> {
+        if self.0.contains(['?', '#']) {
+            return None;
+        }
+        let mut out = self.0.clone();
+        for (i, (name, value)) in pairs.iter().enumerate() {
+            out.push(if i == 0 { '?' } else { '&' });
+            query_encode(name, &mut out);
+            out.push('=');
+            query_encode(value, &mut out);
+        }
+        Some(Url(out))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn write_attr_url(&self, out: &mut String) {
+        escape_attr(&self.0, out);
+    }
+}
+
+/// A same-site destination (for redirects). `Redirect::to` and `Flow::Redirect` accept only this type
+/// (split out 2026-11-20 after review. Before, they took `Url`, so an external URL made with `Url::https` could go straight into Location).
+///
+/// A path starting with `/`; `//host` and `\` are refused, and only printable ASCII characters (0x21–0x7e) are allowed. Spaces, control characters,
+/// and non-ASCII text such as Japanese are refused (they cannot be written in the Location header; pass a Japanese path percent-encoded).
+/// A user-specified return destination, such as the login `next`, is accepted through this type. An external URL cannot get in by type:
+///
+/// ```compile_fail
+/// let outside = hermet::Url::https("https://example.com/").unwrap();
+/// let _ = hermet::Flow::Redirect(outside);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalUrl(String);
+
+impl LocalUrl {
+    pub fn new(path: &str) -> Option<LocalUrl> {
+        let ok = path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') && path.bytes().all(|b| (0x21..=0x7e).contains(&b));
+        ok.then(|| LocalUrl(path.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Converts to a `Url` so it can also be used for links (href etc.).
+    pub fn to_url(&self) -> Url {
+        Url(self.0.clone())
+    }
+}
+
+/// An external destination (for redirects). Accepted by `Redirect::external` and `Flow::RedirectExternal`.
+/// For when the site decides the destination and passes it explicitly, such as a page URL returned by a payment service or an identity provider the site configured.
+/// Hermet checks the form (https, has a host name, no user name or password). **Whether the destination can be trusted is up to the site**:
+/// do not put a value the user sent (such as `next`) here as is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalUrl(String);
+
+impl ExternalUrl {
+    /// Runs the same checks as `Url::https`.
+    pub fn https(url: &str) -> Option<ExternalUrl> {
+        Url::https(url).map(|u| ExternalUrl(u.0))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn to_url(&self) -> Url {
+        Url(self.0.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn redirect_targets() {
+        use super::{ExternalUrl, LocalUrl};
+        for ok in ["/", "/laws", "/login?next=%2Flaw%2Fkenpo%2F1", "/a/b#c", "/law/%E6%86%B2"] {
+            assert_eq!(LocalUrl::new(ok).map(|u| u.as_str().to_string()).as_deref(), Some(ok));
+        }
+        for ng in ["", "laws", "//evil.example/", "/\\evil", "https://evil.example/", "/a b", "/日本語", "/a\n", "/a\u{7f}", "javascript:alert(1)"] {
+            assert!(LocalUrl::new(ng).is_none(), "{ng:?}");
+        }
+        assert_eq!(ExternalUrl::https("https://pay.example/checkout?id=1").unwrap().as_str(), "https://pay.example/checkout?id=1");
+        for ng in ["/local", "http://pay.example/", "https://user:pw@pay.example/", "https:///a", "javascript:alert(1)", "https://pay.example/a b"] {
+            assert!(ExternalUrl::https(ng).is_none(), "{ng:?}");
+        }
+        assert_eq!(LocalUrl::new("/x").unwrap().to_url(), super::Url::local("/x").unwrap());
+    }
+
+    #[test]
+    fn markup_is_a_template() {
+        // Rendered HTML can be returned as is (without a wrapper template). The content is output as is, not escaped twice
+        struct Row { name: String }
+        impl super::Islands for Row {}
+        impl super::EmbeddableTemplate for Row {}
+        impl super::Template for Row {
+            fn __hermet_render(&self, out: &mut String) { out.push_str("<b>"); super::TextValue::write_text(&self.name, out); out.push_str("</b>"); }
+        }
+        let m = super::Markup::of(&Row { name: "<x>".into() });
+        assert_eq!(super::Template::to_html(&m), "<b>&lt;x&gt;</b>");
+        assert_eq!(super::Markup::of(&m).into_html(), "<b>&lt;x&gt;</b>");
+        assert_eq!(super::Template::to_html(&super::Markup::empty()), "");
+    }
+
+    use super::*;
+
+    #[test]
+    fn escapes() {
+        let mut out = String::new();
+        escape_text("<b>&\"'</b>", &mut out);
+        assert_eq!(out, "&lt;b&gt;&amp;\"'&lt;/b&gt;");
+        let mut out = String::new();
+        escape_attr("\" onx='1' <&>", &mut out);
+        assert_eq!(out, "&quot; onx=&#39;1&#39; &lt;&amp;&gt;");
+    }
+
+    #[test]
+    fn trusted_html_only_after_check() {
+        let ok = TrustedHtml::checked("<p>第一条　<a href=\"/law/x/2\">第二条</a></p>".into()).unwrap();
+        let mut out = String::new();
+        ok.write_text(&mut out);
+        assert_eq!(out, "<p>第一条　<a href=\"/law/x/2\">第二条</a></p>");
+        assert!(TrustedHtml::checked("<a href=\"java&#115;cript:alert(1)\">x</a>".into()).is_err());
+        assert!(TrustedHtml::checked("<script>x</script>".into()).is_err());
+    }
+
+    #[test]
+    fn a_query_is_built_with_every_value_encoded() {
+        let base = Url::local("/tags/d1").unwrap();
+        assert_eq!(base.with_query(&[("sort", "oldest"), ("page", "2")]).unwrap().as_str(), "/tags/d1?sort=oldest&page=2");
+        // A value with & = # space or non-ASCII stays one value, and reads back as it was
+        let odd = "a&b=c #d あ+";
+        let built = base.with_query(&[("q", odd), ("page", "1")]).unwrap();
+        assert_eq!(built.as_str(), "/tags/d1?q=a%26b%3Dc%20%23d%20%E3%81%82%2B&page=1");
+        let read = crate::island_query(built.as_str().split_once('?').unwrap().1, &["q", "page"]);
+        assert_eq!((read.get("q"), read.get("page")), (Some(odd), Some("1")));
+        // No pairs: unchanged. A URL that already has a query or a fragment is refused
+        assert_eq!(base.with_query(&[]).unwrap(), base);
+        assert!(Url::local("/a?x=1").unwrap().with_query(&[("y", "2")]).is_none());
+        assert!(Url::local("/a#top").unwrap().with_query(&[("y", "2")]).is_none());
+    }
+
+    #[test]
+    fn url_rules() {
+        assert!(Url::local("/products/1").is_some());
+        for bad in ["products/1", "//evil.example/x", "javascript:alert(1)", "/a\\b", "/a\nb"] {
+            assert!(Url::local(bad).is_none(), "{bad}");
+        }
+        assert_eq!(Url::https("https://example.com/a?b=1").unwrap().as_str(), "https://example.com/a?b=1");
+        // The normalized form is stored (the same form browsers read)
+        assert_eq!(Url::https("https://EXAMPLE.com").unwrap().as_str(), "https://example.com/");
+        assert_eq!(Url::https("https://例え.jp/").unwrap().as_str(), "https://xn--r8jz45g.jp/");
+        for bad in [
+            "http://example.com",
+            "https://",
+            "https://?q=1",
+            "https:///path",
+            "https://a b",
+            "https://user:pass@example.com/",
+            "https://user@example.com/",
+            "https:\\\\example.com",
+            "javascript:alert(1)",
+            "HTTPS://",
+            "https://exa\tmple.com",
+        ] {
+            assert!(Url::https(bad).is_none(), "{bad}");
+        }
+    }
+}

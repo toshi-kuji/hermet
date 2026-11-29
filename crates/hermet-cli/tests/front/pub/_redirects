@@ -1,0 +1,39 @@
+# comments and blank lines
+
+/old /new 301
+/old-default /new
+/tmp307 /new 307
+/perm308 /new 308
+/see303 /new?x=1#frag 303
+/ext https://example.com/landing 301
+/ext-query https://example.com/landing?fixed=1
+/proxy /a.txt 200
+/proxy-page /dir/ 200
+/proxy-missing /nothing-here.txt 200
+/a.txt /new 302
+/dup /first
+/dup /second
+/bad-status /new 404
+/too many parts here
+relative /new
+https://example.com/from /new
+/to-relative new
+/loop/ /loop/index.html
+/blog/* /posts/:splat 301
+/user/:id/post/:post /u/:id/p/:post
+/after-dynamic /new 301
+/files/* https://cdn.example.com/:splat
+/px/* /docs/:splat 200
+/multi//slash/* /m/:splat
+/q/* /search?term=:splat
+/dot.path/:name /d/:name
+/trail/ /new
+/g/x/../old/ /new
+/x-host https://example.com 200
+/x-host /y 301
+/pre/:id/:id2 /t/:id/:id2
+/two/*/* /t/:splat
+/qhost https://example.com?a=1
+/fhost https://example.com#frag
+/bad-dyn/* not-a-url 301
+/after-bad /new 301

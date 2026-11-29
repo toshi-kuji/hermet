@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title} | hermet shop</title>
+<style>
+.top { background: #141a2a; color: #f7f6f3; }
+.top nav { max-width: 760px; margin: 0 auto; padding: 8px 16px; display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; }
+.top a { color: #f7f6f3; text-decoration: none; }
+.brand { font-weight: 700; margin-right: auto; }
+.account { display: flex; gap: 12px; align-items: center; }
+.account form { margin: 0; }
+.account button { font: inherit; padding: 0 8px; background: none; color: #f7f6f3; border: 1px solid #5c6475; border-radius: 4px; cursor: pointer; }
+.page { max-width: 760px; margin: 0 auto; padding: 24px 16px; }
+</style>
+{hermet:head}
+</head>
+<body>
+<header class="top">
+  <nav>
+    <a class="brand" href="/products">hermet shop</a>
+    <a href="/products">Products</a>
+    <a href="/members">Members</a>
+    <a href="/offers">Offers</a>
+    <span class="account" data-island="header"><a href="/cart">Cart</a></span>
+  </nav>
+</header>
+<main class="page">
+{main}
+</main>
+</body>
+</html>

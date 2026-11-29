@@ -1,0 +1,2520 @@
+//! Build-time processing, called from a site's build.rs (plan chapters 11 and 14).
+//!
+//! Step 1 holds only what is needed to get one vertical slice working.
+//! 1. Check wrangler.toml (Gate cache disabled, Renderer cache enabled, compatibility_date)
+//! 2. Check the roles given by HTML file names
+//! 3. Extract the `<script>` from files under components/ into assets named with a hash of their contents
+//! 4. Build a hash-only CSP from the SHA-256 of every `<style>` and asset
+//! 5. Write the result to `$OUT_DIR/hermet_gen.rs` (read by `hermet::generated!()`)
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+use hermet_syntax::{asset_name_ok, base64, check_comments, check_scripts, extract_scripts, hex, data_islands, scope_file, sha256, site_css, static_kind, static_rel_ok, static_url, StaticKind};
+
+pub mod credentials;
+pub mod diag;
+pub mod json;
+#[cfg(feature = "experimental-island-bundle")]
+mod island_bundle;
+pub mod target;
+pub mod prerender;
+
+pub use diag::{Diagnostic, Severity};
+/// The environment variable a build script takes the mode from (`HERMET_MODE`). The CLI sets it for the builds it starts.
+pub use hermet_config::MODE_ENV;
+
+const PATCH_JS: &str = include_str!("../client/hermet-patch.js");
+
+/// The file the configuration checks name inside hermet-build (never shown: [`rust_config_diagnostic`] turns it into
+/// `cloudflare.rs`). The checks work on the Wrangler-shaped settings of one resolved mode.
+const WRANGLER: &str = "wrangler.toml";
+
+/// A diagnostic of the configuration checks, in the site's terms (`cloudflare.rs`).
+///
+/// The checks are written once, on the Wrangler-shaped settings of one resolved mode, and name an internal file. What they
+/// report is said in the site's terms:
+/// - the file is `cloudflare.rs`;
+/// - a `wrangler.*` code becomes the `config.*` code of the same name (`deploy.*` codes are about the deploy, not the file,
+///   and stay).
+///
+/// The text is not touched here: the checks build their messages in the site's terms.
+///
+/// Diagnostics about other files (templates, CSS, static files) pass through unchanged.
+pub fn rust_config_diagnostic(mut d: Diagnostic) -> Diagnostic {
+    if d.file != WRANGLER {
+        return d;
+    }
+    d.file = CONFIG_RS.to_string();
+    d.code = match d.code {
+        "wrangler.unreadable" => "config.unreadable",
+        "wrangler.assets_directory" => "config.assets_directory",
+        "wrangler.assets_missing" => "config.assets_missing",
+        "wrangler.assets_not_table" => "config.assets_not_table",
+        "wrangler.assets_run_worker_first" => "config.assets_run_worker_first",
+        "wrangler.bindings_shape" => "config.bindings_shape",
+        "wrangler.binding_name_missing" => "config.binding_name_missing",
+        "wrangler.binding_same_target" => "config.binding_same_target",
+        "wrangler.binding_same_target_dev" => "config.binding_same_target_dev",
+        "wrangler.cache_disabled" => "config.cache_disabled",
+        "wrangler.gate_cache_enabled" => "config.gate_cache_enabled",
+        "wrangler.renderer_cache_disabled" => "config.renderer_cache_disabled",
+        "wrangler.cross_version_cache" => "config.cross_version_cache",
+        "wrangler.compatibility_date_old" => "config.compatibility_date_old",
+        "wrangler.compatibility_date_missing" => "config.compatibility_date_missing",
+        "wrangler.disable_ctx_exports" => "config.disable_ctx_exports",
+        other => other,
+    };
+    d
+}
+
+/// Says which mode a configuration diagnostic is in: the mode of the resolved environment it was found in (`default` has
+/// no name). The checks see one environment's settings and cannot say.
+fn in_mode(d: Diagnostic, env: &target::Resolved) -> Diagnostic {
+    match &env.env {
+        Some(mode) if d.file == WRANGLER => d.env(mode.clone()),
+        _ => d,
+    }
+}
+
+/// Creates one configuration diagnostic (see [`WRANGLER`]).
+fn w(code: &'static str, key: impl Into<String>, message: impl Into<String>) -> Diagnostic {
+    Diagnostic::new(code, WRANGLER, message).key(key)
+}
+
+/// Turns diagnostics into a list of messages.
+fn texts(diagnostics: Vec<Diagnostic>) -> Vec<String> {
+    diagnostics.iter().map(Diagnostic::config_text).collect()
+}
+
+/// Where a Worker site's Cloudflare configuration comes from.
+#[derive(Clone, Copy)]
+enum ConfigSource<'a> {
+    /// One resolved environment from the site's Rust configuration: the text `hermet_config::Resolved::to_json` writes
+    Resolved(&'a str),
+    /// No configuration to check: the site's Rust configuration could not be evaluated (the caller reports that), or the
+    /// package is not a Worker (native rendering). The checks of templates, CSS, static files and Client Island JS run all the same
+    Unavailable,
+}
+
+/// The file a configuration diagnostic points at when the configuration is the site's Rust file.
+pub const CONFIG_RS: &str = "cloudflare.rs";
+
+/// Folder (relative to the site root) where a Worker build of a site configured in Rust writes the configuration of its
+/// mode for Wrangler, as `<mode>.json`: the file to pass to Wrangler, since such a site has none of its own for Wrangler to
+/// find (`npx wrangler dev --config .hermet/wrangler/dev.json`, run in the site folder). Static generation starts its local
+/// Worker with the same file. Hermet itself never reads it back: every build and every command evaluates `cloudflare.rs`
+/// again. A native build of the same package (a test, a generator binary) does not write it, as it does not write the
+/// public directory. The files of other modes are left as they are (each is rewritten by the next build of its mode).
+pub const WRANGLER_DIR: &str = ".hermet/wrangler";
+
+/// Where the configuration for Wrangler of `mode` is written ([`WRANGLER_DIR`]).
+pub fn wrangler_config_path(root: &Path, mode: &str) -> PathBuf {
+    root.join(WRANGLER_DIR).join(format!("{mode}.json"))
+}
+
+/// The configuration for Wrangler of one resolved environment of a site configured in Rust: the text of
+/// `.hermet/wrangler/<mode>.json`.
+///
+/// - The first line says where the file comes from (Wrangler reads `.json` files with comments).
+/// - Wrangler reads `main`, the public directory and the watched paths relative to the file, so they are written relative
+///   to `.hermet/wrangler/` (no path of this machine goes into the file).
+/// - The build Wrangler runs (before it starts and when a watched path changes) is `hermet build --mode <mode>`: the mode
+///   is in the command itself, so the rebuild is of this file's mode whatever `HERMET_MODE` the shell holds, and it rewrites
+///   this same file. Wrangler runs it in the folder Wrangler was started in: the site folder.
+pub fn wrangler_config(root: &Path, env: &target::Resolved) -> Result<String, String> {
+    const UP: &str = "../../";
+    let mode = env.env.as_deref().unwrap_or("default");
+    let mut table = env.table.clone();
+    let main = table.get("main").and_then(|v| v.as_str()).ok_or("main is not set")?.to_string();
+    table.insert("main".to_string(), toml::Value::String(format!("{UP}{main}")));
+    if let Some(toml::Value::String(directory)) = table.get_mut("assets").and_then(|a| a.get_mut("directory")) {
+        *directory = format!("{UP}{directory}");
+    }
+    // What a rebuild depends on: the sources, the public files, and the configuration and build settings themselves
+    let watch: Vec<toml::Value> = ["src", "static", CONFIG_RS, "build.rs", "Cargo.toml"].iter().filter(|p| root.join(p).exists()).map(|p| toml::Value::String(format!("{UP}{p}"))).collect();
+    let mut build = toml::Table::new();
+    build.insert("command".to_string(), toml::Value::String(format!("hermet build --mode {mode}")));
+    build.insert("watch_dir".to_string(), toml::Value::Array(watch));
+    table.insert("build".to_string(), toml::Value::Table(build));
+    Ok(format!("// Generated by Hermet from {CONFIG_RS} (mode {mode}). Do not edit this file: change {CONFIG_RS}.\n{}\n", target::to_json(&toml::Value::Table(table))))
+}
+
+/// The build script of a site configured in Rust (`cloudflare.rs`): `hermet_build::run_site(&site::site())`.
+///
+/// The mode comes from `HERMET_MODE` (`default` if unset), and only that mode's function is called. Cargo reruns the build
+/// script when `HERMET_MODE` or a variable the configuration read through `ctx.require_env` changes
+/// (`hermet_config::evaluate_in_build_script`); `cloudflare.rs` and the files it pulls in are sources of the build script itself.
+/// The evaluated configuration is passed straight on as one resolved environment; no stored file is read.
+pub fn run_site(site: &hermet_config::Site) {
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    watch_sources();
+    let resolved = hermet_config::evaluate_in_build_script(site).unwrap_or_else(|e| panic!("hermet: {CONFIG_RS}: {}: {e}", e.code()));
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").ok();
+    build_site(&root, &out, &resolved, target_arch.as_deref()).unwrap_or_else(|problem| panic!("hermet: {problem}"));
+}
+
+/// What [`run_site`] does once the mode is evaluated: checks the site, writes the generated code to `out`, and (in a Worker
+/// build) writes the public files. Returns the resolved environment the checks ran on.
+///
+/// Whether the site has public files is decided here, from the site itself (files under `static/`, Client Island JS, a static
+/// generation build), on every build: the resolved environment gets `assets.directory` exactly when it does. The caller does
+/// not say, and the configuration cannot.
+pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, target_arch: Option<&str>) -> Result<target::Resolved, String> {
+    let text = resolved.to_json();
+    let target = build(root, out, ConfigSource::Resolved(&text), target_arch)?.expect("a resolved configuration gives a resolved environment");
+    // The configuration for Wrangler of this build's mode: only from a Worker build
+    if writes_public(target_arch) {
+        let file = wrangler_config_path(root, resolved.mode());
+        let text = wrangler_config(root, &target)?;
+        // Written only when it differs. Wrangler watches the file it was started with and rebuilds when it changes, and
+        // that rebuild is this build: writing the same text again would start the next one, without end
+        if fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, text)).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        }
+    }
+    Ok(target)
+}
+
+/// The file in `$OUT_DIR` that `hermet::bindings!()` reads.
+const BINDINGS_RS: &str = "hermet_bindings.rs";
+
+/// The typed constants of a resolved environment's storage bindings, as Rust source: one `pub const NAME: hermet::D1`
+/// (`Kv`, `R2`) per binding, in name order. Only the name and the kind go in: what the binding connects to (the database,
+/// the namespace, the bucket) is the mode's business and never reaches the site's code.
+///
+/// Binding names are checked when the configuration is evaluated (a letter or `_` first, then letters, digits and `_`, and
+/// no name twice), so each is a Rust identifier here, with `r#` for the ones that are keywords, except five names that
+/// cannot be one in any spelling (`_`, `self`, `Self`, `crate`, `super`): those get no constant and a comment instead.
+pub fn bindings_code(env: &target::Resolved) -> String {
+    let mut constants: Vec<(String, &str)> = Vec::new();
+    for (key, kind) in [("d1_databases", "D1"), ("kv_namespaces", "Kv"), ("r2_buckets", "R2")] {
+        for item in env.table.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
+            if let Some(name) = item.get("binding").and_then(|v| v.as_str()) {
+                constants.push((name.to_string(), kind));
+            }
+        }
+    }
+    constants.sort();
+    let mut code = String::from("// Generated by hermet-build from cloudflare.rs. Do not edit.\n");
+    for (name, kind) in constants {
+        // The five names that cannot be an identifier even as r#… (`_` alone is not an identifier at all). The site's code
+        // can still name such a binding with a plain string
+        if ["_", "self", "Self", "crate", "super"].contains(&name.as_str()) {
+            code.push_str(&format!("// The {kind} binding `{name}` has no constant: the name cannot be a Rust identifier.\n"));
+            continue;
+        }
+        // A binding name need not be upper case (`my_db`); the constant keeps the name as it is written in cloudflare.rs
+        code.push_str(&format!("/// The {kind} binding `{name}`.\n#[allow(non_upper_case_globals)]\npub const r#{name}: ::hermet::{kind} = ::hermet::{kind}::binding({name:?});\n"));
+    }
+    code
+}
+
+/// The body of the build scripts. `Err` is the message to stop the build with.
+fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str>) -> Result<Option<target::Resolved>, String> {
+    // Check and generate only once (the code and the Client Island JS served from Static Assets come from the same result. 2026-11-21, fixed in review.
+    // Previously generate_parts was called again for the JS, running the HTML/CSS checks and the oxc checks twice)
+    let (code, island_js, resolved) = try_generate_parts(root, Site::Worker, config).map_err(|problems| problems_text(&problems))?;
+    fs::write(out.join("hermet_gen.rs"), code).map_err(|e| format!("cannot write hermet_gen.rs: {e}"))?;
+    // The typed constants of the storage bindings (read by `hermet::bindings!()`): from the Rust configuration. Without a
+    // configuration the file is still there (so the macro never fails on a missing file), and empty
+    let bindings = match (&config, &resolved) {
+        (ConfigSource::Resolved(_), Some(env)) => bindings_code(env),
+        _ => "// No configuration was evaluated: no binding constants are generated.\n".to_string(),
+    };
+    fs::write(out.join(BINDINGS_RS), bindings).map_err(|e| format!("cannot write {BINDINGS_RS}: {e}"))?;
+    // static/ is checked in every build (the same mistake also stops a native build)
+    let files = collect_static(root).map_err(|e| format!("problems in static/\n{e}"))?;
+    // Write to the public directory (.hermet/public) only in a Worker (wasm32) build (2026-11-22, proposal 3 in learn-workers-rs's
+    // findings notes). If the same package has a static generation executable or native cargo tests, this function also runs in those builds.
+    // Previously it cleared and rewrote the public directory every time, so the pages just generated were deleted
+    if !writes_public(target_arch) {
+        return Ok(resolved);
+    }
+    watch_rebuild_stamp(root);
+    // Write the public files from static/ to .hermet/public/ under hashed names (wrangler's [assets] serves this folder)
+    write_static(root, &files).map_err(|e| format!("cannot write the static/ files: {e}"))?;
+    // If @font-face is configured to go in a separate file, write that too
+    if let Some(css) = collect_site_css(root).ok().and_then(|s| s.font_css) {
+        let to = root.join(PUBLIC_DIR).join(font_css_url(&css).trim_start_matches('/'));
+        fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::write(&to, css)).map_err(|e| format!("cannot write the font CSS: {e}"))?;
+        if !root.join(PUBLIC_DIR).join("_headers").exists() {
+            return Err("a separate font CSS file requires fonts under static/".to_string());
+        }
+    }
+    // Write the Client Island JS so it is served from Static Assets (the default since 2026-11-21; plan 9.2).
+    // (Not written in a native build, which already returned above)
+    // Written after the font CSS check (whether _headers exists), so the JS _headers lines do not satisfy that check
+    write_island_js(root, &island_js).map_err(|e| format!("cannot write the Client Island JS: {e}"))?;
+    Ok(resolved)
+}
+
+/// Writes the Client Island JS (`/assets/<name>.<hash>.js`) to `.hermet/public/` and adds a `/assets/*` line to `_headers`
+/// (one-year cache, nosniff). Static Assets serves it before the Gate (the Gate does not return JS; since 2026-11-21, plan 9.2).
+/// The name contains a hash, so the URL changes when the contents change.
+fn write_island_js(root: &Path, files: &[(String, String)]) -> std::io::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let public = root.join(PUBLIC_DIR);
+    for (path, body) in files {
+        let to = public.join(path.trim_start_matches('/'));
+        fs::create_dir_all(to.parent().unwrap())?;
+        fs::write(to, body)?;
+    }
+    let headers = public.join("_headers");
+    let mut text = fs::read_to_string(&headers).unwrap_or_default();
+    text.push_str("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n");
+    fs::write(headers, text)
+}
+
+/// A public file (one file in `static/`). Plan 11.2.
+#[derive(Debug, Clone)]
+pub struct StaticFile {
+    /// Path relative to `static/` (`fonts/serif-1.woff2`)
+    pub rel: String,
+    /// Served path (`/static/fonts/serif-1.3fa9c1e20b7d4a55.woff2`)
+    pub url: String,
+    pub kind: StaticKind,
+    pub bytes: Vec<u8>,
+}
+
+/// How to install the worker-build Hermet has verified (from commit `123b3a7` of workers-rs PR #1079).
+/// worker-build 0.9.0 from crates.io has the same version number but does not emit the named entry point (Renderer).
+pub const WORKER_BUILD_INSTALL: &str = "cargo install --git https://github.com/cloudflare/workers-rs --rev 123b3a7023db1cea8768c93561eb459d6f273bf0 worker-build --locked";
+
+/// The worker-build commit Hermet has verified (workers-rs PR #1079).
+pub const WORKER_BUILD_REV: &str = "123b3a7023db1cea8768c93561eb459d6f273bf0";
+
+/// Where the worker-build that actually runs was installed from ([`worker_build_source`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerBuildSource {
+    /// Installed from the commit Hermet has verified
+    Verified,
+    /// Known incompatible: installed from crates.io (same version number 0.9.0, but does not emit the Renderer entry point)
+    Incompatible(String),
+    /// Cannot be determined (no record, the executable cannot be tied to a record, installed from another commit, etc.). The reason
+    Unverified(String),
+}
+
+/// Detects a known-incompatible worker-build (2026-11-22; "pitfall" 4 in learn-workers-rs's findings notes).
+/// worker-build 0.9.0 from crates.io has the same version number as the verified one but does not emit the Renderer entry point, so the version number alone cannot tell them apart.
+///
+/// Looks at the first `worker-build` found on the same PATH as child processes (the one that actually runs) and the record cargo wrote when it installed
+/// that executable (`<root>/.crates2.json`, next to the executable's folder `<root>/bin`). cargo writes executables installed with `cargo install` and
+/// this record under the same root, so the install source is trusted only when the record is under the same root and lists that executable's name.
+/// The built JS output is not read (an earlier version did, but that meant maintaining our own JS tokenizing and ES module resolution, so it was dropped).
+pub fn worker_build_source() -> WorkerBuildSource {
+    worker_build_check("worker-build", Path::new(".")).1
+}
+
+/// Resolves the first word of the build command (`worker-build`, or `/path/to/worker-build`) to the executable that will actually run, and looks up its install source.
+/// Returns (absolute path of the executable to run, install source). The build runs this path (so what was checked is what runs.
+/// 2026-11-22, fixed in review. Previously the install source was looked up on PATH by us while the OS chose what to run, so a non-executable file earlier
+/// on PATH made us check a different file's install source). `cwd` is the base for resolving a command with a path.
+pub fn worker_build_check(program: &str, cwd: &Path) -> (Option<PathBuf>, WorkerBuildSource) {
+    match resolve_program(program, cwd) {
+        Some(bin) => {
+            let source = worker_build_source_at(&bin);
+            (Some(bin), source)
+        }
+        None => (None, WorkerBuildSource::Unverified(format!("{program} not found (check PATH and execute permission)"))),
+    }
+}
+
+/// The worker-build version number Hermet has verified (the install source is checked too; [`verify_worker_build`]).
+pub const WORKER_BUILD_VERSION: &str = "0.9.0";
+
+/// Result of [`verify_worker_build`].
+#[derive(Debug)]
+pub struct WorkerBuildTool {
+    /// Absolute path of the executable that may be run (only when there is no problem; warnings are allowed)
+    pub bin: Option<PathBuf>,
+    /// Problems and warnings (codes: tool.worker_build_missing, version, incompatible, unverified)
+    pub problems: Vec<Diagnostic>,
+}
+
+/// Resolves the worker-build started by the build (`program` is the first word of the build command: `worker-build` or a path) to the executable that will
+/// actually run, and checks that executable's version number (`--version`) and install source ([`worker_build_source_at`]). `cwd` is the working directory
+/// of the build's child process (the site folder). `hermet check --deploy`, `hermet deploy`, and static generation ([`prerender::generate`])
+/// all use this same function (2026-11-22, fixed in review. Previously the CLI checked the version of the worker-build on PATH, while static generation only
+/// checked the install source of the executable the site named, so what was checked and what ran could differ).
+pub fn verify_worker_build(program: &str, cwd: &Path) -> WorkerBuildTool {
+    let problem = |code: &'static str, message: String| Diagnostic::new(code, "worker-build", message).fix(WORKER_BUILD_INSTALL);
+    let (bin, source) = worker_build_check(program, cwd);
+    let Some(bin) = bin else {
+        return WorkerBuildTool { bin: None, problems: vec![problem("tool.worker_build_missing", format!("{program} not found (check PATH and execute permission)"))] };
+    };
+    let version = match credentials::command(&bin).arg("--version").output() {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        // Even if it seems to print a version, do not pass it when the exit code is a failure (2026-11-22, fixed in review)
+        Ok(out) => return WorkerBuildTool { bin: None, problems: vec![problem("tool.worker_build_version", format!("{} --version failed ({})", bin.display(), out.status))] },
+        Err(e) => return WorkerBuildTool { bin: None, problems: vec![problem("tool.worker_build_missing", format!("cannot start {}: {e}", bin.display()))] },
+    };
+    if !(version == WORKER_BUILD_VERSION || version.ends_with(&format!(" {WORKER_BUILD_VERSION}"))) {
+        return WorkerBuildTool {
+            bin: None,
+            problems: vec![problem("tool.worker_build_version", format!("{} is version {version}. Hermet is verified with {WORKER_BUILD_VERSION}", bin.display()))],
+        };
+    }
+    match source {
+        WorkerBuildSource::Verified => WorkerBuildTool { bin: Some(bin), problems: Vec::new() },
+        WorkerBuildSource::Incompatible(why) => WorkerBuildTool { bin: None, problems: vec![problem("tool.worker_build_incompatible", why)] },
+        WorkerBuildSource::Unverified(why) => {
+            WorkerBuildTool { bin: Some(bin), problems: vec![problem("tool.worker_build_unverified", format!("cannot verify where worker-build was installed from ({why})")).warning()] }
+        }
+    }
+}
+
+/// Whether the first word of the build command is worker-build (`worker-build`, `/path/to/worker-build`, `worker-build.exe` on Windows).
+pub fn is_worker_build(program: &str) -> bool {
+    Path::new(program).file_name().and_then(|n| n.to_str()).is_some_and(|n| n == "worker-build" || (cfg!(windows) && n.eq_ignore_ascii_case("worker-build.exe")))
+}
+
+/// The body of [`worker_build_source`]. `bin` is the worker-build executable that will run.
+pub fn worker_build_source_at(bin: &Path) -> WorkerBuildSource {
+    let unverified = |why: String| WorkerBuildSource::Unverified(format!("{}: {why}", bin.display()));
+    let bin = fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());
+    let Some(root) = bin.parent().filter(|d| d.file_name().is_some_and(|n| n == "bin")).and_then(Path::parent) else {
+        return unverified("it is not in a cargo install location (<root>/bin), so it cannot be matched to an install record".to_string());
+    };
+    // Let cargo read its own record (cargo install --list --root <root>), but only when cargo's records (.crates.toml and .crates2.json)
+    // already exist under that root. Given a root without records, cargo writes empty records (verified 2026-11-22), so this avoids
+    // creating files elsewhere (/usr/local, etc.) when we only mean to look up the install source
+    if !(root.join(".crates.toml").is_file() && root.join(".crates2.json").is_file()) {
+        return unverified(format!("{} has no cargo install record (it does not seem to have been installed with cargo install)", root.display()));
+    }
+    let listed = credentials::command("cargo").args(["install", "--list", "--root"]).arg(root).output();
+    let text = match listed {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Ok(out) => return unverified(format!("cargo install --list failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+        Err(e) => return unverified(format!("cannot start cargo: {e}")),
+    };
+    let name = bin.file_name().and_then(|n| n.to_str()).unwrap_or("worker-build").trim_end_matches(".exe").to_string();
+    classify_install_list(&text, &name).unwrap_or_else(|why| unverified(why))
+}
+
+/// Finds the package that installed the executable `bin_name` in the output of `cargo install --list`, and classifies it by install source.
+/// Output format: a line `<package> v<version>[ (<source>)]:` followed by indented executable names. Packages installed from crates.io have no source.
+fn classify_install_list(text: &str, bin_name: &str) -> Result<WorkerBuildSource, String> {
+    let mut owner: Option<&str> = None;
+    let mut current: Option<&str> = None;
+    for line in text.lines() {
+        if line.starts_with(char::is_whitespace) {
+            if line.trim().trim_end_matches(".exe") == bin_name && current.is_some() {
+                if owner.is_some() {
+                    return Err("the install record lists several executables with the same name".to_string());
+                }
+                owner = current;
+            }
+        } else if !line.trim().is_empty() {
+            current = Some(line.trim().trim_end_matches(':'));
+        }
+    }
+    let Some(head) = owner else {
+        return Err("the cargo install record does not list this executable".to_string());
+    };
+    if !head.starts_with("worker-build ") {
+        return Err(format!("it is an executable named worker-build from a different package ({head})"));
+    }
+    Ok(match head.split_once(" (") {
+        None => WorkerBuildSource::Incompatible(format!(
+            "this worker-build was installed from crates.io ({head}). Hermet is verified with the one installed from workers-rs commit {} (0.9.0 on crates.io has the same version number but does not emit the Renderer entrypoint)",
+            &WORKER_BUILD_REV[..7]
+        )),
+        Some((_, source)) if is_verified_source(source.trim_end_matches(')')) => WorkerBuildSource::Verified,
+        Some(_) => return Err(format!("it was not installed from the commit Hermet is verified with ({}) ({head})", &WORKER_BUILD_REV[..7])),
+    })
+}
+
+/// Whether a cargo install --list source is the one Hermet has verified (commit WORKER_BUILD_REV of the workers-rs repository).
+/// The URL is compared up to the end of the repository name and the commit up to a delimiter (so `workers-rs-fork` and `rev=123b3a7…x` do not pass).
+fn is_verified_source(source: &str) -> bool {
+    let (url, rest) = source.split_at(source.find(['?', '#']).unwrap_or(source.len()));
+    if !matches!(url, "https://github.com/cloudflare/workers-rs" | "https://github.com/cloudflare/workers-rs.git") {
+        return false;
+    }
+    let query = rest.strip_prefix('?').map(|q| q.split('#').next().unwrap_or("")).unwrap_or("");
+    query.split('&').any(|kv| kv == format!("rev={WORKER_BUILD_REV}"))
+}
+
+/// Finds an executable by the same rules the OS uses to start a program. With a path (containing `/`), that path relative to `cwd`; otherwise
+/// PATH from the front. On Unix, only regular files with execute permission (the OS skips files without permission and runs the next one).
+/// `.exe` is appended only on Windows. `cwd` is the working directory of the child process being started: relative directories in PATH (an empty entry
+/// means "the current directory") are also resolved against it (2026-11-22, fixed in review. Previously it could not find what the child process would run).
+pub fn resolve_program(program: &str, cwd: &Path) -> Option<PathBuf> {
+    resolve_program_in(program, cwd, std::env::var_os("PATH"))
+}
+
+fn resolve_program_in(program: &str, cwd: &Path, path: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if program.contains('/') || (cfg!(windows) && program.contains('\\')) {
+        let p = cwd.join(program);
+        return is_executable(&p).then(|| std::path::absolute(&p).unwrap_or(p));
+    }
+    let path = path?;
+    std::env::split_paths(&path)
+        .map(|d| if d.is_absolute() { d } else { cwd.join(d) })
+        .flat_map(|d| {
+            let mut v = vec![d.join(program)];
+            if cfg!(windows) && Path::new(program).extension().is_none() {
+                v.push(d.join(format!("{program}.exe")));
+            }
+            v
+        })
+        .find(|p| is_executable(p))
+        .map(|p| std::path::absolute(&p).unwrap_or(p))
+}
+
+fn is_executable(p: &Path) -> bool {
+    let Ok(m) = fs::metadata(p) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.is_file() && m.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        m.is_file()
+    }
+}
+
+/// Directory served by Static Assets (relative to the site root). Must match `[assets] directory` in wrangler.toml.
+pub const PUBLIC_DIR: &str = ".hermet/public";
+
+/// Reads `static/`. Only images and fonts, served without authentication, may be placed there (`static_kind`). Other kinds or disallowed names are errors.
+/// Empty if there is no `static/`.
+///
+/// Symbolic links are rejected, both `static/` itself and anything inside it (2026-11-19, fixed after review feedback).
+/// Following links could serve files outside `static/` (such as members-only images) as public files without authentication.
+/// This keeps "only what is actually placed in `static/` is public" from being broken by how files are laid out.
+pub fn collect_static(root: &Path) -> Result<Vec<StaticFile>, String> {
+    let dir = root.join("static");
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read static/: {e}")),
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err("static/ is a symbolic link. Put public files in static/ itself (the link target would be served without authentication)".to_string())
+        }
+        Ok(m) if !m.is_dir() => return Ok(Vec::new()),
+        Ok(_) => {}
+    }
+    let mut paths = Vec::new();
+    let mut problems = Vec::new();
+    collect_all(&dir, &dir, &mut paths, &mut problems).map_err(|e| e.to_string())?;
+    paths.sort();
+    let mut files = Vec::new();
+    for path in paths {
+        let rel = path.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
+        if !static_rel_ok(&rel) {
+            problems.push(format!("static/{rel}: names may contain only alphanumeric characters, -, _, and ., and must not start with ."));
+            continue;
+        }
+        let Some((kind, _)) = static_kind(&rel) else {
+            problems.push(format!("static/{rel}: only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed (nothing that could act as a document on the same site, such as HTML; for SVG, Hermet adds a dedicated CSP)"));
+            continue;
+        };
+        // The SVG rule (/*.svg) is case-sensitive, so it does not match .SVG
+        if rel.to_ascii_lowercase().ends_with(".svg") && !rel.ends_with(".svg") {
+            problems.push(format!("static/{rel}: use a lowercase .svg extension (otherwise the CSP rule for SVG does not match)"));
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read static/{rel}: {e}"))?;
+        files.push(StaticFile { url: static_url(&rel, &bytes), rel, kind, bytes });
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    Ok(files)
+}
+
+/// Collects the regular files in `static/` without following links. Symbolic links, and anything that is neither a file nor a folder, are returned as problems.
+fn collect_all(base: &Path, dir: &Path, out: &mut Vec<PathBuf>, problems: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        // DirEntry::file_type does not follow links
+        let kind = entry.file_type()?;
+        let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        if kind.is_symlink() {
+            problems.push(format!("static/{rel}: symbolic links are not allowed. Put the file itself in static/ (the link target would be served without authentication)"));
+        } else if kind.is_dir() {
+            collect_all(base, &path, out, problems)?;
+        } else if kind.is_file() {
+            out.push(path);
+        } else {
+            problems.push(format!("static/{rel}: not a regular file"));
+        }
+    }
+    Ok(())
+}
+
+/// Writes the public files to `.hermet/public/`. Removes the previous contents first (so deleted files are not left behind and served).
+/// In `_headers`, they get a one-year cache because the names contain a hash, plus nosniff (Static Assets does not go through the Gate, so it is set here).
+pub fn write_static(root: &Path, files: &[StaticFile]) -> std::io::Result<()> {
+    let public = root.join(PUBLIC_DIR);
+    if public.exists() {
+        fs::remove_dir_all(&public)?;
+    }
+    if files.is_empty() {
+        return Ok(());
+    }
+    for f in files {
+        let to = public.join(f.url.trim_start_matches('/'));
+        fs::create_dir_all(to.parent().unwrap())?;
+        fs::write(to, &f.bytes)?;
+    }
+    let mut headers = "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n".to_string();
+    // If there are SVGs, add the SVG rule (CSP). The same rule as for SVGs placed by static generation (2026-11-23)
+    if files.iter().any(|f| f.rel.to_ascii_lowercase().ends_with(".svg")) {
+        headers.push_str(&hermet_syntax::prerender::svg_rule());
+    }
+    fs::write(public.join("_headers"), headers)
+}
+
+/// Checks the public directory settings (`assets`) of one resolved mode. If there are public files, a setting that serves
+/// `.hermet/public` is required. `run_worker_first` is not allowed (with it, requests for files reach the Gate and get a 404).
+pub fn check_wrangler_assets(toml: &str, has_static: bool) -> Vec<String> {
+    texts(diagnose_wrangler_assets(toml, has_static))
+}
+
+/// The same check as [`check_wrangler_assets`], returned as diagnostics.
+pub fn diagnose_wrangler_assets(toml: &str, has_static: bool) -> Vec<Diagnostic> {
+    // Read structurally as TOML. [assets], assets = { … }, assets.directory = …, and "assets"."directory" = … all give the same value
+    // (2026-11-20, fixed in review. Previously lines were compared as strings, unreadable forms were treated as "not set",
+    // and a site with an empty static/ passed with a setting that served a different folder)
+    per_env(toml, |table| check_assets_table(table, has_static))
+}
+
+fn check_assets_table(table: &toml::Table, has_static: bool) -> Vec<Diagnostic> {
+    let assets = table.get("assets");
+    let mut problems = Vec::new();
+    match assets.and_then(|a| a.get("directory")) {
+        Some(toml::Value::String(d)) if d == PUBLIC_DIR => {}
+        // If a directory to serve is set, stop when it is not where Hermet writes, even if static/ is empty (2026-11-20, fixed in review.
+        // Previously it was checked only when static/ had files, so for an empty site another folder's contents could be served without authentication, bypassing the Gate)
+        Some(other) => problems.push(w("wrangler.assets_directory", "assets.directory", format!("[assets] directory is {}. Put public files in static/ and set directory to \"{PUBLIC_DIR}\" (any other folder would be served without authentication)", other))),
+        None if has_static => problems.push(w("wrangler.assets_missing", "assets.directory", format!("static/ contains public files, but the configuration does not serve {PUBLIC_DIR}"))),
+        None => {}
+    }
+    if assets.is_some_and(|a| !a.is_table()) {
+        problems.push(w("wrangler.assets_not_table", "assets", "[assets] must be a table".to_string()));
+    }
+    if assets.and_then(|a| a.get("run_worker_first")).is_some() {
+        problems.push(w("wrangler.assets_run_worker_first", "assets.run_worker_first", "run_worker_first is not allowed in [assets] (requests for public files would reach the Gate and return 404)".to_string()));
+    }
+    problems
+}
+
+/// Reads the settings of one resolved mode (as TOML text) and runs `check` on them.
+fn per_env(toml: &str, check: impl Fn(&toml::Table) -> Vec<Diagnostic>) -> Vec<Diagnostic> {
+    match parse_toml(toml, WRANGLER) {
+        Ok(table) => check(&table),
+        Err(e) => vec![Diagnostic::new("wrangler.unreadable", WRANGLER, e)],
+    }
+}
+
+/// Whether Static Assets also answers URLs that have no static file (`assets.not_found_handling` other than `none`).
+/// If so, `_headers` may also apply to URLs the Worker should answer, so static generation does not merge rules into folder wildcards.
+/// Unreadable settings are also treated as answering.
+pub(crate) fn assets_answer_unknown_paths(settings: &str) -> bool {
+    let Ok(table) = parse_toml(settings, WRANGLER) else { return true };
+    table.get("assets").and_then(|a| a.get("not_found_handling")).is_some_and(|v| v.as_str() != Some("none"))
+}
+
+/// Checks that no two bindings in the same environment point to the same storage (2026-11-21). Hermet decides protections by binding **name**
+/// (shared data, the session KV, the Webhook secret), so registering the same storage under another name would let the other name
+/// bypass the protection. Roles (which one is shared data) live in the manifest, which the build does not see, so every alias is stopped regardless of role.
+/// Only overlaps that can be determined from the settings are stopped (a D1 pair of an ID-only binding and a name-only binding cannot be determined).
+///
+/// Compared separately for each way of running (verified in wrangler 4.162.0's cli.js):
+/// - Production (wrangler deploy): KV by `id`, R2 by (`jurisdiction`, `bucket_name`), D1 by ID if both have `database_id`,
+///   otherwise by `database_name` if both set it
+/// - Local development (wrangler dev): `preview_*` if present, otherwise the production values. Locally simulated bindings and those that connect
+///   to the real thing with `remote = true` are compared separately. Local KV and D1 fall back to the binding name when there is no value; local R2
+///   uses the bucket name (or the binding name if none) and ignores `jurisdiction` (wrangler's r2BucketEntry)
+/// - Explicit IDs and bucket names are lowercased. Binding names used as a fallback are compared with their original spelling
+pub fn check_wrangler_bindings(toml: &str) -> Vec<String> {
+    texts(diagnose_wrangler_bindings(toml))
+}
+
+/// The same check as [`check_wrangler_bindings`], returned as diagnostics.
+pub fn diagnose_wrangler_bindings(toml: &str) -> Vec<Diagnostic> {
+    diagnose_bindings(toml)
+}
+
+fn diagnose_bindings(toml: &str) -> Vec<Diagnostic> {
+    per_env(toml, check_bindings_table)
+}
+
+/// The values compared for one binding.
+struct BindingKeys {
+    name: String,
+    /// Value compared for production (rule name, value). D1 uses `prod_d1`
+    prod: Option<(&'static str, String)>,
+    prod_d1: (Option<String>, Option<String>),
+    /// Value compared for local development (remote or not, rule name, value)
+    dev: Option<(bool, &'static str, String)>,
+}
+
+fn check_bindings_table(table: &toml::Table) -> Vec<Diagnostic> {
+    let mut problems = Vec::new();
+    for kind in ["d1_databases", "kv_namespaces", "r2_buckets"] {
+        let these = format!("the {kind} bindings");
+        let Some(list) = table.get(kind) else { continue };
+        let Some(list) = list.as_array() else {
+            problems.push(w("wrangler.bindings_shape", kind, format!("{kind} must be written as an array of tables, [[{kind}]]")));
+            continue;
+        };
+        let mut keys = Vec::new();
+        for item in list {
+            let Some(t) = item.as_table() else {
+                problems.push(w("wrangler.bindings_shape", kind, format!("{kind} must be written as an array of tables, [[{kind}]]")));
+                continue;
+            };
+            let Some(name) = t.get("binding").and_then(|v| v.as_str()) else {
+                problems.push(w("wrangler.binding_name_missing", kind, format!("{these} has no binding (name)")));
+                continue;
+            };
+            let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            let id = |k: &str| s(k).map(|v| v.to_ascii_lowercase());
+            let remote = t.get("remote").and_then(|v| v.as_bool()) == Some(true);
+            let mut k = BindingKeys { name: name.to_string(), prod: None, prod_d1: (None, None), dev: None };
+            match kind {
+                "kv_namespaces" => {
+                    k.prod = id("id").map(|v| ("id", v));
+                    k.dev = match id("preview_id").or_else(|| id("id")) {
+                        Some(v) => Some((remote, "preview_id ?? id", v)),
+                        None if !remote => Some((false, "the binding name", name.to_string())),
+                        None => None,
+                    };
+                }
+                "d1_databases" => {
+                    k.prod_d1 = (id("database_id"), s("database_name"));
+                    k.dev = match id("preview_database_id").or_else(|| id("database_id")) {
+                        Some(v) => Some((remote, "preview_database_id ?? database_id", v)),
+                        None if !remote => Some((false, "the binding name", name.to_string())),
+                        None => None,
+                    };
+                }
+                _ => {
+                    let bucket = id("bucket_name");
+                    let jurisdiction = id("jurisdiction").unwrap_or_default();
+                    k.prod = bucket.clone().map(|b| ("jurisdiction and bucket_name", format!("{jurisdiction}/{b}")));
+                    let dev_bucket = id("preview_bucket_name").or(bucket);
+                    k.dev = match (remote, dev_bucket) {
+                        (true, Some(b)) => Some((true, "jurisdiction and preview_bucket_name ?? bucket_name", format!("{jurisdiction}/{b}"))),
+                        (true, None) => None,
+                        (false, Some(b)) => Some((false, "preview_bucket_name ?? bucket_name (local mode ignores jurisdiction)", b)),
+                        (false, None) => Some((false, "the binding name", name.to_string())),
+                    };
+                }
+            }
+            keys.push(k);
+        }
+        let why = "Hermet keys its protections (shared data, sessions, webhook secrets) by binding name, so an alias would bypass them. Keep only one";
+        for (i, a) in keys.iter().enumerate() {
+            for b in &keys[i + 1..] {
+                let prod = match kind {
+                    "d1_databases" => match (&a.prod_d1, &b.prod_d1) {
+                        ((Some(x), _), (Some(y), _)) => (x == y).then(|| ("database_id", x.clone())),
+                        ((_, Some(x)), (_, Some(y))) => (x == y).then(|| ("database_name", x.clone())),
+                        _ => None,
+                    },
+                    _ => match (&a.prod, &b.prod) {
+                        (Some((rule, x)), Some((_, y))) if x == y => Some((*rule, x.clone())),
+                        _ => None,
+                    },
+                };
+                if let Some((rule, v)) = prod {
+                    problems.push(w("wrangler.binding_same_target", format!("{kind}[{}]", b.name), format!("{these} {} and {} point to the same storage in production ({rule} = {v}). {why}", a.name, b.name)));
+                    continue;
+                }
+                if let (Some((ra, rule, x)), Some((rb, _, y))) = (&a.dev, &b.dev) {
+                    if ra == rb && x == y {
+                        let how = if *ra { "local development (wrangler dev with remote = true, connected to the real storage)" } else { "local development (wrangler dev, simulated locally)" };
+                        problems.push(w("wrangler.binding_same_target_dev", format!("{kind}[{}]", b.name), format!("{these} {} and {} use the same storage in {how} ({rule} = {x}). {why}", a.name, b.name)));
+                    }
+                }
+            }
+        }
+    }
+    problems
+}
+
+/// Parses TOML. If it cannot be read, returns a message prefixed with the file name.
+fn parse_toml(text: &str, file: &str) -> Result<toml::Table, String> {
+    text.parse::<toml::Table>().map_err(|e| format!("cannot parse {file} as TOML: {}", e.to_string().lines().next().unwrap_or_default()))
+}
+
+/// Walks a table by a sequence of keys.
+fn lookup<'a>(table: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter().try_fold(table.get(*first)?, |v, k| v.get(*k))
+}
+
+/// What is checked and generated.
+#[derive(Clone, Copy, PartialEq)]
+enum Site {
+    /// A Worker site (configured in cloudflare.rs; runs a Gate and a Renderer)
+    Worker,
+    /// A package that renders static generation pages natively at build time ([`run_static`]). Not a Worker: no configuration
+    Static,
+}
+
+/// Called from the build.rs of a package that renders static generation pages natively (a program on the local machine, not Wasm) at build time
+/// (plan 5.8; 2026-11-22, the form being tried in examples/guide).
+/// With the same checks as [`run_site`], builds `{hermet:head}` and the CSP from the templates and CSS and writes them to `$OUT_DIR/hermet_gen.rs`.
+/// It is not a Worker, so it has no Cloudflare configuration and does not write to `.hermet/public`.
+///
+/// Current limitations (not yet supported on the generator side): Client Island JS and public files in `static/` have nowhere to be written,
+/// so they stop the build. Server Island placeholders (`data-island`) do not work in generated pages (no Gate runs), so they stop the build.
+pub fn run_static() {
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    watch_sources();
+    let (code, _, _) = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable).unwrap_or_else(|problems| panic!("hermet: {}", problems_text(&problems)));
+    fs::write(out.join("hermet_gen.rs"), code).expect("cannot write hermet_gen.rs");
+}
+
+/// Tells cargo when to rerun the build script (shared by [`run_site`] and [`run_static`]).
+///
+/// `static/` is watched even when it does not exist, to notice when it is created later (so adding only an image, without changing sources, still produces
+/// the public files and `_headers`. 2026-11-22, fixed in review. The previous version did not watch it when absent and missed added files).
+/// The trade-off: cargo reruns the build script every time a watched path is missing, so a site without `static/` recompiles the site
+/// crate on every build (about 5 seconds for the smallest site measured. Skipping the rewrite when the generated code is unchanged was also tried, but cargo
+/// still recompiled).
+fn watch_sources() {
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-env-changed=HERMET_FONT_CSS");
+    println!("cargo:rerun-if-changed=static");
+}
+
+/// Marker that forces the public directory to be rebuilt (path relative to the site folder). When static generation restores `.hermet/public` after a failed run,
+/// it sets this file's time to now. The Worker build's build script watches it, so on the next build cargo always reruns it and
+/// rewrites the public files (images in static/, Client Island JS, _headers) from the current sources (2026-11-23, added in review. Previously,
+/// on a retry after restoring, cargo skipped the build script and generation succeeded with the restored old image).
+pub const REBUILD_STAMP: &str = ".hermet/rebuild-stamp";
+
+/// Has cargo watch [`REBUILD_STAMP`]. If it does not exist, creates it with its time set to 1970 (cargo compares against the time the build script started,
+/// so creating it with the current time would rerun the build script again on the next build).
+fn watch_rebuild_stamp(root: &Path) {
+    let stamp = root.join(REBUILD_STAMP);
+    if !stamp.exists() {
+        let made = fs::create_dir_all(stamp.parent().unwrap()).and_then(|_| fs::File::create(&stamp)).and_then(|f| f.set_modified(std::time::UNIX_EPOCH));
+        made.unwrap_or_else(|e| panic!("hermet: cannot create {}: {e}", stamp.display()));
+    }
+    println!("cargo:rerun-if-changed={}", stamp.display());
+}
+
+/// Whether this build writes to the public directory (`.hermet/public`). Only Worker builds (wasm32). Native builds (the static generation executable,
+/// `cargo test`) do not write. `target_arch` is `CARGO_CFG_TARGET_ARCH`, which cargo passes to build scripts (treated as a Worker build if absent).
+pub fn writes_public(target_arch: Option<&str>) -> bool {
+    target_arch.is_none_or(|arch| arch == "wasm32")
+}
+
+/// Message for stopping the build. One line for a single problem, a bulleted list for several.
+pub fn problems_text(problems: &[Diagnostic]) -> String {
+    match problems {
+        [one] => one.text(),
+        many => format!("{} problems\n- {}", many.len(), many.iter().map(Diagnostic::text).collect::<Vec<_>>().join("\n- ")),
+    }
+}
+
+/// The checks of a site configured in Rust, for `hermet check` (no Rust compilation of the site): `config` is one resolved
+/// environment (what the config runner printed for the chosen mode), or `None` when the configuration could not be
+/// evaluated: the caller reports that, and everything that does not need the configuration is still checked.
+///
+/// Returns every problem, and the resolved environment the checks ran on (with the public directory added if the site has
+/// public files), for the deploy checks. It is returned even when there are problems elsewhere in the site.
+pub fn diagnose_site(root: &Path, config: Option<&str>) -> (Vec<Diagnostic>, Option<target::Resolved>) {
+    let source = match config {
+        Some(text) => ConfigSource::Resolved(text),
+        None => ConfigSource::Unavailable,
+    };
+    let mut resolved = None;
+    let problems = try_generate_parts_into(root, Site::Worker, source, &mut resolved).err().unwrap_or_default();
+    (problems, resolved)
+}
+
+/// The checks of one resolved environment that look only at the configuration (the cache settings, the compatibility date
+/// and flags, two bindings on one storage, the vars), for a mode other than the one the whole site is checked with:
+/// `hermet check` evaluates every mode, and a mistake in any of them must be reported, as every environment of a
+/// wrangler.toml is checked. `config` is what the config runner printed for that mode. Diagnostics are in the Rust
+/// configuration's terms and carry that mode's name ([`rust_config_diagnostic`]).
+pub fn diagnose_config(config: &str) -> Vec<Diagnostic> {
+    match target::Resolved::from_config_json(config, false) {
+        Err(e) => vec![Diagnostic::new("config.unreadable", CONFIG_RS, e)],
+        Ok(env) => {
+            let toml = env.table.to_string();
+            diagnose_wrangler(&toml)
+                .into_iter()
+                .chain(diagnose_bindings(&toml))
+                .map(|d| rust_config_diagnostic(in_mode(d, &env)))
+                .collect()
+        }
+    }
+}
+
+/// Turns problems that come back grouped over several lines (`static/…: message`, `src/…:line: message`) into one diagnostic per line.
+fn split_problems(code: &'static str, file: &str, joined: &str) -> Vec<Diagnostic> {
+    joined.lines().filter(|l| !l.trim().is_empty()).map(|l| Diagnostic::new(code, file, l)).collect()
+}
+
+/// Checks and generation for a build or `hermet check`: problems found are collected and returned instead of stopping at
+/// the first (Hermet CLI design doc, "check design"). Returns the generated code and the Client Island JS served from Static Assets (path and contents).
+/// The third value is the resolved environment, when the configuration is the site's Rust file.
+fn try_generate_parts(root: &Path, site: Site, config: ConfigSource) -> Result<(String, Vec<(String, String)>, Option<target::Resolved>), Vec<Diagnostic>> {
+    let mut resolved = None;
+    let (code, files) = try_generate_parts_into(root, site, config, &mut resolved)?;
+    Ok((code, files, resolved))
+}
+
+/// [`try_generate_parts`], with the resolved environment written to `resolved_out` as soon as it is known, so a caller gets
+/// it even when the site has problems elsewhere.
+fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolved_out: &mut Option<target::Resolved>) -> Result<(String, Vec<(String, String)>), Vec<Diagnostic>> {
+    let rel = |file: &Path| file.strip_prefix(root).unwrap_or(file).to_string_lossy().replace('\\', "/");
+    let mut problems: Vec<Diagnostic> = Vec::new();
+    // The font_css value is checked up front regardless of whether global.css exists (2026-11-20, fixed in review. Previously it was checked only when global.css
+    // existed, so a typo passed on sites without one and stopped only once global.css was added)
+    let font_css = match font_css_mode(root) {
+        Ok(mode) => mode,
+        Err(e) => {
+            problems.push(Diagnostic::new("site.font_css", "Cargo.toml", e).key("package.metadata.hermet.font_css"));
+            FontCss::Inline
+        }
+    };
+
+    let statics = collect_static(root).unwrap_or_else(|e| {
+        problems.extend(split_problems("static.invalid", "static", &e));
+        Vec::new()
+    });
+    if site == Site::Static && !statics.is_empty() {
+        problems.push(Diagnostic::new("static_site.static_files", "static", "a natively rendered static generation package does not support public files under static/ yet (put them in the Worker site's static/)"));
+    }
+
+    // Templates are created only by hermet::template!. A hand-written impl Template could produce HTML that bypasses escaping, so it stops (plan 10.3)
+    let mut rust_files = Vec::new();
+    // Unreadable folders and files are returned as diagnostics instead of stopping
+    let unreadable = |file: &Path, e: &dyn std::fmt::Display| Diagnostic::new("site.unreadable", rel(file), format!("cannot read: {e}"));
+    if let Err(e) = collect_ext(&root.join("src"), "rs", &mut rust_files) {
+        problems.push(Diagnostic::new("site.unreadable", "src", e));
+        return Err(problems);
+    }
+    for file in &rust_files {
+        match fs::read_to_string(file) {
+            Ok(src) => {
+                if let Some(problem) = check_rust_source(&src) {
+                    problems.push(Diagnostic::new("rust.hand_written_template", rel(file), problem));
+                }
+            }
+            Err(e) => problems.push(unreadable(file, &e)),
+        }
+    }
+
+    let mut files = Vec::new();
+    if let Err(e) = collect_html(&root.join("src"), &mut files) {
+        problems.push(Diagnostic::new("site.unreadable", "src", e));
+        return Err(problems);
+    }
+    files.sort();
+
+    let mut assets = Vec::new();
+    // Experiment (experimental-island-bundle): collect the Client Island JS in file order, to be bundled into one later
+    #[cfg(feature = "experimental-island-bundle")]
+    let mut bundled: Vec<(String, String)> = Vec::new();
+    // Whether there is at least one Server Island placeholder (data-island). Sites without one do not get hermet-patch (plan 8.1, principle 5)
+    let mut has_placeholders = false;
+    // Client JS already taken from a file under components/, by the name its asset URL uses: the same name twice is an error
+    let mut script_owners: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for file in &files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+        // The folder gives the role (2026-11-25, D11): src/pages/ holds pages and their parts, src/components/ everything else
+        // (shared parts, the layout, Server Islands, client JS). Compared on the path relative to src/
+        let in_src = file.strip_prefix(root.join("src")).unwrap_or(file).to_string_lossy().replace('\\', "/");
+        let in_pages = in_src.starts_with("pages/");
+        let in_components = in_src.starts_with("components/");
+        // The names used before the folders gave the role. Stopped even under pages/ and components/, with the new name
+        // The role suffixes used before the folders gave the role. Stopped even under the two folders. No name to rename to is
+        // worked out (2026-11-26): two old files can become one (a Server Island's .server.html and its .client.html), and the
+        // folder depends on what the file holds, so the site decides
+        if let Some(old) = [".page.html", ".server.html", ".client.html"].iter().find(|s| name.ends_with(*s)) {
+            problems.push(Diagnostic::new("html.unknown_role", rel(file), format!("{old} names are no longer used: the folder gives the role. Put the HTML under src/pages/ (pages and their parts; no <script>) or src/components/ (everything else, including any <script>), with a plain .html name")));
+            continue;
+        }
+        if !in_pages && !in_components {
+            problems.push(Diagnostic::new("html.unknown_role", rel(file), "HTML must be under src/pages/ (pages and their parts) or src/components/ (everything else: shared parts, the layout, Server Islands, client JS). Move this file to one of them"));
+            continue;
+        }
+        let src = match fs::read_to_string(file) {
+            Ok(src) => src,
+            Err(e) => {
+                problems.push(unreadable(file, &e));
+                continue;
+            }
+        };
+        if let Err(e) = check_comments(&src) {
+            problems.push(Diagnostic::new("html.comment", rel(file), e.msg.to_string()).line(e.line));
+            continue;
+        }
+        // How <script> and <style> are written (/>, no closing tag, <script> inside <template>). Also checks files under components/ that are not templates
+        if let Err(e) = check_scripts(&src) {
+            problems.push(Diagnostic::new("html.script_or_style", rel(file), e.msg.to_string()).line(e.line));
+            continue;
+        }
+        // data-island can only be written lowercase, double-quoted, with no insertion (the template parser checks), so it can be counted from the source
+        has_placeholders |= !data_islands(&src).is_empty();
+        let (_, scripts) = extract_scripts(&src);
+        if in_components {
+            if scripts.len() > 1 {
+                problems.push(Diagnostic::new("html.client_many_scripts", rel(file), "only one <script> is allowed"));
+                continue;
+            }
+            if let Some(script) = scripts.first() {
+                if let Some(problem) = check_client_script(script) {
+                    problems.push(Diagnostic::new("html.client_script", rel(file), problem));
+                    continue;
+                }
+                // The asset URL uses the file name in lowercase (/assets/<name>.<hash>.js), whatever folder under components/ it is in
+                let stem = name.trim_end_matches(".html").to_ascii_lowercase();
+                if !asset_name_ok(&stem) {
+                    problems.push(Diagnostic::new("html.client_name", rel(file), "the name cannot be used in an asset URL (use only letters, digits, -, and _)"));
+                    continue;
+                }
+                if let Some(first) = script_owners.get(&stem) {
+                    problems.push(Diagnostic::new("html.client_name_taken", rel(file), format!("{first} and {} both have a <script>, and both would be served as /assets/{stem}.<hash>.js. Rename one of the files", rel(file))));
+                    continue;
+                }
+                script_owners.insert(stem.clone(), rel(file));
+                #[cfg(feature = "experimental-island-bundle")]
+                {
+                    if let Err(problem) = island_bundle::check_island(script) {
+                        problems.push(Diagnostic::new("html.client_bundle", rel(file), problem));
+                        continue;
+                    }
+                    bundled.push((stem, script.to_string()));
+                }
+                #[cfg(not(feature = "experimental-island-bundle"))]
+                assets.push(asset(&stem, script, Kind::Module));
+            }
+        } else if !scripts.is_empty() {
+            problems.push(Diagnostic::new("html.script_outside_client", rel(file), "<script> is not allowed in a file under src/pages/. Put the JS in a file under src/components/ (a custom element), and use that element in the page"));
+        }
+    }
+
+    if site == Site::Static {
+        if has_placeholders {
+            problems.push(Diagnostic::new("static_site.server_island", "src", "a Server Island placeholder (data-island) is present. Generated pages are served by Static Assets and the Gate does not run, so Server Islands cannot be used"));
+        }
+        #[cfg(feature = "experimental-island-bundle")]
+        let client_js = !bundled.is_empty();
+        #[cfg(not(feature = "experimental-island-bundle"))]
+        let client_js = assets.iter().any(|a| a.kind == Kind::Module);
+        if client_js {
+            problems.push(Diagnostic::new("static_site.client_island", "src", "a natively rendered static generation package cannot emit Client Island JS yet (Client Islands themselves do run on generated pages; for now, use Page::prerender rendered by a Worker)"));
+        }
+    }
+
+    #[cfg(feature = "experimental-island-bundle")]
+    if !bundled.is_empty() && problems.is_empty() {
+        match island_bundle::bundle(&bundled) {
+            Ok(one) => assets.push(asset(island_bundle::BUNDLE_STEM, &one, Kind::Module)),
+            Err(problem) => problems.push(Diagnostic::new("html.client_bundle", "src", problem)),
+        }
+    }
+
+    // Client Island JS is not put into the Gate's Wasm; it is served from Static Assets (the build writes it to .hermet/public/;
+    // the default since 2026-11-21, plan 9.2). Its presence decides, with static/ and static generation, whether the
+    // resolved configuration serves the public directory (below)
+    #[cfg(feature = "experimental-island-bundle")]
+    let has_client_js = !bundled.is_empty();
+    #[cfg(not(feature = "experimental-island-bundle"))]
+    let has_client_js = assets.iter().any(|a| a.kind == Kind::Module);
+
+    // The Rust configuration: one resolved environment. Whether the site has public files is known only here (static/ files,
+    // Client Island JS, or a static generation build), so the public directory is added here, and then the configuration
+    // checks run on this one environment
+    if let (ConfigSource::Resolved(text), Site::Worker) = (config, site) {
+        let config_problem = |e: String| Diagnostic::new("config.unreadable", CONFIG_RS, e);
+        match target::Resolved::from_config_json(text, false) {
+            Err(e) => problems.push(config_problem(e)),
+            Ok(plain) => {
+                let prerender = matches!(target::build_command(&plain.table), Ok(target::Build::Prerender));
+                // Static generation renders with a program of the site's: it must be named (no Worker is started to render)
+                if prerender {
+                    match prerender::config(root) {
+                        Ok(c) if c.native.is_none() => problems.push(Diagnostic::new("site.prerender_native_missing", "Cargo.toml", prerender::native_missing()).key("package.metadata.hermet.prerender.native").fix("[package.metadata.hermet.prerender]\nnative = \"<package that renders the pages>\"")),
+                        Ok(_) => {}
+                        Err(e) => problems.push(Diagnostic::new("site.prerender", "Cargo.toml", e).key("package.metadata.hermet.prerender")),
+                    }
+                }
+                let public_files = !statics.is_empty() || has_client_js || prerender;
+                match target::Resolved::from_config_json(text, public_files) {
+                    Err(e) => problems.push(config_problem(e)),
+                    Ok(env) => {
+                        let toml = env.table.to_string();
+                        let found = diagnose_wrangler(&toml).into_iter().chain(diagnose_wrangler_assets(&toml, !statics.is_empty())).chain(diagnose_bindings(&toml));
+                        // The checks name an internal file; the configuration is the Rust file
+                        problems.extend(found.map(|d| rust_config_diagnostic(in_mode(d, &env))));
+                        *resolved_out = Some(env);
+                    }
+                }
+            }
+        }
+    }
+
+    // JS that moves Island fragments into their placeholders. Not needed, so not included, on sites without placeholders.
+    // With no JS at all, head() is empty, {hermet:head} is not required, and the CSP script-src is 'none'
+    if has_placeholders {
+        assets.insert(0, asset("hermet-patch", &normalize_newlines(PATCH_JS), Kind::Inline));
+    }
+    // CSS (plan 11.1, D39): Light DOM <style> and global.css are combined into one CSS for the site and emitted as one <style> in {hermet:head}
+    // (decided 2026-11-18. As an external file, rendering waits for one round trip to fetch the CSS on a first visit. In V12, FCP went from 216 to 372 ms).
+    // <style> inside Declarative Shadow DOM stays in the HTML. style-src lists the hashes of the emitted CSS and of the remaining <style>
+    // Audio and video only when the site declares them (media in [package.metadata.hermet] in Cargo.toml)
+    let media_src = media_sources(root).unwrap_or_else(|e| {
+        problems.push(Diagnostic::new("site.media", "Cargo.toml", e).key("package.metadata.hermet.media"));
+        Vec::new()
+    });
+    // The web app manifest and images the site places at fixed URLs (icons, etc.). Only when the site declares them (2026-11-22)
+    let manifest_src = self_only(root, "manifest").unwrap_or_else(|e| {
+        problems.push(Diagnostic::new("site.manifest", "Cargo.toml", e).key("package.metadata.hermet.manifest"));
+        false
+    });
+    let images_src = self_only(root, "images").unwrap_or_else(|e| {
+        problems.push(Diagnostic::new("site.images", "Cargo.toml", e).key("package.metadata.hermet.images"));
+        false
+    });
+    // Allowed external destinations after a form submission (form_redirects in [package.metadata.hermet] in Cargo.toml).
+    // The same normalized list is used for the CSP form-action and for the runtime check (form_redirects in Generated)
+    let form_redirects = form_redirect_origins(root).unwrap_or_else(|e| {
+        problems.push(Diagnostic::new("site.form_redirects", "Cargo.toml", e).key("package.metadata.hermet.form_redirects"));
+        Vec::new()
+    });
+    // If any source is unreadable, do not go on to collecting CSS (which reads the same files again), so the same problem is not returned twice
+    if problems.iter().any(|d| d.code == "site.unreadable") {
+        return Err(problems);
+    }
+    let site = match collect_site_css(&root) {
+        Ok(site) => site,
+        Err(e) => {
+            problems.extend(split_problems("css.invalid", "src", &e));
+            return Err(problems);
+        }
+    };
+    // Problems from the checks so far are returned together. From here on, build the output for a site without problems
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    // Order: hermet-patch (inline <script>), the CSS <style>, the Client Island JS.
+    // When the CSS was an external <link>, putting the inline <script> after it kept the HTML from being parsed further until the CSS loaded
+    // (V12, 2026-11-18). Now that it is a <style>, hermet-patch still comes first
+    // The HTML parser converts CRLF and lone CR inside <style> and <script> to LF before comparing with the CSP hash.
+    // So the same LF-normalized string is used for both the output and the hash (2026-11-18, fixed after review feedback.
+    // With global.css saved with CRLF, the hash did not match and the whole site's CSS was refused by the CSP)
+    let site_css = site.css.as_deref().map(normalize_newlines);
+    if let Some(css) = &site_css {
+        assert!(!css.to_ascii_lowercase().contains("</style"), "hermet: CSS containing the text </style cannot be written inside <style>");
+        let at = usize::from(assets.first().is_some_and(|a| a.kind == Kind::Inline));
+        assets.insert(at, asset("site", css, Kind::Style));
+    }
+    // <style> kept inside Shadow DOM is emitted as written in the template, but the browser normalizes to LF before comparing, so the hash of the LF-normalized contents is listed
+    let hashes: BTreeSet<String> = site_css.iter().cloned().chain(site.inline_styles.iter().map(|s| normalize_newlines(s))).map(|s| base64(&sha256(s.as_bytes()))).collect();
+    let style_src: Vec<String> = hashes.iter().map(|h| format!("'sha256-{h}'")).collect();
+    let mut head = String::new();
+    let mut script_src = Vec::new();
+    // When @font-face is in a separate file, load it under a hashed name and add 'self' to style-src
+    // (external stylesheets cannot be allowed by hash. static/ cannot hold CSS, so this build-generated file is the only same-site CSS)
+    let font_link = site.font_css.as_deref().map(font_css_url);
+    let mut style_src = style_src;
+    if font_link.is_some() {
+        style_src.insert(0, "'self'".to_string());
+    }
+    for a in &assets {
+        match a.kind {
+            // style-src allows it by the hash of these contents
+            Kind::Style => {
+                if let Some(url) = &font_link {
+                    // Even with deferred, on a site where Hermet emits no JS (script-src is 'none'), load it normally without adding a script
+                    let has_js = assets.iter().any(|a| a.kind != Kind::Style);
+                    if font_css == FontCss::Deferred && has_js {
+                        let loader = font_css_loader(url);
+                        head.push_str(&format!("<link rel=\"preload\" as=\"style\" href=\"{url}\"><script>{loader}</script><noscript><link rel=\"stylesheet\" href=\"{url}\"></noscript>"));
+                        script_src.push(format!("'sha256-{}'", base64(&sha256(loader.as_bytes()))));
+                    } else {
+                        head.push_str(&format!("<link rel=\"stylesheet\" href=\"{url}\">"));
+                    }
+                }
+                head.push_str(&format!("<style>{}</style>", a.body))
+            }
+            Kind::Module => {
+                head.push_str(&format!("<script type=\"module\" src=\"{}\" integrity=\"sha256-{}\"></script>", a.path, a.integrity));
+                script_src.push(format!("'sha256-{}'", a.integrity));
+            }
+            Kind::Inline => {
+                // hermet-patch is not a module, so it is defined before the streamed fragments (plan 8.1).
+                // As an external file, rendering would stop during the round trip to fetch it, so it is written directly in <head> (V12; the CSP allows it by the same hash)
+                assert!(!a.body.contains("</"), "hermet-patch containing </ cannot be written directly inside <script>");
+                head.push_str(&format!("<script>{}</script>", a.body));
+                script_src.push(format!("'sha256-{}'", a.integrity));
+            }
+        }
+    }
+    let or_none = |v: &[String]| if v.is_empty() { "'none'".to_string() } else { v.join(" ") };
+    // If the public files include images, allow img-src, and if they include fonts, font-src, for the same site only (plan 11.2).
+    // img-src is also added when the site declares images in Cargo.toml (icons placed at fixed URLs outside static/, etc.)
+    let mut media = String::new();
+    if images_src || statics.iter().any(|f| f.kind == StaticKind::Image) {
+        media.push_str("; img-src 'self'");
+    }
+    if statics.iter().any(|f| f.kind == StaticKind::Font) {
+        media.push_str("; font-src 'self'");
+    }
+    if !media_src.is_empty() {
+        media.push_str(&format!("; media-src {}", media_src.join(" ")));
+    }
+    if manifest_src {
+        media.push_str("; manifest-src 'self'");
+    }
+    let form_action = std::iter::once("'self'").chain(form_redirects.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    let csp = format!(
+        // connect-src 'self': lets Client Islands call their own site's API with fetch() (plan chapter 12)
+        // require-trusted-types-for 'script': the browser rejects assigning strings to innerHTML and similar sinks (D36)
+        // trusted-types 'none': also closes the loophole of the site's JS creating its own policy to pass strings through
+        "default-src 'none'; script-src {}; style-src {}; connect-src 'self'{media}; base-uri 'none'; form-action {form_action}; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+        or_none(&script_src),
+        or_none(&style_src)
+    );
+    if let Err(problem) = check_csp_size(&csp) {
+        return Err(vec![Diagnostic::new("csp.too_large", "src", problem)]);
+    }
+
+    let code = format!("::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?} }}");
+    // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
+    // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
+    let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).map(|a| (a.path.clone(), a.body.clone())).collect();
+    Ok((code, files))
+}
+
+/// The site's CSS (plan 11.1, D39).
+#[derive(Debug)]
+pub struct SiteCss {
+    /// The combined CSS (with `@layer`). `None` if there is neither a Light DOM `<style>` nor `global.css`
+    pub css: Option<String>,
+    /// Contents of the `<style>` kept in the HTML (inside Declarative Shadow DOM). Covered by CSP hashes
+    pub inline_styles: Vec<String>,
+    /// Its contents when `@font-face` alone goes into a separate file (`HERMET_FONT_CSS=external`).
+    /// Served as `/static/fonts.<hash>.css` with a hash of the contents and loaded with `<link rel="stylesheet">` (the comparison in plan 11.2)
+    pub font_css: Option<String>,
+}
+
+/// Where `@font-face` goes. Set with `font_css` in `[package.metadata.hermet]` in the site's Cargo.toml (default `"inline"`; plan 11.2).
+/// For comparisons, the `HERMET_FONT_CSS` environment variable takes precedence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontCss {
+    /// In the `<style>` of every HTML response
+    Inline,
+    /// In a separate file loaded with `<link rel="stylesheet">` (rendering waits for it)
+    External,
+    /// In a separate file loaded without blocking rendering: `<link rel="preload" as="style">` starts the fetch, and a small
+    /// script allowed by hash adds `<link rel="stylesheet">` (a stylesheet added by a script does not block rendering).
+    /// A `<link>` inside `<noscript>` covers the no-JS case. Fonts use `font-display: swap`, so text is drawn in
+    /// a system font until they arrive (2026-11-20, added to reduce the first-load delay of the external file)
+    Deferred,
+}
+
+/// An unknown value stops the build (a misspelling used to silently become inline. 2026-11-20, fixed in review).
+pub fn font_css_mode(root: &Path) -> Result<FontCss, String> {
+    // When empty, treat it as unset and defer to Cargo.toml (when "site" is chosen in CI)
+    let env = std::env::var("HERMET_FONT_CSS").ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let (v, from) = match env {
+        Some(v) => (Some(v), "the HERMET_FONT_CSS environment variable"),
+        None => {
+            let from = "[package.metadata.hermet] font_css in Cargo.toml";
+            match site_setting(root, "font_css")? {
+                None => (None, from),
+                Some(toml::Value::String(v)) => (Some(v), from),
+                Some(other) => return Err(format!("{from} must be a string: {other}")),
+            }
+        }
+    };
+    match v.as_deref() {
+        None | Some("inline") => Ok(FontCss::Inline),
+        Some("external") => Ok(FontCss::External),
+        Some("deferred") => Ok(FontCss::Deferred),
+        Some(other) => Err(format!("{from} must be \"inline\", \"external\", or \"deferred\": {other}")),
+    }
+}
+
+/// Whether `@font-face` goes in a separate file (`external` or `deferred`).
+pub fn font_css_external(root: &Path) -> Result<bool, String> {
+    Ok(font_css_mode(root)? != FontCss::Inline)
+}
+
+/// The script written directly in `<head>` with `deferred` that adds the font CSS. The CSP allows it by the hash of these contents.
+pub fn font_css_loader(url: &str) -> String {
+    format!("(function(){{var l=document.createElement(\"link\");l.rel=\"stylesheet\";l.href=\"{url}\";document.head.appendChild(l)}})()")
+}
+
+/// Reads one setting from `[package.metadata.hermet]` in the site's Cargo.toml (read structurally as TOML).
+/// No Cargo.toml means no setting.
+fn site_setting(root: &Path, key: &str) -> Result<Option<toml::Value>, String> {
+    let text = match fs::read_to_string(root.join("Cargo.toml")) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("cannot read Cargo.toml: {e}")),
+    };
+    Ok(lookup(&parse_toml(&text, "Cargo.toml")?, &["package", "metadata", "hermet", key]).cloned())
+}
+
+/// Sources audio and video may be loaded from (CSP `media-src`). Declared with `media = ["self", "blob"]` in `[package.metadata.hermet]` in the site's Cargo.toml
+/// (Houbun's request R3a; 2026-11-19; plan 11.2). If not set, it is empty and no `media-src` is added (`default-src 'none'` stays, so nothing can play).
+/// Only `"self"` (same-site URLs) and `"blob"` (`blob:` URLs created by the page's JS) are allowed.
+/// Only the page's own JS can create `blob:` URLs, and script-src is hash-only with Trusted Types, so injected code has no way to create one.
+/// Once stage 3 of D32 can return audio from same-site URLs, `blob` can be removed.
+pub fn media_sources(root: &Path) -> Result<Vec<&'static str>, String> {
+    const USAGE: &str = "[package.metadata.hermet] media in Cargo.toml must be an array of strings (for example media = [\"self\", \"blob\"])";
+    let items = match site_setting(root, "media")? {
+        None => return Ok(Vec::new()),
+        Some(toml::Value::Array(items)) => items,
+        Some(other) => return Err(format!("{USAGE}: {other}")),
+    };
+    let (mut own, mut blob) = (false, false);
+    for item in &items {
+        match item.as_str() {
+            Some("self") => own = true,
+            Some("blob") => blob = true,
+            _ => return Err(format!("[package.metadata.hermet] media in Cargo.toml accepts only \"self\" and \"blob\": {item}")),
+        }
+    }
+    Ok([(own, "'self'"), (blob, "blob:")].into_iter().filter(|(on, _)| *on).map(|(_, s)| s).collect())
+}
+
+/// Reads declarations that allow the same site only (`manifest = ["self"]`, `images = ["self"]` in `[package.metadata.hermet]`). True if declared.
+/// Only `["self"]` or `[]` (same as not declared) is allowed (2026-11-22; a reduced form of proposal 8 in learn-workers-rs's findings notes).
+///
+/// - `manifest`: adds `manifest-src 'self'` to the CSP, to load the web app manifest (`<link rel="manifest">`)
+/// - `images`: adds `img-src 'self'` to the CSP, to load images the site places at fixed URLs (`/favicon.png`, `/icons/…`)
+///   (images in `static/` get it without a declaration)
+///
+/// Placing the files and writing the `<link>` remain the site's job. Hermet only handles the CSP. Pages the Worker renders and
+/// static generation pages get the same CSP (previously the site fixed the static generation pages' `_headers` by hand, and Worker pages could not get it).
+pub fn self_only(root: &Path, key: &str) -> Result<bool, String> {
+    let usage = format!("[package.metadata.hermet] {key} in Cargo.toml must be [\"self\"] (same site only)");
+    let items = match site_setting(root, key)? {
+        None => return Ok(false),
+        Some(toml::Value::Array(items)) => items,
+        Some(other) => return Err(format!("{usage}: {other}")),
+    };
+    for item in &items {
+        if item.as_str() != Some("self") {
+            return Err(format!("{usage}. Only \"self\" is allowed: {item}"));
+        }
+    }
+    Ok(!items.is_empty())
+}
+
+/// External sites the browser may be sent to after a form submission (CSP `form-action`). Declared with
+/// `form_redirects = ["https://pay.example.com"]` in `[package.metadata.hermet]` in the site's Cargo.toml (2026-11-20).
+/// CSP `form-action` also applies to redirect targets after a form submission, so with only `'self'`,
+/// the browser blocks the 303 from `Redirect::external` (verified in Chromium).
+///
+/// Only HTTPS origins (`https://` plus a host name, and a port if needed) are allowed. Paths, queries, `#`, `*`, user names, and IP addresses are refused.
+/// Parsed with the same `url` crate as at runtime and returned in its origin form (lowercase, no default port, internationalized domains as `xn--`).
+/// At runtime, the origin taken the same way from the destination URL is compared with this list as a string.
+pub fn form_redirect_origins(root: &Path) -> Result<Vec<String>, String> {
+    const USAGE: &str = "[package.metadata.hermet] form_redirects in Cargo.toml must be an array of strings (for example form_redirects = [\"https://pay.example.com\"])";
+    let items = match site_setting(root, "form_redirects")? {
+        None => return Ok(Vec::new()),
+        Some(toml::Value::Array(items)) => items,
+        Some(other) => return Err(format!("{USAGE}: {other}")),
+    };
+    let mut origins = Vec::new();
+    for item in &items {
+        let text = item.as_str().ok_or_else(|| format!("{USAGE}: {item}"))?;
+        let origin = normalize_form_origin(text).map_err(|why| format!("{text:?} in [package.metadata.hermet] form_redirects in Cargo.toml is not allowed ({why})"))?;
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    Ok(origins)
+}
+
+/// Normalizes one `form_redirects` entry into an origin. Parsed with the same `url` crate as at runtime (hermet's `form_redirect_check`) and
+/// put into the `origin().ascii_serialization()` form (2026-11-20, switched from hand-written normalization after an external review. Previously a hexadecimal
+/// IPv4 (`0x7f.0x1`) passed the build, became `127.0.0.1` at runtime, and the check returned 500).
+fn normalize_form_origin(text: &str) -> Result<String, &'static str> {
+    if text.chars().any(|c| c.is_control() || c.is_whitespace()) || text.contains('\\') {
+        return Err("whitespace, control characters, and \\ are not allowed");
+    }
+    // Check the path on the input before parsing. The URL parser folds /checkout/.. into /, so checking only the parsed result would let a setting with a path through
+    let rest = text.get(..8).filter(|s| s.eq_ignore_ascii_case("https://")).map(|_| &text[8..]).ok_or("only origins starting with https:// are allowed")?;
+    let after_host = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
+    if !after_host.is_empty() && after_host != "/" {
+        return Err("paths, queries, and # are not allowed. Write only the origin (https:// and the host name)");
+    }
+    let url = url::Url::parse(text).map_err(|_| "not a valid URL")?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("user names are not allowed");
+    }
+    match url.host() {
+        Some(url::Host::Domain(host)) => {
+            // The URL standard allows * and the like in host names, so only DNS name forms (lowercase letters, digits, -) are allowed. Internationalized domains are already in xn-- form
+            let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+            if !host.split('.').all(label_ok) {
+                return Err("the host name may contain only alphanumeric characters, -, and . (* is not allowed)");
+            }
+        }
+        Some(_) => return Err("IP addresses are not allowed. Use a host name"),
+        None => return Err("missing host name"),
+    }
+    if url.port() == Some(0) {
+        return Err("the port must be a number from 1 to 65535");
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+/// Served path of `@font-face` in a separate file.
+pub fn font_css_url(css: &str) -> String {
+    format!("/static/fonts.{}.css", &hex(&sha256(css.as_bytes()))[..16])
+}
+
+/// Collects CSS from the HTML in `src/` and combines it into one. If `src/global.css` exists, it goes into the first layer.
+/// Unreadable CSS and name collisions are errors with the file and line.
+/// The macro runs the same `scope_file` on the same files, so the class names converted here match the class names in the rendered HTML.
+pub fn collect_site_css(root: &Path) -> Result<SiteCss, String> {
+    let mut files = Vec::new();
+    collect_html(&root.join("src"), &mut files)?;
+    files.sort();
+    let mut scoped = Vec::new();
+    let mut inline_styles = Vec::new();
+    let mut problems = Vec::new();
+    for file in &files {
+        let rel = file.strip_prefix(root.join("src")).unwrap_or(file).to_string_lossy().replace('\\', "/");
+        let src = fs::read_to_string(file).map_err(|e| format!("cannot read {rel}: {e}"))?;
+        // Removing <script> shifts lines up, so line numbers in errors are mapped back to the original file
+        let extracted = hermet_syntax::extract_scripts_mapped(&src);
+        match scope_file(&rel, &extracted.html) {
+            Ok(s) => {
+                inline_styles.extend(s.inline_styles.iter().cloned());
+                scoped.push((rel, s));
+            }
+            Err(e) => problems.push(format!("{rel}:{}: {}", extracted.original_line(e.line), e.msg)),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    // global.css is optional. Skip it only when it does not exist (NotFound); any other read failure (not UTF-8, read error) stops the build
+    // (2026-11-18, fixed after review feedback. Previously everything was treated as "missing", so a build could ship with the reset and shared classes silently gone)
+    let global_path = root.join("src").join("global.css");
+    let global = match fs::read_to_string(&global_path) {
+        // Rewrite url("fonts/…") in @font-face to the served path of the font in static/ (plan 11.2)
+        Ok(text) => {
+            let fonts: Vec<StaticFile> = collect_static(root)?.into_iter().filter(|f| f.kind == StaticKind::Font).collect();
+            let resolve = |p: &str| fonts.iter().find(|f| f.rel == p).map(|f| f.url.clone());
+            Some(hermet_syntax::css::rewrite_font_urls(&text, &resolve).map_err(|e| format!("global.css: {e}"))?)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("cannot read {}: {e}", global_path.display())),
+    };
+    // Even on a site with only Declarative Shadow DOM <style>, return the hashes of the kept <style> (the CSP needs them)
+    // If @font-face is set to go in a separate file, extract it from global.css (ordinary styles stay inline as in 11.1)
+    let (font_css, global) = match global {
+        Some(g) if font_css_external(root)? => {
+            // Run the same checks as for inline on the whole global.css before splitting (2026-11-19, fixed after review feedback.
+            // Previously only the remainder after splitting was checked by site_css, so an unclosed ( inside @font-face passed only when external)
+            hermet_syntax::css::check_global(&g).map_err(|e| format!("global.css: {e}"))?;
+            let (fonts, rest) = hermet_syntax::css::split_font_faces(&g);
+            (Some(normalize_newlines(&fonts)).filter(|f| !f.trim().is_empty()), Some(rest))
+        }
+        g => (None, g),
+    };
+    if global.is_none() && scoped.iter().all(|(_, s)| s.css.is_empty()) {
+        return Ok(SiteCss { css: None, inline_styles, font_css });
+    }
+    let css = site_css(&scoped, global.as_deref())?;
+    Ok(SiteCss { css: Some(css), inline_styles, font_css })
+}
+
+struct AssetOut {
+    path: String,
+    body: String,
+    integrity: String,
+    kind: Kind,
+}
+
+/// Normalizes line breaks to LF (CRLF and lone CR). The same replacement the HTML parser applies to the contents of <style> and <script>.
+fn normalize_newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Asset kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Client Island JS (a module, served at a hashed URL)
+    Module,
+    /// hermet-patch (written directly in <head>; not served)
+    Inline,
+    /// The site's CSS (written directly in <head> as a <style>; not served)
+    Style,
+}
+
+fn asset(stem: &str, body: &str, kind: Kind) -> AssetOut {
+    let digest = sha256(body.as_bytes());
+    let ext = if kind == Kind::Style { "css" } else { "js" };
+    AssetOut {
+        path: format!("/assets/{stem}.{}.{ext}", &hex(&digest)[..16]),
+        body: body.to_string(),
+        integrity: base64(&digest),
+        kind,
+    }
+}
+
+fn collect_html(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    collect_ext(dir, "html", out)
+}
+
+/// Collects files with a matching extension under a folder. An unreadable folder is returned as an error instead of panicking
+/// (so `hermet check --format json` can return it as a diagnostic. 2026-11-21, fixed in review).
+fn collect_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
+    for entry in fs::read_dir(dir).map_err(unreadable)? {
+        let path = entry.map_err(unreadable)?.path();
+        if path.is_dir() {
+            collect_ext(&path, ext, out)?;
+        } else if path.extension().is_some_and(|e| e == ext) {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+/// Size limit of the CSP header (bytes). Plan D26.
+///
+/// Whether Client Island JS uses APIs that build HTML from strings (plan chapter 9, D36).
+///
+/// Elements are built by cloning a server-rendered `<template>`, and values go in through `textContent` or attributes.
+/// The core protection is CSP Trusted Types (the browser rejects the assignment itself); this is an early-warning check for browsers
+/// that do not support it. It only searches strings, so forms like `el["inner" + "HTML"]` are not found.
+/// It also stops when the name appears inside a comment.
+pub fn check_client_script(script: &str) -> Option<String> {
+    const SINKS: &[(&str, &str)] = &[
+        ("innerHTML", "innerHTML"),
+        ("outerHTML", "outerHTML"),
+        ("insertAdjacentHTML", "insertAdjacentHTML"),
+        ("setHTMLUnsafe", "setHTMLUnsafe"),
+        ("parseHTMLUnsafe", "parseHTMLUnsafe"),
+        ("createContextualFragment", "createContextualFragment"),
+        ("DOMParser", "DOMParser"),
+        ("document.write", "document.write"),
+        ("srcdoc", "srcdoc"),
+        ("eval(", "eval"),
+        ("Function(", "Function"),
+        ("trustedTypes", "trustedTypes"),
+    ];
+    // `eval(` and `Function(` are calls of those two names only: not the end of a longer name (`retrieval(`, `isFunction(`).
+    // After a `.` they still count (`window.eval(`)
+    let hit = |needle: &str| {
+        script.match_indices(needle).any(|(at, _)| {
+            !needle.ends_with('(') || !script[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        })
+    };
+    let (_, name) = SINKS.iter().find(|(needle, _)| hit(needle))?;
+    Some(format!(
+        "{name} is not allowed in a Client Island <script>. Build elements by cloning a server-rendered <template> and set values through textContent or attributes"
+    ))
+}
+
+/// There is one CSP for the whole site (hashes of every `<style>` and `<script>` in the site), attached to every page.
+/// Which page renders which template is decided inside Rust functions and cannot be known at build time.
+/// One hash is about 55 bytes, so 8 KB fits about 140. If it goes over, consider combining component `<style>` blocks, etc.
+pub const CSP_LIMIT: usize = 8 * 1024;
+
+/// Checks that the CSP header does not exceed the limit.
+pub fn check_csp_size(csp: &str) -> Result<(), String> {
+    if csp.len() > CSP_LIMIT {
+        return Err(format!(
+            "the CSP header is {} bytes, over the limit of {CSP_LIMIT} bytes ({} hashes). Merge <style> elements to reduce the number of hashes",
+            csp.len(),
+            csp.matches("'sha256-").count()
+        ));
+    }
+    Ok(())
+}
+
+/// Checks that the site's Rust code has no hand-written `impl Template` or `__hermet_render` (plan 10.3).
+/// It does not stop deliberate workarounds such as renaming to hide it. It stops accidents and straightforward code.
+pub fn check_rust_source(src: &str) -> Option<String> {
+    // Drop line comments and collapse whitespace
+    let code: String = src.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join(" ");
+    let code = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    if code.contains("__hermet_render") {
+        return Some("only hermet::template! may write __hermet_render".into());
+    }
+    // DocumentTemplate (a whole document, which a page may return as it is) is the macro's to implement too: a hand-written
+    // one would let a fragment be registered without the site's layout
+    for (name, problem) in [
+        ("Template", "impl Template must not be written by hand. Create templates with hermet::template!"),
+        ("DocumentTemplate", "impl DocumentTemplate must not be written by hand. hermet::template! implements it for a template that is a whole HTML document"),
+        ("EmbeddableTemplate", "impl EmbeddableTemplate must not be written by hand. hermet::template! implements it for a template without Server Island placeholders (data-island)"),
+    ] {
+        let needle = format!("{name} for ");
+        let mut from = 0;
+        while let Some(at) = code[from..].find(&needle) {
+            let at = from + at;
+            // If the preceding statement (delimited by ; { }) contains impl, it is a hand-written impl
+            let stmt_start = code[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+            let stmt = &code[stmt_start..at];
+            let before_ok = at == 0 || !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            if before_ok && stmt.split_whitespace().any(|w| w == "impl" || w.starts_with("impl<")) {
+                return Some(problem.into());
+            }
+            from = at + 1;
+        }
+    }
+    None
+}
+
+/// Checks wrangler.toml (plan 5.3). Returns problems as messages. Empty means no problems.
+/// If there are `[env.X]` sections, checks the settings actually in effect for each environment ([`effective_envs`]).
+pub fn check_wrangler(toml: &str) -> Vec<String> {
+    texts(diagnose_wrangler(toml))
+}
+
+/// The same check as [`check_wrangler`], returned as diagnostics.
+pub fn diagnose_wrangler(toml: &str) -> Vec<Diagnostic> {
+    // Read structurally as TOML. Boolean items look only at TOML booleans (true / false). The string "true" is not a boolean
+    per_env(toml, check_wrangler_table)
+}
+
+fn check_wrangler_table(table: &toml::Table) -> Vec<Diagnostic> {
+    let flag = |path: &[&str]| lookup(table, path).and_then(|v| v.as_bool());
+    let mut problems = Vec::new();
+    if flag(&["cache", "enabled"]) != Some(true) {
+        problems.push(w("wrangler.cache_disabled", "cache.enabled", "[cache] enabled = true is missing".to_string()));
+    }
+    if flag(&["exports", "default", "cache", "enabled"]) != Some(false) {
+        problems.push(w("wrangler.gate_cache_enabled", "exports.default.cache.enabled", "the Gate cache is not disabled ([exports.default.cache] enabled = false)".to_string()));
+    }
+    if flag(&["exports", "Renderer", "cache", "enabled"]) != Some(true) {
+        problems.push(w("wrangler.renderer_cache_disabled", "exports.Renderer.cache.enabled", "the Renderer cache is not enabled ([exports.Renderer.cache] enabled = true)".to_string()));
+    }
+    // A non-boolean form (such as the string "true") is also stopped, as an attempt to use it
+    if lookup(table, &["cache", "cross_version_cache"]).is_some_and(|v| v.as_bool() != Some(false)) {
+        problems.push(w("wrangler.cross_version_cache", "cache.cross_version_cache", "cross_version_cache must not be used".to_string()));
+    }
+    match lookup(table, &["compatibility_date"]).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())) {
+        // The date from which ctx.exports is enabled by default. YYYY-MM-DD, so it can be compared as a string
+        Some(date) if date.as_str() >= "2025-11-17" => {}
+        Some(date) => problems.push(w("wrangler.compatibility_date_old", "compatibility_date", format!("compatibility_date is too old ({date}). Use 2025-11-17 or later"))),
+        None => problems.push(w("wrangler.compatibility_date_missing", "compatibility_date", "compatibility_date is missing".to_string())),
+    }
+    // Even with a recent date, the compatibility flag disable_ctx_exports removes ctx.exports, and the Gate can no longer call the Renderer
+    // (2026-11-20, added after an external review. Verified that workerd has this flag)
+    let flags = lookup(table, &["compatibility_flags"]).and_then(|v| v.as_array());
+    if flags.is_some_and(|f| f.iter().any(|v| v.as_str() == Some("disable_ctx_exports"))) {
+        problems.push(w("wrangler.disable_ctx_exports", "compatibility_flags", "disable_ctx_exports in compatibility_flags is not allowed (the Gate calls the Renderer through ctx.exports)".to_string()));
+    }
+    problems
+}
+
+#[cfg(test)]
+mod tests {
+    /// A test site's configuration: mode default of a cloudflare.rs with a Worker name and a compatibility date, evaluated
+    /// as a build evaluates it
+    fn test_config() -> String {
+        fn default(_: &hermet_config::Ctx) -> Result<hermet_config::Config, hermet_config::ConfigError> {
+            Ok(hermet_config::Config::new().compatibility_date("2026-11-13").worker(hermet_config::Worker::new("x")))
+        }
+        hermet_config::evaluate(&hermet_config::Ctx::with_env("default", []), &hermet_config::Site::new(default)).unwrap().to_json()
+    }
+
+    /// The checks and the generated code of a Worker site at `root` (configured with [`test_config`]). Panics on problems.
+    fn generate(root: &Path) -> String {
+        generate_parts(root).0
+    }
+
+    /// [`generate`] and the Client Island JS served from Static Assets.
+    fn generate_parts(root: &Path) -> (String, Vec<(String, String)>) {
+        let config = test_config();
+        try_generate_parts(root, Site::Worker, ConfigSource::Resolved(&config)).map(|(code, js, _)| (code, js)).unwrap_or_else(|problems| panic!("hermet: {}", problems_text(&problems)))
+    }
+
+    /// Every problem of a Worker site at `root` (configured with [`test_config`]).
+    fn diagnose(root: &Path) -> Vec<Diagnostic> {
+        let config = test_config();
+        try_generate_parts(root, Site::Worker, ConfigSource::Resolved(&config)).err().unwrap_or_default()
+    }
+
+    /// A natively rendering static generation package (run_static): no configuration needed. Server Island placeholders and
+    /// things that cannot be written out yet (Client Island JS, files in static/) stop the build
+    #[test]
+    fn static_site_needs_no_wrangler_and_refuses_what_it_cannot_serve() {
+        let d = std::env::temp_dir().join(format!("hermet-static-site-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let put = |rel: &str, text: &str| {
+            let p = d.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let codes = |site| try_generate_parts(&d, site, ConfigSource::Unavailable).err().unwrap_or_default().into_iter().map(|x| x.code).collect::<Vec<_>>();
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/global.css", "body{margin:0}");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p>{x}</p></body></html>");
+        // head and the CSP are built without a configuration
+        let (code, js, _) = try_generate_parts(&d, Site::Static, ConfigSource::Unavailable).unwrap();
+        assert!(code.contains("style-src 'sha256-") && js.is_empty(), "{code}");
+        // Server Island placeholder
+        put("src/pages/B.html", "<div data-island=\"cart\"></div>");
+        assert_eq!(codes(Site::Static), ["static_site.server_island"]);
+        fs::remove_file(d.join("src/pages/B.html")).unwrap();
+        // Client Island JS (cannot be written out yet)
+        put("src/components/Counter.html", "<script>customElements.define('x-counter', class extends HTMLElement {});</script>");
+        assert_eq!(codes(Site::Static), ["static_site.client_island"]);
+        fs::remove_file(d.join("src/components/Counter.html")).unwrap();
+        // Public files in static/ (cannot be written out yet)
+        put("static/img/dot.png", "png");
+        assert_eq!(codes(Site::Static), ["static_site.static_files"]);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// The folder gives a file's role (2026-11-25, D11): HTML is under src/pages/ or src/components/, with a plain .html
+    /// name. <script> is taken from components/ only, and its asset name must be one file's
+    #[test]
+    fn the_folder_gives_the_role_of_an_html_file() {
+        let d = std::env::temp_dir().join(format!("hermet-folder-roles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let put = |rel: &str, text: &str| {
+            let p = d.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let remove = |rel: &str| fs::remove_file(d.join(rel)).unwrap();
+        let problems = || try_generate_parts(&d, Site::Static, ConfigSource::Unavailable).err().unwrap_or_default().into_iter().map(|x| (x.code, x.file, x.message)).collect::<Vec<_>>();
+        const PAGE: &str = "<!doctype html><html><head>{hermet:head}</head><body><p>{x}</p></body></html>";
+        const SCRIPT: &str = "<script>customElements.define('x-cart', class extends HTMLElement {});</script>";
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/global.css", "body{margin:0}");
+        put("src/pages/product.html", PAGE);
+        // A page and a component may share a name: pages/cart.html and components/cart.html are different things.
+        // A name with capitals is allowed too (snake_case is the convention, not a rule)
+        put("src/pages/cart.html", "<p>{x}</p>");
+        put("src/components/cart.html", "<p>{x}</p>");
+        put("src/components/Badge.html", "<span>{x}</span>");
+        assert_eq!(problems(), []);
+
+        // Outside the two folders: stopped, saying where HTML goes
+        put("src/islands/cart.html", "<p>{x}</p>");
+        let found = problems();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].0, found[0].1.as_str()), ("html.unknown_role", "src/islands/cart.html"));
+        assert!(found[0].2.contains("src/pages/") && found[0].2.contains("src/components/"), "{found:?}");
+        remove("src/islands/cart.html");
+
+        // An old role suffix is stopped even under the new folders, wherever it is. The message says where HTML goes; it
+        // works out no name to rename to (the old shop's Cart.server.html and Cart.client.html both became cart.html, with
+        // the HTML and the <script> merged into one file)
+        for old in [
+            "src/pages/Product.page.html",
+            "src/pages/admin/Buy.client.html",
+            "src/components/Home.page.html",
+            "src/components/Cart.server.html",
+            "src/components/Cart.client.html",
+            "src/islands/shop/Buy.client.html",
+            "src/Home.page.html",
+        ] {
+            put(old, "<p>{x}</p>");
+            let found = problems();
+            assert_eq!(found.len(), 1, "{old}: {found:?}");
+            assert_eq!((found[0].0, found[0].1.as_str()), ("html.unknown_role", old));
+            assert!(found[0].2.contains("names are no longer used") && found[0].2.contains("src/pages/") && found[0].2.contains("src/components/"), "{old}: {found:?}");
+            assert!(!found[0].2.contains("Rename this file to"), "{old}: {found:?}");
+            remove(old);
+        }
+
+        // <script> in a page: stopped, pointing at components/
+        put("src/pages/buy.html", SCRIPT);
+        let found = problems();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].0, found[0].1.as_str()), ("html.script_outside_client", "src/pages/buy.html"));
+        assert!(found[0].2.contains("src/components/"), "{found:?}");
+        remove("src/pages/buy.html");
+
+        // <script> in a component is taken out as an asset (a static generation package cannot write it out yet, which
+        // is how this test sees that it was taken: static_site.client_island)
+        put("src/components/cart.html", &format!("<x-cart><p>{{x}}</p></x-cart>{SCRIPT}"));
+        assert_eq!(problems().iter().map(|p| p.0).collect::<Vec<_>>(), ["static_site.client_island"]);
+        put("src/components/cart.html", "<p>{x}</p>");
+
+        // Two components whose <script> would get the same asset name: stopped, naming both files
+        put("src/components/shop/cart.html", SCRIPT);
+        put("src/components/admin/Cart.html", SCRIPT);
+        let found = problems();
+        let taken: Vec<_> = found.iter().filter(|p| p.0 == "html.client_name_taken").collect();
+        assert_eq!(taken.len(), 1, "{found:?}");
+        assert!(taken[0].2.contains("src/components/shop/cart.html") && taken[0].2.contains("src/components/admin/Cart.html") && taken[0].2.contains("/assets/cart."), "{found:?}");
+        // Without a <script> in one of them, the same name is fine
+        put("src/components/admin/Cart.html", "<p>{x}</p>");
+        assert!(problems().iter().all(|p| p.0 != "html.client_name_taken"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+
+    #[test]
+    fn client_script_sinks_are_refused() {
+        let ok = "const li = tpl.content.firstElementChild.cloneNode(true);\nli.querySelector('a').textContent = h.textContent;\nel.replaceChildren(li);";
+        assert!(super::check_client_script(ok).is_none());
+        for bad in [
+            "el.innerHTML = s",
+            "el.outerHTML = s",
+            "el.insertAdjacentHTML('beforeend', s)",
+            "el.setHTMLUnsafe(s)",
+            "Document.parseHTMLUnsafe(s)",
+            "range.createContextualFragment(s)",
+            "new DOMParser().parseFromString(s, 'text/html')",
+            "document.write(s)",
+            "frame.srcdoc = s",
+            "eval(s)",
+            "new Function(s)",
+            "trustedTypes.createPolicy('x', {})",
+        ] {
+            assert!(super::check_client_script(bad).is_some(), "{bad}");
+        }
+        // `eval(` and `Function(` at the end of a longer name are ordinary calls
+        for ok in ["handlerFunction(e)", "isFunction(x)", "retrieval(id)", "$eval(x)", "my_eval(x)"] {
+            assert!(super::check_client_script(ok).is_none(), "{ok}");
+        }
+        for bad in ["window.eval(s)", "globalThis.Function(s)", "x = eval(s)", "(eval(s))", "\neval(s)", "a;Function(s)()"] {
+            assert!(super::check_client_script(bad).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn csp_size_limit() {
+        let one = "'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' ";
+        assert!(super::check_csp_size(&one.repeat(100)).is_ok());
+        let err = super::check_csp_size(&one.repeat(200)).unwrap_err();
+        assert!(err.contains("200 hashes"), "{err}");
+    }
+
+    #[test]
+    fn hand_written_templates_are_refused() {
+        assert!(super::check_rust_source("hermet::template!(View, \"pages/A.html\");\nimpl PageView for View {}").is_none());
+        assert!(super::check_rust_source("// do not write impl Template for X").is_none());
+        assert!(super::check_rust_source("impl MyTemplate for X {}").is_none());
+        for bad in [
+            "impl hermet::Template for Raw { fn x() {} }",
+            "impl ::hermet::Template\n    for Raw {}",
+            "use hermet::Template;\nimpl Template for Raw {}",
+            "impl<T> hermet::Template for Wrap<T> {}",
+            "fn f(v: &V) { v.__hermet_render(&mut s) }",
+        ] {
+            assert!(super::check_rust_source(bad).is_some(), "{bad}");
+        }
+        // DocumentTemplate (a whole document) is the macro's to implement too. Using it as a bound is fine
+        assert!(super::check_rust_source("fn close<V: hermet::DocumentTemplate>(v: V) {}").is_none());
+        assert!(super::check_rust_source("impl MyDocumentTemplate for X {}").is_none());
+        for bad in ["impl hermet::DocumentTemplate for ProductView {}", "use hermet::DocumentTemplate;\nimpl DocumentTemplate\n    for Fragment {}", "impl<T> ::hermet::DocumentTemplate for Wrap<T> {}"] {
+            let problem = super::check_rust_source(bad).unwrap_or_else(|| panic!("{bad}"));
+            assert!(problem.contains("DocumentTemplate"), "{bad}: {problem}");
+        }
+        // EmbeddableTemplate (a template without data-island, which Markup::of and Markup::each may embed) is the macro's too: a
+        // hand-written one would embed a page's view and lose its Islands. Using it as a bound is fine
+        assert!(super::check_rust_source("fn row<T: hermet::EmbeddableTemplate>(t: &T) -> Markup { Markup::of(t) }").is_none());
+        for bad in ["impl hermet::EmbeddableTemplate for ProductView {}", "use hermet::EmbeddableTemplate;\nimpl EmbeddableTemplate\n    for View {}"] {
+            let problem = super::check_rust_source(bad).unwrap_or_else(|| panic!("{bad}"));
+            assert!(problem.contains("EmbeddableTemplate"), "{bad}: {problem}");
+        }
+    }
+
+    use super::*;
+
+    const GOOD: &str = r#"
+name = "x"
+compatibility_date = "2026-11-13" # comment
+[cache]
+enabled = true
+[exports.default]
+type = "worker"
+  [exports.default.cache]
+  enabled = false
+[exports.Renderer]
+type = "worker"
+  [exports.Renderer.cache]
+  enabled = true
+"#;
+
+    #[test]
+    fn accepts_plan_config() {
+        assert_eq!(check_wrangler(GOOD), Vec::<String>::new());
+    }
+
+    #[test]
+    fn finds_each_problem() {
+        let gate_cached = GOOD.replace("enabled = false", "enabled = true");
+        assert_eq!(check_wrangler(&gate_cached).len(), 1);
+        let old = GOOD.replace("2026-11-13", "2025-09-23");
+        assert!(check_wrangler(&old)[0].contains("too old"));
+        let no_renderer = GOOD.replace("[exports.Renderer.cache]", "[exports.Other.cache]");
+        assert!(check_wrangler(&no_renderer)[0].contains("Renderer"));
+        assert_eq!(check_wrangler("").len(), 4);
+        // Boolean items refuse quoted values (TOML strings), single or double quotes
+        for quoted in ["'true'", "\"true\""] {
+            let s = GOOD.replacen("[cache]\nenabled = true", &format!("[cache]\nenabled = {quoted}"), 1);
+            assert_ne!(s, GOOD, "not replaced");
+            assert!(check_wrangler(&s).iter().any(|p| p.contains("[cache] enabled = true")), "{quoted}");
+        }
+        let s = GOOD.replace("enabled = false", "enabled = 'false'");
+        assert!(check_wrangler(&s).iter().any(|p| p.contains("Gate")), "Gate enabled = 'false'");
+        // String items are read regardless of the quote style
+        let single = GOOD.replace("compatibility_date = \"2026-11-13\"", "compatibility_date = '2026-11-13'");
+        assert_ne!(single, GOOD, "not replaced");
+        assert_eq!(check_wrangler(&single), Vec::<String>::new());
+    }
+
+    /// Stop when two bindings in the same environment point to the same storage (2026-11-21, review feedback)
+    #[test]
+    fn duplicate_bindings_are_refused() {
+        let check = |extra: &str| check_wrangler_bindings(&format!("{GOOD}{extra}"));
+        let none = |extra: &str| assert_eq!(check(extra), Vec::<String>::new(), "{extra}");
+        let one = |extra: &str, want: &[&str]| {
+            let p = check(extra);
+            assert!(p.len() == 1 && want.iter().all(|w| p[0].contains(w)), "{extra}\n{p:?}");
+        };
+        // Production: D1 by ID, KV by id, R2 by (jurisdiction, bucket). Explicit IDs and bucket names are lowercased
+        one("[[d1_databases]]\nbinding = \"LAWS\"\ndatabase_id = \"AAAA-1\"\n[[d1_databases]]\nbinding = \"LAWS2\"\ndatabase_id = \"aaaa-1\"\n", &["LAWS and LAWS2", "in production", "database_id = aaaa-1"]);
+        one("[[kv_namespaces]]\nbinding = \"SESSIONS\"\nid = \"abc\"\n[[kv_namespaces]]\nbinding = \"OTHER\"\nid = \"ABC\"\n", &["SESSIONS and OTHER", "in production"]);
+        one("[[r2_buckets]]\nbinding = \"A\"\nbucket_name = \"audio\"\n[[r2_buckets]]\nbinding = \"B\"\nbucket_name = \"audio\"\n", &["A and B", "in production"]);
+        none("[[d1_databases]]\nbinding = \"A\"\ndatabase_id = \"1\"\n[[d1_databases]]\nbinding = \"B\"\ndatabase_id = \"2\"\n");
+        // D1: if both have an ID, compare only IDs (same name but different IDs are different). Without IDs, compare names
+        none("[[d1_databases]]\nbinding = \"A\"\ndatabase_id = \"1\"\ndatabase_name = \"laws\"\n[[d1_databases]]\nbinding = \"B\"\ndatabase_id = \"2\"\ndatabase_name = \"laws\"\n");
+        one("[[d1_databases]]\nbinding = \"A\"\ndatabase_id = \"1\"\ndatabase_name = \"laws\"\n[[d1_databases]]\nbinding = \"B\"\ndatabase_name = \"laws\"\n", &["A and B", "in production", "database_name = laws"]);
+        // Two entries with neither an ID nor the same name: in production they overlap by name, locally they differ by binding name (the two rules do not mix)
+        one("[[d1_databases]]\nbinding = \"A\"\ndatabase_name = \"laws\"\n[[d1_databases]]\nbinding = \"B\"\ndatabase_name = \"laws\"\n", &["in production", "database_name = laws"]);
+        // An ID-only and name-only pair cannot be determined from the settings, so it does not stop
+        none("[[d1_databases]]\nbinding = \"A\"\ndatabase_id = \"1\"\n[[d1_databases]]\nbinding = \"B\"\ndatabase_name = \"laws\"\n");
+        // preview: an omitted preview is the production value. A->P and P (omitted) both become P in local development
+        one("[[kv_namespaces]]\nbinding = \"SESSIONS\"\nid = \"a\"\npreview_id = \"p\"\n[[kv_namespaces]]\nbinding = \"OTHER\"\nid = \"p\"\n", &["SESSIONS and OTHER", "simulated locally", "= p"]);
+        // Production A, B and preview B, A are distinct in either mode, so they pass
+        none("[[kv_namespaces]]\nbinding = \"X\"\nid = \"a\"\npreview_id = \"b\"\n[[kv_namespaces]]\nbinding = \"Y\"\nid = \"b\"\npreview_id = \"a\"\n");
+        // The same binding's id and preview_id being equal is legitimate
+        none("[[kv_namespaces]]\nbinding = \"X\"\nid = \"a\"\npreview_id = \"a\"\n");
+        // Same for D1 preview
+        one("[[d1_databases]]\nbinding = \"A\"\ndatabase_id = \"1\"\npreview_database_id = \"9\"\n[[d1_databases]]\nbinding = \"B\"\ndatabase_id = \"9\"\n", &["A and B", "simulated locally"]);
+        // R2: in production, different jurisdictions are different. Local simulation ignores jurisdiction, so they overlap
+        one("[[r2_buckets]]\nbinding = \"A\"\nbucket_name = \"audio\"\n[[r2_buckets]]\nbinding = \"B\"\nbucket_name = \"audio\"\njurisdiction = \"eu\"\n", &["A and B", "simulated locally"]);
+        // If one is local and the other remote = true, they are not the same local bucket even with the same name
+        none("[[r2_buckets]]\nbinding = \"A\"\nbucket_name = \"audio\"\n[[r2_buckets]]\nbinding = \"B\"\nbucket_name = \"audio\"\njurisdiction = \"eu\"\nremote = true\n");
+        // If both are remote = true, compare as real buckets (jurisdiction included)
+        none("[[r2_buckets]]\nbinding = \"A\"\nbucket_name = \"x\"\npreview_bucket_name = \"p\"\nremote = true\n[[r2_buckets]]\nbinding = \"B\"\nbucket_name = \"y\"\npreview_bucket_name = \"p\"\njurisdiction = \"eu\"\nremote = true\n");
+        one("[[r2_buckets]]\nbinding = \"A\"\nbucket_name = \"x\"\npreview_bucket_name = \"p\"\nremote = true\n[[r2_buckets]]\nbinding = \"B\"\nbucket_name = \"y\"\npreview_bucket_name = \"p\"\nremote = true\n", &["A and B", "remote = true"]);
+        // Binding names used as a fallback keep their original spelling (DATA and data are different local storage)
+        none("[[kv_namespaces]]\nbinding = \"DATA\"\n[[kv_namespaces]]\nbinding = \"data\"\n");
+        // Type errors
+        assert!(check_wrangler_bindings(&format!("d1_databases = 1\n{GOOD}"))[0].contains("d1_databases must be"));
+        assert!(check("[[kv_namespaces]]\nid = \"a\"\n")[0].contains("binding"));
+    }
+
+    #[test]
+    fn asset_path_carries_content_hash() {
+        let a = asset("counter", "abc", Kind::Module);
+        assert_eq!(a.path, "/assets/counter.ba7816bf8f01cfea.js");
+        assert_eq!(a.integrity, "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+    }
+
+    /// Builds a small site in a temporary directory and inspects the code generate() returns
+    /// Only Worker (wasm32) builds write to the public directory. Native builds do not (2026-11-22)
+    #[test]
+    fn only_worker_builds_write_public() {
+        assert!(writes_public(Some("wasm32")));
+        assert!(writes_public(None));
+        for arch in ["x86_64", "aarch64"] {
+            assert!(!writes_public(Some(arch)), "{arch}");
+        }
+    }
+
+    #[test]
+    fn static_files_fonts_and_images() {
+        // Public files: images and fonts only. Written under hashed names, and img-src and font-src are added to the CSP for the same site only (plan 11.2)
+        let root = std::env::temp_dir().join(format!("hermet-static-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::create_dir_all(root.join("static/fonts")).unwrap();
+        fs::create_dir_all(root.join("static/img")).unwrap();
+        fs::write(root.join("src/pages/A.html"), "<!doctype html><html><head><title>a</title></head><body><p>x</p></body></html>").unwrap();
+        fs::write(root.join("src/global.css"), "@font-face { font-family: S; src: url(\"fonts/s.woff2\") format(\"woff2\"); }\nbody { font-family: S; }").unwrap();
+        fs::write(root.join("static/fonts/s.woff2"), b"font").unwrap();
+        fs::write(root.join("static/img/logo.png"), b"png").unwrap();
+        let assets = format!("{GOOD}\n[assets]\ndirectory = \"{PUBLIC_DIR}\"\n");
+        let files = collect_static(&root).unwrap();
+        assert_eq!(files.len(), 2);
+        let font = files.iter().find(|f| f.rel == "fonts/s.woff2").unwrap();
+        assert!(font.url.starts_with("/static/fonts/s.") && font.url.ends_with(".woff2") && font.url.len() == "/static/fonts/s..woff2".len() + 16, "{}", font.url);
+        let code = generate(&root);
+        assert!(code.contains("img-src 'self'") && code.contains("font-src 'self'"), "{code}");
+        assert!(code.contains(&font.url), "url() in global.css is rewritten to the served path: {code}");
+        write_static(&root, &files).unwrap();
+        assert!(root.join(PUBLIC_DIR).join(font.url.trim_start_matches('/')).is_file());
+        assert!(fs::read_to_string(root.join(PUBLIC_DIR).join("_headers")).unwrap().contains("immutable"));
+        // Stop without [assets]. run_worker_first also stops
+        assert!(!check_wrangler_assets(GOOD, true).is_empty());
+        assert!(check_wrangler_assets(GOOD, false).is_empty());
+        // Even with an empty static/, a setting that serves another folder stops (in table form or one-line form, with either quote style)
+        for other in ["[assets]\ndirectory = \"./private\"\n", "[assets]\ndirectory = 'dist'\n"] {
+            let p = check_wrangler_assets(&format!("{GOOD}{other}"), false);
+            assert!(p.iter().any(|m| m.contains("served without authentication")), "{other}: {p:?}");
+        }
+        // One-line form, dotted keys, quoted keys (written at the very top, before any table)
+        for other in ["assets = { directory = \"public\" }\n", "assets = { binding = \"A\", directory = './x' }\n", "assets.directory = \"public\"\n", "\"assets\".\"directory\" = 'public'\n", "assets.directory = 1\n"] {
+            let p = check_wrangler_assets(&format!("{other}{GOOD}"), false);
+            assert!(p.iter().any(|m| m.contains("served without authentication")), "{other}: {p:?}");
+        }
+        assert!(check_wrangler_assets(&format!("assets = {{ directory = \".hermet/public\" }}\n{GOOD}"), false).is_empty());
+        assert!(check_wrangler_assets(&format!("{GOOD}[assets]\ndirectory = \".hermet/public\"\n"), false).is_empty());
+        for other in ["[\"assets\"]\n\"directory\" = \"private\"\n", "[ assets ]\ndirectory = \"\"\"private\"\"\"\n"] {
+            let p = check_wrangler_assets(&format!("{GOOD}{other}"), false);
+            assert!(p.iter().any(|m| m.contains("served without authentication")), "{other}: {p:?}");
+        }
+        assert!(check_wrangler_assets(&format!("assets.directory = \".hermet/public\"\n{GOOD}"), true).is_empty());
+        assert!(check_wrangler_assets(&format!("assets.run_worker_first = true\n{GOOD}"), false).iter().any(|m| m.contains("run_worker_first")));
+        // Anything that cannot be read as TOML does not pass
+        assert!(check_wrangler_assets("[assets\ndirectory = \"x\"", false)[0].contains("as TOML"));
+        assert!(!check_wrangler_assets(&format!("{assets}run_worker_first = true\n"), true).is_empty());
+        // SVG can be placed (since 2026-11-23). Placing one adds the SVG rule (CSP and nosniff) to _headers. Without SVGs, it is not added
+        assert!(!fs::read_to_string(root.join(PUBLIC_DIR).join("_headers")).unwrap().contains("/*.svg"));
+        fs::write(root.join("static/img/mark.svg"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        let with_svg = collect_static(&root).unwrap();
+        write_static(&root, &with_svg).unwrap();
+        let headers = fs::read_to_string(root.join(PUBLIC_DIR).join("_headers")).unwrap();
+        let svg = with_svg.iter().find(|f| f.rel == "img/mark.svg").unwrap();
+        assert!(svg.kind == StaticKind::Image && svg.url.ends_with(".svg"), "{}", svg.url);
+        assert_eq!(hermet_syntax::prerender::svg_problem(&svg.url, &headers), None, "{headers}");
+        assert_eq!(headers.matches("/*.svg").count(), 1);
+        fs::remove_file(root.join("static/img/mark.svg")).unwrap();
+        // Disallowed kinds (HTML), an uppercase .SVG (the SVG rule would not match), and names starting with . stop
+        for bad in ["img/x.SVG", "page.html", "img/.hidden.png", "a b.png"] {
+            fs::write(root.join("static").join(bad), b"x").unwrap();
+            assert!(collect_static(&root).is_err(), "{bad}");
+            fs::remove_file(root.join("static").join(bad)).unwrap();
+        }
+        // Symbolic links (to a folder or file outside static/) stop. Their contents are not collected (2026-11-19, review feedback)
+        #[cfg(unix)]
+        {
+            let outside = root.join("private");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("secret.png"), b"SECRET").unwrap();
+            for (link, target) in [("static/members", outside.clone()), ("static/img/linked.png", outside.join("secret.png"))] {
+                std::os::unix::fs::symlink(&target, root.join(link)).unwrap();
+                let err = collect_static(&root).unwrap_err();
+                assert!(err.contains("symbolic link") && err.contains(link), "{link}: {err}");
+                fs::remove_file(root.join(link)).unwrap();
+            }
+            // static/ itself is a link
+            let real = root.join("static-real");
+            fs::rename(root.join("static"), &real).unwrap();
+            std::os::unix::fs::symlink(&real, root.join("static")).unwrap();
+            assert!(collect_static(&root).unwrap_err().contains("static/ is a symbolic link"));
+            fs::remove_file(root.join("static")).unwrap();
+            fs::rename(&real, root.join("static")).unwrap();
+            assert_eq!(collect_static(&root).unwrap().len(), 2);
+        }
+        // A font in url() that is not in static/ stops
+        fs::write(root.join("src/global.css"), "@font-face { font-family: S; src: url(\"fonts/none.woff2\"); }").unwrap();
+        assert!(collect_site_css(&root).unwrap_err().contains("none.woff2"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Known-incompatible worker-build ("pitfall" 4 in learn-workers-rs): detected by the install source in cargo install --list
+    #[test]
+    fn worker_build_source_from_install_list() {
+        let git = format!("hermet-prerender v0.0.0 (/repo/crates/hermet-build):\n    hermet-prerender\nworker-build v0.9.0 (https://github.com/cloudflare/workers-rs?rev={WORKER_BUILD_REV}#123b3a70):\n    worker-build\n    worker-codegen\n");
+        assert_eq!(classify_install_list(&git, "worker-build"), Ok(WorkerBuildSource::Verified));
+        let crates = "worker-build v0.9.0:\n    worker-build\n    worker-codegen\n";
+        assert!(matches!(classify_install_list(crates, "worker-build"), Ok(WorkerBuildSource::Incompatible(why)) if why.contains("crates.io")));
+        // Another commit, another package, not in the record: cannot be determined (warning)
+        let other = "worker-build v0.9.0 (https://github.com/cloudflare/workers-rs?rev=0000000#0000000):\n    worker-build\n";
+        assert!(classify_install_list(other, "worker-build").unwrap_err().contains("123b3a7"));
+        assert!(classify_install_list("something v1.0.0:\n    worker-build\n", "worker-build").unwrap_err().contains("different package"));
+        assert!(classify_install_list("ripgrep v14.0.0:\n    rg\n", "worker-build").unwrap_err().contains("does not list"));
+        // The source URL and commit are compared up to the end / a delimiter
+        for (head, ok) in [
+            (format!("worker-build v0.9.0 (https://github.com/cloudflare/workers-rs.git?rev={WORKER_BUILD_REV}#123b3a70)"), true),
+            (format!("worker-build v0.9.0 (https://github.com/cloudflare/workers-rs-fork?rev={WORKER_BUILD_REV}#123b3a70)"), false),
+            (format!("worker-build v0.9.0 (https://github.com/cloudflare/workers-rs?rev={WORKER_BUILD_REV}x#123b3a70)"), false),
+            (format!("worker-build v0.9.0 (https://github.com/cloudflare/workers-rs?branch=main&rev={WORKER_BUILD_REV}#123b3a70)"), true),
+        ] {
+            let got = classify_install_list(&format!("{head}:\n    worker-build\n"), "worker-build");
+            assert_eq!(got == Ok(WorkerBuildSource::Verified), ok, "{head}: {got:?}");
+        }
+        assert!(is_worker_build("worker-build") && is_worker_build("/home/u/.cargo/bin/worker-build") && !is_worker_build("hermet-prerender"));
+        // An executable that is not where cargo install puts it (<root>/bin)
+        let dir = std::env::temp_dir().join(format!("hermet-wb-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("worker-build"), "").unwrap();
+        assert!(matches!(worker_build_source_at(&dir.join("worker-build")), WorkerBuildSource::Unverified(why) if why.contains("<root>/bin")));
+        // Even in <root>/bin, cargo is not called without cargo's records (cargo would write empty records, creating files elsewhere)
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        fs::write(dir.join("bin/worker-build"), "").unwrap();
+        assert!(matches!(worker_build_source_at(&dir.join("bin/worker-build")), WorkerBuildSource::Unverified(why) if why.contains("no cargo install record")));
+        assert!(!dir.join(".crates.toml").exists() && !dir.join(".crates2.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The version and install source are checked on the executable the build runs (including a path the site names) (review: in static generation, a different
+    /// version of worker-build named by the site could run with only a warning and no version check)
+    #[cfg(unix)]
+    #[test]
+    fn verify_worker_build_checks_the_given_program() {
+        use std::os::unix::fs::PermissionsExt;
+        let site = std::env::temp_dir().join(format!("hermet-verify-wb-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&site);
+        let root = site.join("tools");
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let key = format!("worker-build 0.9.0 (git+https://github.com/cloudflare/workers-rs?rev={WORKER_BUILD_REV}#{WORKER_BUILD_REV})");
+        fs::write(root.join(".crates.toml"), format!("[v1]\n\"{key}\" = [\"worker-build\"]\n")).unwrap();
+        fs::write(root.join(".crates2.json"), format!(r#"{{"installs":{{"{key}":{{"version_req":null,"bins":["worker-build"],"features":[],"all_features":false,"no_default_features":false,"profile":"release","target":"x86_64-unknown-linux-gnu","rustc":"rustc"}}}}}}"#)).unwrap();
+        let bin = root.join("bin/worker-build");
+        let fake = |version: &str| {
+            fs::write(&bin, format!("#!/bin/sh\necho 'worker-build {version}'\n")).unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // Even if the install source is the verified commit, a different version number stops (also checked for a path the site names)
+        fake("0.8.0");
+        let tool = verify_worker_build("./tools/bin/worker-build", &site);
+        assert!(tool.bin.is_none() && tool.problems.iter().any(|d| d.code == "tool.worker_build_version"), "{:?}", tool.problems);
+        fake("0.9.0");
+        let tool = verify_worker_build("./tools/bin/worker-build", &site);
+        assert_eq!(tool.bin.as_deref(), Some(std::path::absolute(site.join("./tools/bin/worker-build")).unwrap().as_path()), "{:?}", tool.problems);
+        assert!(tool.problems.is_empty(), "{:?}", tool.problems);
+        // Even if it prints the expected version, a failing exit code does not pass
+        fs::write(&bin, "#!/bin/sh\necho 'worker-build 0.9.0'\nexit 1\n").unwrap();
+        let tool = verify_worker_build("./tools/bin/worker-build", &site);
+        assert!(tool.bin.is_none() && tool.problems.iter().any(|d| d.code == "tool.worker_build_version" && d.message.contains("--version failed")), "{:?}", tool.problems);
+        // Not found
+        let tool = verify_worker_build("./tools/bin/none", &site);
+        assert!(tool.bin.is_none() && tool.problems[0].code == "tool.worker_build_missing");
+        let _ = fs::remove_dir_all(&site);
+    }
+
+    /// Like the OS, the executable is searched for from the front of PATH among files with execute permission (review: it looked at the install source of a non-executable file)
+    #[cfg(unix)]
+    #[test]
+    fn resolve_program_skips_files_without_exec_permission() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("hermet-resolve-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for (d, mode) in [("a", 0o644), ("b", 0o755)] {
+            fs::create_dir_all(base.join(d)).unwrap();
+            let f = base.join(d).join("hermet-test-prog");
+            fs::write(&f, "#!/bin/sh\n").unwrap();
+            fs::set_permissions(&f, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        fs::write(base.join("a/hermet-test-prog.exe"), "").unwrap();
+        // Both the form given with a path and the form found on PATH (this process's PATH is not changed, because other tests start child processes at the same time)
+        assert_eq!(resolve_program("a/hermet-test-prog", &base), None);
+        assert_eq!(resolve_program("b/hermet-test-prog", &base), Some(base.join("b/hermet-test-prog")));
+        let path = std::env::join_paths([base.join("a"), base.join("b")]).unwrap();
+        assert_eq!(resolve_program_in("hermet-test-prog", &base, Some(path)), Some(base.join("b/hermet-test-prog")));
+        // Relative directories in PATH are resolved against the child process's working directory (cwd)
+        let rel = std::env::join_paths(["a", "b"]).unwrap();
+        assert_eq!(resolve_program_in("hermet-test-prog", &base, Some(rel)), Some(base.join("b/hermet-test-prog")));
+        assert_eq!(resolve_program_in("hermet-test-prog", Path::new("/"), Some(std::env::join_paths(["a", "b"]).unwrap())), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    /// Manifest and icons (learn-workers-rs proposal 8): manifest-src and img-src are added only for sites that declare them. Disallowed values stop
+    #[test]
+    fn manifest_and_images_only_when_declared() {
+        let root = std::env::temp_dir().join(format!("hermet-manifest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("src/pages/A.html"), "<!doctype html><html><head><title>a</title></head><body><p>x</p></body></html>").unwrap();
+        let cargo = |meta: &str| fs::write(root.join("Cargo.toml"), format!("[package]\nname = \"x\"\n\n[package.metadata.hermet]\n{meta}\n")).unwrap();
+        cargo("font_css = \"inline\"");
+        let code = generate(&root);
+        assert!(!code.contains("manifest-src") && !code.contains("img-src"), "{code}");
+        cargo("manifest = [\"self\"]\nimages = [\"self\"]");
+        let code = generate(&root);
+        assert!(code.contains("; img-src 'self';") && code.contains("; manifest-src 'self';"), "{code}");
+        assert_eq!(code.matches("img-src").count(), 1, "{code}");
+        cargo("manifest = [\"self\"]");
+        let code = generate(&root);
+        assert!(code.contains("manifest-src 'self'") && !code.contains("img-src"), "{code}");
+        cargo("images = []\nmanifest = []");
+        let code = generate(&root);
+        assert!(!code.contains("manifest-src") && !code.contains("img-src"), "{code}");
+        for bad in ["manifest = [\"*\"]", "manifest = \"self\"", "images = [\"https://cdn.example\"]", "images = [\"data\"]", "manifest = true"] {
+            cargo(bad);
+            let key = bad.split(' ').next().unwrap();
+            assert!(self_only(&root, key).is_err(), "{bad}");
+            assert!(diagnose(&root).iter().any(|d| d.code == format!("site.{key}")), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Audio and video (Houbun R3a): media-src is added only for sites that declare it. Disallowed values stop
+    #[test]
+    fn media_src_only_when_declared() {
+        let root = std::env::temp_dir().join(format!("hermet-media-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("src/pages/A.html"), "<!doctype html><html><head><title>a</title></head><body><p>x</p></body></html>").unwrap();
+        let cargo = |meta: &str| fs::write(root.join("Cargo.toml"), format!("[package]\nname = \"x\"\n\n[package.metadata.hermet]\n{meta}\n\n[dependencies]\nmedia = \"1\"\n")).unwrap();
+        // Not added if not set (the same name under [dependencies] is not read)
+        cargo("font_css = \"inline\"");
+        assert!(media_sources(&root).unwrap().is_empty());
+        assert!(!generate(&root).contains("media-src"));
+        cargo("media = [\"self\", \"blob\"]  # read-aloud");
+        assert_eq!(media_sources(&root).unwrap(), vec!["'self'", "blob:"]);
+        assert!(generate(&root).contains("; media-src 'self' blob:;"));
+        cargo("media = [\"blob\"]");
+        assert!(generate(&root).contains("; media-src blob:;"));
+        cargo("media = [\"self\"]");
+        assert!(generate(&root).contains("; media-src 'self';"));
+        cargo("media = []");
+        assert!(!generate(&root).contains("media-src"));
+        for bad in ["media = [\"*\"]", "media = [\"https://cdn.example\"]", "media = [\"data\"]", "media = \"self\""] {
+            cargo(bad);
+            assert!(media_sources(&root).is_err(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// External form redirects (form_redirects): the same normalized list goes into the CSP form-action and into Generated
+    #[test]
+    fn form_redirects_go_to_csp_and_generated() {
+        let root = std::env::temp_dir().join(format!("hermet-formredir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("src/pages/A.html"), "<!doctype html><html><head><title>a</title></head><body><p>x</p></body></html>").unwrap();
+        let cargo = |meta: &str| fs::write(root.join("Cargo.toml"), format!("[package]\nname = \"x\"\n\n[package.metadata.hermet]\n{meta}\n")).unwrap();
+        // If not set, only 'self'
+        cargo("font_css = \"inline\"");
+        let code = generate(&root);
+        assert!(code.contains("; form-action 'self';") && code.contains("form_redirects: &[]"), "{code}");
+        // Uppercase, :443, and a trailing / are normalized. Duplicates become one
+        cargo("form_redirects = [\"https://Pay.Example.com:443/\", \"https://pay.example.com\", \"https://auth.example.com:8443\"]");
+        assert_eq!(form_redirect_origins(&root).unwrap(), vec!["https://pay.example.com", "https://auth.example.com:8443"]);
+        let code = generate(&root);
+        assert!(code.contains("; form-action 'self' https://pay.example.com https://auth.example.com:8443;"), "{code}");
+        assert!(code.contains("form_redirects: &[\"https://pay.example.com\", \"https://auth.example.com:8443\"]"), "{code}");
+        // Internationalized (Japanese) domains become xn-- form, and an uppercase https:// is read too. The CSP gets the same form
+        cargo("form_redirects = [\"HTTPS://支払い.example\"]");
+        assert_eq!(form_redirect_origins(&root).unwrap(), vec!["https://xn--n8j502mt1b.example"]);
+        assert!(generate(&root).contains("; form-action 'self' https://xn--n8j502mt1b.example;"));
+        for bad in [
+            "form_redirects = \"https://pay.example.com\"",
+            "form_redirects = [1]",
+            "form_redirects = [\"http://pay.example.com\"]",
+            "form_redirects = [\"pay.example.com\"]",
+            "form_redirects = [\"https://pay.example.com/checkout\"]",
+            "form_redirects = [\"https://pay.example.com?x=1\"]",
+            "form_redirects = [\"https://pay.example.com#x\"]",
+            "form_redirects = [\"https://*.example.com\"]",
+            "form_redirects = [\"https://user@pay.example.com\"]",
+            "form_redirects = [\"https://\"]",
+            "form_redirects = [\"https://pay..example.com\"]",
+            "form_redirects = [\"https://pay.example.com:0\"]",
+            "form_redirects = [\"https://pay.example.com:99999\"]",
+            "form_redirects = [\"https://127.0.0.1\"]",
+            "form_redirects = [\"https://0x7f.0x1\"]",
+            "form_redirects = [\"https://pay.0x1\"]",
+            "form_redirects = [\"https://[::1]\"]",
+            "form_redirects = [\"https://pay.example.com/checkout/..\"]",
+            "form_redirects = [\"https://pay.example.com/./\"]",
+            "form_redirects = [\"https://pay.example.com\\\\x\"]",
+            "form_redirects = [\"https://pay.example.com.\"]",
+            "form_redirects = [\"https://pay example.com\"]",
+            "form_redirects = [\"'self'\"]",
+        ] {
+            cargo(bad);
+            assert!(form_redirect_origins(&root).is_err(), "{bad}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Even with @font-face moved out, it passes the same checks as inline (2026-11-19, review feedback)
+    #[test]
+    fn external_font_css_is_checked_like_inline() {
+        let root = std::env::temp_dir().join(format!("hermet-fontcheck-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::create_dir_all(root.join("static/fonts")).unwrap();
+        fs::write(root.join("static/fonts/s.woff2"), b"f").unwrap();
+        let good = "@font-face { font-family: S; src: url(\"fonts/s.woff2\") format(\"woff2\"); }\nbody { font-family: S; }\n";
+        let bad = "@font-face { font-family: S; src: url(\"fonts/s.woff2\") format(\"woff2\"; }\nbody { font-family: S; }\n";
+        // The deferred script is written directly in <head>, so it must not contain </ (the URL is only the hashed name the build creates)
+        let loader = font_css_loader("/static/fonts.0123456789abcdef.css");
+        assert!(!loader.contains("</") && loader.contains("\"/static/fonts.0123456789abcdef.css\""), "{loader}");
+        for mode in ["inline", "external", "deferred"] {
+            fs::write(root.join("Cargo.toml"), format!("[package]\nname = \"x\"\n[package.metadata.hermet]\nfont_css = \"{mode}\"\n")).unwrap();
+            fs::write(root.join("src/global.css"), bad).unwrap();
+            let err = collect_site_css(&root).unwrap_err();
+            assert!(err.contains("global.css") && err.contains("line 1"), "{mode}: {err}");
+            fs::write(root.join("src/global.css"), good).unwrap();
+            let ok = collect_site_css(&root).unwrap();
+            assert_eq!(ok.font_css.is_some(), mode != "inline", "{mode}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn generate_site(name: &str, files: &[(&str, &str)]) -> String {
+        let root = std::env::temp_dir().join(format!("hermet-build-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        // Client Island JS is served from Static Assets, so [assets] is required
+        for (path, body) in files {
+            let p = root.join("src").join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let code = generate(&root);
+        let _ = fs::remove_dir_all(&root);
+        code
+    }
+
+    #[test]
+    fn collects_site_css() {
+        let root = std::env::temp_dir().join(format!("hermet-css-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (path, body) in [
+            ("src/global.css", "body{margin:0}"),
+            ("src/components/Layout.html", "<style>.frame{max-width:40em}</style><div class=\"frame\">{hermet:head}</div>"),
+            ("src/components/Counter.html", "<x-c><template shadowrootmode=\"open\"><style>:host{display:block}</style></template></x-c><script>customElements.define(\"x-c\", class extends HTMLElement {});</script>"),
+            ("src/pages/List.html", "<style>.grid{display:grid}</style><ul class=\"grid\"></ul>"),
+        ] {
+            let p = root.join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let site = collect_site_css(&root).unwrap();
+        let css = site.css.unwrap();
+        assert!(css.contains("@layer global {\nbody{margin:0}"), "{css}");
+        assert!(css.contains(&format!(".{}{{max-width:40em}}", hermet_syntax::local_class_name("components/Layout.html", "frame"))), "{css}");
+        assert!(css.contains(&format!(".{}{{display:grid}}", hermet_syntax::local_class_name("pages/List.html", "grid"))), "{css}");
+        assert_eq!(site.inline_styles, vec![":host{display:block}".to_string()]);
+        // Unreadable CSS stops, with the file and line
+        fs::write(root.join("src/pages/List.html"), "<style>\nul{a:b}</style><ul></ul>").unwrap();
+        let e = collect_site_css(&root).unwrap_err();
+        assert!(e.starts_with("pages/List.html:2:"), "{e}");
+        // With neither a Light DOM <style> nor global.css, the CSS is None. The contents of Declarative Shadow DOM <style> are still returned
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("src/pages/A.html"), "<x-c><template shadowrootmode=\"open\"><style>b{c:d}</style></template></x-c>").unwrap();
+        let site = collect_site_css(&root).unwrap();
+        assert!(site.css.is_none());
+        assert_eq!(site.inline_styles, vec!["b{c:d}".to_string()]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn site_css_is_one_inline_style() {
+        // The combined CSS is emitted as one <style> in {hermet:head}. style-src is its hash ('self' is not used). It is not among the served assets
+        let code = generate_site(
+            "inline-css",
+            &[
+                ("global.css", "body{margin:0}"),
+                ("pages/List.html", "<!doctype html><html><head>{hermet:head}</head><body><style>.grid{display:grid}</style><ul class=\"grid\"></ul><x-c><template shadowrootmode=\"open\"><style>:host{display:block}</style></template></x-c></body></html>"),
+            ],
+        );
+        let css_hash = |c: &str| format!("'sha256-{}'", base64(&sha256(c.as_bytes())));
+        let head = code.split("head: \"").nth(1).unwrap().split("\", csp:").next().unwrap();
+        assert_eq!(head.matches("<style>").count(), 1, "{head}");
+        assert!(head.contains("@layer global, layout, components, pages;"), "{head}");
+        assert!(!head.contains("<link"), "{head}");
+        assert!(!code.contains("text/css"), "CSS is not served: {code}");
+        let style_src = code.split("style-src ").nth(1).unwrap().split(';').next().unwrap();
+        assert!(!style_src.contains("'self'"), "{style_src}");
+        assert_eq!(style_src.split(' ').count(), 2, "the emitted CSS and the <style> inside Shadow DOM: {style_src}");
+        assert!(code.contains(&css_hash(":host{display:block}")), "the hash of the <style> inside Shadow DOM is kept too: {code}");
+        let css = head.split("<style>").nth(1).unwrap().split("</style>").next().unwrap().replace("\\n", "\n").replace("\\\"", "\"");
+        assert!(code.contains(&css_hash(&css)), "hash of the emitted CSS: {code}");
+    }
+
+    #[test]
+    fn crlf_is_normalized_before_hashing() {
+        // The HTML parser converts CRLF and lone CR inside <style> to LF before comparing with the CSP hash.
+        // The build also uses the same LF-normalized string for both the output and the hash (2026-11-18, fixed after review feedback)
+        let code = generate_site(
+            "crlf",
+            &[
+                ("global.css", "body{margin:0}\r\na{color:red}\r\n"),
+                ("pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><style>\r\n.x{a:b}\r\n</style><p class=\"x\"></p><x-c><template shadowrootmode=\"open\"><style>\r\n:host{display:block}\r</style></template></x-c></body></html>"),
+            ],
+        );
+        let head = code.split("head: \"").nth(1).unwrap().split("\", csp:").next().unwrap();
+        assert!(!head.contains("\\r"), "no CR remains in the emitted CSS: {head}");
+        let css = head.split("<style>").nth(1).unwrap().split("</style>").next().unwrap().replace("\\n", "\n").replace("\\\"", "\"");
+        let hash = |c: &str| format!("'sha256-{}'", base64(&sha256(c.as_bytes())));
+        assert!(code.contains(&hash(&css)), "hash of the emitted CSS (LF): {code}");
+        // <style> kept inside Shadow DOM is emitted as written in the HTML, but the browser normalizes to LF before comparing, so the hash of the LF-normalized contents is listed
+        assert!(code.contains(&hash("\n:host{display:block}\n")), "hash of the <style> inside Shadow DOM (LF-normalized): {code}");
+    }
+
+    #[test]
+    fn unreadable_global_css_stops_the_build() {
+        let root = std::env::temp_dir().join(format!("hermet-badglobal-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("src/pages/A.html"), "<p>x</p>").unwrap();
+        // global.css that is not UTF-8 (Hiragana "a" in Shift_JIS)
+        fs::write(root.join("src/global.css"), [0x82u8, 0xa0, b'{', b'}']).unwrap();
+        let e = collect_site_css(&root).unwrap_err();
+        assert!(e.contains("global.css"), "{e}");
+        // If it is just missing, it can be omitted
+        fs::remove_file(root.join("src/global.css")).unwrap();
+        assert!(collect_site_css(&root).unwrap().css.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Places files by path from the site root and runs generate (Cargo.toml and static/ can be placed too).
+    fn generate_root(name: &str, files: &[(&str, &[u8])]) -> String {
+        let root = std::env::temp_dir().join(format!("hermet-build-root-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        // A site with files in static/ needs [assets]
+        for (path, body) in files {
+            let p = root.join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let code = generate(&root);
+        let _ = fs::remove_dir_all(&root);
+        code
+    }
+
+    #[test]
+    fn deferred_font_css_head_and_csp() {
+        // 2026-11-20, added in review: the deferred branches in generate (a site with JS and a site without)
+        let font: &[(&str, &[u8])] = &[
+            ("Cargo.toml", b"[package]\nname = \"x\"\n[package.metadata.hermet]\nfont_css = \"deferred\"\n"),
+            ("static/fonts/a.woff2", b"wOF2"),
+            ("src/global.css", b"@font-face { font-family: \"S\"; font-display: swap; src: url(\"fonts/a.woff2\") format(\"woff2\"); }\nbody{margin:0}"),
+        ];
+        // A site with JS (an Island placeholder): preload, the script, noscript. The script's hash in script-src
+        let mut with_js = font.to_vec();
+        with_js.push(("src/pages/A.html", b"<!doctype html><html><head>{hermet:head}</head><body><div data-island=\"x\"></div></body></html>"));
+        let code = generate_root("deferred-js", &with_js);
+        let url = code.split("/static/fonts.").nth(1).and_then(|r| r.split(".css").next()).map(|h| format!("/static/fonts.{h}.css")).expect("URL of the font CSS");
+        let loader = font_css_loader(&url);
+        assert!(code.contains(&format!("<link rel=\\\"preload\\\" as=\\\"style\\\" href=\\\"{url}\\\">")), "{code}");
+        assert!(code.contains("<noscript><link rel=\\\"stylesheet\\\""), "{code}");
+        assert!(code.contains(&format!("'sha256-{}'", base64(&sha256(loader.as_bytes())))), "{code}");
+        assert!(code.contains("style-src 'self'"), "{code}");
+        // A site without JS: no script added, a plain <link>. script-src stays 'none'
+        let mut no_js = font.to_vec();
+        no_js.push(("src/pages/B.html", b"<!doctype html><html><head>{hermet:head}</head><body><p>{x}</p></body></html>"));
+        let code = generate_root("deferred-nojs", &no_js);
+        assert!(code.contains("<link rel=\\\"stylesheet\\\" href=\\\"/static/fonts."), "{code}");
+        assert!(!code.contains("preload") && !code.contains("noscript"), "{code}");
+        assert!(code.contains("script-src 'none'"), "{code}");
+    }
+
+    #[test]
+    #[should_panic(expected = "font_css in Cargo.toml must be")]
+    fn unknown_font_css_is_refused_without_global_css() {
+        // Even on a site without global.css, a misspelling stops the build
+        generate_root("fontmode-noglobal", &[
+            ("Cargo.toml", b"[package]\nname = \"x\"\n[package.metadata.hermet]\nfont_css = \"deffered\"\n"),
+            ("src/pages/A.html", b"<!doctype html><html><head><title>a</title></head><body><p>{x}</p></body></html>"),
+        ]);
+    }
+
+    #[test]
+    fn unknown_font_css_is_refused() {
+        let root = std::env::temp_dir().join(format!("hermet-fontmode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        for (v, want) in [("inline", Some(FontCss::Inline)), ("external", Some(FontCss::External)), ("deferred", Some(FontCss::Deferred)), ("deffered", None), ("External", None)] {
+            fs::write(root.join("Cargo.toml"), format!("[package]\nname = \"x\"\n[package.metadata.hermet]\nfont_css = \"{v}\"\n")).unwrap();
+            match (font_css_mode(&root), want) {
+                (Ok(m), Some(w)) => assert_eq!(m, w, "{v}"),
+                (Err(e), None) => assert!(e.contains("font_css") && e.contains(v), "{e}"),
+                (got, _) => panic!("{v}: {got:?}"),
+            }
+        }
+        // Single quotes (TOML literal strings) give the same value
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n[package.metadata.hermet]\nfont_css = 'deferred'\nmedia = ['self', \"blob\"]\n").unwrap();
+        assert_eq!(font_css_mode(&root), Ok(FontCss::Deferred));
+        assert_eq!(media_sources(&root), Ok(vec!["'self'", "blob:"]));
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        assert_eq!(font_css_mode(&root), Ok(FontCss::Inline), "inline if not set");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hermet_patch_only_with_placeholders() {
+        // A site with neither placeholders nor Client Islands: head() is empty, no JS is served, and the CSP script-src is 'none'
+        let plain = generate_site("plain", &[("pages/About.html", "<!doctype html><html><head><title>a</title></head><body><p>{x}</p></body></html>")]);
+        assert!(plain.contains("head: \"\""), "{plain}");
+        assert!(plain.contains("script-src 'none'"), "{plain}");
+        // With a placeholder, hermet-patch is written directly in <head>
+        let islands = generate_site("islands", &[("pages/Cart.html", "<!doctype html><html><head>{hermet:head}</head><body><div data-island=\"cart\"></div></body></html>")]);
+        assert!(islands.contains("hermet-patch"), "{islands}");
+        assert!(!islands.contains("script-src 'none'"), "{islands}");
+        // A site with only Client Islands: only the module JS, no hermet-patch
+        let client = generate_site(
+            "client",
+            &[
+                ("pages/Login.html", "<!doctype html><html><head>{hermet:head}</head><body><x-next></x-next></body></html>"),
+                ("components/Next.html", "<script>customElements.define(\"x-next\", class extends HTMLElement {});</script>"),
+            ],
+        );
+        assert!(!client.contains("hermet-patch"), "{client}");
+        assert!(client.contains("type=\\\"module\\\""), "{client}");
+    }
+
+    /// Client Island JS is not put into the Gate's assets; it is returned as output to be written to Static Assets (the default since 2026-11-21).
+    /// The URL and integrity match the <script> in head. The resolved configuration then serves .hermet/public
+    #[test]
+    fn island_js_goes_to_static_assets() {
+        let files = [
+            ("pages/Login.html", "<!doctype html><html><head>{hermet:head}</head><body><x-a></x-a></body></html>"),
+            ("components/A.html", "<script>customElements.define(\"x-a\", class extends HTMLElement {});</script>"),
+        ];
+        let root = std::env::temp_dir().join(format!("hermet-static-js-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (path, body) in files {
+            let p = root.join("src").join(path);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+        let (code, js) = generate_parts(&root);
+        assert!(!code.contains("assets: &"), "{code}");
+        assert_eq!(js.len(), 1);
+        let (path, body) = &js[0];
+        assert!(path.starts_with("/assets/") && path.ends_with(".js"), "{path}");
+        assert!(code.contains(&format!("src=\\\"{path}\\\"")), "{code}");
+        let integrity = super::base64(&super::sha256(body.as_bytes()));
+        assert!(code.contains(&format!("integrity=\\\"sha256-{integrity}\\\"")), "{code}");
+        let config = test_config();
+        let (_, _, resolved) = try_generate_parts(&root, Site::Worker, ConfigSource::Resolved(&config)).unwrap();
+        assert_eq!(resolved.unwrap().table.get("assets").and_then(|a| a.get("directory")).and_then(|d| d.as_str()), Some(super::PUBLIC_DIR));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Experiment (experimental-island-bundle): even with two Client Islands, one JS file is served, with one <script> in <head> and one CSP hash
+    #[cfg(feature = "experimental-island-bundle")]
+    #[test]
+    fn islands_are_bundled_into_one_module() {
+        let code = generate_site(
+            "bundle",
+            &[
+                ("pages/Login.html", "<!doctype html><html><head>{hermet:head}</head><body><x-a></x-a><x-b></x-b></body></html>"),
+                ("components/A.html", "<script>const n = 1; customElements.define(\"x-a\", class extends HTMLElement {});</script>"),
+                ("components/B.html", "<script>const n = 2; customElements.define(\"x-b\", class extends HTMLElement {});</script>"),
+            ],
+        );
+        assert_eq!(code.matches("<script type=\\\"module\\\"").count(), 1, "{code}");
+        // The JS is not in the Gate's assets (it stays in the <script> in head)
+        assert!(!code.contains("assets: &"), "{code}");
+        assert!(code.contains("/assets/islands."), "{code}");
+
+        assert_eq!(code.matches("'sha256-").count() - code.matches("style-src 'sha256-").count(), 1, "{code}");
+    }
+}

@@ -1,0 +1,1478 @@
+//! `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--dir <site folder>]` (2026-11-29).
+//!
+//! While it runs, a change in the site folder is built and, when the build passes, served in place of the version from
+//! before (`run`'s loop, `snapshot`, `launch`); `--no-watch` and `--no-build` turn that off.
+//!
+//! Runs a site on this machine with `workerd` alone: no Node.js, no Wrangler, nothing sent to Cloudflare.
+//!
+//! 1. The build is `hermet build`'s (same checks, same output), or with `--no-build` the build in place.
+//! 2. `workerd` is the pinned one ([`crate::workerd`]).
+//! 3. `.hermet/dev/<mode>/` gets the Worker's files, a workerd configuration (`config.capnp`) and small JavaScript
+//!    stand-ins (`src/dev/*.js`) for what Cloudflare provides around a Worker:
+//!    - public files (`.hermet/public`, the pages of static generation included), answered before the Worker as Static
+//!      Assets does by default: `_redirects`, then the file for the URL (a page's `index.html` under its folder's URL),
+//!      with the headers of `_headers` (`front.js`; compared with Wrangler's answers by `tests/front/run.sh`);
+//!    - each D1 binding: a database in workerd's own SQLite (a Durable Object), kept in `.hermet/dev/<mode>/state`;
+//!    - each KV binding: a namespace kept the same way;
+//!    - each R2 binding: a bucket kept the same way (`r2.js`; compared with Wrangler's local R2 by `tests/r2/run.sh`);
+//!    - the Renderer's cache and purge: kept in memory, between the Gate and the Renderer (`entry.js`). `wrangler dev`
+//!      has neither; here a page is a MISS then a HIT, and `Purge` removes what it names.
+//! 4. For each D1 binding with a folder `db/migrations/<BINDING>/`, the files not applied yet are applied, with the same
+//!    names, order and history table (`hermet_d1_migrations`) as `hermet d1 migrate`. A file whose content changed after
+//!    it was applied stops the command (`--fresh` starts again from empty storage).
+//! 5. Secrets are not in `cloudflare.rs`: local values come from `.dev.vars` in the site folder (`NAME=value` lines).
+//!
+//! What the stand-ins are for: checking the site's own flow (which pages are cached under which tags, that a write purges
+//! what it should, what the tables hold). What they are not: Cloudflare's cache, D1, KV or R2. Limits, timing, replication
+//! and the purge rate limit are not here; those stay checked in production.
+//!
+//! `hermet dev d1 <BINDING> <SQL> | --file <file>`, `hermet dev kv <BINDING> get|put|delete|list`, `hermet dev r2 <BINDING>
+//! get|put|delete|list` and `hermet dev cron` ([`store`]) read and write the local D1, KV and R2 of a `hermet dev` that is running, and run its scheduled job, from another terminal. The running one leaves where its admin port is
+//! (127.0.0.1, with a token) in `.hermet/dev/<mode>/admin.json`, for this user only (folder 0700, file 0600 on Unix):
+//! written once the site is ready (after the migrations), removed when the run ends.
+//!
+//! Not in this version (the command stops and says so, before anything is built): public-file
+//! options beyond the folder (`Assets::binding`, `html_handling`, `not_found_handling`). A `.dev.vars` name that is
+//! also a D1, KV or R2 binding stops it there too. Cron triggers are not fired on their schedule: `hermet dev cron`
+//! runs the scheduled job once, through an entrypoint of `entry.js` that only the admin door is bound to. Pages are not rebuilt when a file
+//! changes: stop, and start again.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    hash::{BuildHasher, Hasher},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, ExitCode},
+    time::{Duration, Instant},
+};
+
+use hermet_build::{credentials, diag::json_string, target, PUBLIC_DIR};
+
+use crate::{
+    assets, d1,
+    deploy::{self, Built},
+    json::Json,
+    workerd, Args,
+};
+
+const ENTRY_JS: &str = include_str!("dev/entry.js");
+const FRONT_JS: &str = include_str!("dev/front.js");
+const D1_JS: &str = include_str!("dev/d1.js");
+const KV_JS: &str = include_str!("dev/kv.js");
+const R2_JS: &str = include_str!("dev/r2.js");
+const ADMIN_JS: &str = include_str!("dev/admin.js");
+
+/// The compatibility date of the stand-ins (the pinned workerd's own date)
+const STAND_IN_DATE: &str = "2026-11-13";
+
+/// Where local secret values are read from, in the site folder
+const VARS_FILE: &str = ".dev.vars";
+
+/// A string literal of a Cap'n Proto text file. Bytes outside printable ASCII are written as `\xNN` (the UTF-8 bytes).
+pub(crate) fn capnp_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for b in s.bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// `NAME=value` lines (`.dev.vars`). Blank lines and lines starting with `#` are skipped; `export ` before the name and
+/// one pair of quotes around the value are dropped. A line of another shape is an error (a value silently lost would
+/// show up as a missing secret much later).
+pub(crate) fn parse_vars(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        let Some((name, value)) = line.split_once('=') else {
+            return Err(format!("{VARS_FILE} line {}: expected NAME=value", i + 1));
+        };
+        let name = name.trim();
+        if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("{VARS_FILE} line {}: {name:?} is not a name (letters, digits and _, not starting with a digit)", i + 1));
+        }
+        let value = value.trim();
+        let value = [('"', '"'), ('\'', '\'')].iter().find_map(|(a, b)| value.strip_prefix(*a)?.strip_suffix(*b)).unwrap_or(value);
+        out.retain(|(n, _)| n != name);
+        out.push((name.to_string(), value.to_string()));
+    }
+    Ok(out)
+}
+
+/// One rule of `_headers`: a path pattern and what it does to headers (`Some(value)` sets, `None` removes).
+#[derive(Debug, PartialEq)]
+pub(crate) struct HeaderRule {
+    pattern: String,
+    actions: Vec<(String, Option<String>)>,
+}
+
+/// Reads `_headers`: a path line (not indented), then indented `Name: value` lines (`! Name` removes a header set by an
+/// earlier rule). Patterns are a path, with `*` for any run of characters and `:name` for one path segment (matched by
+/// `front.js` against the request's path). A full URL, which Hermet's own `_headers` never has, is refused rather than
+/// matched wrongly.
+pub(crate) fn parse_headers(text: &str) -> Result<Vec<HeaderRule>, String> {
+    let mut rules: Vec<HeaderRule> = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let at = format!("_headers line {}", i + 1);
+        if !raw.starts_with([' ', '\t']) {
+            if !line.starts_with('/') {
+                return Err(format!("{at}: hermet dev reads path patterns only (not a full URL): {line}"));
+            }
+            rules.push(HeaderRule { pattern: line.to_string(), actions: Vec::new() });
+            continue;
+        }
+        let rule = rules.last_mut().ok_or_else(|| format!("{at}: a header before any path"))?;
+        if let Some(name) = line.strip_prefix('!') {
+            rule.actions.push((name.trim().to_string(), None));
+        } else {
+            let (name, value) = line.split_once(':').ok_or_else(|| format!("{at}: expected Name: value"))?;
+            rule.actions.push((name.trim().to_string(), Some(value.trim().to_string())));
+        }
+    }
+    Ok(rules)
+}
+
+/// The rules as the `HEADERS` binding of `front.js`: `[{ "pattern": …, "actions": [[name, value | null], …] }]`.
+pub(crate) fn headers_json(rules: &[HeaderRule]) -> String {
+    let items: Vec<String> = rules
+        .iter()
+        .map(|rule| {
+            let actions: Vec<String> = rule.actions.iter().map(|(name, value)| format!("[{},{}]", json_string(name), value.as_deref().map(json_string).unwrap_or_else(|| "null".to_string()))).collect();
+            format!("{{\"pattern\":{},\"actions\":[{}]}}", json_string(&rule.pattern), actions.join(","))
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// The public files as the `FILES` binding of `front.js`: `{ "<path>": { "type": … } }`.
+pub(crate) fn files_json(entries: &[assets::Entry]) -> String {
+    let items: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            let kind = assets::content_type(&e.path).map(|t| json_string(&t)).unwrap_or_else(|| "null".to_string());
+            format!("{}:{{\"type\":{kind}}}", json_string(&e.path))
+        })
+        .collect();
+    format!("{{{}}}", items.join(","))
+}
+
+/// What the workerd configuration is written from.
+pub(crate) struct Plan {
+    pub(crate) port: u16,
+    pub(crate) admin_port: u16,
+    pub(crate) token: String,
+    pub(crate) compatibility_date: String,
+    pub(crate) compatibility_flags: Vec<String>,
+    /// The Worker's module names (under `worker/`)
+    pub(crate) modules: Vec<String>,
+    /// Text bindings (vars that are strings, then `.dev.vars`) and JSON bindings (other vars, as JSON text)
+    pub(crate) text: Vec<(String, String)>,
+    pub(crate) json: Vec<(String, String)>,
+    pub(crate) d1: Vec<String>,
+    pub(crate) kv: Vec<String>,
+    pub(crate) r2: Vec<String>,
+    /// The public folder as workerd is to open it, the `FILES` JSON and the `HEADERS` JSON; `None` without public files
+    pub(crate) public: Option<(String, String, String)>,
+    /// The text of `_redirects` among the public files ("" without one)
+    pub(crate) redirects: String,
+    /// The mode's cron triggers (`hermet dev cron` runs the scheduled job for one of them)
+    pub(crate) crons: Vec<String>,
+}
+
+/// The module name of the site's entry (`entry.js` imports the built main module from under `worker/`).
+fn module_line(name: &str) -> Result<String, String> {
+    let kind = if name.ends_with(".wasm") {
+        "wasm"
+    } else if name.ends_with(".js") || name.ends_with(".mjs") {
+        "esModule"
+    } else {
+        return Err(format!("unsupported module type: {name}"));
+    };
+    let path = format!("worker/{name}");
+    Ok(format!("    (name = {0}, {kind} = embed {0}),\n", capnp_string(&path)))
+}
+
+/// The workerd configuration (Cap'n Proto text). Every name and value goes through [`capnp_string`].
+pub(crate) fn config(plan: &Plan) -> Result<String, String> {
+    let q = capnp_string;
+    let stand_in = |file: &str| format!("modules = [(name = {0}, esModule = embed {0})], compatibilityDate = {1}", q(file), q(STAND_IN_DATE));
+    let mut services = String::new();
+    let mut site_bindings = String::new();
+    let crons = format!("[{}]", plan.crons.iter().map(|c| json_string(c)).collect::<Vec<_>>().join(","));
+    let mut admin_bindings =
+        format!("    (name = \"TOKEN\", text = {}),\n    (name = \"FRONT\", service = \"front\"),\n    (name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\")),\n    (name = \"CRONS\", json = {}),\n", q(&plan.token), q(&crons));
+    for (name, value) in &plan.text {
+        site_bindings.push_str(&format!("    (name = {}, text = {}),\n", q(name), q(value)));
+    }
+    for (name, value) in &plan.json {
+        site_bindings.push_str(&format!("    (name = {}, json = {}),\n", q(name), q(value)));
+    }
+    for name in &plan.d1 {
+        let service = format!("d1-{name}");
+        services.push_str(&format!(
+            "    (name = {0}, worker = ({1},\n      durableObjectNamespaces = [(className = \"Database\", uniqueKey = {0}, enableSql = true)], durableObjectStorage = (localDisk = \"state\"),\n      bindings = [(name = \"DATABASE\", durableObjectNamespace = \"Database\")])),\n",
+            q(&service),
+            stand_in("d1.js")
+        ));
+        site_bindings.push_str(&format!("    (name = {}, wrapped = (moduleName = \"cloudflare-internal:d1-api\", innerBindings = [(name = \"fetcher\", service = {})])),\n", q(name), q(&service)));
+        admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("D1_{name}")), q(&service)));
+    }
+    for name in &plan.kv {
+        let service = format!("kv-{name}");
+        services.push_str(&format!(
+            "    (name = {0}, worker = ({1},\n      durableObjectNamespaces = [(className = \"Namespace\", uniqueKey = {0}, enableSql = true)], durableObjectStorage = (localDisk = \"state\"),\n      bindings = [(name = \"NAMESPACE\", durableObjectNamespace = \"Namespace\")])),\n",
+            q(&service),
+            stand_in("kv.js")
+        ));
+        site_bindings.push_str(&format!("    (name = {}, kvNamespace = {}),\n", q(name), q(&service)));
+        admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("KV_{name}")), q(&service)));
+    }
+    for name in &plan.r2 {
+        let service = format!("r2-{name}");
+        services.push_str(&format!(
+            "    (name = {0}, worker = ({1},\n      durableObjectNamespaces = [(className = \"Bucket\", uniqueKey = {0}, enableSql = true)], durableObjectStorage = (localDisk = \"state\"),\n      bindings = [(name = \"BUCKET\", durableObjectNamespace = \"Bucket\")])),\n",
+            q(&service),
+            stand_in("r2.js")
+        ));
+        site_bindings.push_str(&format!("    (name = {}, r2Bucket = {}),\n", q(name), q(&service)));
+        admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("R2_{name}")), q(&service)));
+    }
+    let mut front_bindings = format!("    (name = \"SITE\", service = \"site\"),\n    (name = \"TOKEN\", text = {}),\n", q(&plan.token));
+    match &plan.public {
+        Some((folder, files, headers)) => {
+            services.push_str(&format!("    (name = \"public\", disk = (path = {}, writable = false)),\n", q(folder)));
+            front_bindings.push_str(&format!("    (name = \"PUBLIC\", service = \"public\"),\n    (name = \"FILES\", json = {}),\n    (name = \"HEADERS\", json = {}),\n", q(files), q(headers)));
+        }
+        None => front_bindings.push_str("    (name = \"FILES\", json = \"{}\"),\n    (name = \"HEADERS\", json = \"[]\"),\n"),
+    }
+    front_bindings.push_str(&format!("    (name = \"REDIRECTS\", text = {}),\n", q(&plan.redirects)));
+
+    let mut modules = "    (name = \"entry.js\", esModule = embed \"entry.js\"),\n".to_string();
+    for name in &plan.modules {
+        modules.push_str(&module_line(name)?);
+    }
+    let flags: Vec<String> = plan.compatibility_flags.iter().map(|f| q(f)).collect();
+    Ok(format!(
+        "# Written by hermet dev. Do not edit: it is written again at every start.\n\
+using Workerd = import \"/workerd/workerd.capnp\";\n\n\
+const config :Workerd.Config = (\n  services = [\n    (name = \"front\", worker = .front),\n    (name = \"site\", worker = .site),\n    (name = \"admin\", worker = .admin),\n    (name = \"state\", disk = (path = \"state\", writable = true)),\n{services}  ],\n  sockets = [\n    (name = \"http\", address = {http}, http = (), service = \"front\"),\n    (name = \"admin\", address = {admin}, http = (), service = \"admin\"),\n  ],\n);\n\n\
+const front :Workerd.Worker = (\n  {front},\n  bindings = [\n{front_bindings}  ],\n);\n\n\
+const admin :Workerd.Worker = (\n  {admin_worker},\n  bindings = [\n{admin_bindings}  ],\n);\n\n\
+const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n{site_bindings}  ],\n);\n",
+        http = q(&format!("127.0.0.1:{}", plan.port)),
+        admin = q(&format!("127.0.0.1:{}", plan.admin_port)),
+        front = stand_in("front.js"),
+        admin_worker = stand_in("admin.js"),
+        date = q(&plan.compatibility_date),
+        flags = flags.join(", "),
+    ))
+}
+
+/// A token for the admin door, from the randomness the standard library seeds its hash maps with (no extra dependency).
+fn token() -> String {
+    (0..4u64)
+        .map(|i| {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_u64(i);
+            format!("{:016x}", h.finish())
+        })
+        .collect()
+}
+
+/// The names bound in the resolved configuration under `kind` (`d1_databases`, `kv_namespaces`, `r2_buckets`).
+fn bound(me: &target::Resolved, kind: &str) -> Vec<String> {
+    me.table.get(kind).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|i| i.as_table()?.get("binding")?.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// What `hermet dev` cannot serve in this configuration (asked before anything is built), if anything.
+/// `local_names`: the names of `.dev.vars`.
+pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str]) -> Result<Option<String>, String> {
+    // Public-file settings beyond the folder itself change which URLs the files answer; the front does not follow them
+    if let Some(assets) = me.table.get("assets").and_then(|v| v.as_table()) {
+        let extra: Vec<&str> = assets.keys().map(String::as_str).filter(|k| *k != "directory").collect();
+        if !extra.is_empty() {
+            return Ok(Some(format!("mode {mode} sets public-file options ({}) that hermet dev does not follow yet", extra.join(", "))));
+        }
+    }
+    // A local secret named like a D1, KV or R2 binding would give the Worker two bindings of one name
+    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).collect();
+    if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
+        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV or R2 binding of mode {mode}; give the local value another name")));
+    }
+    Ok(None)
+}
+
+/// How long a request that carries a file may take (a migration, an SQL file, an object): ten minutes.
+const LONG_WAIT: Duration = Duration::from_secs(600);
+/// How long a request that carries no file and is answered at once may take.
+const SHORT_WAIT: Duration = Duration::from_secs(60);
+/// How long `hermet dev cron` waits: the answer comes when the scheduled handler and what it handed to `waitUntil` have
+/// ended, and a scheduled job may run for 15 minutes on Cloudflare.
+const CRON_WAIT: Duration = Duration::from_secs(15 * 60);
+
+/// The CLI's requests to the admin door.
+
+struct Admin {
+    client: reqwest::blocking::Client,
+    base: String,
+    token: String,
+}
+
+impl Admin {
+    fn post(&self, path: &str, body: String) -> Result<(u16, String), String> {
+        self.post_within(path, body, LONG_WAIT)
+    }
+
+    /// `post` that gives up after `wait`: for the requests that carry no file (is it up, the ready signal).
+    fn post_within(&self, path: &str, body: String, wait: Duration) -> Result<(u16, String), String> {
+        let response = self.client.post(format!("{}{path}", self.base)).timeout(wait).header("x-hermet-dev-token", &self.token).header("content-type", "application/json").body(body).send().map_err(|e| crate::api::chain(&e))?;
+        let status = response.status().as_u16();
+        Ok((status, response.text().map_err(|e| crate::api::chain(&e))?))
+    }
+
+    /// Runs one statement on the local database of `binding`; its rows.
+    fn query(&self, binding: &str, sql: &str) -> Result<Vec<Json>, String> {
+        let (status, text) = self.post(&format!("/d1/{binding}/query"), format!("[{{\"sql\":{}}}]", json_string(sql)))?;
+        let json = Json::parse(&text).ok_or_else(|| format!("the local database answered {status}: {text}"))?;
+        if let Some(error) = json.get("error").and_then(Json::str) {
+            return Err(error.to_string());
+        }
+        Ok(json.list().first().and_then(|r| r.get("results")).map(|r| r.list().to_vec()).unwrap_or_default())
+    }
+
+    /// Applies one migration file and its record, together or not at all.
+    fn apply(&self, binding: &str, m: &d1::Migration) -> Result<(), String> {
+        let body = format!(
+            "{{\"sql\":{},\"record\":{{\"sql\":{},\"params\":[{},{}]}}}}",
+            json_string(&m.sql),
+            json_string(&format!("INSERT INTO {} (name, sha256) VALUES (?1, ?2)", d1::HISTORY)),
+            json_string(&m.name),
+            json_string(&m.sha256)
+        );
+        let (status, text) = self.post(&format!("/d1/{binding}/apply"), body)?;
+        match Json::parse(&text) {
+            Some(json) if json.get("success") == Some(&Json::Bool(true)) => Ok(()),
+            Some(json) => Err(json.get("error").and_then(Json::str).unwrap_or(&text).to_string()),
+            None => Err(format!("the local database answered {status}: {text}")),
+        }
+    }
+}
+
+/// Applies the files of `folder` not applied yet to the local database of `binding`. Returns (applied now, applied before).
+fn migrate(admin: &Admin, binding: &str, folder: &Path) -> Result<(usize, usize), String> {
+    let files = d1::read_folder(folder)?;
+    admin.query(binding, d1::CREATE_HISTORY)?;
+    let recorded: Vec<(String, String)> = admin
+        .query(binding, &format!("SELECT name, sha256 FROM {} ORDER BY name", d1::HISTORY))?
+        .iter()
+        .filter_map(|r| Some((r.get("name")?.str()?.to_string(), r.get("sha256")?.str()?.to_string())))
+        .collect();
+    let plan = d1::plan(files, &recorded)?;
+    for m in &plan.pending {
+        admin.apply(binding, m).map_err(|why| format!("{} was refused ({why}); it and the files after it were not applied", m.name))?;
+    }
+    Ok((plan.pending.len(), plan.applied.len()))
+}
+
+/// Starts workerd in `folder`. On Linux it is told to stop when this process ends (so that stopping `hermet dev` in any
+/// way does not leave a server holding the port).
+fn start(bin: &Path, folder: &Path) -> Result<Child, String> {
+    let mut command = credentials::command(bin);
+    command.args(["serve", "config.capnp"]).current_dir(folder);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        extern "C" {
+            fn prctl(option: std::os::raw::c_int, ...) -> std::os::raw::c_int;
+        }
+        const PR_SET_PDEATHSIG: std::os::raw::c_int = 1;
+        const SIGTERM: std::os::raw::c_ulong = 15;
+        // SAFETY: runs in the child between fork and exec; prctl with PR_SET_PDEATHSIG takes one integer and only sets
+        // which signal this child gets when its parent ends
+        unsafe {
+            command.pre_exec(|| {
+                prctl(PR_SET_PDEATHSIG, SIGTERM);
+                Ok(())
+            });
+        }
+    }
+    let child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
+    #[cfg(unix)]
+    stop_with_this_process(child.id());
+    Ok(child)
+}
+
+/// The workerd to pass a stop signal on to (0: none), and whether this process was told to stop.
+#[cfg(unix)]
+static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The workerd whose id was kept for the stop signal has ended or is about to be waited for: its id is not used again.
+fn forget_child() {
+    #[cfg(unix)]
+    CHILD.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether this process was told to stop (Unix: SIGTERM, SIGHUP or SIGINT arrived).
+fn stopping() -> bool {
+    STOPPING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// On Unix: when this process is told to stop (SIGTERM, SIGHUP, or a SIGINT sent to it alone), workerd is told to stop
+/// too, and this process ends when workerd has. Without it, `kill <hermet dev>` on macOS would leave workerd holding the
+/// port (Linux also has the parent-death signal above, which covers a SIGKILL of this process; nothing covers that on
+/// macOS, and nothing here covers Windows).
+#[cfg(unix)]
+fn stop_with_this_process(child: u32) {
+    use std::sync::atomic::Ordering;
+    extern "C" {
+        fn signal(signum: std::os::raw::c_int, handler: extern "C" fn(std::os::raw::c_int)) -> usize;
+        fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+    }
+    const SIGHUP: std::os::raw::c_int = 1;
+    const SIGINT: std::os::raw::c_int = 2;
+    const SIGTERM: std::os::raw::c_int = 15;
+    extern "C" fn forward(_: std::os::raw::c_int) {
+        STOPPING.store(true, Ordering::SeqCst);
+        let pid = CHILD.load(Ordering::SeqCst);
+        if pid > 0 {
+            // SAFETY: kill is async-signal-safe; the pid is the child this process started and still waits for
+            unsafe {
+                kill(pid, SIGTERM);
+            }
+        }
+    }
+    CHILD.store(child as i32, Ordering::SeqCst);
+    for sig in [SIGTERM, SIGHUP, SIGINT] {
+        // SAFETY: installs a handler that only reads an atomic and calls kill
+        unsafe {
+            signal(sig, forward);
+        }
+    }
+}
+
+/// Where a running `hermet dev` says how to reach its admin door: `.hermet/dev/<mode>/admin.json`
+const ADMIN_FILE: &str = "admin.json";
+
+/// Writes a file only this user can read (0600 on Unix): `config.capnp` holds the token and the values of `.dev.vars`,
+/// `admin.json` the token.
+fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(0o600);
+        // A file left by an earlier version may be readable by others: the mode above applies only when it is created
+        if path.exists() {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    use std::io::Write;
+    options.open(path)?.write_all(content.as_bytes())
+}
+
+/// A KV key as one path segment: everything but unreserved characters as `%XX` of its UTF-8 bytes.
+pub(crate) fn path_segment(key: &str) -> String {
+    key.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// `hermet dev d1 <BINDING> "<SQL>" | --file <file>`, `hermet dev kv <BINDING> get|put|delete|list …`, `hermet dev r2 <BINDING>
+/// get|put|delete|list …` and `hermet dev cron`: the local D1, KV and R2, and the scheduled job, of a
+/// `hermet dev` that is running for the mode, through its admin door (`admin.json` says where it is). Nothing here
+/// reaches Cloudflare, and no Cloudflare token is read.
+fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
+    let usage = "usage: hermet dev d1 <BINDING> \"<SQL>\" | --file <file> [--mode <name>] [--dir <site folder>]\n       hermet dev r2 <BINDING> get <key> | put <key> --path <file> [--content-type <type>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | put <key> --path <file> [--ttl <seconds>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]";
+    // Options, then the words. After a lone `--` every argument is a word, so SQL or a value may start with `--`
+    let (mut ttl, mut prefix, mut cron, mut from_file, mut sql_file, mut content_type, mut options, mut words) = (None, None, None, None, None, None, Vec::new(), Vec::new());
+    let mut it = Args::new(args);
+    while let Some(arg) = it.next() {
+        match arg {
+            "--" => {
+                while let Some(word) = it.next() {
+                    words.push(word);
+                }
+            }
+            "--ttl" => ttl = Some(it.value("--ttl")?.to_string()),
+            "--prefix" => prefix = Some(it.value("--prefix")?.to_string()),
+            "--cron" if kind == "cron" => {
+                let expression = it.value("--cron")?.trim().to_string();
+                if expression.is_empty() {
+                    return Err("dev cron: --cron needs a cron expression (leave --cron out to run the mode's only cron trigger)".to_string());
+                }
+                cron = Some(expression);
+            }
+            "--path" if kind == "kv" || kind == "r2" => from_file = Some(PathBuf::from(it.value("--path")?)),
+            "--file" if kind == "d1" => sql_file = Some(PathBuf::from(it.value("--file")?)),
+            "--content-type" if kind == "r2" => content_type = Some(it.value("--content-type")?.to_string()),
+            "--env" | "--mode" | "--dir" => {
+                options.push(arg.to_string());
+                options.push(it.value(arg)?.to_string());
+            }
+            other if other.starts_with("--") => return Err(format!("dev {kind}: unknown argument: {other} (put -- before SQL or a value that starts with --)")),
+            other => words.push(other),
+        }
+    }
+    let (env, dir, _) = deploy::common(&options, &format!("dev {kind}"))?;
+    let mode = env.unwrap_or_else(|| "default".to_string());
+    if kind == "cron" && !words.is_empty() {
+        return Err("usage: hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]".to_string());
+    }
+    let binding = if kind == "cron" { "" } else { *words.first().ok_or(usage)? };
+    // An option that the words do not take is refused, not passed over
+    if ttl.is_some() && !(kind == "kv" && words.get(1) == Some(&"put")) {
+        return Err(format!("dev {kind}: --ttl goes with kv put only"));
+    }
+    if from_file.is_some() && words.get(1) != Some(&"put") {
+        return Err(format!("dev {kind}: --path goes with {kind} put only"));
+    }
+    if content_type.is_some() && words.get(1) != Some(&"put") {
+        return Err("dev r2: --content-type goes with r2 put only".to_string());
+    }
+    if prefix.is_some() && !((kind == "kv" || kind == "r2") && words.get(1) == Some(&"list")) {
+        return Err(format!("dev {kind}: --prefix goes with kv list and r2 list only"));
+    }
+    // A key that is empty, . or .. cannot be a KV key (Cloudflare refuses them too), and as a path it would name the list
+    if kind == "kv" {
+        if let [_, "get" | "put" | "delete", key, ..] = words[..] {
+            if matches!(key, "" | "." | "..") {
+                return Err(format!("dev kv: {key:?} cannot be a key"));
+            }
+        }
+    }
+    if kind != "cron" && (binding.is_empty() || !binding.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')) {
+        return Err(format!("dev {kind}: {binding:?} is not a binding name"));
+    }
+    // What to send
+    let (method, path, body) = match (kind, words.get(1..).unwrap_or_default()) {
+        ("cron", _) => ("POST", "/cron".to_string(), Some(cron.clone().unwrap_or_default())),
+        // One statement as a word, or a file of statements (--file): one of the two
+        ("d1", [sql]) if sql_file.is_none() => ("POST", format!("/d1/{binding}/query"), Some(format!("[{{\"sql\":{}}}]", json_string(sql)))),
+        ("d1", []) if sql_file.is_some() => ("POST", format!("/d1/{binding}/file"), Some(String::new())),
+        // An R2 key goes in the query, so that / . and .. in it are only characters
+        ("r2", ["get", key]) if !key.is_empty() => ("GET", format!("/r2/{binding}/object?key={}", path_segment(key)), None),
+        ("r2", ["put", key]) if !key.is_empty() && from_file.is_some() => ("PUT", format!("/r2/{binding}/object?key={}", path_segment(key)), Some(String::new())),
+        ("r2", ["delete", key]) if !key.is_empty() => ("DELETE", format!("/r2/{binding}/object?key={}", path_segment(key)), None),
+        ("r2", ["list"]) => ("GET", format!("/r2/{binding}/list{}", prefix.as_deref().map(|p| format!("?prefix={}", path_segment(p))).unwrap_or_default()), None),
+        ("kv", ["get", key]) => ("GET", format!("/kv/{binding}/{}", path_segment(key)), None),
+        // The value is the word after the key, or the bytes of --path: one of the two
+        ("kv", ["put", key, rest @ ..]) if rest.len() + usize::from(from_file.is_some()) == 1 => {
+            let query = match &ttl {
+                Some(t) if t.bytes().all(|b| b.is_ascii_digit()) && !t.is_empty() => format!("?expiration_ttl={t}"),
+                Some(t) => return Err(format!("dev kv: --ttl {t} is not a number of seconds")),
+                None => String::new(),
+            };
+            ("PUT", format!("/kv/{binding}/{}{query}", path_segment(key)), Some(rest.first().map(|v| v.to_string()).unwrap_or_default()))
+        }
+        ("kv", ["delete", key]) => ("DELETE", format!("/kv/{binding}/{}", path_segment(key)), None),
+        ("kv", ["list"]) => ("GET", format!("/kv/{binding}/{}", prefix.as_deref().map(|p| format!("?prefix={}", path_segment(p))).unwrap_or_default()), None),
+        _ => return Err(usage.to_string()),
+    };
+    // kv put <key> --path <file>: the file's bytes are the value (for a value that is not text). Read once every
+    // argument has been checked
+    let file_value = match from_file.as_ref().or(sql_file.as_ref()) {
+        Some(path) => Some(fs::read(path).map_err(|e| format!("dev {kind}: cannot read {} ({e})", path.display()))?),
+        None => None,
+    };
+    // Where the running hermet dev is
+    let file = dir.join(".hermet").join("dev").join(&mode).join(ADMIN_FILE);
+    let not_running = || format!("no hermet dev is running for mode {mode} in {} (start it with hermet dev{})", dir.display(), if mode == "default" { String::new() } else { format!(" --mode {mode}") });
+    let Ok(text) = fs::read_to_string(&file) else {
+        println!("Failed: {}", not_running());
+        return Ok(ExitCode::from(1));
+    };
+    let json = Json::parse(&text).ok_or_else(|| format!("cannot read {}", file.display()))?;
+    let port = json.get("port").and_then(|p| match p {
+        Json::Num(n) if n.fract() == 0.0 && (1.0..=65535.0).contains(n) => Some(*n as u16),
+        _ => None,
+    });
+    let (Some(port), Some(token)) = (port, json.get("token").and_then(Json::str)) else {
+        return Err(format!("cannot read {}", file.display()));
+    };
+    // Ten minutes for what carries a file (an SQL file, an object, a value from a file): it can be large. Fifteen for
+    // the scheduled job, which answers when it has ended. One minute for the rest (a statement, a key, a list)
+    let carries_file = sql_file.is_some() || from_file.is_some() || (kind == "r2" && matches!(words.get(1), Some(&"get")));
+    let client = reqwest::blocking::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).timeout(if kind == "cron" { CRON_WAIT } else if carries_file { LONG_WAIT } else { SHORT_WAIT }).build().map_err(|e| format!("failed to set up the HTTP client: {e}"))?;
+    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+    let mut request = client.request(method.clone(), format!("http://127.0.0.1:{port}{path}")).header("x-hermet-dev-token", token);
+    if let Some(kind_of) = &content_type {
+        request = request.header("x-object-content-type", kind_of);
+    }
+    if let Some(body) = body {
+        request = request.body(file_value.unwrap_or_else(|| body.into_bytes()));
+    }
+    let response = match request.send() {
+        Ok(r) => r,
+        // admin.json was left by a hermet dev that is gone
+        Err(e) if e.is_connect() => {
+            println!("Failed: {}", not_running());
+            return Ok(ExitCode::from(1));
+        }
+        Err(e) => return Err(crate::api::chain(&e)),
+    };
+    let status = response.status().as_u16();
+    let bytes = response.bytes().map_err(|e| crate::api::chain(&e))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let fail = |why: String| {
+        println!("Failed: {why}");
+        Ok(ExitCode::from(1))
+    };
+    match (kind, status) {
+        (_, 403) => fail(not_running() + ": the one on that port is another run"),
+        // The scheduled job ran, or the mode has no such cron trigger
+        ("cron", 200) => {
+            let json = Json::parse(&text);
+            let field = |name: &str| json.as_ref().and_then(|j| j.get(name)).and_then(Json::str).unwrap_or("?").to_string();
+            match field("outcome").as_str() {
+                // The handler returned. A job that logs its own failure and returns (App::cron returning Err) is here too
+                "ok" => {
+                    println!("Done: the scheduled handler returned (cron {}). A failure the job reports itself is in the output of hermet dev", field("cron"));
+                    Ok(ExitCode::SUCCESS)
+                }
+                "exception" => fail(format!("the scheduled handler threw (cron {}); the error is in the output of hermet dev", field("cron"))),
+                "no scheduled handler" => fail("the site's Worker has no scheduled handler (#[event(scheduled)])".to_string()),
+                other => fail(format!("the scheduled handler ended with {other} (cron {})", field("cron"))),
+            }
+        }
+        ("cron", 400) => fail(text.trim().to_string()),
+        ("d1", 404) | ("kv", 404) if method != reqwest::Method::GET || kind == "d1" => fail(format!("mode {mode} has no {} binding named {binding}", if kind == "d1" { "D1" } else { "KV" })),
+        ("r2", 404) if text.trim() == "not found" => fail(format!("mode {mode} has no R2 binding named {binding}")),
+        ("r2", 404) => fail("no such key".to_string()),
+        // r2 get prints the object as stored; the list is JSON and ends with a newline
+        ("r2", 200 | 204) => {
+            use std::io::Write;
+            std::io::stdout().write_all(&bytes).map_err(|e| e.to_string())?;
+            if matches!(words.get(1..), Some(["list"])) {
+                println!();
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ("kv", 404) if text.trim() == "not found" => fail(format!("mode {mode} has no KV binding named {binding}")),
+        ("kv", 404) => fail("no such key".to_string()),
+        ("d1", 200) => match Json::parse(&text).as_ref().and_then(|j| j.get("error")).and_then(Json::str) {
+            Some(error) => fail(error.to_string()),
+            None => {
+                println!("{}", text.trim_end());
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        ("kv", 200) => {
+            use std::io::Write;
+            // kv get prints the value as stored, byte for byte (what it prints can be put back unchanged); the list is
+            // JSON and ends with a newline
+            std::io::stdout().write_all(&bytes).map_err(|e| e.to_string())?;
+            if matches!(words.get(1..), Some(["list"])) {
+                println!();
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => fail(format!("the local {kind} answered {status}: {}", text.trim())),
+    }
+}
+
+/// The admin port of the hermet dev that `admin.json` names, if that run is still there: its door takes the token of
+/// the file and says what it is. A file left by a run that was killed names a port nobody answers on, one that refuses
+/// the token, or one that another program holds by now (whatever that program answers, it does not say `hermet dev`).
+fn running(admin_file: &Path) -> Option<u16> {
+    let json = Json::parse(&fs::read_to_string(admin_file).ok()?)?;
+    let port = match json.get("port")? {
+        Json::Num(n) if n.fract() == 0.0 && (1.0..=65535.0).contains(n) => *n as u16,
+        _ => return None,
+    };
+    let token = json.get("token").and_then(Json::str)?;
+    let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().ok()?;
+    let answer = client.post(format!("http://127.0.0.1:{port}/whoami")).header("x-hermet-dev-token", token).send().ok()?;
+    (answer.status().as_u16() == 200 && answer.text().ok()?.trim() == "hermet dev").then_some(port)
+}
+
+/// `admin.json` of this run: removed when the run ends, whichever way it ends.
+struct AdminFile(PathBuf);
+
+impl Drop for AdminFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
+    if let Some((kind @ ("d1" | "kv" | "r2" | "cron"), rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+        return store(kind, rest);
+    }
+    // Take out this command's own flags before deploy::common rejects them as unknown
+    let (mut port, mut fresh, mut no_build, mut no_watch, mut watch, mut rest) = (8787u16, false, false, false, Vec::new(), Vec::new());
+    let mut it = Args::new(args);
+    while let Some(arg) = it.next() {
+        match arg {
+            "--port" => {
+                let value = it.value("--port")?;
+                port = value.parse().ok().filter(|p| *p != 0).ok_or_else(|| format!("--port: {value} is not a port number"))?;
+            }
+            "--fresh" => fresh = true,
+            "--no-build" => no_build = true,
+            "--no-watch" => no_watch = true,
+            "--watch" => watch.push(PathBuf::from(it.value("--watch")?)),
+            "--env" | "--mode" | "--dir" => {
+                rest.push(arg.to_string());
+                rest.push(it.value(arg)?.to_string());
+            }
+            other => rest.push(other.to_string()),
+        }
+    }
+    let (env, dir, extra) = deploy::common(&rest, "dev")?;
+    if let Some(extra) = extra.first() {
+        return Err(format!("dev: unexpected argument: {extra}"));
+    }
+    let site = Site { env, dir, port, no_build };
+    let watching = !(no_build || no_watch);
+    // A --watch path that is not there is a mistake in the command, said before anything is built
+    if let Some(missing) = watch.iter().find(|path| !path.exists()) {
+        return Err(format!("dev: --watch {}: no such file or folder", missing.display()));
+    }
+    let mut roots = vec![site.dir.clone()];
+    roots.extend(watch);
+    // Looked at before the first build: a file saved while it runs is a change to build
+    let mut seen = if watching { snapshot(&roots) } else { BTreeMap::new() };
+    let mut live: Option<Live> = None;
+    let first = launch(&site, fresh, &mut live)?;
+    if first == Launched::No {
+        return Ok(ExitCode::from(1));
+    }
+    // Told to stop (a signal, on Linux and macOS): that is how hermet dev is meant to end, so the status is 0 whichever
+    // is seen first, the signal or workerd ending because of it. Otherwise workerd's own end decides
+    let ended = |status: std::process::ExitStatus| Ok(if stopping() || status.success() { ExitCode::SUCCESS } else { ExitCode::from(1) });
+    // Without watching: until workerd ends
+    if !watching {
+        let Some(mut only) = live else { return Ok(ExitCode::from(1)) };
+        return ended(only.child.wait().map_err(|e| format!("cannot wait for workerd ({e})"))?);
+    }
+    // Watching: a change in the site folder (or under --watch) is built while the version from before is still served;
+    // a build that passes takes its place, one that fails leaves it
+    println!("  Watching {} for changes: a change is built, and a build that passes is served in place of this one (--no-watch turns this off)", roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(", "));
+    // Builds in a row during which watched files changed and whose output was the one already served. A file saved
+    // during a build is built next; a build that writes into what is watched would go on like that for ever, so after
+    // three such builds what changed is taken as seen. Nothing a visitor would see is lost: the output was the same
+    let mut same_again = 0;
+    loop {
+        if let Some(running) = live.as_mut() {
+            if let Some(status) = running.child.try_wait().map_err(|e| format!("cannot watch workerd ({e})"))? {
+                return ended(status);
+            }
+        }
+        if stopping() {
+            if let Some(running) = live.take() {
+                running.stop();
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let mut now = snapshot(&roots);
+        if now == seen {
+            continue;
+        }
+        // Wait until an editor or a checkout has finished writing: two looks in a row that agree
+        // (told to stop meanwhile: files that keep changing must not hold that back)
+        while !stopping() {
+            std::thread::sleep(Duration::from_millis(200));
+            let again = snapshot(&roots);
+            if again == now {
+                break;
+            }
+            now = again;
+        }
+        if stopping() {
+            continue;
+        }
+        let changed = changed_between(&seen, &now);
+        println!();
+        println!("Changed: {}{}. Building", changed.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "), if changed.len() > 5 { format!(" and {} more", changed.len() - 5) } else { String::new() });
+        seen = now;
+        let outcome = match launch(&site, false, &mut live) {
+            Ok(outcome) => outcome,
+            Err(why) => {
+                println!("Failed: {why}");
+                Launched::No
+            }
+        };
+        if stopping() {
+            continue;
+        }
+        if outcome == Launched::No {
+            println!("  {}. Waiting for the next change", if live.is_some() { "The version from before is still served" } else { "Nothing is served now" });
+        }
+        let after = snapshot(&roots);
+        if after != seen && outcome == Launched::Same {
+            same_again += 1;
+            if same_again >= 3 {
+                let wrote = changed_between(&seen, &after);
+                println!("  {} changed during each of the last 3 builds, and each build was the same as what is served: not built again for that", wrote.iter().take(5).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+                seen = after;
+                same_again = 0;
+            }
+        } else {
+            same_again = 0;
+        }
+    }
+}
+
+/// What `hermet dev` was asked to serve.
+struct Site {
+    env: Option<String>,
+    dir: PathBuf,
+    port: u16,
+    no_build: bool,
+}
+
+/// A running workerd and the `admin.json` that points to it (removed when this is dropped).
+struct Live {
+    child: Child,
+    #[allow(dead_code)]
+    admin_file: AdminFile,
+    /// What build this is (see `launch`): a rebuild with the same one does not restart workerd
+    signature: u64,
+}
+
+impl Live {
+    /// Tells workerd to stop and waits until it has (on Unix SIGTERM first, and a kill if it has not ended in 5 seconds).
+    fn stop(mut self) {
+        #[cfg(unix)]
+        {
+            extern "C" {
+                fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+            }
+            forget_child();
+            // SAFETY: the pid is a child this process started and has not waited for yet
+            unsafe {
+                kill(self.child.id() as std::os::raw::c_int, 15);
+            }
+            let began = Instant::now();
+            while began.elapsed() < Duration::from_secs(5) {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The files under `roots` that a build may depend on, each with its time of change and its size. Left out: directly
+/// under a root, what a build writes there (`.hermet`, `build`, `target`); at any depth, `node_modules`, every other
+/// name that starts with a dot except `.dev.vars`, and the files editors leave while saving. A link to a folder is
+/// followed (a folder already walked, by its real path, is not walked again: links may form a ring).
+fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)> {
+    type Found = BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>;
+    fn walk(dir: &Path, top: bool, walked: &mut std::collections::BTreeSet<PathBuf>, found: &mut Found) {
+        // The real path, so that a link back to a folder above ends here
+        if !walked.insert(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())) {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !watched(&name) || (top && matches!(&*name, "build" | "target")) {
+                continue;
+            }
+            // What the name leads to (a link is followed)
+            let Ok(meta) = fs::metadata(entry.path()) else { continue };
+            if meta.is_dir() {
+                walk(&entry.path(), false, walked, found);
+            } else if meta.is_file() {
+                found.insert(entry.path(), (meta.modified().ok(), meta.len()));
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    let mut walked = std::collections::BTreeSet::new();
+    for root in roots {
+        match fs::metadata(root) {
+            Ok(meta) if meta.is_file() => {
+                found.insert(root.clone(), (meta.modified().ok(), meta.len()));
+            }
+            _ => walk(root, true, &mut walked, &mut found),
+        }
+    }
+    found
+}
+
+/// Whether a file or folder of this name is looked at by [`snapshot`] wherever it is (`build` and `target` are left out
+/// only directly under a root: deeper, they are folders of the site like any other).
+fn watched(name: &str) -> bool {
+    if name == VARS_FILE {
+        return true;
+    }
+    !(name.starts_with('.') || matches!(name, "node_modules" | "4913") || name.ends_with('~') || name.ends_with(".swp") || name.ends_with(".swx") || name.ends_with(".tmp"))
+}
+
+/// The files that differ between two snapshots (added, removed, or changed).
+fn changed_between(before: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>, after: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>) -> Vec<PathBuf> {
+    let mut names: Vec<PathBuf> = after.iter().filter(|(path, what)| before.get(*path) != Some(what)).map(|(path, _)| path.clone()).collect();
+    names.extend(before.keys().filter(|path| !after.contains_key(*path)).cloned());
+    names
+}
+
+/// How a [`launch`] ended.
+#[derive(Clone, Copy, PartialEq)]
+enum Launched {
+    /// A new workerd serves the build
+    New,
+    /// The build is the one already served: nothing was restarted
+    Same,
+    /// It stopped, with its reason printed
+    No,
+}
+
+/// One build and start: what `hermet dev` does once at start, and again for each change while watching. A version in `live` is served until the new build has passed; it is stopped
+/// just before the new one starts, and `live` is the new one when this returns `Launched::New`.
+fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched, String> {
+    let (env, dir, port, no_build) = (&site.env, &site.dir, site.port, site.no_build);
+    // Local secret values are read first: a line that cannot be read stops before anything is built
+    let vars_file = dir.join(VARS_FILE);
+    let local = match fs::read_to_string(&vars_file) {
+        Ok(found) => parse_vars(&found)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("cannot read {} ({e})", vars_file.display())),
+    };
+    let local_names: Vec<&str> = local.iter().map(|(n, _)| n.as_str()).collect();
+    let Some(Built { me, mode, modules, main_module, public }) = deploy::built_for_dev(&dir, env.as_deref(), no_build, |me, mode| unsupported(me, mode, &local_names))? else {
+        return Ok(Launched::No);
+    };
+    const STOPPED: &str = "Nothing was started";
+    // Told to stop while this was built (the build takes long, and the stop has already reached the workerd served
+    // until now): nothing new is started
+    if stopping() {
+        return Ok(Launched::No);
+    }
+    // What this build is, for telling it from the one served now: the build record (configuration, Worker files,
+    // public files), the local secret values, and the migration files
+    let signature = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let record = crate::record::Record::of(&mode, &me, &modules, public.as_ref().map(|(entries, headers, redirects)| (entries.as_slice(), headers.as_deref(), redirects.as_deref())));
+        format!("{record:?}").hash(&mut hasher);
+        local.hash(&mut hasher);
+        for (file, _) in snapshot(&[dir.join("db").join("migrations")]) {
+            file.hash(&mut hasher);
+            fs::read(&file).unwrap_or_default().hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    if live.as_ref().is_some_and(|running| running.signature == signature) {
+        println!("Built: the same as what is served now (nothing a visitor or the Worker sees changed). It keeps running");
+        return Ok(Launched::Same);
+    }
+
+    // Bindings: vars from cloudflare.rs, then .dev.vars (a name in both takes the local value)
+    let mut text: Vec<(String, String)> = Vec::new();
+    let mut json: Vec<(String, String)> = Vec::new();
+    if let Some(vars) = me.table.get("vars").and_then(|v| v.as_table()) {
+        for (name, value) in vars {
+            match value.as_str() {
+                Some(s) => text.push((name.clone(), s.to_string())),
+                None => json.push((name.clone(), target::to_json(value))),
+            }
+        }
+    }
+    for (name, value) in &local {
+        text.retain(|(n, _)| n != name);
+        json.retain(|(n, _)| n != name);
+        text.push((name.clone(), value.clone()));
+    }
+    let (d1_names, kv_names, r2_names) = (bound(&me, "d1_databases"), bound(&me, "kv_namespaces"), bound(&me, "r2_buckets"));
+
+    let bin = match workerd::binary() {
+        Ok(bin) => bin,
+        Err(why) => {
+            println!("Failed: {why}. {STOPPED}");
+            return Ok(Launched::No);
+        }
+    };
+
+    // What can still be wrong with this build is found before the version served until now is stopped: a mistake in
+    // _headers, say, leaves that one in place
+    let io = |what: String| move |e: std::io::Error| format!("{what} ({e})");
+    let redirects_text = public.as_ref().and_then(|(_, _, redirects)| redirects.clone());
+    let crons: Vec<String> = me.crons()?;
+    let public = match &public {
+        Some((entries, headers, _)) => {
+            let rules = parse_headers(headers.as_deref().unwrap_or(""))?;
+            let absolute = crate::canonical(&dir.join(PUBLIC_DIR)).map_err(io(format!("cannot open {PUBLIC_DIR}")))?;
+            Some((absolute.to_string_lossy().into_owned(), files_json(entries), headers_json(&rules)))
+        }
+        None => None,
+    };
+    // A new build takes the place of the version served until now: that one is stopped first (same port, same storage)
+    if let Some(old) = live.take() {
+        old.stop();
+    }
+    // The port must be free now: a server already on it would answer in this one's place
+    if TcpListener::bind(("127.0.0.1", port)).is_err() {
+        println!("Failed: port {port} on 127.0.0.1 is in use (another hermet dev?). Stop what holds it or pass --port. {STOPPED}");
+        return Ok(Launched::No);
+    }
+    let admin_port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map_err(|e| format!("cannot find a free local port ({e})"))?.port();
+
+    // The folder workerd runs in
+    let folder = dir.join(".hermet").join("dev").join(&mode);
+    // One hermet dev per mode: a second one would run in the same folder, on the same storage, and take away the
+    // first one's admin.json (--fresh would empty the storage under it)
+    if let Some(port) = running(&folder.join(ADMIN_FILE)) {
+        println!("Failed: a hermet dev is already running for mode {mode} here (its admin port is {port}). Stop it first, or run the other one with another --mode. {STOPPED}");
+        return Ok(Launched::No);
+    }
+    if fresh && folder.exists() {
+        fs::remove_dir_all(&folder).map_err(io(format!("cannot remove {}", folder.display())))?;
+    }
+    let worker = folder.join("worker");
+    if worker.exists() {
+        fs::remove_dir_all(&worker).map_err(io(format!("cannot remove {}", worker.display())))?;
+    }
+    fs::create_dir_all(folder.join("state")).map_err(io(format!("cannot create {}", folder.display())))?;
+    // The folder holds the token and local secret values: on Unix only this user may enter it
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).map_err(io(format!("cannot set the permissions of {}", folder.display())))?;
+    }
+    for (name, module) in &modules {
+        let path = worker.join(name);
+        fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
+        fs::write(&path, &module.bytes).map_err(io(format!("cannot write {}", path.display())))?;
+    }
+    let files: [(&str, String); 6] =
+        [("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
+    for (name, content) in &files {
+        fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
+    }
+    let token = token();
+    let plan = Plan {
+        port,
+        admin_port,
+        token: token.clone(),
+        compatibility_date: me.table.get("compatibility_date").and_then(|v| v.as_str()).ok_or("compatibility_date is not set")?.to_string(),
+        compatibility_flags: me.table.get("compatibility_flags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        modules: modules.keys().cloned().collect(),
+        text,
+        json,
+        d1: d1_names.clone(),
+        kv: kv_names.clone(),
+        r2: r2_names.clone(),
+        public,
+        redirects: redirects_text.clone().unwrap_or_default(),
+        crons: crons.clone(),
+    };
+    write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
+    // For hermet dev d1, kv, r2 and cron: where this run's admin door is. One left by a run that was killed is
+    // removed now; this run's is written once the site is ready, and removed however this run ends
+    let admin_file = AdminFile(folder.join(ADMIN_FILE));
+    let _ = fs::remove_file(&admin_file.0);
+    let admin_text = format!("{{\"port\":{admin_port},\"token\":{},\"pid\":{}}}\n", json_string(&plan.token), std::process::id());
+
+    let mut child = start(&bin, &folder)?;
+    let admin = Admin {
+        // The wait is set per request (post, post_within)
+        client: reqwest::blocking::Client::builder().no_proxy().build().map_err(|e| format!("failed to set up the HTTP client: {e}"))?,
+        base: format!("http://127.0.0.1:{admin_port}"),
+        token,
+    };
+    let stop = |child: &mut Child, why: String| {
+        // Before it is waited for: a stop signal must not be passed on to a process id that is no longer this one's
+        forget_child();
+        let _ = child.kill();
+        let _ = child.wait();
+        println!("Failed: {why}. The local server was stopped");
+        Ok(Launched::No)
+    };
+    // Up when the admin door answers (any answer: this request names no database)
+    let began = Instant::now();
+    // Each try gives up after 2 seconds: a port that takes the connection and never answers must not outlast the 30
+    while admin.post_within("/", String::new(), Duration::from_secs(2)).is_err() {
+        if let Some(status) = child.try_wait().map_err(|e| format!("cannot watch workerd ({e})"))? {
+            forget_child();
+            println!("Failed: workerd stopped while starting ({status}); its message is above");
+            return Ok(Launched::No);
+        }
+        if began.elapsed() > Duration::from_secs(30) {
+            return stop(&mut child, "workerd did not answer within 30 seconds".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut lines: BTreeMap<&str, String> = BTreeMap::new();
+    for binding in &d1_names {
+        let from = dir.join("db").join("migrations").join(binding);
+        let note = if from.is_dir() {
+            match migrate(&admin, binding, &from) {
+                Ok((now, before)) => format!("{now} migration file(s) applied now, {before} before"),
+                Err(why) => return stop(&mut child, format!("migrating the local {binding} from {} ({why}). hermet dev --fresh starts again from empty storage", from.display())),
+            }
+        } else {
+            format!("no folder db/migrations/{binding}: no tables were made")
+        };
+        lines.insert(binding, note);
+    }
+    // Until now the front answered 503: no request reached the site (or its cache stand-in) while the tables were made
+    // What the front made of _redirects comes back with the answer
+    let redirect_note: Option<Json> = match admin.post_within("/ready", String::new(), SHORT_WAIT) {
+        Ok((200, text)) => Json::parse(&text),
+        Ok((status, text)) => return stop(&mut child, format!("the local server did not take the ready signal ({status} {})", text.trim())),
+        Err(why) => return stop(&mut child, format!("the local server did not take the ready signal ({why})")),
+    };
+    // Only now can hermet dev d1, kv, r2 and cron find this run: not while the tables were being made
+    if let Err(e) = write_private(&admin_file.0, &admin_text) {
+        return stop(&mut child, format!("cannot write {} ({e})", admin_file.0.display()));
+    }
+    println!("Ready: http://127.0.0.1:{port} (mode {mode}; local only, nothing is sent to Cloudflare; Ctrl-C stops it)");
+    for binding in &d1_names {
+        println!("  D1 {binding}: local ({})", lines[binding.as_str()]);
+    }
+    for binding in &kv_names {
+        println!("  KV {binding}: local");
+    }
+    for binding in &r2_names {
+        println!("  R2 {binding}: local");
+    }
+    if !local.is_empty() {
+        println!("  {VARS_FILE}: {}", local.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    println!("  Storage: {} (--fresh empties it). The Renderer's cache and purge are local stand-ins, kept in memory", PathBuf::from(".hermet").join("dev").join(&mode).join("state").display());
+    if redirects_text.is_some() {
+        let found = redirect_note.as_ref().and_then(|j| j.get("redirects"));
+        let rules = found.and_then(|f| f.get("rules")).and_then(|r| match r { Json::Num(n) => Some(*n as u64), _ => None }).unwrap_or(0);
+        println!("  _redirects: {rules} rule(s), applied before public files and the site");
+        for line in found.and_then(|f| f.get("invalid")).map(|i| i.list().to_vec()).unwrap_or_default() {
+            println!("    left out: {}", line.str().unwrap_or_default());
+        }
+    }
+    // _headers rules whose pattern cannot be made into a rule match nothing (as in Wrangler): said, not passed over
+    for line in redirect_note.as_ref().and_then(|j| j.get("headers")).and_then(|h| h.get("invalid")).map(|i| i.list().to_vec()).unwrap_or_default() {
+        println!("  _headers: left out: {}", line.str().unwrap_or_default());
+    }
+    if !crons.is_empty() {
+        println!("  Cron triggers are not fired on their schedule here. Run the scheduled job with: hermet dev cron{}", if crons.len() > 1 { " --cron \"<expression>\"" } else { "" });
+    }
+    *live = Some(Live { child, admin_file, signature });
+    Ok(Launched::New)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watched_names() {
+        for name in ["src", "static", "Cargo.toml", "cloudflare.rs", "db", ".dev.vars", "content", "home.html", "build", "target"] {
+            assert!(watched(name), "{name}");
+        }
+        for name in [".hermet", ".git", "node_modules", ".DS_Store", "home.html~", ".home.html.swp", "x.swp", "4913", "a.tmp"] {
+            assert!(!watched(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn snapshots() {
+        let root = std::env::temp_dir().join(format!("hermet-watch-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["src/pages/build", "static/target", "src/node_modules", "target/debug", ".hermet/public", "build"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in ["src/a.rs", "src/pages/build/index.html", "static/target/logo.svg", "src/node_modules/x.js", "Cargo.toml", ".dev.vars", "target/debug/x", ".hermet/public/index.html", "build/index.js", ".gitignore"] {
+            fs::write(root.join(file), "1").unwrap();
+        }
+        let before = snapshot(&[root.clone()]);
+        let names: Vec<String> = before.keys().map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/")).collect();
+        // build and target are left out directly under the root only; node_modules and dot names everywhere
+        assert_eq!(names, [".dev.vars", "Cargo.toml", "src/a.rs", "src/pages/build/index.html", "static/target/logo.svg"]);
+        // A link to a folder is followed, and a link back up does not go round for ever
+        #[cfg(unix)]
+        {
+            let outside = root.with_extension("outside");
+            let _ = fs::remove_dir_all(&outside);
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("post.md"), "1").unwrap();
+            std::os::unix::fs::symlink(&outside, root.join("content")).unwrap();
+            std::os::unix::fs::symlink(&root, root.join("src/up")).unwrap();
+            let linked = snapshot(&[root.clone()]);
+            assert!(linked.contains_key(&root.join("content/post.md")));
+            fs::write(outside.join("post.md"), "22").unwrap();
+            assert_eq!(changed_between(&linked, &snapshot(&[root.clone()])), [root.join("content/post.md")]);
+            fs::remove_file(root.join("content")).unwrap();
+            fs::remove_file(root.join("src/up")).unwrap();
+            fs::remove_dir_all(&outside).unwrap();
+        }
+        // What a build writes changes nothing; a longer file, a new file and a removed file do
+        fs::write(root.join("build/index.js"), "22").unwrap();
+        assert!(changed_between(&before, &snapshot(&[root.clone()])).is_empty());
+        fs::write(root.join("src/a.rs"), "22").unwrap();
+        fs::write(root.join("src/b.rs"), "1").unwrap();
+        fs::remove_file(root.join("Cargo.toml")).unwrap();
+        let mut changed: Vec<String> = changed_between(&before, &snapshot(&[root.clone()])).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        changed.sort();
+        assert_eq!(changed, ["Cargo.toml", "a.rs", "b.rs"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn capnp_strings() {
+        assert_eq!(capnp_string("plain 1"), "\"plain 1\"");
+        assert_eq!(capnp_string("a\"b\\c"), "\"a\\\"b\\\\c\"");
+        assert_eq!(capnp_string("line\nnext\té"), "\"line\\x0anext\\x09\\xc3\\xa9\"");
+    }
+
+    #[test]
+    fn vars_file() {
+        let got = parse_vars("# local values\nEDITOR_NAME=local-editor\n\nexport A = \"x y\"\nB='q'\nEDITOR_NAME=again=more\n").unwrap();
+        assert_eq!(got, [("A".to_string(), "x y".to_string()), ("B".to_string(), "q".to_string()), ("EDITOR_NAME".to_string(), "again=more".to_string())]);
+        assert!(parse_vars("JUST A LINE").unwrap_err().contains("line 1"));
+        assert!(parse_vars("OK=1\n1BAD=2").unwrap_err().contains("line 2"));
+        assert!(parse_vars("A-B=2").is_err());
+    }
+
+    #[test]
+    fn headers_file() {
+        let text = "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n# a comment\n/assets/a.js\n  cache-control: no-transform\n  ! X-Content-Type-Options\n/other\n  X-Other: 1\n";
+        let rules = parse_headers(text).unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(
+            headers_json(&rules),
+            r#"[{"pattern":"/assets/*","actions":[["Cache-Control","public, max-age=31536000, immutable"],["X-Content-Type-Options","nosniff"]]},{"pattern":"/assets/a.js","actions":[["cache-control","no-transform"],["X-Content-Type-Options",null]]},{"pattern":"/other","actions":[["X-Other","1"]]}]"#
+        );
+        assert!(parse_headers("  X: 1\n").unwrap_err().contains("before any path"));
+        assert!(parse_headers("https://example.com/*\n  X: 1\n").is_err());
+        // A :name placeholder is a pattern front.js matches (static generation writes /parent/:p/ past 100 rules)
+        assert_eq!(parse_headers("/a/:id/\n  X: 1\n").unwrap().len(), 1);
+        assert!(parse_headers("/a\n  no colon here\n").is_err());
+    }
+
+    #[test]
+    fn files_binding() {
+        let entries = [assets::Entry { path: "/assets/x.js".to_string(), hash: String::new(), size: 1 }, assets::Entry { path: "/data".to_string(), hash: String::new(), size: 1 }];
+        assert_eq!(files_json(&entries), r#"{"/assets/x.js":{"type":"text/javascript; charset=utf-8"},"/data":{"type":null}}"#);
+    }
+
+    fn plan() -> Plan {
+        Plan {
+            port: 8787,
+            admin_port: 40000,
+            token: "t0".to_string(),
+            compatibility_date: "2026-11-13".to_string(),
+            compatibility_flags: vec!["nodejs_compat".to_string()],
+            modules: vec!["index.js".to_string(), "index_bg.wasm".to_string(), "snippets/a/inline0.js".to_string()],
+            text: vec![("GREETING".to_string(), "h\"i".to_string())],
+            json: vec![("LIMITS".to_string(), "{\"max\":3}".to_string())],
+            d1: vec!["DB".to_string()],
+            kv: vec!["SESSIONS".to_string()],
+            r2: vec!["AUDIO".to_string()],
+            public: Some(("/site/.hermet/public".to_string(), "{}".to_string(), "[]".to_string())),
+            redirects: "/old /new 301\n".to_string(),
+            crons: vec!["0 0 1 1 *".to_string()],
+        }
+    }
+
+    #[test]
+    fn configuration() {
+        let text = config(&plan()).unwrap();
+        // Both sockets are on 127.0.0.1 only; the site is reached through the front
+        assert!(text.contains("(name = \"http\", address = \"127.0.0.1:8787\", http = (), service = \"front\")"));
+        assert!(text.contains("(name = \"admin\", address = \"127.0.0.1:40000\", http = (), service = \"admin\")"));
+        assert!(!text.contains("\"*:"));
+        // The Worker's files, under worker/, by kind
+        assert!(text.contains("(name = \"worker/index.js\", esModule = embed \"worker/index.js\")"));
+        assert!(text.contains("(name = \"worker/index_bg.wasm\", wasm = embed \"worker/index_bg.wasm\")"));
+        assert!(text.contains("(name = \"worker/snippets/a/inline0.js\", esModule = embed \"worker/snippets/a/inline0.js\")"));
+        // The site's bindings
+        assert!(text.contains("(name = \"GREETING\", text = \"h\\\"i\")"));
+        assert!(text.contains("(name = \"LIMITS\", json = \"{\\\"max\\\":3}\")"));
+        assert!(text.contains("(name = \"DB\", wrapped = (moduleName = \"cloudflare-internal:d1-api\", innerBindings = [(name = \"fetcher\", service = \"d1-DB\")]))"));
+        assert!(text.contains("(name = \"SESSIONS\", kvNamespace = \"kv-SESSIONS\")"));
+        assert!(text.contains("compatibilityFlags = [\"nodejs_compat\"]"));
+        // The stand-ins keep their data on the state disk; the admin door has the token and the databases
+        assert_eq!(text.matches("durableObjectStorage = (localDisk = \"state\")").count(), 3);
+        assert!(text.contains("(name = \"TOKEN\", text = \"t0\")") && text.contains("(name = \"D1_DB\", service = \"d1-DB\")"));
+        // The front holds requests until the CLI's ready signal, which reaches it through the admin door: both know the token
+        assert_eq!(text.matches("(name = \"TOKEN\", text = \"t0\")").count(), 2);
+        assert!(text.contains("(name = \"FRONT\", service = \"front\")"));
+        // The admin door reaches the KV stand-ins too (hermet dev kv)
+        assert!(text.contains("(name = \"KV_SESSIONS\", service = \"kv-SESSIONS\")"));
+        // R2: the binding goes to the stand-in, and the admin door reaches it too
+        assert!(text.contains("(name = \"AUDIO\", r2Bucket = \"r2-AUDIO\")"));
+        assert!(text.contains("(name = \"R2_AUDIO\", service = \"r2-AUDIO\")"));
+        assert!(text.contains("(className = \"Bucket\", uniqueKey = \"r2-AUDIO\", enableSql = true)"));
+        // hermet dev cron: the admin door alone reaches the entrypoint that runs the scheduled job, and knows the crons
+        assert!(text.contains("(name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\"))"));
+        assert!(text.contains("(name = \"CRONS\", json = \"[\\\"0 0 1 1 *\\\"]\")"));
+        assert_eq!(text.matches("HermetDevCron").count(), 1);
+        assert!(text.contains("(name = \"public\", disk = (path = \"/site/.hermet/public\", writable = false))"));
+        // The token and the admin's databases are not among the site's bindings
+        let site = text.split("const site :Workerd.Worker").nth(1).unwrap();
+        assert!(!site.contains("TOKEN") && !site.contains("D1_DB") && !site.contains("KV_SESSIONS") && !site.contains("FILES"));
+    }
+
+    #[test]
+    fn configuration_without_public_files_or_storage() {
+        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), public: None, ..plan() }).unwrap();
+        assert!(!text.contains("name = \"public\"") && !text.contains("PUBLIC") && text.contains("(name = \"FILES\", json = \"{}\")"));
+        assert!(!text.contains("d1-") && !text.contains("kv-"));
+        assert!(config(&Plan { modules: vec!["data.bin".to_string()], ..plan() }).unwrap_err().contains("data.bin"));
+    }
+
+    fn resolved(build: &str, extra: &str, assets: &str) -> target::Resolved {
+        let text = format!(r#"{{"mode":"default","wrangler":{{"name":"x","main":"build/index.js","compatibility_date":"2026-11-13","build":{{"command":"{build}"}}{extra}}},"assets":{{{assets}}}}}"#);
+        target::Resolved::from_config_json(&text, true).unwrap()
+    }
+
+    /// What hermet dev does not serve is said before anything is built
+    #[test]
+    fn unsupported_configurations() {
+        const WORKER: &str = "worker-build --release";
+        let said = |me: target::Resolved, names: &[&str]| unsupported(&me, "default", names).unwrap();
+        assert_eq!(said(resolved(WORKER, "", ""), &[]), None);
+        let storage = r#","d1_databases":[{"binding":"DB","database_id":"a"}],"kv_namespaces":[{"binding":"SESSIONS","id":"b"}]"#;
+        assert_eq!(said(resolved(WORKER, storage, ""), &["EDITOR_NAME"]), None);
+        // A local secret named like a storage binding
+        for name in ["DB", "SESSIONS"] {
+            let why = said(resolved(WORKER, storage, ""), &["OTHER", name]).unwrap();
+            assert!(why.contains(&format!(".dev.vars sets {name}")), "{why}");
+        }
+        // R2 is served (2026-11-29); a local secret named like the bucket's binding still stops it
+        assert_eq!(said(resolved(WORKER, r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#, ""), &[]), None);
+        assert!(said(resolved(WORKER, r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#, ""), &["FILES"]).unwrap().contains(".dev.vars sets FILES"));
+        // Static generation is served (2026-11-29): its pages are public files
+        assert_eq!(said(resolved("hermet-prerender", "", ""), &[]), None);
+        // Public-file options the front does not follow
+        for option in [r#""binding":"ASSETS""#, r#""html_handling":"none""#, r#""not_found_handling":"404-page""#] {
+            let why = said(resolved(WORKER, "", option), &[]).unwrap();
+            assert!(why.contains("public-file options"), "{option}: {why}");
+        }
+    }
+
+    /// What `hermet dev d1` and `hermet dev kv` refuse before anything is sent (review of fefadda): a key that would
+    /// turn into the list or another path, an option its words do not take, an option it does not know.
+    #[test]
+    fn store_refuses_before_sending() {
+        let run = |kind: &str, args: &[&str]| store(kind, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).err().unwrap_or_default();
+        for key in ["", ".", ".."] {
+            for verb in ["get", "delete"] {
+                assert!(run("kv", &["SESSIONS", verb, key]).contains("cannot be a key"), "{verb} {key:?}");
+            }
+            assert!(run("kv", &["SESSIONS", "put", key, "v"]).contains("cannot be a key"), "put {key:?}");
+        }
+        assert!(run("kv", &["SESSIONS", "get", "k", "--ttl", "600"]).contains("--ttl goes with kv put only"));
+        assert!(run("kv", &["SESSIONS", "list", "--ttl", "600"]).contains("--ttl goes with kv put only"));
+        assert!(run("d1", &["DB", "SELECT 1", "--ttl", "600"]).contains("--ttl goes with kv put only"));
+        assert!(run("kv", &["SESSIONS", "get", "k", "--prefix", "a"]).contains("--prefix goes with kv list and r2 list only"));
+        assert!(run("d1", &["DB", "SELECT 1", "--prefix", "a"]).contains("--prefix goes with kv list and r2 list only"));
+        assert!(run("d1", &["DB", "--x"]).contains("unknown argument: --x"));
+        // cron takes no words, and only its own option; --path goes with kv put, as the value or instead of it
+        assert!(run("cron", &["now"]).starts_with("usage: hermet dev cron"));
+        assert!(run("cron", &["--ttl", "600"]).contains("--ttl goes with kv put only"));
+        assert!(run("d1", &["DB", "SELECT 1", "--cron", "* * * * *"]).contains("unknown argument: --cron"));
+        assert!(run("kv", &["SESSIONS", "get", "k", "--path", "Cargo.toml"]).contains("--path goes with kv put only"));
+        assert!(run("kv", &["SESSIONS", "put", "k", "v", "--path", "Cargo.toml"]).starts_with("usage:"));
+        assert!(run("kv", &["SESSIONS", "put", ".", "--path", "no-such-file"]).contains("cannot be a key"));
+        assert!(run("kv", &["SESSIONS", "put", "k", "--ttl", "soon", "--path", "no-such-file"]).contains("is not a number of seconds"));
+        // The file is read last: a wrong argument is reported before a file that is not there
+        assert!(run("kv", &["SESSIONS", "put", "k", "v", "--path", "no-such-file"]).starts_with("usage:"));
+        assert!(run("kv", &["SESSIONS", "put", "k", "--path", "no-such-file"]).contains("cannot read no-such-file"));
+        // d1: a statement or --file, not both and not neither; r2: put takes its value from --path, and a key is never empty
+        assert!(run("d1", &["DB", "SELECT 1", "--file", "no-such-file"]).starts_with("usage:"));
+        assert!(run("d1", &["DB"]).starts_with("usage:"));
+        assert!(run("d1", &["DB", "--file", "no-such-file"]).contains("dev d1: cannot read no-such-file"));
+        assert!(run("kv", &["SESSIONS", "get", "k", "--file", "x"]).contains("unknown argument: --file"));
+        assert!(run("r2", &["AUDIO", "put", "a/b.mp3"]).starts_with("usage:"));
+        assert!(run("r2", &["AUDIO", "put", "a/b.mp3", "value"]).starts_with("usage:"));
+        assert!(run("r2", &["AUDIO", "get", ""]).starts_with("usage:"));
+        assert!(run("r2", &["AUDIO", "get", "k", "--path", "x"]).contains("--path goes with r2 put only"));
+        assert!(run("r2", &["AUDIO", "list", "--content-type", "audio/mpeg"]).contains("--content-type goes with r2 put only"));
+        assert!(run("r2", &["AUDIO", "put", "a/b.mp3", "--path", "no-such-file"]).contains("dev r2: cannot read no-such-file"));
+        assert!(run("d1", &["DB", "SELECT 1", "--content-type", "x"]).contains("unknown argument: --content-type"));
+        for empty in ["", "   "] {
+            assert!(run("cron", &["--cron", empty]).contains("--cron needs a cron expression"), "{empty:?}");
+        }
+        // After --, a word may start with --: this gets as far as the words (two of them: not a d1 call)
+        assert!(run("d1", &["DB", "--", "-- a comment", "extra"]).starts_with("usage:"));
+    }
+
+    /// Whether a hermet dev is running, from the `admin.json` it left (review of 03e2119): only a door that says it is
+    /// hermet dev's counts. Another program that took the port of a run that was killed is not one, whatever it answers.
+    #[test]
+    fn only_a_door_that_says_hermet_dev_is_a_running_one() {
+        use std::io::{Read, Write};
+        let folder = std::env::temp_dir().join(format!("hermet-dev-running-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(ADMIN_FILE);
+        for (status, body, expected) in [("200 OK", "hermet dev\n", true), ("200 OK", "something else\n", false), ("404 Not Found", "not found\n", false), ("405 Method Not Allowed", "", false), ("403 Forbidden", "forbidden\n", false)] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                stream.write_all(format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
+            });
+            fs::write(&file, format!("{{\"port\":{port},\"token\":\"t\",\"pid\":1}}\n")).unwrap();
+            assert_eq!(running(&file), expected.then_some(port), "{status} {body:?}");
+            server.join().unwrap();
+        }
+        // Nobody on the port, a file that is not JSON, no file
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        fs::write(&file, format!("{{\"port\":{free},\"token\":\"t\"}}")).unwrap();
+        assert_eq!(running(&file), None);
+        fs::write(&file, "not json").unwrap();
+        assert_eq!(running(&file), None);
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(running(&file), None);
+    }
+
+    #[test]
+    fn kv_keys_as_path_segments() {
+        assert_eq!(path_segment("session:abc-DEF_1.2~"), "session%3Aabc-DEF_1.2~");
+        assert_eq!(path_segment("a/b ?#%é"), "a%2Fb%20%3F%23%25%C3%A9");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_are_for_this_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("hermet-dev-private-{}", std::process::id()));
+        // Also when the file was there before, readable by others
+        fs::write(&path, "old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, "new").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_file(&path).unwrap();
+        write_private(&path, "made").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn tokens_differ() {
+        let (a, b) = (token(), token());
+        assert!(a.len() == 64 && a != b);
+    }
+
+    /// entry.js names the main module once for the default import and once for the re-export
+    #[test]
+    fn entry_names_the_main_module() {
+        assert_eq!(ENTRY_JS.matches("\"__MAIN__\"").count(), 2);
+    }
+}

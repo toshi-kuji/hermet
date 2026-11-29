@@ -1,0 +1,20 @@
+[package]
+name = "hermet-guide-render"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Renders the static generation pages of the guide sample (examples/guide). Runs on the local machine at build time. Not part of the production Worker Wasm"
+
+[dependencies]
+hermet = { path = "../../../crates/hermet" }
+# sha256 and base64 (the /sw.js version and the CSP hash)
+hermet-syntax = { path = "../../../crates/hermet-syntax" }
+
+# The pages load icons (/favicon.svg, /icons/...) and a web app manifest (/manifest.webmanifest), so the CSP gets img-src and manifest-src.
+# This program (src/main.rs) places the files and writes the <link> tags
+[package.metadata.hermet]
+manifest = ["self"]
+images = ["self"]
+
+[build-dependencies]
+hermet-build = { path = "../../../crates/hermet-build" }

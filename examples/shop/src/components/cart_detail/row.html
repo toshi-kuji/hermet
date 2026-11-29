@@ -1,0 +1,7 @@
+<tr data-cart-row="{id}">
+  <td><a href="{url}">{name}</a></td>
+  <td class="num">¥{price}</td>
+  <td class="num">{qty}</td>
+  <td class="num">¥{subtotal}</td>
+  <td><form method="post" action="/cart/remove"><input type="hidden" name="product_id" value="{id}"><button type="submit">Remove one</button></form></td>
+</tr>

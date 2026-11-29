@@ -1,0 +1,38 @@
+[package]
+name = "hermet-status"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A Hermet demo built on Cloudflare's public status data (not a status page): static generation and pages rendered on request in one site; a weekly job stores the last 10 snapshots in the shared-data D1, the incident texts in the shared-data KV, and purges the cached page"
+
+[lib]
+# cdylib: the Worker (worker-build). rlib: the render program below uses the same pages natively
+crate-type = ["cdylib", "rlib"]
+
+# The render program static generation runs natively (`cargo run --locked -p hermet-status -- <dir>`)
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+
+# Static generation (cloudflare.rs chooses it with Build::prerender()): the help pages are rendered by this package's render program
+[package.metadata.hermet.prerender]
+native = "hermet-status"
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+serde = { version = "1", features = ["derive"] }
+
+# Only the Worker build uses worker (the render program does not)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+# The job parses the status JSON
+serde_json = "1"
+
+# The tests of src/source.rs read a saved copy of the status JSON
+[dev-dependencies]
+serde_json = "1"
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

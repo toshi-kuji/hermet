@@ -1,0 +1,73 @@
+//! Hermet: a lightweight SSR/Islands framework on Cloudflare Workers (plan chapter 3).
+//!
+//! The step 1 version. It holds only what is needed to run one page, one Server Island, and one Client Island.
+
+use std::sync::OnceLock;
+
+mod access;
+mod binding;
+mod cache;
+mod data;
+mod download;
+mod flow;
+mod http;
+mod prerender;
+mod redirect;
+mod route;
+mod session;
+mod value;
+mod webhook;
+
+pub use hermet_macros::{static_url, template};
+pub use access::{decide, form_login_next, login_location, only_for_mistake, Access, Member, Session, User};
+pub use cache::{cache_tag_header, page_path, path_tag, purge_batches, purge_body, purge_rate_limited, PurgeBatch, PURGE_BODY_MAX, PURGE_ITEMS_PER_CALL, tag_key, valid_tag, Cache, CachePolicy, Purge, PURGE_PATH, PURGE_QUEUE_SCHEMA, PURGE_QUEUE_TABLE, RENDERER_TAG, UNTIL_DEPLOY_TTL};
+pub use data::{binding_refusal, is_shared, read_only_sql, shared_kv_conflict, shared_r2_allows};
+pub use download::{content_disposition, parse_range, range_request, RangeRequest, RANGE_NUMBER_MAX, public_file_browser_cache, range_for_method, renderer_age_secs, single_range, usable_range, PUBLIC_FILE_BROWSER_MAX_AGE, ByteRange, FileKind, Text, TextKind, TEXT_CSP};
+pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, Status};
+pub use http::{allow_header, cookie_value, island_query, origin_allowed, same_origin_request, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX, ISLAND_QUERY_VALUE_MAX};
+pub use session::{ended_key, marker_ttl_secs, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_value, session_expired, session_id_from, session_key, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
+pub use prerender::prerender_refusal;
+#[cfg(not(target_arch = "wasm32"))]
+pub use prerender::write_prerendered;
+pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
+pub use route::{best_match, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
+pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
+pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
+
+#[cfg(target_arch = "wasm32")]
+mod runtime;
+#[cfg(target_arch = "wasm32")]
+pub use runtime::*;
+
+pub use binding::{BindingName, Kv, D1, R2};
+
+/// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.
+pub struct Generated {
+    /// The `<script>` placed at `{hermet:head}`
+    pub head: &'static str,
+    /// A Content-Security-Policy built from hashes only (plan chapter 11)
+    pub csp: &'static str,
+    /// External origins a form submission may redirect to (`form_redirects` in Cargo.toml). The same normalized list as the CSP `form-action`
+    pub form_redirects: &'static [&'static str],
+}
+
+static HEAD: OnceLock<&'static str> = OnceLock::new();
+
+/// The contents of `{hermet:head}`. Called by templates.
+pub fn head() -> &'static str {
+    HEAD.get().copied().unwrap_or("")
+}
+
+#[doc(hidden)]
+pub fn set_head(head: &'static str) {
+    let _ = HEAD.set(head);
+}
+
+/// Loads the file that the site's build.rs created with `hermet_build::run_site` (or `run_static` for a native rendering package).
+#[macro_export]
+macro_rules! generated {
+    () => {{
+        static GENERATED: $crate::Generated = include!(concat!(env!("OUT_DIR"), "/hermet_gen.rs"));
+        &GENERATED
+    }};
+}

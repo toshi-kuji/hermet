@@ -1,0 +1,36 @@
+<x-buy>
+  <form method="post" action="/cart/add">
+    <input type="hidden" name="product_id" value="{id}">
+    {counter}
+    <button type="submit">Add to cart</button>
+  </form>
+</x-buy>
+<script type="module">
+// Sends "Add to cart" without reloading the page (plan 9.1). A Client Island inside the Renderer.
+// It posts to the site's own JSON API, announces the returned count with cart:changed, and the cart-count Island (x-cart) updates itself.
+// Without JS, or when the API refuses (for guests and so on), it submits the form as before (PRG; guests go to the login page).
+customElements.define("x-buy", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    const form = this.querySelector("form");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const res = await fetch("/api/cart", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ product_id: data.get("product_id"), qty: Number(data.get("qty") || 1) }),
+      }).catch(() => null);
+      // If refused (a guest, a 503 during maintenance, and so on) or the response is not JSON, resubmit as a form (this navigates)
+      if (!res || !res.ok || res.redirected || !(res.headers.get("content-type") || "").startsWith("application/json")) {
+        form.submit();
+        return;
+      }
+      const { count } = await res.json();
+      form.reset(); // resets the quantity counter to 1
+      document.dispatchEvent(new CustomEvent("cart:changed", { detail: { count } }));
+    });
+  }
+});
+</script>

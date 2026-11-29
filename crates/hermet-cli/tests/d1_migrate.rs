@@ -1,0 +1,541 @@
+//! `hermet d1 migrate` against a local mock Cloudflare API (127.0.0.1). Nothing is sent to a real account.
+//!
+//! The mock keeps the history table the way D1 would (the names and hashes the command records), and treats a batch the
+//! way D1 does (checked on a real D1 on 2026-11-27): one that contains `FAIL_HERE` is refused and leaves nothing. A batch
+//! with `LOSE_ANSWER` is applied but its answer never arrives; one with `LOSE_ALL` is not applied, its answer never arrives,
+//! and the history cannot be read afterwards; one with `LOSE_PENDING` gets no answer and is not in the history yet (D1 still
+//! applying it), and the test adds its record later. What the tests show is what the command sends, in which order, and what it
+//! concludes; D1's own all-or-nothing batches were checked on a real database.
+//!
+//! 1. An empty database: --plan writes nothing (not even the history table); then every file in number order, each as one
+//!    batch of its SQL and its record, each record read back
+//! 2. Run again: nothing applied and nothing written
+//! 3. A file that fails: the files after it are not sent, and running again after fixing it applies it and the rest
+//! 4. A lost answer: the history shows the file was applied, and the command goes on; a lost answer and an unreadable
+//!    history: "the result is unknown"; a lost answer and no record yet: "the result is unknown" too (not "not applied"),
+//!    and once the record shows up, --plan reports the file as applied
+//! 5. A recorded file whose content changed: stops before any write
+//! 6. A binding the mode does not have, a local-only D1 ID, a misnamed file: no API call at all; a database with Wrangler's
+//!    history and not Hermet's: stops before any write
+#![cfg(unix)]
+
+use std::{
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Arc, Mutex},
+};
+
+const DB: &str = "11111111-2222-3333-4444-555555555555";
+
+#[derive(Default)]
+struct State {
+    /// Every request's SQL, in order (a batch as `<file SQL> || <record SQL>`)
+    queries: Vec<String>,
+    /// Whether the history table exists, and its rows: (name, sha256)
+    created: bool,
+    history: Vec<(String, String)>,
+    /// Whether the database has Wrangler's history table
+    wrangler: bool,
+    /// Whether reading the history fails (after LOSE_ALL)
+    broken: bool,
+    /// The record of a LOSE_PENDING batch, not in the history yet: (name, sha256)
+    pending: Option<(String, String)>,
+    /// What the database already has, for --mark-applied: (name, the SQL sqlite_master holds)
+    schema: Vec<(String, String)>,
+}
+
+/// What the mock does with a request
+enum Answer {
+    Json(String),
+    /// Close the connection without answering
+    Lost,
+}
+
+struct Mock {
+    base: String,
+    state: Arc<Mutex<State>>,
+}
+
+impl Mock {
+    fn start() -> Mock {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let state = Arc::new(Mutex::new(State::default()));
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let Some((path, body)) = read_request(&mut stream) else { continue };
+                match answer(&shared, &path, &body) {
+                    Answer::Json(reply) => {
+                        let status = if reply.contains("\"code\":7999") { "500 X" } else { "200 X" };
+                        let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                    }
+                    Answer::Lost => drop(stream),
+                }
+            }
+        });
+        Mock { base, state }
+    }
+
+    fn queries(&self) -> Vec<String> {
+        self.state.lock().unwrap().queries.clone()
+    }
+
+    fn applied(&self) -> Vec<String> {
+        self.state.lock().unwrap().history.iter().map(|(n, _)| n.clone()).collect()
+    }
+
+    fn clear_log(&self) {
+        self.state.lock().unwrap().queries.clear();
+    }
+
+    /// The requests that write (everything but reads)
+    fn writes(&self) -> Vec<String> {
+        self.queries().into_iter().filter(|q| !q.starts_with("SELECT ")).collect()
+    }
+}
+
+/// Unescapes a JSON string's content (only `\"`, `\\` and `\n`: enough for these files)
+fn unescape(t: &str) -> String {
+    t.replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
+}
+
+fn answer(state: &Arc<Mutex<State>>, path: &str, body: &str) -> Answer {
+    let ok = |results: &str| Answer::Json(format!("{{\"success\":true,\"errors\":[],\"result\":[{{\"results\":[{results}],\"success\":true}}]}}"));
+    if !path.ends_with(&format!("/accounts/acct123/d1/database/{DB}/query")) {
+        return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"unexpected path\"}],\"result\":null}".to_string());
+    }
+    let mut s = state.lock().unwrap();
+    if let Some(batch) = body.strip_prefix("{\"batch\":[{\"sql\":\"") {
+        // [{"sql": file}, {"sql": record, "params": [name, sha]}]
+        let (file, rest) = batch.split_once("\"},{\"sql\":\"").unwrap();
+        let (record, params) = rest.split_once("\",\"params\":[\"").unwrap();
+        let values: Vec<&str> = params.split('"').collect();
+        let (name, sha) = (values[0].to_string(), values[2].to_string());
+        let file = unescape(file);
+        s.queries.push(format!("{file} || {record}"));
+        assert_eq!(record, "INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)");
+        if file.contains("FAIL_HERE") {
+            return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7500,\"message\":\"no such table: nope: SQLITE_ERROR\"}],\"result\":null}".to_string());
+        }
+        if file.contains("LOSE_ALL") {
+            s.broken = true;
+            return Answer::Lost;
+        }
+        if file.contains("LOSE_PENDING") {
+            s.pending = Some((name, sha));
+            return Answer::Lost;
+        }
+        s.history.push((name, sha));
+        if file.contains("LOSE_ANSWER") {
+            return Answer::Lost;
+        }
+        return ok("");
+    }
+    // A record alone (--mark-applied): {"sql": record, "params": [name, sha]}
+    if let Some(params) = body.strip_prefix("{\"sql\":\"INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)\",\"params\":[\"") {
+        let values: Vec<&str> = params.split('"').collect();
+        s.queries.push(format!("RECORD {}", values[0]));
+        s.history.push((values[0].to_string(), values[2].to_string()));
+        return ok("");
+    }
+    let sql = unescape(body.strip_prefix("{\"sql\":\"").and_then(|b| b.strip_suffix("\"}")).unwrap_or(body));
+    s.queries.push(sql.clone());
+    if sql.starts_with("SELECT name, sql FROM sqlite_master") {
+        let rows: Vec<String> = s.schema.iter().map(|(n, d)| format!("{{\"name\":\"{n}\",\"sql\":\"{}\"}}", d.replace('\\', "\\\\").replace('"', "\\\""))).collect();
+        return ok(&rows.join(","));
+    }
+    if sql.starts_with("SELECT name FROM sqlite_master") {
+        let mut rows = Vec::new();
+        if s.created {
+            rows.push("{\"name\":\"hermet_d1_migrations\"}");
+        }
+        if s.wrangler {
+            rows.push("{\"name\":\"d1_migrations\"}");
+        }
+        return ok(&rows.join(","));
+    }
+    if sql.starts_with("CREATE TABLE IF NOT EXISTS hermet_d1_migrations") {
+        s.created = true;
+        return ok("");
+    }
+    if sql.starts_with("SELECT name, sha256 FROM hermet_d1_migrations") {
+        if s.broken {
+            return Answer::Json("{\"success\":false,\"errors\":[{\"code\":7999,\"message\":\"internal error\"}],\"result\":null}".to_string());
+        }
+        let rows: Vec<String> = s.history.iter().map(|(n, h)| format!("{{\"name\":\"{n}\",\"sha256\":\"{h}\"}}")).collect();
+        return ok(&rows.join(","));
+    }
+    ok("")
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<(String, String)> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 65536];
+    let head_end = loop {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break p;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let path = head.split("\r\n").next()?.split(' ').nth(1)?.to_string();
+    let len = head.split("\r\n").find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).map(|(_, v)| v.trim().parse::<usize>().ok())).flatten().unwrap_or(0);
+    let mut body = buf[head_end + 4..].to_vec();
+    while body.len() < len {
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    Some((path, String::from_utf8_lossy(&body).to_string()))
+}
+
+/// A site made by `hermet new`, with a D1 binding in both modes: default (a real-looking ID) and local (a local-only ID)
+fn site(case: &str) -> (PathBuf, PathBuf) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let base = std::env::temp_dir().join(format!("hermet-d1-migrate-{case}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "migrate-site", "--hermet-path"]).arg(&repo).current_dir(&base).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let site = base.join("migrate-site");
+    fs::copy(repo.join("Cargo.lock"), site.join("Cargo.lock")).unwrap();
+    fs::write(
+        site.join("cloudflare.rs"),
+        format!(
+            r#"use hermet_config::*;
+pub const APP_DB: D1 = D1::binding("APP_DB");
+pub fn site() -> Site {{ Site::new(default).mode("local", local) }}
+fn base() -> Config {{ Config::new().compatibility_date("2026-11-13") }}
+fn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("migrate-site").d1(APP_DB, D1Db::id("{DB}").name("migrate-site-db")))) }}
+fn local(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("migrate-site-local").d1(APP_DB, D1Db::id("local-app-db").name("migrate-site-db")))) }}
+"#
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(site.join("db/migrations/APP_DB")).unwrap();
+    (site, repo)
+}
+
+fn hermet(site: &Path, repo: &Path, mock: &Mock, args: &[&str]) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_hermet"))
+        .args(args)
+        .current_dir(site)
+        .env("CLOUDFLARE_API_TOKEN", "hermet-test-account-token")
+        .env("CLOUDFLARE_ACCOUNT_ID", "acct123")
+        .env("HERMET_TEST_API_BASE", &mock.base)
+        .env("CARGO_TARGET_DIR", repo.join("target"))
+        .env_remove("HERMET_MODE")
+        .output()
+        .unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+}
+
+#[test]
+fn migrations_apply_in_order_once_with_their_records_and_stop_where_they_should() {
+    let (site, repo) = site("apply");
+    let dir = site.join("db/migrations/APP_DB");
+    fs::write(dir.join("0001_items.sql"), "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n").unwrap();
+    fs::write(dir.join("0002_items_note.sql"), "ALTER TABLE items ADD COLUMN note TEXT NOT NULL DEFAULT ''\n-- no final semicolon").unwrap();
+    let mock = Mock::start();
+    let migrate = |extra: &[&str]| {
+        let mut args = vec!["d1", "migrate", "APP_DB"];
+        args.extend_from_slice(extra);
+        hermet(&site, &repo, &mock, &args)
+    };
+
+    // 1. An empty database. --plan first: the resolved database and both files, and nothing written (no history table)
+    let (code, out) = migrate(&["--plan"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Database: APP_DB -> migrate-site-db (11111111-2222-3333-4444-555555555555), mode default"), "{out}");
+    assert!(out.contains("hermet_d1_migrations does not exist yet") && out.contains("to apply: 0001_items.sql") && out.contains("to apply: 0002_items_note.sql") && out.contains("Plan: 2 file(s) to apply. Nothing was written"), "{out}");
+    assert!(mock.writes().is_empty(), "--plan wrote: {:?}", mock.writes());
+    // --check: the same plan, nothing written, and exit status 1 while files are not applied
+    mock.clear_log();
+    let (code, out) = migrate(&["--check"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("Plan: 2 file(s) to apply") && out.contains("Not applied yet: 0001_items.sql, 0002_items_note.sql. Apply with: hermet d1 migrate APP_DB"), "{out}");
+    assert!(mock.writes().is_empty(), "--check wrote: {:?}", mock.writes());
+    mock.clear_log();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("applied: 0001_items.sql") && out.contains("applied: 0002_items_note.sql") && out.contains("Applied 2 file(s)"), "{out}");
+    let q = mock.queries();
+    assert!(q[0].starts_with("SELECT name FROM sqlite_master"), "{q:?}");
+    assert!(q[1].starts_with("CREATE TABLE IF NOT EXISTS hermet_d1_migrations"), "{q:?}");
+    // Each file is one batch with its record (an element of its own), and its record is read back before the next file
+    assert_eq!(q[2], "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n || INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)");
+    assert!(q[3].starts_with("SELECT name, sha256 FROM hermet_d1_migrations"), "{}", q[3]);
+    assert!(q[4].starts_with("ALTER TABLE items ADD COLUMN note") && q[4].ends_with("-- no final semicolon || INSERT INTO hermet_d1_migrations (name, sha256) VALUES (?1, ?2)"), "{}", q[4]);
+    assert_eq!(q.len(), 6, "{q:?}");
+    assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql"]);
+
+    // 2. Run again: nothing to apply, nothing written
+    mock.clear_log();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("applied already: 0001_items.sql") && out.contains("Nothing to apply"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+    // Everything applied: --check passes, and writes nothing
+    let (code, out) = migrate(&["--check"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Plan: 0 file(s) to apply") && !out.contains("Not applied yet"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+
+    // 3. A file that fails: neither it nor the files after it are applied
+    fs::write(dir.join("0003_bad.sql"), "CREATE TABLE ok_part (x);\nINSERT INTO nope VALUES (1); -- FAIL_HERE\n").unwrap();
+    fs::write(dir.join("0004_after.sql"), "CREATE TABLE after_bad (x);\n").unwrap();
+    mock.clear_log();
+    let (code, out) = migrate(&["--plan"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("to apply: 0003_bad.sql") && out.contains("to apply: 0004_after.sql") && out.contains("Nothing was written"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+    mock.clear_log();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("Failed: 0003_bad.sql (D1 refused it: HTTP 200: no such table: nope: SQLITE_ERROR (7500)). It was not applied"), "{out}");
+    assert!(out.contains("neither were the 1 file(s) after it"), "{out}");
+    assert!(!mock.queries().iter().any(|q| q.contains("after_bad")), "0004 was sent: {:?}", mock.queries());
+    assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql"]);
+    // Fixed, run again: 0003 and 0004, once each
+    fs::write(dir.join("0003_bad.sql"), "CREATE TABLE ok_part (x);\n").unwrap();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("applied: 0003_bad.sql") && out.contains("applied: 0004_after.sql"), "{out}");
+    assert_eq!(mock.applied(), ["0001_items.sql", "0002_items_note.sql", "0003_bad.sql", "0004_after.sql"]);
+
+    // 4. The answer is lost after the batch was applied: the history says so, and the next file follows
+    fs::write(dir.join("0005_lost.sql"), "CREATE TABLE lost (x); -- LOSE_ANSWER\n").unwrap();
+    fs::write(dir.join("0006_next.sql"), "CREATE TABLE next_one (x);\n").unwrap();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("applied: 0005_lost.sql (the answer was lost") && out.contains("applied: 0006_next.sql"), "{out}");
+    assert_eq!(mock.applied().iter().filter(|n| *n == "0005_lost.sql").count(), 1);
+    // Lost, and the history cannot be read: the result is unknown
+    fs::write(dir.join("0007_unknown.sql"), "CREATE TABLE unknown (x); -- LOSE_ALL\n").unwrap();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("Failed: 0007_unknown.sql") && out.contains("The result is unknown: run hermet d1 migrate APP_DB --plan"), "{out}");
+    mock.state.lock().unwrap().broken = false;
+    fs::remove_file(dir.join("0007_unknown.sql")).unwrap();
+    // Lost, and no record yet (D1 may still be applying it): unknown as well, not "not applied"
+    fs::write(dir.join("0007_pending.sql"), "CREATE TABLE pending (x); -- LOSE_PENDING\n").unwrap();
+    fs::write(dir.join("0008_after_pending.sql"), "CREATE TABLE after_pending (x);\n").unwrap();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("Failed: 0007_pending.sql (no answer:") && out.contains("There is no record of it yet, but D1 may still be applying it"), "{out}");
+    assert!(out.contains("The result is unknown: run hermet d1 migrate APP_DB --plan before anything else") && out.contains("The 1 file(s) after it were not sent"), "{out}");
+    assert!(!out.contains("It was not applied"), "{out}");
+    assert!(!mock.queries().iter().any(|q| q.contains("after_pending")), "0008 was sent: {:?}", mock.queries());
+    // D1 finishes it: --plan shows it applied, and the next run goes on from the file after it
+    {
+        let mut s = mock.state.lock().unwrap();
+        let record = s.pending.take().unwrap();
+        s.history.push(record);
+    }
+    let (code, out) = migrate(&["--plan"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("applied already: 0007_pending.sql") && out.contains("to apply: 0008_after_pending.sql"), "{out}");
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("applied: 0008_after_pending.sql") && !out.contains("applied: 0007_pending.sql"), "{out}");
+    assert_eq!(mock.applied().iter().filter(|n| *n == "0007_pending.sql").count(), 1);
+
+    // 5. A recorded file whose content changed: stops before any write
+    fs::write(dir.join("0001_items.sql"), "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT);\n").unwrap();
+    fs::write(dir.join("0009_more.sql"), "CREATE TABLE more (x);\n").unwrap();
+    mock.clear_log();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("already applied, but the file changed since: 0001_items.sql") && out.contains("No migration was applied"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+    let _ = fs::remove_dir_all(site.parent().unwrap());
+}
+
+/// `--mark-applied`: a database whose tables were made some other way gets the files recorded without running them, and
+/// only when every table and index the files create is the same in the database.
+#[test]
+fn files_are_marked_as_applied_only_when_the_database_already_has_what_they_create() {
+    let (site, repo) = site("mark");
+    let dir = site.join("db/migrations/APP_DB");
+    fs::write(dir.join("0001_items.sql"), "-- the items\nCREATE TABLE IF NOT EXISTS items (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL\n);\nCREATE INDEX IF NOT EXISTS items_name ON items (name);\n").unwrap();
+    fs::write(dir.join("0002_rows.sql"), "INSERT INTO items (id, name) VALUES (1, 'first');\n").unwrap();
+    let mock = Mock::start();
+    let migrate = |extra: &[&str]| {
+        let mut args = vec!["d1", "migrate", "APP_DB", "--mark-applied"];
+        args.extend_from_slice(extra);
+        hermet(&site, &repo, &mock, &args)
+    };
+    let set_schema = |schema: &[(&str, &str)]| mock.state.lock().unwrap().schema = schema.iter().map(|(n, d)| (n.to_string(), d.to_string())).collect();
+
+    // 1. The database lacks the index, and its table has another column list: nothing is recorded
+    set_schema(&[("items", "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")]);
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("items is defined differently in the database") && out.contains("items_name is not in the database") && out.contains("2 problem(s). Nothing was recorded"), "{out}");
+    assert!(mock.writes().is_empty() && mock.applied().is_empty(), "{:?}", mock.writes());
+
+    // 2. The same definitions (one line, the name quoted, as sqlite_master may hold them). --plan: the comparison, no write
+    set_schema(&[("items", "CREATE TABLE \"items\" (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"), ("items_name", "CREATE INDEX items_name ON items (name)")]);
+    mock.clear_log();
+    let (code, out) = migrate(&["--plan"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("0001_items.sql: 2 definition(s) the same in the database (items, items_name)") && out.contains("0002_rows.sql: 0 definition(s) the same in the database; 1 other statement(s) not checked"), "{out}");
+    assert!(out.contains("Plan: 2 file(s) to record as applied, without running them. Nothing was written"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+
+    // 3. Recorded: the history table and the two records, and none of the files' SQL
+    mock.clear_log();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("recorded as applied (not run): 0001_items.sql") && out.contains("Recorded 2 file(s)"), "{out}");
+    let writes = mock.writes();
+    assert!(writes.len() == 3 && writes[0].starts_with("CREATE TABLE IF NOT EXISTS hermet_d1_migrations") && writes[1] == "RECORD 0001_items.sql" && writes[2] == "RECORD 0002_rows.sql", "{writes:?}");
+    assert_eq!(mock.applied(), ["0001_items.sql", "0002_rows.sql"]);
+
+    // 3b. Files after those: a table one file makes and a later one drops, a table a later file alters, an index on the
+    // dropped table. The database holds what all of them leave, so those are not compared (and not refused)
+    fs::write(dir.join("0003_drafts.sql"), "CREATE TABLE drafts (id INTEGER PRIMARY KEY);\nCREATE INDEX drafts_id ON drafts (id);\nCREATE TABLE notes (id INTEGER PRIMARY KEY);\nCREATE TABLE kept (id INTEGER PRIMARY KEY);\n").unwrap();
+    fs::write(dir.join("0004_changes.sql"), "DROP TABLE IF EXISTS drafts;\nALTER TABLE notes ADD COLUMN body TEXT;\n").unwrap();
+    set_schema(&[
+        ("items", "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"),
+        ("items_name", "CREATE INDEX items_name ON items (name)"),
+        ("notes", "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"),
+        ("kept", "CREATE TABLE kept (id INTEGER PRIMARY KEY)"),
+    ]);
+    mock.clear_log();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("0003_drafts.sql: 1 definition(s) the same in the database (kept); 1 altered by a later statement: in the database, definition not compared (notes); 2 dropped by a later statement, and gone (drafts, drafts_id)"),
+        "{out}"
+    );
+    assert_eq!(mock.applied(), ["0001_items.sql", "0002_rows.sql", "0003_drafts.sql", "0004_changes.sql"]);
+
+    // 3c. A table a later file alters must still be in the database, with the column that file adds. A database
+    // without it (a new one, or the wrong binding) gets nothing recorded (before 2026-11-29 the files were recorded)
+    fs::write(dir.join("0005_things.sql"), "CREATE TABLE things (id INTEGER PRIMARY KEY);\n").unwrap();
+    fs::write(dir.join("0006_things_note.sql"), "ALTER TABLE things ADD COLUMN note TEXT;\n").unwrap();
+    let with = |things: Option<&str>| {
+        let mut schema = vec![
+            ("items", "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"),
+            ("items_name", "CREATE INDEX items_name ON items (name)"),
+            ("notes", "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"),
+            ("kept", "CREATE TABLE kept (id INTEGER PRIMARY KEY)"),
+        ];
+        schema.extend(things.map(|t| ("things", t)));
+        set_schema(&schema);
+    };
+    for (things, said) in [(None, "things is not in the database"), (Some("CREATE TABLE things (id INTEGER PRIMARY KEY)"), "things has no column note in the database")] {
+        with(things);
+        mock.clear_log();
+        let (code, out) = migrate(&[]);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(out.contains(said) && out.contains("Nothing was recorded"), "{out}");
+        assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+    }
+    with(Some("CREATE TABLE things (id INTEGER PRIMARY KEY, note TEXT)"));
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("0005_things.sql: 0 definition(s) the same in the database; 1 altered by a later statement: in the database, definition not compared (things)"), "{out}");
+    assert_eq!(mock.applied().len(), 6);
+
+    // 3d. A file made of an ALTER alone, when every file before it is recorded: what it does is checked from the file
+    // that made the table, recorded or not. The column it drops is still in the database: nothing is recorded
+    // (before 2026-11-29 only the files to record were compared, and this one has nothing to compare)
+    fs::write(dir.join("0007_things_drop_note.sql"), "ALTER TABLE things DROP COLUMN note;\n").unwrap();
+    mock.clear_log();
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("0005_things.sql (recorded already)") && out.contains("things still has the column note in the database") && out.contains("Nothing was recorded"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+    // Dropped in the database too: recorded, and the recorded files are not listed again
+    with(Some("CREATE TABLE things (id INTEGER PRIMARY KEY)"));
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("0007_things_drop_note.sql: 0 definition(s) the same in the database; 1 other statement(s) not checked") && !out.contains("recorded already"), "{out}");
+    assert_eq!(mock.applied().len(), 7);
+    // A table one of the recorded files made, missing from the database: refused, though the file to record has no definition
+    fs::write(dir.join("0008_rows.sql"), "INSERT INTO kept (id) VALUES (1);\n").unwrap();
+    set_schema(&[("items", "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)"), ("items_name", "CREATE INDEX items_name ON items (name)"), ("notes", "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)"), ("things", "CREATE TABLE things (id INTEGER PRIMARY KEY)")]);
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("0003_drafts.sql (recorded already)") && out.contains("kept is not in the database"), "{out}");
+    fs::remove_file(dir.join("0008_rows.sql")).unwrap();
+    with(Some("CREATE TABLE things (id INTEGER PRIMARY KEY)"));
+
+    // 4. After that the ordinary command has nothing to apply, and --mark-applied nothing to record
+    mock.clear_log();
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB"]);
+    assert!(code == Some(0) && out.contains("Nothing to apply"), "{out}");
+    let (code, out) = migrate(&[]);
+    assert!(code == Some(0) && out.contains("Nothing to record"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+    let _ = fs::remove_dir_all(site.parent().unwrap());
+}
+
+#[test]
+fn nothing_is_sent_for_an_unknown_binding_a_local_database_or_a_misnamed_file() {
+    let (site, repo) = site("refused");
+    let dir = site.join("db/migrations/APP_DB");
+    fs::write(dir.join("0001_items.sql"), "CREATE TABLE items (id INTEGER PRIMARY KEY);\n").unwrap();
+    let mock = Mock::start();
+    // A binding the mode does not have
+    fs::create_dir_all(site.join("db/migrations/OTHER")).unwrap();
+    fs::write(site.join("db/migrations/OTHER/0001_x.sql"), "CREATE TABLE x (y);").unwrap();
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "OTHER"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("mode default binds no D1 database to OTHER (its D1 bindings: APP_DB)") && out.contains("No Cloudflare API was called"), "{out}");
+    // A local-only database ID
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--mode", "local"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("(local-app-db) is not a real database's (a UUID)"), "{out}");
+    // A misnamed file: stops before the checks
+    fs::write(dir.join("schema.sql"), "CREATE TABLE s (x);").unwrap();
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB"]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("schema.sql: a migration file is named NNNN_name.sql"), "{out}");
+    assert!(mock.queries().is_empty(), "{:?}", mock.queries());
+    fs::remove_file(dir.join("schema.sql")).unwrap();
+    // A database with Wrangler's history and not Hermet's: stops before any write
+    mock.state.lock().unwrap().wrangler = true;
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("has Wrangler's migration history (d1_migrations) and none of Hermet's") && out.contains("--mark-applied"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+    // --check stops there too (exit 1), and writes nothing
+    let (code, _) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--check"]);
+    assert_eq!(code, Some(1));
+    // --mark-applied is the way onto such a database: it compares, runs nothing, and records
+    fs::write(dir.join("0001_items.sql"), "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'a, b');\n").unwrap();
+    // A default that differs only by a space inside its quotes is another definition: nothing is recorded
+    mock.state.lock().unwrap().schema = vec![("items".to_string(), "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'a,b')".to_string())];
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--mark-applied"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("items is defined differently in the database"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+    mock.state.lock().unwrap().schema = vec![("items".to_string(), "CREATE TABLE items (id INTEGER PRIMARY KEY,  name TEXT NOT NULL DEFAULT 'a, b')".to_string())];
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--mark-applied"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Wrangler's table is left as it is") && out.contains("recorded as applied (not run): 0001_items.sql"), "{out}");
+    assert_eq!(mock.applied(), ["0001_items.sql"]);
+    // With Hermet's history there, the ordinary command and --check work again
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--check"]);
+    assert_eq!(code, Some(0), "{out}");
+    // --check and --mark-applied together are refused as arguments (exit 2), before anything is read
+    mock.clear_log();
+    let (code, out) = hermet(&site, &repo, &mock, &["d1", "migrate", "APP_DB", "--check", "--mark-applied"]);
+    assert_eq!(code, Some(2), "{out}");
+    assert!(out.contains("--check and --mark-applied cannot be used together") && mock.queries().is_empty(), "{out}");
+    let _ = fs::remove_dir_all(site.parent().unwrap());
+}

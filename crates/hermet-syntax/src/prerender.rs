@@ -1,0 +1,1315 @@
+//! Rules for static generation (`Page::prerender` and static generation in `hermet build`; plan 5.8, 6.1). Used by both the runtime (Gate) and the generator.
+//!
+//! - Mapping between generated URLs and the files placed in Static Assets (`output_file`, `served_url`)
+//! - Checks on the final HTML actually served and on `_headers` (`check_page`, `headers_problems`)
+
+/// Limits on Static Assets `_headers` (a Cloudflare Workers limit. Checked against the docs on 2026-11-21)
+pub const HEADERS_MAX_RULES: usize = 100;
+pub const HEADERS_MAX_LINE: usize = 2000;
+/// Maps a URL to generate (`/guide/a/` etc.) to a file in `.hermet/public`.
+/// If it ends with `/`, `<path>/index.html` (Static Assets serves it at `/<path>/` and redirects `/<path>` there with 307),
+/// otherwise `<path>.html` (served at `/<path>`). `/` is `index.html`.
+///
+/// Allowed characters are alphanumerics, `-._~`, and `/` as the segment separator. Empty segments, segments starting with `.`, and segments Hermet uses (`assets`, `static`, `__hermet`) are not allowed.
+pub fn output_file(path: &str) -> Result<String, String> {
+    if path == "/" {
+        return Ok("index.html".to_string());
+    }
+    let Some(rest) = path.strip_prefix('/') else { return Err(format!("{path:?} does not start with /")) };
+    let (body, dir) = match rest.strip_suffix('/') {
+        Some(b) => (b, true),
+        None => (rest, false),
+    };
+    for seg in body.split('/') {
+        if seg.is_empty() {
+            return Err(format!("{path:?} has an empty segment"));
+        }
+        if seg.starts_with('.') {
+            return Err(format!("{path:?} has a segment starting with ."));
+        }
+        if !seg.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~".contains(&c)) {
+            return Err(format!("{path:?} contains a character that is not allowed (only alphanumerics, -._~, and /)"));
+        }
+    }
+    let first = body.split('/').next().unwrap_or("");
+    if ["assets", "static", "__hermet"].contains(&first) {
+        return Err(format!("{path:?} is under a path reserved by Hermet (/assets/, /static/, /__hermet/)"));
+    }
+    if !dir && body.ends_with(".html") {
+        return Err(format!("{path:?} ends with .html (Static Assets redirects to the URL without .html, so write that URL)"));
+    }
+    Ok(if dir { format!("{body}/index.html") } else { format!("{body}.html") })
+}
+
+/// Maps an HTML file in `.hermet/public` to the URL Static Assets serves it at (the inverse of `output_file`). `None` if it is not HTML.
+pub fn served_url(file: &str) -> Option<String> {
+    let file = file.trim_start_matches('/');
+    if file == "index.html" {
+        return Some("/".to_string());
+    }
+    if let Some(dir) = file.strip_suffix("/index.html") {
+        return Some(format!("/{dir}/"));
+    }
+    file.strip_suffix(".html").map(|p| format!("/{p}"))
+}
+
+/// A `_headers` rule: the URL and the list of headers.
+pub type Rule = (String, Vec<(String, String)>);
+
+/// URL pattern of the rule for serving SVG (matches `.svg` at any depth. One rule covers it, so it does not use up the 100-rule `_headers` limit).
+pub const SVG_RULE_URL: &str = "/*.svg";
+/// The CSP added to SVG (2026-11-23. Checked in a local Chromium). Opened directly by URL, an SVG is a document that can run script on the
+/// same origin as the site (it does not run when loaded as `<img>` or a favicon). `default-src 'none'` blocks script and external loads,
+/// `style-src 'unsafe-inline'` allows only `<style>` and `style` attributes inside the SVG, and `sandbox` blocks script in the directly opened
+/// document and isolates its origin.
+pub const SVG_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+/// The SVG rule (in `_headers` syntax). Hermet adds this same rule for SVG in `static/` and for SVG placed by static generation.
+pub fn svg_rule() -> String {
+    format_rule(SVG_RULE_URL, &[("Content-Security-Policy".into(), SVG_CSP.into()), ("X-Content-Type-Options".into(), "nosniff".into())])
+}
+
+/// Whether a `_headers` rule URL pattern matches the path (same rules as Cloudflare serving: `*` matches any number of characters,
+/// `:name` (starts with a letter, followed by alphanumerics and `_`) matches one segment without `/`). Patterns starting with `https://` (with a host) are treated as not matching here.
+pub fn rule_matches(pattern: &str, path: &str) -> bool {
+    fn go(p: &[char], s: &[char]) -> bool {
+        match p.first() {
+            None => s.is_empty(),
+            Some('*') => (0..=s.len()).rev().any(|i| go(&p[1..], &s[i..])),
+            Some(':') if p.get(1).is_some_and(|c| c.is_ascii_alphabetic()) => {
+                let name = 1 + p[2..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').count();
+                let seg = s.iter().take_while(|c| **c != '/').count();
+                (1..=seg).rev().any(|i| go(&p[1 + name..], &s[i..]))
+            }
+            Some(c) => s.first() == Some(c) && go(&p[1..], &s[1..]),
+        }
+    }
+    pattern.starts_with('/') && go(&pattern.chars().collect::<Vec<_>>(), &path.chars().collect::<Vec<_>>())
+}
+
+/// The path part of a rule with a host (normalized `https://host/path`). `None` if it has no host.
+fn host_rule_path(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("https://")?;
+    Some(rest.find('/').map_or("/", |i| &rest[i..]))
+}
+
+/// The normalization Wrangler applies to the path of a rule URL (same as `new URL("//" + path, "relative://").pathname`. 2026-11-23. Checked with Node 26).
+/// Drops tabs and newlines, drops everything from `?` and `#`, collapses `.` and `..` segments, and percent-encodes whitespace, `"`, `<`, `>`, `^`, `` ` ``, `{`, `}`, control characters, and non-ASCII.
+fn normalize_path(path: &str) -> String {
+    let path: String = path.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    let path = if path.starts_with('/') { path } else { format!("/{path}") };
+    let end = path.find(['?', '#']).unwrap_or(path.len());
+    let segs: Vec<&str> = path[1..end].split('/').collect();
+    let mut out: Vec<String> = Vec::new();
+    for (i, seg) in segs.iter().enumerate() {
+        let last = i + 1 == segs.len();
+        let lower = seg.to_ascii_lowercase();
+        if matches!(lower.as_str(), ".." | ".%2e" | "%2e." | "%2e%2e") {
+            out.pop();
+            if last {
+                out.push(String::new());
+            }
+        } else if matches!(lower.as_str(), "." | "%2e") {
+            if last {
+                out.push(String::new());
+            }
+        } else {
+            let mut enc = String::new();
+            for c in seg.chars() {
+                if (c as u32) < 0x20 || (c as u32) > 0x7e || " \"<>^`{}".contains(c) {
+                    let mut buf = [0u8; 4];
+                    for b in c.encode_utf8(&mut buf).bytes() {
+                        enc.push_str(&format!("%{b:02X}"));
+                    }
+                } else {
+                    enc.push(c);
+                }
+            }
+            out.push(enc);
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+/// Maps a file (path from the public directory with a leading `/`, not encoded) to the only URL path at which Cloudflare Static Assets
+/// returns 200 (same as asset-worker's encodePath: encodeURIComponent per segment; `#` becomes `%23`, a space `%20`).
+/// Other spellings (`/favicon.%73vg` etc.) are redirected to this path with 307, so rules only need to be matched against this path (2026-11-23. Checked with wrangler dev).
+pub fn served_pathname(file: &str) -> String {
+    let encode = |seg: &str| -> String {
+        seg.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    };
+    file.split('/').map(encode).collect::<Vec<_>>().join("/")
+}
+
+/// The rule URL Wrangler uses (normalized). `None` if Wrangler or Cloudflare serving drops the whole rule:
+/// does not start with `/` or `https://`, a host with a port, two or more `*`, both `*` and `:splat`, or two or more `:name` with the same name.
+fn rule_key(line: &str) -> Option<String> {
+    let key = if let Some(rest) = line.strip_prefix("https://") {
+        let rest = rest.trim_start_matches('/');
+        let i = rest.find('/').unwrap_or(rest.len());
+        let (host, path) = (&rest[..i], rest.get(i + 1..).unwrap_or(""));
+        let port = host.rsplit_once(':').is_some_and(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        if host.is_empty() || port {
+            return None;
+        }
+        format!("https://{host}{}", normalize_path(path))
+    } else if line.starts_with('/') {
+        normalize_path(line)
+    } else {
+        return None;
+    };
+    let stars = key.matches('*').count();
+    let mut names: Vec<String> = Vec::new();
+    let chars: Vec<char> = key.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if *c == ':' && chars.get(i + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            names.push(chars[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').collect());
+        }
+    }
+    if stars > 1 || (stars == 1 && names.iter().any(|n| n == "splat")) {
+        return None;
+    }
+    let n = names.len();
+    names.sort();
+    names.dedup();
+    (names.len() == n).then_some(key)
+}
+
+/// One `_headers` rule: from a URL line up to just before the next URL line.
+#[derive(Debug, Clone)]
+pub struct HeaderBlock {
+    /// The URL line (with surrounding whitespace removed).
+    pub url: String,
+    /// Range of lines (0-based; indices into `text.lines()`). From the URL line up to just before the next URL line.
+    pub lines: std::ops::Range<usize>,
+    /// The URL Wrangler uses (normalized). `None` if the whole rule is dropped.
+    key: Option<String>,
+    /// Headers to add (as in Wrangler, names are lowercase; repeated names are joined with `, `).
+    set: Vec<(String, String)>,
+    /// Headers to remove (`! name`, as accepted by Wrangler).
+    unset: Vec<String>,
+    /// All names on lines starting with `!` (lowercase). Includes forms Wrangler does not accept (so the checks are not loosened).
+    detach_any: Vec<String>,
+}
+
+/// Splits `_headers` into rules using the same rules as Wrangler (2026-11-23. Checked against Wrangler 4.162.0's parseHeaders and
+/// miniflare's asset-worker). Cleanup (removing the previous run's rules) uses the same splitting.
+/// - Lines are read with surrounding whitespace removed (indentation does not matter). Empty lines, `#` lines, and lines over 2,000 characters are skipped
+/// - A line starting with `/` or `something://` is a URL. If the URL is invalid, the lines up to the next URL are not used
+/// - A line containing `:` is `name: value` (not used if the name has whitespace or the name or value is empty). `! name` is a removal line
+/// - URLs after the rule count reaches 100 are not used
+pub fn header_blocks(text: &str) -> Vec<HeaderBlock> {
+    read_blocks(text, HEADERS_MAX_RULES)
+}
+
+/// The body of [`header_blocks`]. URLs after reaching `limit` rules are not used (Wrangler's rule). When folding rules, the rules
+/// are compared exactly as written, so they are not cut at the limit (the limit is checked separately after folding).
+fn read_blocks(text: &str, limit: usize) -> Vec<HeaderBlock> {
+    let mut blocks: Vec<HeaderBlock> = Vec::new();
+    let mut used = 0;
+    let mut stopped = false;
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, raw) in lines.iter().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.encode_utf16().count() > HEADERS_MAX_LINE {
+            continue;
+        }
+        let is_url = line.starts_with('/') || line.split_once("://").is_some_and(|(scheme, _)| !scheme.is_empty() && !scheme.contains(char::is_whitespace));
+        if is_url {
+            if let Some(prev) = blocks.last_mut() {
+                prev.lines.end = i;
+            }
+            if used >= limit {
+                stopped = true;
+            }
+            if blocks.last().is_some_and(|b| b.key.is_some() && (!b.set.is_empty() || !b.unset.is_empty())) {
+                used += 1;
+            }
+            let key = if stopped { None } else { rule_key(line) };
+            blocks.push(HeaderBlock { url: line.to_string(), lines: i..lines.len(), key, set: Vec::new(), unset: Vec::new(), detach_any: Vec::new() });
+            continue;
+        }
+        let Some(b) = blocks.last_mut() else { continue };
+        if b.key.is_none() {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('!') {
+            b.detach_any.push(name.split(':').next().unwrap_or("").trim().to_ascii_lowercase());
+        }
+        match line.split_once(':') {
+            None => {
+                if let Some(name) = line.strip_prefix("! ") {
+                    b.unset.push(name.to_string());
+                }
+            }
+            Some((name, value)) => {
+                let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+                if name.is_empty() || name.contains(' ') || value.is_empty() {
+                    continue;
+                }
+                match b.set.iter_mut().find(|(k, _)| *k == name) {
+                    Some((_, v)) => *v = format!("{v}, {value}"),
+                    None => b.set.push((name, value.to_string())),
+                }
+            }
+        }
+    }
+    blocks
+}
+
+/// The list of rules Wrangler passes to Cloudflare (normalized URL and its rule). Invalid rules and rules without headers are excluded.
+/// A later rule with the same URL replaces an earlier one (its position in the list is where it first appeared).
+fn configured(blocks: &[HeaderBlock]) -> Vec<(&str, &HeaderBlock)> {
+    let mut out: Vec<(&str, &HeaderBlock)> = Vec::new();
+    for b in blocks {
+        let Some(key) = b.key.as_deref() else { continue };
+        if b.set.is_empty() && b.unset.is_empty() {
+            continue;
+        }
+        match out.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = b,
+            None => out.push((key, b)),
+        }
+    }
+    out
+}
+
+/// For each served URL (not encoded; `/guide/a/` etc.), the headers actually attached. Passed to the page CSP check ([`check_page`]).
+/// Additions and removal lines (`! name`) from other rules are included too. Rules with a host are added once per case in [`host_scopes`] (once if identical).
+pub fn served_rules(text: &str, urls: &[String]) -> Vec<Rule> {
+    let blocks = header_blocks(text);
+    let scopes = host_scopes(&blocks);
+    let mut out: Vec<Rule> = Vec::new();
+    for url in urls {
+        for scope in &scopes {
+            let rule = (url.clone(), served_headers(&blocks, url, scope));
+            if !out.contains(&rule) {
+                out.push(rule);
+            }
+        }
+    }
+    out
+}
+
+/// Which rules with a host are treated as matching. A request has one host, so each host is checked separately
+/// (a header added by another host's rule is not treated as undoing a header removed by one host's rule. 2026-11-23. Review of 2635681).
+#[derive(Debug, Clone, PartialEq)]
+enum HostScope {
+    /// None match (a host not written in any rule)
+    None,
+    /// Only rules whose host part equals this string match
+    Only(String),
+    /// All match (for when a `:name` host overlaps other hosts)
+    All,
+}
+
+impl HostScope {
+    fn includes(&self, key: &str) -> bool {
+        match self {
+            HostScope::None => false,
+            HostScope::Only(h) => rule_host(key) == Some(h.as_str()),
+            HostScope::All => true,
+        }
+    }
+}
+
+/// The host part of a rule with a host (normalized `https://host/path`).
+fn rule_host(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("https://")?;
+    Some(&rest[..rest.find('/').unwrap_or(rest.len())])
+}
+
+/// All cases to check: no host's rules match, for each host only that host's rules match, and all match.
+fn host_scopes(blocks: &[HeaderBlock]) -> Vec<HostScope> {
+    let mut out = vec![HostScope::None];
+    for (key, _) in configured(blocks) {
+        if let Some(h) = rule_host(key) {
+            let scope = HostScope::Only(h.to_string());
+            if !out.contains(&scope) {
+                out.push(scope);
+            }
+        }
+    }
+    if out.len() > 1 {
+        out.push(HostScope::All);
+    }
+    out
+}
+
+/// Headers `_headers` attaches when serving the file at `path` (names lowercase, in the order attached). As in Cloudflare's asset-worker,
+/// matching rules are applied in order: removal lines delete, and add lines replace the first time a name is added and append after that.
+/// `scope`: which rules with a host are treated as matching ([`host_scopes`]).
+fn served_headers(blocks: &[HeaderBlock], path: &str, scope: &HostScope) -> Vec<(String, String)> {
+    served_headers_at(blocks, &served_pathname(path), scope)
+}
+
+/// Same as [`served_headers`], but `req` is passed in the form matched against rules when serving (the encoded path).
+fn served_headers_at(blocks: &[HeaderBlock], req: &str, scope: &HostScope) -> Vec<(String, String)> {
+    let req = req.to_string();
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for (key, b) in configured(blocks) {
+        let hit = match host_rule_path(key) {
+            Some(p) => scope.includes(key) && rule_matches(p, &req),
+            None => rule_matches(key, &req),
+        };
+        if !hit {
+            continue;
+        }
+        for name in &b.unset {
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name.trim()));
+        }
+        for (k, v) in &b.set {
+            if !seen.contains(k) {
+                headers.retain(|(h, _)| h != k);
+                seen.push(k.clone());
+            }
+            headers.push((k.clone(), v.clone()));
+        }
+    }
+    headers
+}
+
+/// Whether the restrictions SVG needs take effect with the served headers: one of the CSPs is [`SVG_CSP`], and every `X-Content-Type-Options` value is `nosniff`.
+/// Browsers only look at the first `X-Content-Type-Options` value. The order in which Cloudflare applies rules is not necessarily the order in `_headers`
+/// (2026-11-23, checked in production: when both /x/a/ and /x/* add it, production puts the wildcard's value first), so to work whichever value comes first,
+/// this passes only when all of them are `nosniff`.
+fn svg_headers_ok(headers: &[(String, String)]) -> bool {
+    let values = |name: &str| headers.iter().filter(|(k, _)| k == name).flat_map(|(_, v)| v.split(',')).map(|v| v.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    let nosniff = values("x-content-type-options");
+    values("content-security-policy").iter().any(|p| p.eq_ignore_ascii_case(SVG_CSP)) && !nosniff.is_empty() && nosniff.iter().all(|v| v.eq_ignore_ascii_case("nosniff"))
+}
+
+/// If any rule that may match the page (`url` is the unencoded served URL) removes its CSP (`! Content-Security-Policy`), the reason.
+/// The order in which Cloudflare applies rules is not fixed, so the CSP can be removed even if another rule adds it back (2026-11-23).
+/// Rules with a host are counted as possibly matching on any host.
+pub fn csp_detach_problem(url: &str, headers_text: &str) -> Option<String> {
+    let req = served_pathname(url);
+    header_blocks(headers_text).iter().find_map(|b| {
+        let key = b.key.as_deref()?;
+        (b.detach_any.iter().any(|n| n == "content-security-policy") && rule_matches(host_rule_path(key).unwrap_or(key), &req)).then(|| {
+            format!("{url}: the _headers rule {} removes content-security-policy (Cloudflare does not apply rules in a fixed order, so it can be removed even if another rule adds it back)", b.url)
+        })
+    })
+}
+
+/// Checks that the required restrictions apply to a published SVG (`path` is the path from the public directory with a leading `/`, not encoded). If not, the reason.
+/// Required: with the headers actually attached under Wrangler and Cloudflare rules, [`SVG_CSP`] and `nosniff` take effect (for rules with a host,
+/// in every per-host case; [`host_scopes`]). Also, no rule that may match removes either of them (`! name`).
+/// Other rules may add a different CSP on top (browsers enforce every CSP, so it only gets stricter).
+pub fn svg_problem(path: &str, headers_text: &str) -> Option<String> {
+    // Rule URLs are case-sensitive, so the SVG rule (/*.svg) does not match .SVG
+    if !path.ends_with(".svg") {
+        return Some(format!("{path}: use a lowercase .svg extension (otherwise the SVG rule {SVG_RULE_URL} does not match)"));
+    }
+    let blocks = header_blocks(headers_text);
+    let req = served_pathname(path);
+    for b in &blocks {
+        let Some(key) = b.key.as_deref() else { continue };
+        if let Some(name) = b.detach_any.iter().find(|n| *n == "content-security-policy" || *n == "x-content-type-options") {
+            if rule_matches(host_rule_path(key).unwrap_or(key), &req) {
+                return Some(format!("{path}: the _headers rule {} removes {name} (an SVG opened directly is a document in which scripts can run, so it must not be removed)", b.url));
+            }
+        }
+    }
+    if host_scopes(&blocks).iter().any(|scope| !svg_headers_ok(&served_headers(&blocks, path, scope))) {
+        return Some(format!(
+            "{path}: the required restriction is not applied to this SVG (no rule, an invalid rule URL, replaced by a later rule with the same URL, another rule setting X-Content-Type-Options to a value other than nosniff, and so on). _headers needs the following rule (Hermet's build and static generation add it automatically):\n{}",
+            svg_rule()
+        ));
+    }
+    None
+}
+
+/// The URLs (not encoded) Static Assets answers for a file in the public directory (`rel` is the path from the public directory).
+/// For an HTML page, the page's URL (200) and URLs that redirect to it (307: the form of the default html_handling auto-trailing-slash, and
+/// other forms that can occur, repeated `/`). For other files, only `/<rel>`. Redirects from other `%` spellings (`/x/%61/`) are not included
+/// ([`fold_page_rules`] allows exactly that difference).
+fn answered_urls(rel: &str) -> (Vec<String>, Option<String>) {
+    let Some(url) = served_url(rel) else { return (vec![format!("/{rel}")], None) };
+    let mut v = vec![url.clone()];
+    if url == "/" {
+        v.extend(["/index.html".to_string(), "/index".to_string(), "//".to_string()]);
+    } else if let Some(base) = url.strip_suffix('/') {
+        let last = base.rfind('/').unwrap_or(0);
+        v.extend([base.to_string(), format!("{url}index.html"), format!("{url}index"), format!("{url}/"), format!("{}/{}", &base[..=last], &url[last + 1..])]);
+    } else {
+        v.extend([format!("{url}.html"), format!("{url}/")]);
+    }
+    (v, Some(url))
+}
+
+/// Headers allowed in folded rules: only the 4 Hermet adds to page responses (same as the Gate and `write_prerendered`). Rules with headers the site
+/// added in middleware (`permissions-policy` etc.) are not folded (to limit headers that can be attached to redirects to these 4).
+pub const FOLDABLE_HEADERS: [&str; 4] = ["content-security-policy", "x-content-type-options", "referrer-policy", "cache-control"];
+
+/// Redirect sources in `_redirects` (fixed URLs only; in the form matched against rules when serving = the normalized, still-encoded path). As in Wrangler 4.162.0's parseRedirects, a trailing ` # …`
+/// is dropped, `/` is prepended if missing, and the same normalization as `_headers` URLs is applied (drop from `?` and `#`, collapse `.` and `..`)
+/// (2026-11-23, fixed after review. Before, they were compared as written and `/g/extra/../old/` redirecting `/g/old/` was missed).
+/// `None` if any source is a wildcard (`*`), `:name`, or absolute URL (it cannot be determined which URLs redirect, so rules are not folded).
+fn redirect_sources(text: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.find(" #").or_else(|| line.find("\t#")).map_or(line, |i| &line[..i]);
+        let Some(from) = line.split_whitespace().next() else { continue };
+        if from.contains("://") {
+            return None;
+        }
+        let from = normalize_path(from);
+        if from.contains(['*', ':']) {
+            return None;
+        }
+        // Encoding is not undone (/g/old%2F/ is matched against rules as the single segment /g/old%2F/ when serving. 2026-11-23, fixed after review)
+        out.push(from);
+    }
+    Some(out)
+}
+
+/// Returns `staged` (this run's `_headers`) with per-page static-generation rules that are in the same parent folder and attach the same headers
+/// folded into one `/parent/:p/` rule (2026-11-23. lw2 step 5. `_headers` allows at most 100 rules; generation calls this only when there are
+/// more than 100 rules). `current` is the `_headers` already in the public directory, `files` is every file in the public directory after applying
+/// (paths from the public directory, excluding `_headers` and `_redirects`), and `redirects` is the content of `_redirects` (the existing one and
+/// this run's).
+///
+/// The only change in served responses is that redirects from URLs pointing at a page with another `%` spelling (`/x/%61/` → 307 to `/x/a/`) get the page headers:
+/// - Folded rules are rules for exactly the page URL of pages ending in `/` (`<URL>index.html`) that only add [`FOLDABLE_HEADERS`]
+///   (no removal lines). No other rule may match that page or its redirect URLs (the order in which Cloudflare applies rules is
+///   not fixed, so overlaps could change the order of values)
+/// - `:p` only matches one segment without `/`, so it matches the page's 200 but not the URLs that redirect to it (307 for `/x/a` or `/x/a//`),
+///   non-page files, or deeper pages (a `*` pattern would also attach to redirects for repeated `/`)
+/// - If `_redirects` has a wildcard, `:name`, or host-qualified source, nothing is folded. Fixed-URL sources are added to the URLs compared
+/// - Response headers for every URL Static Assets answers (all files, page redirects, `_redirects` sources) are compared before and after folding, down to values and
+///   order (per host case). If any differ, that group keeps its individual rules. URLs with no static file are answered by the Worker, and
+///   `_headers` does not apply (checked in production)
+pub fn fold_page_rules(current: &str, staged: &str, files: &[String], redirects: &str) -> String {
+    let Some(sources) = redirect_sources(redirects) else { return staged.to_string() };
+    let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
+    // URLs Static Assets answers (in the form matched against rules when serving = the encoded path), and which page URL each one belongs to
+    let mut requests: Vec<(String, Option<String>)> = sources.into_iter().map(|s| (s, None)).collect();
+    let mut pages: Vec<String> = Vec::new();
+    for rel in files {
+        let (urls, page) = answered_urls(rel);
+        if let Some(p) = &page {
+            pages.push(p.clone());
+        }
+        requests.extend(urls.into_iter().map(|u| (served_pathname(&u), page.clone())));
+    }
+    let before_text = join(current, staged);
+    let before = read_blocks(&before_text, usize::MAX);
+    let may_match = |key: &str, req: &str| rule_matches(host_rule_path(key).unwrap_or(key), req);
+    // Group candidates by (parent folder, set of headers)
+    type Headers = Vec<(String, String)>;
+    let mut buckets: Vec<(String, Headers, Vec<String>)> = Vec::new();
+    let staged_blocks = read_blocks(staged, usize::MAX);
+    for b in &staged_blocks {
+        let url = &b.url;
+        let plain = b.key.as_deref() == Some(url.as_str()) && !url.contains(['*', ':']) && url.ends_with('/') && url != "/" && pages.contains(url);
+        let foldable = !b.set.is_empty() && b.set.iter().all(|(k, _)| FOLDABLE_HEADERS.contains(&k.as_str())) && b.unset.is_empty() && b.detach_any.is_empty();
+        if !plain || !foldable || staged_blocks.iter().filter(|o| &o.url == url).count() > 1 {
+            continue;
+        }
+        let variants: Vec<&String> = requests.iter().filter(|(_, p)| p.as_ref() == Some(url)).map(|(r, _)| r).collect();
+        if before.iter().filter(|o| o.key.as_deref().is_some_and(|k| variants.iter().any(|v| may_match(k, v)))).count() != 1 {
+            continue;
+        }
+        let trimmed = url.strip_suffix('/').unwrap_or(url);
+        let parent = trimmed[..=trimmed.rfind('/').unwrap_or(0)].to_string();
+        match buckets.iter_mut().find(|(d, set, _)| *d == parent && *set == b.set) {
+            Some((_, _, us)) => us.push(url.clone()),
+            None => buckets.push((parent, b.set.clone(), vec![url.clone()])),
+        }
+    }
+    // Compare response headers for every URL Static Assets answers, before and after folding
+    let scopes = host_scopes(&before);
+    let served_all = |blocks: &[HeaderBlock]| -> Vec<Vec<(String, String)>> { requests.iter().flat_map(|(r, _)| scopes.iter().map(move |sc| (r, sc))).map(|(r, sc)| served_headers_at(blocks, r, sc)).collect() };
+    let original = served_all(&before);
+    let mut result = staged.to_string();
+    for (parent, set, urls) in buckets.into_iter().filter(|(_, _, us)| us.len() >= 2) {
+        let pattern = format!("{parent}:p/");
+        // The only URLs Static Assets answers that this wildcard matches are this group's pages
+        if !requests.iter().filter(|(r, _)| rule_matches(&pattern, r)).all(|(_, p)| p.as_ref().is_some_and(|p| urls.contains(p))) {
+            continue;
+        }
+        let trial = join(&remove_blocks(&result, &urls), &format_rule(&pattern, &set));
+        if served_all(&read_blocks(&join(current, &trial), usize::MAX)) == original {
+            result = trial;
+        }
+    }
+    result
+}
+
+/// Removes rules whose URL line is in `urls` from `text` (split by [`header_blocks`]; `#` lines are kept).
+fn remove_blocks(text: &str, urls: &[String]) -> String {
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut drop = vec![false; lines.len()];
+    for b in header_blocks(text).into_iter().filter(|b| urls.contains(&b.url)) {
+        for i in b.lines {
+            if !lines[i].trim_start().starts_with('#') {
+                drop[i] = true;
+            }
+        }
+    }
+    lines.iter().zip(&drop).filter(|(_, d)| !**d).map(|(l, _)| *l).collect()
+}
+
+/// Splits `_headers` into rules (URL line and list of headers to add). Split by [`header_blocks`] (same as Wrangler).
+/// URLs are kept as written (not normalized). For the headers actually attached, see [`served_rules`].
+pub fn parse_headers(text: &str) -> Vec<Rule> {
+    header_blocks(text).into_iter().map(|b| (b.url, b.set)).collect()
+}
+
+/// Writes rules in `_headers` syntax.
+pub fn format_rule(url: &str, headers: &[(String, String)]) -> String {
+    let mut s = format!("{url}\n");
+    for (k, v) in headers {
+        s.push_str(&format!("  {k}: {v}\n"));
+    }
+    s
+}
+
+/// Overall limits on `_headers` (2,000 characters per line, 100 rules).
+pub fn headers_problems(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.chars().count() > HEADERS_MAX_LINE {
+            out.push(format!("line {} of _headers is {} characters long (the limit is {HEADERS_MAX_LINE})", i + 1, line.chars().count()));
+        }
+    }
+    let n = parse_headers(text).len();
+    if n > HEADERS_MAX_RULES {
+        out.push(format!("_headers has {n} rules (the limit is {HEADERS_MAX_RULES})"));
+    }
+    out
+}
+
+/// Checks the final HTML actually served. `url` is the URL that returns this page, `rules` are the headers actually attached to this URL ([`served_rules`];
+/// if the same URL appears more than once, every one is checked). With multiple CSPs (joined with `, `), every policy is checked.
+/// `exists` tells whether a file exists at a relative path in the public directory (`guide/a/index.html` etc.).
+/// - There is a rule for exactly `url`, and it attaches `content-security-policy`
+/// - The hashes of executed `<script>` (no `src`, JavaScript type) and `<style>` contents in the page are in the CSP `script-src` and `style-src`
+/// - Same-site files referenced by `<script src>`, `<link href>`, `<img src>`, `<source src>` exist. References are resolved against the page URL
+///   (`../` is allowed; it never goes outside the site and stops at `/`) and mapped to what Static Assets serves (the file, `.html`, `index.html`)
+///
+/// Handles the HTML forms listed here, such as tag and attribute name case and quoting (names are case-insensitive, quotes are `"`, `'`, or none, comments are not read,
+/// the content of `<script>`, `<style>`, `<textarea>`, `<title>` is not read as tags, character references in attribute values are decoded, the first of duplicate attributes wins).
+pub fn check_page(url: &str, html: &str, rules: &[Rule], exists: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let served: Vec<&Rule> = rules.iter().filter(|(u, _)| u == url).collect();
+    let policies: Vec<Vec<String>> = served.iter().map(|(_, h)| h.iter().filter(|(k, _)| k == "content-security-policy").flat_map(|(_, v)| v.split(',').map(|p| p.trim().to_string())).filter(|p| !p.is_empty()).collect()).collect();
+    if served.is_empty() || policies.iter().any(|p| p.is_empty()) {
+        out.push(format!("{url}: no content-security-policy is applied to this URL by _headers (there is no rule for it, or another rule removes it)"));
+        return out;
+    }
+    // For each policy, the directive that actually applies to the element (for `<script>`, the first of script-src-elem → script-src → default-src; for `<style>`,
+    // style-src-elem → style-src → default-src). A policy with none of them does not restrict that element (e.g. only frame-ancestors)
+    let directive = |csp: &str, names: [&str; 3]| -> Option<Vec<String>> {
+        let ds: Vec<Vec<&str>> = csp.split(';').map(|d| d.split_whitespace().collect::<Vec<_>>()).collect();
+        names.iter().find_map(|name| ds.iter().find(|d| d.first().is_some_and(|n| n.eq_ignore_ascii_case(name)))).map(|d| d[1..].iter().map(|s| s.to_string()).collect())
+    };
+    // For each response (host case), per policy (allowlist applying to <script>, allowlist applying to <style>). None means the element is not restricted.
+    // Responses are checked separately (policies from different hosts' responses are not mixed. 2026-11-23. Review of 2b775c4)
+    type Allowed = Option<Vec<String>>;
+    let responses: Vec<Vec<(Allowed, Allowed)>> = policies
+        .iter()
+        .map(|ps| ps.iter().map(|p| (directive(p, ["script-src-elem", "script-src", "default-src"]), directive(p, ["style-src-elem", "style-src", "default-src"]))).collect())
+        .collect();
+    for el in scan(html) {
+        let attr = |name: &str| el.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        let inline = match el.name.as_str() {
+            "script" if attr("src").is_none() && executable_script(attr("type")) => Some(("script-src", true)),
+            "style" => Some(("style-src", false)),
+            _ => None,
+        };
+        if let (Some((dir, script)), Some(content)) = (inline, &el.content) {
+            let hash = format!("'sha256-{}'", crate::base64(&crate::sha256(content.as_bytes())));
+            // For every response: at least one policy restricts it, and every such policy allows the hash
+            // (inline content that no policy restricts is also rejected. Hermet's CSP allows by hash)
+            let refused = responses.iter().any(|lists| {
+                let applied: Vec<&Vec<String>> = lists.iter().filter_map(|(scripts, styles)| if script { scripts.as_ref() } else { styles.as_ref() }).collect();
+                applied.is_empty() || applied.iter().any(|allowed| !allowed.contains(&hash))
+            });
+            if refused {
+                let head: String = content.chars().take(40).collect();
+                out.push(format!("{url}: the content of <{}> is not covered by a hash in the CSP {dir} ({head:?}…)", el.name));
+            }
+        }
+        let reference = match el.name.as_str() {
+            "script" | "img" | "source" => attr("src").map(|v| ("src", v)),
+            "link" => attr("href").map(|v| ("href", v)),
+            _ => None,
+        };
+        if let Some((name, value)) = reference {
+            if let Some(rel) = resolve(url, value) {
+                if !servable(&rel, exists) {
+                    out.push(format!("{url}: <{} {name}=\"{value}\"> refers to a file that does not exist (/{rel})", el.name));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether a `<script>` is executed (no `type`, or a JavaScript MIME type, or `module`). Anything else (`application/json` etc.) is data and not subject to CSP.
+fn executable_script(ty: Option<&str>) -> bool {
+    let Some(t) = ty.map(|t| t.trim().to_ascii_lowercase()) else { return true };
+    let essence = t.split(';').next().unwrap_or("").trim().to_string();
+    t.is_empty() || t == "module" || ["text/javascript", "application/javascript", "application/ecmascript", "text/ecmascript", "application/x-javascript", "text/jscript", "text/livescript", "text/x-javascript", "text/x-ecmascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4", "text/javascript1.5"].contains(&essence.as_str())
+}
+
+/// Whether Static Assets can serve something for `rel` in the public directory (the file itself, the URL without `.html`, or a folder with `index.html`).
+fn servable(rel: &str, exists: &dyn Fn(&str) -> bool) -> bool {
+    if rel.is_empty() || rel.ends_with('/') {
+        return exists(&format!("{rel}index.html"));
+    }
+    exists(rel) || exists(&format!("{rel}.html")) || exists(&format!("{rel}/index.html"))
+}
+
+/// Resolves a reference against the page URL and turns it into a relative path in the public directory.
+/// `None` for anything that is not a same-site file (a URL with a scheme, a URL starting with `//`, or only `#` or `?`).
+pub fn resolve(page: &str, value: &str) -> Option<String> {
+    // Trim surrounding whitespace, remove tabs and newlines inside, and read \ as / (how browsers read http and https)
+    let v: String = value.trim_matches(|c: char| c.is_ascii_whitespace() || c.is_ascii_control()).chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).map(|c| if c == '\\' { '/' } else { c }).collect();
+    let path = v.split(['#', '?']).next().unwrap_or("");
+    if path.is_empty() || path.starts_with("//") {
+        return None;
+    }
+    let scheme = path.find(':').is_some_and(|i| i > 0 && path[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)) && path.as_bytes()[0].is_ascii_alphabetic());
+    if scheme {
+        return None;
+    }
+    let joined = if path.starts_with('/') { path.to_string() } else { format!("{}{path}", &page[..page.rfind('/').map(|i| i + 1).unwrap_or(0)]) };
+    // Collapse . and .. segments (never going above /)
+    let mut segs: Vec<&str> = Vec::new();
+    let parts: Vec<&str> = joined.split('/').skip(1).collect();
+    for (i, seg) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        match *seg {
+            "." | "%2e" | "%2E" => {
+                if last {
+                    segs.push("");
+                }
+            }
+            ".." | ".%2e" | ".%2E" | "%2e." | "%2E." | "%2e%2e" | "%2E%2E" | "%2e%2E" | "%2E%2e" => {
+                segs.pop();
+                if last {
+                    segs.push("");
+                }
+            }
+            s => segs.push(s),
+        }
+    }
+    Some(percent_decode(&segs.join("/")))
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| (c as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A collected start tag. The name is lowercase, and attribute values have character references decoded.
+#[derive(Debug, PartialEq)]
+pub struct Element {
+    pub name: String,
+    pub attrs: Vec<(String, String)>,
+    /// The content of `<script>`, `<style>`, `<textarea>`, `<title>`, etc. (the part not read as tags)
+    pub content: Option<String>,
+}
+
+/// Elements whose content is not read as tags. Content runs up to the end tag.
+const RAW_TEXT: [&str; 8] = ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"];
+
+/// Collects HTML start tags. Supported forms are as described for `check_page` (not the same as full HTML parsing).
+pub fn scan(html: &str) -> Vec<Element> {
+    let b = html.as_bytes();
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(off) = html[i..].find('<') {
+        let at = i + off;
+        let rest = &html[at..];
+        if rest.starts_with("<!--") {
+            // Comment (<!--> and <!---> close immediately)
+            i = if rest.starts_with("<!-->") {
+                at + 5
+            } else if rest.starts_with("<!--->") {
+                at + 6
+            } else {
+                rest[4..].find("-->").map(|e| at + 4 + e + 3).unwrap_or(html.len())
+            };
+            continue;
+        }
+        if rest.starts_with("<!") || rest.starts_with("<?") || rest.starts_with("</") {
+            // Doctype, processing instruction (browsers read it as a comment), end tag: skip to >
+            i = rest.find('>').map(|e| at + e + 1).unwrap_or(html.len());
+            continue;
+        }
+        if !b.get(at + 1).is_some_and(|c| c.is_ascii_alphabetic()) {
+            i = at + 1;
+            continue;
+        }
+        // Tag name
+        let mut j = at + 1;
+        while j < b.len() && !matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>') {
+            j += 1;
+        }
+        let name = html[at + 1..j].to_ascii_lowercase();
+        // Attributes
+        let mut attrs: Vec<(String, String)> = Vec::new();
+        loop {
+            while j < b.len() && matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/') {
+                j += 1;
+            }
+            if j >= b.len() || b[j] == b'>' {
+                break;
+            }
+            let ns = j;
+            j += 1; // the first character of an attribute name may be =
+            while j < b.len() && !matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>' | b'=') {
+                j += 1;
+            }
+            let aname = html[ns..j].to_ascii_lowercase();
+            while j < b.len() && matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r') {
+                j += 1;
+            }
+            let mut value = String::new();
+            if j < b.len() && b[j] == b'=' {
+                j += 1;
+                while j < b.len() && matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r') {
+                    j += 1;
+                }
+                if j < b.len() && (b[j] == b'"' || b[j] == b'\'') {
+                    let q = b[j];
+                    let vs = j + 1;
+                    let ve = html[vs..].find(q as char).map(|e| vs + e).unwrap_or(html.len());
+                    value = html[vs..ve].to_string();
+                    j = (ve + 1).min(html.len());
+                } else {
+                    let vs = j;
+                    while j < b.len() && !matches!(b[j], b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'>') {
+                        j += 1;
+                    }
+                    value = html[vs..j].to_string();
+                }
+            }
+            if !attrs.iter().any(|(k, _)| *k == aname) {
+                attrs.push((aname, decode_refs(&value)));
+            }
+        }
+        let tag_end = (j + 1).min(html.len());
+        let mut content = None;
+        i = tag_end;
+        if RAW_TEXT.contains(&name.as_str()) {
+            // Content runs until the end tag </name followed by whitespace, /, or > (case-insensitive)
+            let close = format!("</{name}");
+            let mut k = tag_end;
+            let end = loop {
+                match lower[k..].find(&close) {
+                    None => break html.len(),
+                    Some(e) => {
+                        let c = k + e;
+                        if b.get(c + close.len()).is_none_or(|x| matches!(x, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r' | b'/' | b'>')) {
+                            break c;
+                        }
+                        k = c + 1;
+                    }
+                }
+            };
+            content = Some(html[tag_end..end].to_string());
+            i = end;
+        }
+        out.push(Element { name, attrs, content });
+    }
+    out
+}
+
+/// Decodes character references in attribute values (numeric ones and commonly used named ones). Unknown names are left as is.
+fn decode_refs(v: &str) -> String {
+    if !v.contains('&') {
+        return v.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = v;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let semi = tail.find(';').filter(|&e| e <= 12);
+        let decoded = semi.and_then(|e| {
+            let body = &tail[1..e];
+            let c = if let Some(n) = body.strip_prefix("#x").or_else(|| body.strip_prefix("#X")) {
+                u32::from_str_radix(n, 16).ok().and_then(char::from_u32)
+            } else if let Some(n) = body.strip_prefix('#') {
+                n.parse::<u32>().ok().and_then(char::from_u32)
+            } else {
+                match body {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some('\u{a0}'),
+                    _ => None,
+                }
+            };
+            c.map(|c| (c, e + 1))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &tail[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The SVG rule (2026-11-23): /*.svg matches .svg at any depth and no other kind
+    #[test]
+    fn svg_rule_matches_every_svg_and_nothing_else() {
+        for (path, hit) in [("/favicon.svg", true), ("/deep/dir/logo.svg", true), ("/static/a.1f2e.svg", true), ("/note.txt", false), ("/deep/dir/svg.txt", false), ("/page/", false), ("/a.svgz", false)] {
+            assert_eq!(rule_matches(SVG_RULE_URL, path), hit, "{path}");
+        }
+        assert!(rule_matches("/static/*", "/static/img/a.png") && rule_matches("/guide/:part/", "/guide/x/") && !rule_matches("/guide/:part/", "/guide/x/y/"));
+        assert!(!rule_matches("https://example.com/*.svg", "/a.svg"));
+    }
+
+    #[test]
+    fn svg_needs_the_csp_and_nosniff() {
+        let ok = svg_rule();
+        assert_eq!(svg_problem("/favicon.svg", &ok), None);
+        // Passes even if other rules add a different CSP or headers on top (it only gets stricter)
+        let more = format!("{ok}/favicon.svg\n  Content-Security-Policy: default-src 'self'\n/static/*\n  Cache-Control: public\n");
+        assert_eq!(svg_problem("/favicon.svg", &more), None);
+        // No rule, a different CSP, no nosniff, or removed
+        assert!(svg_problem("/favicon.svg", "").unwrap().contains("/*.svg"));
+        assert!(svg_problem("/icons/A.SVG", &ok).unwrap().contains("lowercase"));
+        assert!(svg_problem("/favicon.svg", "/*.svg\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n").is_some());
+        assert!(svg_problem("/favicon.svg", &format!("/*.svg\n  Content-Security-Policy: {SVG_CSP}\n")).is_some());
+        for name in ["Content-Security-Policy", "x-content-type-options"] {
+            let detached = format!("{ok}/favicon.svg\n  ! {name}\n");
+            assert!(svg_problem("/favicon.svg", &detached).unwrap().contains("removes"), "{name}");
+            assert_eq!(svg_problem("/other.svg", &detached), None);
+        }
+    }
+
+    /// `_headers` is read with or without indentation, as Wrangler does (2026-11-23. Review of 7f008c2)
+    #[test]
+    fn svg_detach_is_found_with_or_without_indent() {
+        let ok = svg_rule();
+        for line in ["  ! Content-Security-Policy", "! Content-Security-Policy", "\t!Content-Security-Policy", "!   X-Content-Type-Options  ", "! content-security-policy:"] {
+            let detached = format!("{ok}/favicon.svg\n{line}\n");
+            assert!(svg_problem("/favicon.svg", &detached).unwrap().contains("removes"), "{line:?}");
+            assert_eq!(svg_problem("/other.svg", &detached), None, "{line:?}");
+        }
+        // A rule written entirely without indentation is also read as adding headers
+        let flat = format!("/*.svg\nContent-Security-Policy: {SVG_CSP}\nX-Content-Type-Options: nosniff\n");
+        assert_eq!(svg_problem("/deep/a.svg", &flat), None);
+        assert_eq!(parse_headers(&flat).len(), 1);
+        // An indented URL line is also read as a URL
+        assert_eq!(parse_headers("  /a/\n  X-A: 1\n").len(), 1);
+    }
+
+    /// A removal in a rule with a host (https://host/path) is not missed (2026-11-23. Review of 7f008c2)
+    #[test]
+    fn svg_detach_by_host_rule_is_found() {
+        let ok = svg_rule();
+        for url in ["https://example.workers.dev/favicon.svg", "https://:sub.example.com/*", "https://example.com/*.svg", "https://example.com/x/../favicon.svg?v=1"] {
+            let detached = format!("{ok}{url}\n  ! Content-Security-Policy\n");
+            assert!(svg_problem("/favicon.svg", &detached).unwrap().contains("removes"), "{url}");
+        }
+        assert_eq!(svg_problem("/icons/a.svg", &format!("{ok}https://example.com/favicon.svg\n  ! Content-Security-Policy\n")), None);
+        // A host-only rule matches only when the path is / (Wrangler makes it /)
+        assert_eq!(svg_problem("/favicon.svg", &format!("{ok}https://example.com\n  ! Content-Security-Policy\n")), None);
+        // Adding only in a rule with a host does not count as adding (the page may be opened on another host)
+        let host_only = format!("https://example.com/*.svg\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
+        assert!(svg_problem("/favicon.svg", &host_only).is_some());
+    }
+
+    /// Checks with the headers Wrangler and Cloudflare actually attach (2026-11-23. Review of 60269b5). Expected values are the results of running Wrangler 4.162.0's
+    /// parseHeaders and miniflare's asset-worker as is (SVG at the root and deep in the tree were also checked against wrangler dev responses).
+    /// Only one difference: an SVG matched by a removal line is rejected even if a later rule adds it back (so the check is not loosened).
+    #[test]
+    fn svg_check_follows_what_wrangler_serves() {
+        let ok = svg_rule();
+        let own = |url: &str| format!("{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
+        let cases: Vec<(&str, String, &str, bool)> = vec![
+            ("two wildcards (the whole rule is dropped)", own("/**.svg"), "/a.svg", false),
+            ("two :name with the same name (dropped when serving)", own("/:a/:a.svg"), "/x/x.svg", false),
+            ("both * and :splat", own("/:splat/*.svg"), "/x/y.svg", false),
+            (":name and * can be used", own("/:dir/*.svg"), "/x/y.svg", true),
+            ("replaced by a rule that differs only after ?", format!("{ok}/*.svg?version=1\n  Cache-Control: no-store\n"), "/a.svg", false),
+            ("replaced by a rule that differs only after #", format!("{ok}/*.svg#x\n  Cache-Control: no-store\n"), "/a.svg", false),
+            ("replaced by a rule with the same URL after collapsing ..", format!("{ok}/x/../*.svg\n  Cache-Control: no-store\n"), "/a.svg", false),
+            ("matches by the normalized URL even with ?", own("/*.svg?v=1"), "/a.svg", true),
+            ("a rule with no usable lines does not replace", format!("{ok}/*.svg?v=1\n  X-Bad header: 1\n"), "/a.svg", true),
+            ("an earlier rule adds X-Content-Type-Options with another value", format!("/*\n  X-Content-Type-Options: foo\n{ok}"), "/a.svg", false),
+            // Production does not necessarily apply rules in the order written (2026-11-23). To work whichever value comes first, pass only when all are nosniff
+            ("a later rule adding another value is also rejected (in production, which comes first is not fixed)", format!("{ok}/*\n  X-Content-Type-Options: foo\n"), "/a.svg", false),
+            ("another rule adding the same nosniff is fine", format!("{ok}/*\n  X-Content-Type-Options: nosniff\n"), "/a.svg", true),
+            ("a header line whose value is https:// becomes an invalid URL line, and the following ! is not used", format!("{ok}/a.svg\n  X-A: 1\n  Access-Control-Allow-Origin:https://example.com\n  ! Content-Security-Policy\n"), "/a.svg", true),
+            ("http:// rules are dropped", format!("{ok}http://example.com/*\n  ! Content-Security-Policy\n"), "/a.svg", true),
+            ("rules for a host with a port are dropped", format!("{ok}https://example.com:8443/*\n  ! Content-Security-Policy\n"), "/a.svg", true),
+            ("header lines before the first URL are not used", format!("X-Content-Type-Options: foo\n{ok}"), "/a.svg", true),
+            ("no indentation at all", format!("/*.svg\nContent-Security-Policy: {SVG_CSP}\nX-Content-Type-Options: nosniff\n"), "/d/a.svg", true),
+            ("a path with a space is matched after percent-encoding", own("/a b/*.svg"), "/a b/c.svg", true),
+            ("rejected even if added back after removal (only Hermet is this strict)", format!("/a.svg\n  ! Content-Security-Policy\n{ok}"), "/a.svg", false),
+        ];
+        for (name, text, path, want) in cases {
+            assert_eq!(svg_problem(path, &text).is_none(), want, "{name}\n{text}");
+        }
+    }
+
+    /// Wrangler's URL normalization (expected values are Node 26's new URL("//" + path, "relative://").pathname)
+    #[test]
+    fn rule_urls_are_normalized_like_wrangler() {
+        for (input, want) in [
+            ("/a^b", "/a%5Eb"), ("/a b", "/a%20b"), ("/a\"b", "/a%22b"), ("/a<b>", "/a%3Cb%3E"), ("/a`b", "/a%60b"), ("/a{b}", "/a%7Bb%7D"),
+            ("/a|b", "/a|b"), ("/a\\b", "/a\\b"), ("/日本.svg", "/%E6%97%A5%E6%9C%AC.svg"), ("/a/../b", "/b"), ("/a/./b", "/a/b"),
+            ("/a/%2e%2e/b", "/b"), ("/a/.%2E/b", "/b"), ("/a/..", "/"), ("/a/.", "/a/"), ("//x", "//x"), ("/a?q#h", "/a"), ("/a#h?q", "/a"),
+            ("/a%41", "/a%41"), ("/a\tb", "/ab"), ("/..", "/"), ("/", "/"),
+        ] {
+            assert_eq!(normalize_path(input), want, "{input:?}");
+        }
+        assert_eq!(rule_key("https:///example.com/a/../b?x").as_deref(), Some("https://example.com/b"));
+        assert_eq!(rule_key("https://example.com").as_deref(), Some("https://example.com/"));
+        assert_eq!(rule_key("https://example.com:8443/a"), None);
+        assert_eq!(rule_key("http://example.com/a"), None);
+        assert_eq!(rule_key("/a/*/b/*"), None);
+    }
+
+    /// The page CSP check also uses the rules actually in effect (if replaced by a later rule with the same URL, there is no CSP)
+    #[test]
+    fn page_csp_comes_from_the_rule_that_is_served() {
+        let exists = |_: &str| true;
+        let page = "<!doctype html><title>a</title><p>a</p>";
+        let rule = "/a/\n  Content-Security-Policy: default-src 'none'\n";
+        assert!(check_page("/a/", page, &served_rules(rule, &["/a/".to_string()]), &exists).is_empty());
+        let replaced = format!("{rule}/a/?v=1\n  Cache-Control: no-store\n");
+        assert!(check_page("/a/", page, &served_rules(&replaced, &["/a/".to_string()]), &exists)[0].contains("content-security-policy"));
+        let queried = "/a/?v=1\n  Content-Security-Policy: default-src 'none'\n";
+        assert!(check_page("/a/", page, &served_rules(queried, &["/a/".to_string()]), &exists).is_empty());
+    }
+
+    /// Rules are matched against the path at which Static Assets returns the file with 200 (encodeURIComponent per segment).
+    /// A file name with `#` does not pass via a rule for the URL before `#` (2026-11-23. Review of 91a7690. Checked with wrangler dev)
+    #[test]
+    fn files_are_matched_by_the_path_they_are_served_at() {
+        for (file, want) in [
+            ("/hash.svg#mark.svg", "/hash.svg%23mark.svg"), ("/a b.svg", "/a%20b.svg"), ("/日本.svg", "/%E6%97%A5%E6%9C%AC.svg"),
+            ("/a:b@c,d?.svg", "/a%3Ab%40c%2Cd%3F.svg"), ("/x(1)!~*'.svg", "/x(1)!~*'.svg"), ("/guide/a/", "/guide/a/"), ("/", "/"), ("/a%41.svg", "/a%2541.svg"),
+        ] {
+            assert_eq!(served_pathname(file), want, "{file}");
+        }
+        let own = |url: &str| format!("{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
+        assert!(svg_problem("/hash.svg#mark.svg", &own("/hash.svg")).is_some());
+        assert_eq!(svg_problem("/hash.svg#mark.svg", &own("/hash.svg%23mark.svg")), None);
+        assert_eq!(svg_problem("/hash.svg#mark.svg", &svg_rule()), None);
+        assert!(svg_problem("/a b.svg", &own("/a b.svg")).is_none());
+    }
+
+    /// Wrangler keeps using rules up to the 101st even after reaching 100 (it stops reading at the 102nd URL and keeps the partly read 101st).
+    /// Checked with wrangler dev (2026-11-23). headers_problems separately rejects a _headers with more than 100 rules
+    #[test]
+    fn the_101st_rule_is_still_used_like_wrangler() {
+        let fill: String = (1..=100).map(|i| format!("/f{i}/\n  X-N: {i}\n")).collect();
+        let own = |url: &str| format!("{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
+        let text = format!("{fill}{}{}", own("/a.svg"), own("/b.svg"));
+        assert_eq!(svg_problem("/a.svg", &text), None);
+        assert!(svg_problem("/b.svg", &text).is_some());
+        assert!(!headers_problems(&text).is_empty());
+    }
+
+    /// If another rule removes the page CSP (`! Content-Security-Policy`), there is no CSP (2026-11-23. Review of 91a7690.
+    /// /docs/ returned 200 without CSP in wrangler dev). Also when removed by a rule with a host
+    #[test]
+    fn page_csp_removed_by_another_rule() {
+        let exists = |_: &str| true;
+        let page = "<!doctype html><title>a</title><p>a</p>";
+        let urls = ["/docs/".to_string()];
+        let rule = "/docs/\n  Content-Security-Policy: default-src 'none'\n";
+        assert!(check_page("/docs/", page, &served_rules(rule, &urls), &exists).is_empty());
+        for detach in ["/docs/*\n  ! Content-Security-Policy\n", "/*\n! Content-Security-Policy\n", "https://example.com/docs/*\n  ! Content-Security-Policy\n"] {
+            let text = format!("{rule}{detach}");
+            assert!(check_page("/docs/", page, &served_rules(&text, &urls), &exists)[0].contains("removes"), "{detach}");
+        }
+        // Rejected even if added back after removal (production does not necessarily apply rules in the order written. 2026-11-23). The diagnostic shows the URL and rule
+        let again = format!("/*\n  ! Content-Security-Policy\n{rule}");
+        let why = csp_detach_problem("/docs/", &again).expect("a removing rule must be rejected");
+        assert!(why.starts_with("/docs/: ") && why.contains("rule /*") && why.contains("removes"), "{why}");
+        for detach in ["/docs/*\n  ! Content-Security-Policy\n", "https://example.com/docs/*\n! Content-Security-Policy\n"] {
+            assert!(csp_detach_problem("/docs/", &format!("{rule}{detach}")).is_some(), "{detach}");
+        }
+        assert_eq!(csp_detach_problem("/docs/", rule), None);
+        assert_eq!(csp_detach_problem("/other/", &again.replace("/*\n", "/x/*\n")), None, "rules that do not match are not counted");
+        // With two CSPs, the page's <script> must be allowed by both policies
+        let js = "console.log(1)";
+        let hashed = format!("/docs/\n  Content-Security-Policy: default-src 'none'; script-src 'sha256-{}'\n", crate::base64(&crate::sha256(js.as_bytes())));
+        let with_script = format!("{page}<script>{js}</script>");
+        assert!(check_page("/docs/", &with_script, &served_rules(&hashed, &urls), &exists).is_empty());
+        let both = format!("/*\n  Content-Security-Policy: script-src 'none'\n{hashed}");
+        assert_eq!(check_page("/docs/", &with_script, &served_rules(&both, &urls), &exists).len(), 1);
+    }
+
+    /// Checked per host: a CSP removed by a one.example rule is not treated as undone by a two.example rule adding it
+    /// (2026-11-23. Review of 2635681. /docs/ on one.example returns 200 without CSP on Wrangler 4.162.0)
+    #[test]
+    fn page_csp_removed_on_one_host_only() {
+        let exists = |_: &str| true;
+        let page = "<!doctype html><title>a</title><p>a</p>";
+        let urls = ["/docs/".to_string()];
+        let base = "/docs/\n  Content-Security-Policy: default-src 'none'\n";
+        let text = format!("{base}https://one.example/docs/*\n  ! Content-Security-Policy\nhttps://two.example/docs/*\n  Content-Security-Policy: default-src 'none'\n");
+        assert!(!check_page("/docs/", page, &served_rules(&text, &urls), &exists).is_empty());
+        // Rejected even if removed and added back on the same host (production does not necessarily apply rules in the order written. 2026-11-23)
+        let again = format!("{base}https://one.example/docs/*\n  ! Content-Security-Policy\nhttps://one.example/docs/\n  Content-Security-Policy: default-src 'none'\n");
+        assert!(csp_detach_problem("/docs/", &again).unwrap().contains("https://one.example/docs/*"));
+        // SVG is checked per host too
+        let own = |url: &str| format!("{url}\n  Content-Security-Policy: {SVG_CSP}\n  X-Content-Type-Options: nosniff\n");
+        let svg = format!("{}https://two.example/*\n  X-Content-Type-Options: foo\n{}", own("https://one.example/*.svg"), own("/*.svg"));
+        assert!(svg_problem("/a.svg", &svg).is_some());
+    }
+
+    /// Checked without mixing per-host responses: if only one.example replaces the CSP with just frame-ancestors, there is no policy restricting
+    /// <style> there (2026-11-23. Review of 2b775c4. On Wrangler 4.162.0, one.example returns only frame-ancestors)
+    #[test]
+    fn inline_check_does_not_mix_hosts() {
+        let exists = |_: &str| true;
+        let css = "p{color:rgb(1,2,3)}";
+        let h = format!("'sha256-{}'", crate::base64(&crate::sha256(css.as_bytes())));
+        let html = format!("<!doctype html><title>t</title><style>{css}</style><p>x</p>");
+        let urls = ["/docs/".to_string()];
+        let base = format!("/docs/\n  Content-Security-Policy: default-src 'none'; style-src {h}\n");
+        assert!(check_page("/docs/", &html, &served_rules(&base, &urls), &exists).is_empty());
+        let replaced = format!("{base}https://one.example/docs/*\n  ! Content-Security-Policy\nhttps://one.example/docs/\n  Content-Security-Policy: frame-ancestors 'none'\n");
+        assert_eq!(check_page("/docs/", &html, &served_rules(&replaced, &urls), &exists).len(), 1);
+        // Passes if one.example also replaces it with a policy that allows the hash
+        let both = format!("{base}https://one.example/docs/*\n  ! Content-Security-Policy\nhttps://one.example/docs/\n  Content-Security-Policy: frame-ancestors 'none'; style-src {h}\n");
+        assert!(check_page("/docs/", &html, &served_rules(&both, &urls), &exists).is_empty());
+    }
+
+    /// With multiple CSPs, each policy is checked with the directive that actually applies to the element (2026-11-23. Review of 2635681).
+    /// Expected values are whether a local Chromium ran the <style> and <script> with the same headers
+    #[test]
+    fn each_policy_is_checked_with_the_directive_that_applies() {
+        let exists = |_: &str| true;
+        let (css, js) = ("p{color:rgb(1,2,3)}", "document.title='ran'");
+        let h = |s: &str| format!("'sha256-{}'", crate::base64(&crate::sha256(s.as_bytes())));
+        let cases: Vec<(&str, Vec<String>, bool, bool)> = vec![
+            ("style hash + frame-ancestors only", vec![format!("default-src 'none'; style-src {}", h(css)), "frame-ancestors 'none'".into()], true, true),
+            ("style hash + default-src 'none'", vec![format!("default-src 'none'; style-src {}", h(css)), "default-src 'none'".into()], true, false),
+            ("style-src-elem 'none' takes precedence over the style-src hash", vec![format!("style-src-elem 'none'; style-src {}", h(css))], true, false),
+            ("falls back to the default-src hash", vec![format!("default-src {}", h(css))], true, true),
+            ("script hash + frame-ancestors only", vec![format!("default-src 'none'; script-src {}", h(js)), "frame-ancestors 'none'".into()], false, true),
+            ("the script-src-elem hash takes precedence over script-src 'none'", vec![format!("script-src-elem {}; script-src 'none'", h(js))], false, true),
+            ("script hash + a separate policy with script-src 'none'", vec![format!("script-src {}", h(js)), "script-src 'none'".into()], false, false),
+            ("inline content no policy restricts is rejected (only Hermet is this strict)", vec!["frame-ancestors 'none'".into()], true, false),
+        ];
+        for (name, policies, style, works) in cases {
+            let text: String = policies.iter().map(|p| format!("/docs/*\n  Content-Security-Policy: {p}\n")).enumerate().map(|(i, r)| if i == 0 { r.replace("/docs/*", "/docs/") } else { r }).collect();
+            let rules = served_rules(&text, &["/docs/".to_string()]);
+            assert_eq!(rules[0].1.iter().filter(|(k, _)| k == "content-security-policy").count(), policies.len(), "{name}");
+            let html = if style { format!("<!doctype html><title>t</title><style>{css}</style><p>x</p>") } else { format!("<!doctype html><title>t</title><p>x</p><script>{js}</script>") };
+            assert_eq!(check_page("/docs/", &html, &rules, &exists).is_empty(), works, "{name}");
+        }
+    }
+
+    /// Folds rules for pages in the same parent folder with the same headers into /parent/:p/. Served responses (page 200, redirect 307,
+    /// other files, _redirects sources) stay the same as before folding (2026-11-23. lw2 step 5)
+    #[test]
+    fn page_rules_fold_into_a_folder_rule() {
+        let h = "  Content-Security-Policy: default-src 'none'\n  Cache-Control: private, no-store\n";
+        let page = |u: &str| format!("{u}\n{h}");
+        let current = format!("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n{}", svg_rule());
+        let files: Vec<String> = ["assets/x.js", "favicon.svg", "sw.js", "index.html", "guide/p/a/index.html", "guide/p/b/index.html", "guide/q/c/index.html"].map(String::from).to_vec();
+        let staged = format!("{}{}{}{}/sw.js\n  Cache-Control: no-cache\n", page("/"), page("/guide/p/a/"), page("/guide/p/b/"), page("/guide/q/c/"));
+        let urls = |cur: &str, st: &str, f: &[String], r: &str| parse_headers(&fold_page_rules(cur, st, f, r)).into_iter().map(|(u, _)| u).collect::<Vec<_>>();
+        let folded = fold_page_rules(&current, &staged, &files, "");
+        assert_eq!(urls(&current, &staged, &files, ""), ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"], "{folded}");
+        // Served responses stay the same: page 200, redirects (no trailing slash, index.html, repeated /), other files
+        let join = |s: &str| format!("{current}{s}");
+        for path in ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/guide/p/a", "/guide/p/a/index.html", "/guide/p/a/index", "/guide/p/a//", "/guide/p//a/", "/sw.js", "/assets/x.js", "/favicon.svg"] {
+            let (b, a) = (header_blocks(&join(&staged)), header_blocks(&join(&folded)));
+            assert_eq!(served_headers(&b, path, &HostScope::None), served_headers(&a, path, &HostScope::None), "{path}");
+        }
+        // The only allowed difference is that redirects from URLs pointing at a page with another % spelling get the headers
+        assert!(!served_headers(&header_blocks(&join(&folded)), "/guide/p/%61/", &HostScope::None).is_empty());
+
+        // Non-page files in the same folder do not end with /, so they do not match
+        let mut with_png = files.clone();
+        with_png.push("guide/p/x.png".into());
+        assert_eq!(urls(&current, &staged, &with_png, ""), ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"]);
+        // If a page without a rule is in the same folder, nothing is folded
+        let mut with_other = files.clone();
+        with_other.push("guide/p/other/index.html".into());
+        assert_eq!(urls(&current, &staged, &with_other, ""), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
+        // Pages with different headers form different groups (a group of one page is not folded)
+        let mixed = format!("{}/guide/p/b/\n  Content-Security-Policy: default-src 'self'\n", page("/guide/p/a/"));
+        assert_eq!(urls(&current, &mixed, &files, ""), ["/guide/p/a/", "/guide/p/b/"]);
+        // Rules with headers other than the 4 Hermet adds (e.g. permissions-policy from site middleware) are not folded
+        let extra = format!("{}/guide/p/b/\n{h}  Permissions-Policy: camera=()\n", page("/guide/p/a/").replace("/guide/p/a/\n", "/guide/p/a/\n  Permissions-Policy: camera=()\n"));
+        assert_eq!(urls(&current, &extra, &files, ""), ["/guide/p/a/", "/guide/p/b/"]);
+        // Pages matched by other rules are not folded (the order in which Cloudflare applies rules is not fixed, so overlaps could change the order)
+        let overlap = format!("{current}/guide/p/*\n  X-Extra: 1\n");
+        assert_eq!(urls(&overlap, &staged, &files, ""), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
+        // Rules with removal lines and pages not ending in / (about.html) are not folded
+        let detach = format!("{}/guide/p/b/\n{h}  ! X-Robots-Tag\n", page("/guide/p/a/"));
+        assert_eq!(urls(&current, &detach, &files, ""), ["/guide/p/a/", "/guide/p/b/"]);
+        let flat = ["about.html", "news.html", "assets/x.js"].map(String::from).to_vec();
+        assert_eq!(urls(&current, &format!("{}{}", page("/about"), page("/news")), &flat, ""), ["/about", "/news"]);
+        // _redirects: fixed-URL sources are compared (not folded if in the same folder; folded if elsewhere).
+        // If there is a wildcard or :name source, nothing is folded
+        assert_eq!(urls(&current, &staged, &files, "/guide/p/old/ /guide/p/a/ 302\n"), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
+        assert_eq!(urls(&current, &staged, &files, "# old URL\n/legacy/ /guide/p/a/ 302\n"), ["/", "/guide/q/c/", "/sw.js", "/guide/p/:p/"]);
+        // Sources are normalized before comparing, as in Wrangler (collapse .., drop from ?, prepend /, drop a trailing #)
+        for r in ["/guide/extra/../p/old/ /guide/p/a/ 302\n", "/guide/p/old/?from=x /guide/p/a/ 302\n", "guide/p/old/ /guide/p/a/ 302\n", "/guide/p/./old/ /guide/p/a/ 302 # old\n"] {
+            assert_eq!(urls(&current, &staged, &files, r), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"], "{r}");
+        }
+        assert_eq!(redirect_sources("/a/../b%20c/ /x 302 # n\n").unwrap(), ["/b%20c/"]);
+        // %2F is not decoded: when serving, /guide/p/old%2F/ is one segment and matches /guide/p/:p/, so nothing is folded (2026-11-23, fixed after review)
+        assert_eq!(urls(&current, &staged, &files, "/guide/p/old%2F/ /guide/p/a/ 302\n"), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
+        assert_eq!(urls(&current, &staged, &files, "/guide/p/a%2Fx/ /guide/p/a/ 302\n"), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"]);
+        for r in ["/old/* /guide/p/:splat 301\n", "/old/:x/ /guide/p/:x/ 301\n", "https://old.example/* /guide/p/ 301\n", "/a/..%2f:x/ /b 301\n"] {
+            assert_eq!(urls(&current, &staged, &files, r), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"], "{r}");
+        }
+    }
+
+    /// With two rules for the same URL, Cloudflare uses only the later one. Adding in the earlier one does not pass if the later one removes it
+    #[test]
+    fn svg_rule_overwritten_by_a_later_rule_with_the_same_url() {
+        let ok = svg_rule();
+        let later = format!("{ok}/*.svg\n  Cache-Control: public\n");
+        assert!(svg_problem("/favicon.svg", &later).is_some());
+        let earlier = format!("/*.svg\n  Cache-Control: public\n{ok}");
+        assert_eq!(svg_problem("/favicon.svg", &earlier), None);
+    }
+
+    #[test]
+    fn output_files() {
+        assert_eq!(output_file("/").unwrap(), "index.html");
+        assert_eq!(output_file("/guide/part3/3-6/").unwrap(), "guide/part3/3-6/index.html");
+        assert_eq!(output_file("/about").unwrap(), "about.html");
+        for bad in ["guide/", "/a//b/", "/a/../b/", "/.well-known/x", "/a b/", "/a?x/", "/assets/x/", "/static/x", "/__hermet/x", "/%2e%2e/", "/a.html", "/日本/"] {
+            assert!(output_file(bad).is_err(), "{bad}");
+        }
+        for p in ["/", "/guide/a/b/", "/about"] {
+            assert_eq!(served_url(&output_file(p).unwrap()).as_deref(), Some(p), "{p}");
+        }
+        assert_eq!(served_url("assets/x.js"), None);
+    }
+
+    #[test]
+    fn headers_limits() {
+        let rules = parse_headers("/a/\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n\n/static/*\n  Cache-Control: x\n");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].1[0], ("content-security-policy".into(), "default-src 'none'".into()));
+        assert!(headers_problems(&format_rule("/a/", &[("x".into(), "y".repeat(1990))])).is_empty());
+        assert_eq!(headers_problems(&format_rule("/a/", &[("x".into(), "y".repeat(1997))])).len(), 1);
+        let many: String = (0..101).map(|i| format_rule(&format!("/p{i}"), &[("a".into(), "b".into())])).collect();
+        assert_eq!(headers_problems(&many).len(), 1);
+    }
+
+    #[test]
+    fn page_checks() {
+        let css = "body{margin:0}";
+        let js = "console.log(1)";
+        let hash = |s: &str| format!("'sha256-{}'", crate::base64(&crate::sha256(s.as_bytes())));
+        let rules = vec![("/a/".to_string(), vec![("content-security-policy".to_string(), format!("default-src 'none'; script-src {}; style-src {}", hash(js), hash(css)))])];
+        let exists = |p: &str| p == "assets/x.js";
+        let ok = format!("<style>{css}</style><script>{js}</script><script type=\"module\" src=\"/assets/x.js\"></script><a href=\"/nope\">x</a><pre>&lt;script&gt;</pre>");
+        assert!(check_page("/a/", &ok, &rules, &exists).is_empty(), "{:?}", check_page("/a/", &ok, &rules, &exists));
+        // <script> and <style> added in the body, a missing file, a URL without a rule
+        assert_eq!(check_page("/a/", &format!("{ok}<script>alert(1)</script>"), &rules, &exists).len(), 1);
+        assert_eq!(check_page("/a/", &format!("{ok}<style>p{{}}</style>"), &rules, &exists).len(), 1);
+        assert_eq!(check_page("/a/", &format!("{ok}<img src=\"/static/none.png\">"), &rules, &exists).len(), 1);
+        assert_eq!(check_page("/b/", &ok, &rules, &exists).len(), 1);
+        // External files and // (another site) are not counted
+        assert!(check_page("/a/", &format!("{ok}<img src=\"https://x.example/a.png\"><img src=\"//x.example/a.png\">"), &rules, &exists).is_empty());
+    }
+
+    /// Review (2026-11-21) item 2: uppercase tags and attributes, single quotes, and unquoted forms are handled
+    #[test]
+    fn reads_listed_html_forms() {
+        let rules = vec![("/a/".to_string(), vec![("content-security-policy".to_string(), "default-src 'none'; script-src 'none'; style-src 'none'".to_string())])];
+        let exists = |p: &str| p == "static/ok.png";
+        let n = |html: &str| check_page("/a/", html, &rules, &exists).len();
+        for bad in [
+            "<SCRIPT>alert(1)</SCRIPT>",
+            "<Script type=module>alert(1)</sCrIpT >",
+            "<Style>p{}</Style>",
+            "<img src='/static/missing.png'>",
+            "<img SRC=\"/static/missing.png\">",
+            "<img src=/static/missing.png>",
+            "<IMG\nsrc = \"/static/missing.png\">",
+            "<img src=\"/static/missing&#46;png\">",
+            "<link rel=stylesheet href=/static/x.css>",
+        ] {
+            assert_eq!(n(bad), 1, "{bad}");
+        }
+        for ok in [
+            "<img src='/static/ok.png'><img SRC=/static/ok.png>",
+            "<!-- <script>alert(1)</script> --><p>x</p>",
+            "<textarea><script>alert(1)</script></textarea>",
+            "<title><style>p{}</style></title>",
+            "<script type=\"application/json\">{\"a\":1}</script>",
+            "<pre>&lt;script&gt;alert(1)&lt;/script&gt;</pre>",
+            "<img src=\"https://x.example/a.png\"><img src=\"//x.example/a.png\"><img src=\"data:image/png;base64,AA\">",
+            "<img src=\"/static/ok.png\" src=\"/static/missing.png\">",
+        ] {
+            assert_eq!(n(ok), 0, "{ok}");
+        }
+        // Inside <script>, </script not followed by whitespace, /, or > is still content
+        let els = scan("<script>a</scripty>b</SCRIPT>c");
+        assert_eq!(els[0].content.as_deref(), Some("a</scripty>b"));
+    }
+
+    /// Review item 4a: references are resolved against the page URL and mapped to what the public directory serves. .. is allowed but never goes above /
+    #[test]
+    fn resolves_references_from_the_page_url() {
+        assert_eq!(resolve("/guide/a/", "img.png").as_deref(), Some("guide/a/img.png"));
+        assert_eq!(resolve("/guide/a/", "../b/img.png").as_deref(), Some("guide/b/img.png"));
+        assert_eq!(resolve("/about", "img.png").as_deref(), Some("img.png"));
+        assert_eq!(resolve("/guide/a/", "/../../Cargo.toml").as_deref(), Some("Cargo.toml"));
+        assert_eq!(resolve("/guide/a/", "../../../../x.png").as_deref(), Some("x.png"));
+        assert_eq!(resolve("/guide/a/", "./x/./y/../z.png?v=1#top").as_deref(), Some("guide/a/x/z.png"));
+        assert_eq!(resolve("/", "%E6%97%A5.png").as_deref(), Some("日.png"));
+        assert_eq!(resolve("/a/", " \\static\\x.png ").as_deref(), Some("static/x.png"));
+        for none in ["https://x.example/a", "//x.example/a", "#top", "?q=1", "", "mailto:a@example.com", "data:,x"] {
+            assert_eq!(resolve("/a/", none), None, "{none}");
+        }
+        let rules = vec![("/guide/a/".to_string(), vec![("content-security-policy".to_string(), "default-src 'none'".to_string())])];
+        let files = ["guide/b/img.png", "guide/c/index.html", "about.html"];
+        let exists = |p: &str| files.contains(&p);
+        let n = |html: &str| check_page("/guide/a/", html, &rules, &exists).len();
+        assert_eq!(n("<img src=\"../b/img.png\">"), 0, "a correct relative reference");
+        assert_eq!(n("<link rel=canonical href=\"../c/\"><link rel=alternate href=\"/about\">"), 0, "references to pages (index.html and .html)");
+        assert_eq!(n("<img src=\"/../../guide/b/img.png\">"), 0, "cannot go above /, so /guide/b/img.png");
+        assert_eq!(n("<img src=\"/../../Cargo.toml\">"), 1, "/Cargo.toml is not served");
+        assert_eq!(n("<img src=\"img.png\">"), 1, "/guide/a/img.png does not exist");
+    }
+}

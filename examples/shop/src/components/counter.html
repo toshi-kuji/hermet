@@ -1,0 +1,48 @@
+<x-counter class="counter" name="qty" data-label="{label}">
+  {label}
+  <button type="button" data-step="-1" aria-label="Decrease">−</button>
+  <output>1</output>
+  <button type="button" data-step="1" aria-label="Increase">+</button>
+</x-counter>
+<style>
+  .counter { display: inline-flex; gap: 8px; align-items: center; margin: 8px 0; }
+  /* Overrides the form button padding and background from global.css. The component layer wins over global */
+  .counter button { font: inherit; width: 2em; height: 2em; padding: 0; border: 1px solid #b4540a; border-radius: 6px; background: #fff; color: #b4540a; cursor: pointer; }
+  .counter output { min-width: 2ch; text-align: center; font-variant-numeric: tabular-nums; }
+</style>
+<script type="module">
+// Holds only ephemeral state (plan chapter 9). A Light DOM component (D35, D39); the site CSS decides how it looks.
+// An <output> value is not part of the form, so it joins the form through ElementInternals (sent as name="qty").
+// The quantity is 1 to 9 (the server accepts only the same range).
+const MAX = 9;
+customElements.define("x-counter", class extends HTMLElement {
+  static formAssociated = true;
+  constructor() {
+    super();
+    this.internals = this.attachInternals();
+  }
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    const output = this.querySelector("output");
+    this.internals.setFormValue(output.value);
+    this.addEventListener("click", (event) => {
+      const step = Number(event.target.dataset?.step || 0);
+      if (!step) return;
+      output.value = String(Math.min(MAX, Math.max(1, Number(output.value) + step)));
+      this.internals.setFormValue(output.value);
+    });
+  }
+  // Form reset, and restoring the state when the user comes back with "Back"
+  formResetCallback() {
+    const output = this.querySelector("output");
+    output.value = "1";
+    this.internals.setFormValue("1");
+  }
+  formStateRestoreCallback(state) {
+    const n = Math.min(MAX, Math.max(1, Number(state) || 1));
+    this.querySelector("output").value = String(n);
+    this.internals.setFormValue(String(n));
+  }
+});
+</script>

@@ -1,0 +1,87 @@
+<x-search class="search">
+  <form class="search-form" role="search" hidden>
+    <label class="search-label" for="search-q">Search the articles</label>
+    <div class="search-row">
+      <input id="search-q" type="search" name="q" maxlength="100" autocomplete="off" spellcheck="false" placeholder="for example: cache purge">
+      <button type="submit">Search</button>
+    </div>
+  </form>
+  <p class="search-status" data-status aria-live="polite"></p>
+  <ol class="rows" data-results hidden></ol>
+  <template data-row><li class="row"><a class="row-title" href="/"></a><p class="row-summary"></p></li></template>
+</x-search>
+<script type="module">
+// The keyword search (a Client Island). The list of articles above is the same for everyone and cached; what a visitor
+// types goes only to GET /api/search?q=…, which is never cached. Results are written with textContent and setAttribute
+// into clones of the <template> (no HTML from strings). The words are kept in the page's ?q= so a reload or Back shows
+// them again. Without JS the form stays hidden and the full list is the page.
+customElements.define("x-search", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    const form = this.querySelector("form");
+    const input = form.elements.q;
+    const status = this.querySelector("[data-status]");
+    const list = this.querySelector("[data-results]");
+    const row = this.querySelector("template[data-row]");
+    const all = document.querySelector("[data-all]");
+    let latest = 0;
+    const show = (results, words) => {
+      const items = results.map((r) => {
+        const li = row.content.firstElementChild.cloneNode(true);
+        const a = li.querySelector("a");
+        a.textContent = r.title;
+        a.setAttribute("href", "/articles/" + encodeURIComponent(r.slug));
+        li.querySelector("p").textContent = r.summary;
+        return li;
+      });
+      list.replaceChildren(...items);
+      list.hidden = items.length === 0;
+      if (all) all.hidden = true;
+      const quoted = "“" + words.join(" ") + "”";
+      status.textContent = items.length === 0 ? "No articles match " + quoted + "." : items.length + (items.length === 1 ? " article matches " : " articles match ") + quoted + ".";
+    };
+    const clear = () => {
+      list.replaceChildren();
+      list.hidden = true;
+      if (all) all.hidden = false;
+      status.textContent = "";
+    };
+    const run = async (q) => {
+      const mine = ++latest;
+      if (!q.trim()) {
+        clear();
+        history.replaceState(null, "", location.pathname);
+        return;
+      }
+      status.textContent = "Searching…";
+      let data = null;
+      try {
+        const res = await fetch("/api/search?q=" + encodeURIComponent(q), { headers: { accept: "application/json" } });
+        if (res.ok) data = await res.json();
+      } catch (_) {}
+      if (mine !== latest) return; // a newer search has started
+      if (!data) {
+        // Nothing of an earlier search stays: the full list again, and the page's ?q= is these words (a reload tries again)
+        clear();
+        status.textContent = "The search is not available right now. The full list is below.";
+        history.replaceState(null, "", "?q=" + encodeURIComponent(q.trim()));
+        return;
+      }
+      if (data.words.length === 0) { clear(); return; }
+      show(data.results, data.words);
+      history.replaceState(null, "", "?q=" + encodeURIComponent(q.trim()));
+    };
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      run(input.value);
+    });
+    form.hidden = false;
+    const q = new URLSearchParams(location.search).get("q");
+    if (q) {
+      input.value = q;
+      run(q);
+    }
+  }
+});
+</script>

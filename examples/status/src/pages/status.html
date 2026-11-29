@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{heading}</title>
+{hermet:head}
+</head>
+<body>
+<nav><a href="/">Hermet status demo</a> <a href="/status">Snapshot</a> <a href="/status/live">Live</a> <a href="/help/reading/">Reading it</a> <a href="/help/updates/">How it is updated</a></nav>
+<p class="demo"><strong>A demo of Hermet, not a status page.</strong> It is updated once a week and shows a few services. For Cloudflare's actual status, see <a href="https://www.cloudflarestatus.com/">cloudflarestatus.com</a>.</p>
+<main>
+<h1>{heading}</h1>
+<p class="overall"><span>Taken <strong>{taken_at}</strong> UTC</span><span>Cloudflare overall: <strong>{description}</strong></span></p>
+<h2>Services</h2>
+<div class="card"><table>
+<thead><tr><th>Service</th><th>State</th></tr></thead>
+<tbody>{services}</tbody>
+</table></div>
+<h2>Open incidents</h2>
+<p><small>From KV: may lag a little behind the states.</small></p>
+<div class="card"><ul class="incidents">{incidents}</ul></div>
+<h2>The last 10 snapshots</h2>
+<div class="card"><table>
+<thead><tr><th>Run</th><th>Taken (UTC)</th><th>Overall</th><th>Not operational</th></tr></thead>
+<tbody>{history}</tbody>
+</table></div>
+<p class="foot"><small>{freshness}</small></p>
+</main>
+</body>
+</html>

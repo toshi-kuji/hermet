@@ -1,0 +1,9 @@
+[package]
+name = "hermet-config"
+version = "0.1.0"
+license = "MIT"
+edition = "2021"
+publish = false
+description = "Prototype: a site's Cloudflare configuration written in Rust (cloudflare.rs). Runs natively at build time and in the CLI; never part of the site's Wasm. No external dependencies"
+
+[dependencies]

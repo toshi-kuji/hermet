@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hermet status demo</title>
+{hermet:head}
+</head>
+<body>
+<nav><a href="/">Hermet status demo</a> <a href="/status">Snapshot</a> <a href="/status/live">Live</a> <a href="/help/reading/">Reading it</a> <a href="/help/updates/">How it is updated</a></nav>
+<p class="demo"><strong>A demo of Hermet, not a status page.</strong> It is updated once a week and shows a few services. For Cloudflare's actual status, see <a href="https://www.cloudflarestatus.com/">cloudflarestatus.com</a>.</p>
+<main>
+<h1>Hermet status demo</h1>
+<p class="lead">This site shows a weekly snapshot of Cloudflare's public status data for seven of the services a Hermet site runs on. It exists to show how one Hermet site mixes pages rendered at build time with pages rendered on request, and where its shared data lives.</p>
+<ul class="links">
+<li><a href="/status">Weekly snapshot</a>: rendered on request, cached for up to a day, and cleared by the weekly job.</li>
+<li><a href="/status/live">The same, live</a>: rendered on request and never served stale.</li>
+<li><a href="/help/reading/">Reading the snapshot</a> and <a href="/help/updates/">How the snapshots are taken</a>: rendered at build time.</li>
+</ul>
+</main>
+</body>
+</html>

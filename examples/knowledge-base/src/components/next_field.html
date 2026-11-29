@@ -1,0 +1,11 @@
+<x-next-field><input type="hidden" name="next" value=""></x-next-field>
+<script type="module">
+// Puts the page to return to after login (?next=) into the form. The Renderer is the same for everyone, so the query is
+// read in the browser (plan 7.2). The server checks that the value is a same-site path.
+customElements.define("x-next-field", class extends HTMLElement {
+  connectedCallback() {
+    const next = new URLSearchParams(location.search).get("next");
+    if (next) this.querySelector("input").value = next;
+  }
+});
+</script>
