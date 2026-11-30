@@ -425,7 +425,7 @@ fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
         // A second copy of hermet-config that is visibly different: another version, and it writes another `main`
         let other = root.join("other-hermet-config");
         fs::create_dir_all(other.join("src")).unwrap();
-        fs::write(other.join("Cargo.toml"), fs::read_to_string(original.join("Cargo.toml")).unwrap().replace("version = \"0.1.0\"", "version = \"9.9.9\"")).unwrap();
+        fs::write(other.join("Cargo.toml"), fs::read_to_string(original.join("Cargo.toml")).unwrap().replace(concat!("version = \"", env!("CARGO_PKG_VERSION"), "\""), "version = \"9.9.9\"")).unwrap();
         let lib = fs::read_to_string(original.join("src/lib.rs")).unwrap();
         assert!(lib.contains("text(\"build/index.js\")"));
         fs::write(other.join("src/lib.rs"), lib.replace("text(\"build/index.js\")", "text(\"build/from-the-other-copy.js\")")).unwrap();
@@ -531,7 +531,7 @@ fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
         let original = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("hermet-config");
         let other = root.join("other-hermet-config");
         fs::create_dir_all(other.join("src")).unwrap();
-        fs::write(other.join("Cargo.toml"), fs::read_to_string(original.join("Cargo.toml")).unwrap().replace("version = \"0.1.0\"", "version = \"9.9.9\"")).unwrap();
+        fs::write(other.join("Cargo.toml"), fs::read_to_string(original.join("Cargo.toml")).unwrap().replace(concat!("version = \"", env!("CARGO_PKG_VERSION"), "\""), "version = \"9.9.9\"")).unwrap();
         fs::write(other.join("src/lib.rs"), fs::read_to_string(original.join("src/lib.rs")).unwrap().replace("text(\"build/index.js\")", "text(\"build/from-the-other-copy.js\")")).unwrap();
         // `here` is true on this machine, `elsewhere` is not
         let (here, elsewhere) = if cfg!(windows) { ("cfg(windows)", "cfg(unix)") } else { ("cfg(unix)", "cfg(windows)") };

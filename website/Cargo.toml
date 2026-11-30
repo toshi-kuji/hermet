@@ -1,12 +1,12 @@
 [package]
 name = "hermet-website"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 description = "The Hermet website, built with Hermet: the landing page, generated at build time (static generation) with its Client Islands"
 
 [lib]
-# cdylib: the Worker (worker-build). rlib: the render program below uses the same pages natively
+# cdylib: the Worker (worker-build). rlib: the render program below uses the same manifest natively
 crate-type = ["cdylib", "rlib"]
 
 # The render program static generation runs natively (`cargo run --locked -p hermet-website -- <dir>`)
@@ -18,22 +18,22 @@ path = "src/bin/render.rs"
 [package.metadata.hermet.prerender]
 native = "hermet-website"
 
+# The site is built with the Hermet of this repository, at the same commit (paths, not a released tag): a change to the
+# framework and the change it needs here go in one pull request, and a release publishes the two together
 [dependencies]
-hermet = { git = "https://github.com/toshi-kuji/hermet", tag = "v0.1.0" }
-
-# Only the Worker build uses worker (the render program does not)
-[target.'cfg(target_arch = "wasm32")'.dependencies]
+hermet = { path = "../crates/hermet" }
+# The same commit of workers-rs as the crates use (the root Cargo.toml)
 worker = { git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0" }
 
 [build-dependencies]
-hermet-build = { git = "https://github.com/toshi-kuji/hermet", tag = "v0.1.0" }
+hermet-build = { path = "../crates/hermet-build" }
 # cloudflare.rs is compiled into build.rs and uses this
-hermet-config = { git = "https://github.com/toshi-kuji/hermet", tag = "v0.1.0" }
+hermet-config = { path = "../crates/hermet-config" }
 
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
 
-# A workspace of its own: the site builds against the released Hermet (the tag above), not against the crates beside it
+# A workspace of its own (its own Cargo.lock and target folder), beside the crates it is built with
 [workspace]

@@ -7,7 +7,13 @@ name: Release
 # The version must be the one in the crates (crates/hermet-cli/Cargo.toml): `hermet new` writes a new site's dependency
 # on Hermet at the tag of the CLI's own version, and the README's install line names the same tag. A tag that does not
 # match would point new sites at the wrong crates.
-# Notes (Markdown) can be given: they go above the generated list of changes on the release page.
+# Notes (Markdown) can be given: they go above the generated list of changes (the merged pull requests) on the release
+# page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
+#
+# The website goes out with the release: after the release is made, the Website workflow (website.yml) builds website/
+# at the released commit and publishes it. The site is built with the crates of the same commit, so the framework and
+# what its website says about it are one release. If that part fails, the release stands; run the Website workflow by
+# hand on main to publish the site. The site alone, without a release, is published the same way.
 on:
   workflow_dispatch:
     inputs:
@@ -47,17 +53,24 @@ jobs:
           if [ -n "$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$VERSION")" ]; then
             echo "The tag $VERSION already exists; choose another version." >&2; exit 1
           fi
-          # Every crate has the version being released
-          for manifest in crates/*/Cargo.toml; do
+          # Every crate, and the website that goes out with them, has the version being released
+          for manifest in crates/*/Cargo.toml website/Cargo.toml; do
             found=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -1)
             if [ "v$found" != "$VERSION" ]; then
               echo "$manifest is version $found, not ${VERSION#v}: set the version in the crates first." >&2; exit 1
+            fi
+          done
+          # The install lines name the tag being made (the README's, the website's README, and the one the website shows)
+          for file in README.md website/README.md website/src/components/start_commands.html; do
+            if ! grep -q -- "--tag $VERSION hermet-cli" "$file"; then
+              echo "$file does not have the install line with --tag $VERSION: change the tag there first." >&2; exit 1
             fi
           done
       - name: The lock files match the crates
         run: |
           cargo metadata --locked --format-version 1 > /dev/null
           cargo metadata --locked --format-version 1 --manifest-path crates/hermet-cli/Cargo.toml > /dev/null
+          cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null
       - name: Make the release and its tag
         run: |
           notes=()
@@ -66,3 +79,12 @@ jobs:
           fi
           # Makes the tag on the commit this run checked out
           gh release create "$VERSION" --title "Hermet ${VERSION#v}" --generate-notes "${notes[@]}" --target "$GITHUB_SHA"
+
+  # The website of the released commit (see the top of this file)
+  website:
+    needs: release
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/website.yml

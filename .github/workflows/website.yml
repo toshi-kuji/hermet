@@ -1,11 +1,20 @@
-# Builds the Hermet website (website/) with the released hermet CLI and, on main, publishes it to GitHub Pages.
-#   1. build: hermet check -> hermet build (the Worker, then the page, natively; no token, no API calls)
-#      -> tools/github-pages.sh (the built site, with addresses relative to the page; see website/README.md)
-#   2. deploy (main only): GitHub Pages
+# Builds the Hermet website (website/) with the hermet of this repository and, when asked to, publishes it to GitHub Pages.
+#   1. build: the hermet CLI from crates/hermet-cli -> hermet check -> hermet build (the Worker, then the page,
+#      natively; no token, no API calls) -> tools/github-pages.sh (the built site, with addresses relative to the page;
+#      see website/README.md)
+#   2. deploy: GitHub Pages
 # Uses none of Node.js, npm, or Wrangler.
 #
-# The site builds against the released Hermet, not against the crates of this repository: its Cargo.toml names the
-# tag, and the CLI here is installed from the same tag. To move the site to a new release, change both.
+# The site is built with the crates of this repository at the same commit (website/Cargo.toml names them by path): a
+# change to the framework and the change it needs in the site go in one pull request.
+#
+# When the site is published:
+#   - with a release: the Release workflow calls this one after it has made the release, on the commit it released.
+#     The framework and its website go out together;
+#   - by hand, the site alone: run this workflow on main (Actions -> Website -> Run workflow, or the API). For a
+#     correction of the site that should not wait for a release.
+# A pull request and a push to main build the site and check it, and publish nothing: a change to the site that is
+# merged waits for the next release, or for a run by hand.
 #
 # Required setting: Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
 name: Website
@@ -15,12 +24,16 @@ on:
     branches: [main]
     paths:
       - "website/**"
+      - "crates/**"
       - ".github/workflows/website.yml"
   pull_request:
     paths:
       - "website/**"
+      - "crates/**"
       - ".github/workflows/website.yml"
   workflow_dispatch:
+  # Called by the Release workflow (release.yml). In a called workflow the event is the caller's (workflow_dispatch)
+  workflow_call:
 
 permissions:
   contents: read
@@ -32,16 +45,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  HERMET_TAG: v0.1.0
 
 jobs:
   build:
     name: Build website/ with hermet
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: website
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,23 +59,29 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
           rustup default stable
-      # ~/.cargo/bin/hermet: the CLI of HERMET_TAG. ~/.cache/hermet: the worker-build the first hermet build installs
+      # crates/hermet-cli/target: the CLI. ~/.cache/hermet: the worker-build the first hermet build installs
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ~/.cargo/bin/hermet
             ~/.cache/hermet
+            crates/hermet-cli/target
             website/target
-          key: website-${{ runner.os }}-${{ env.HERMET_TAG }}-${{ hashFiles('website/Cargo.lock') }}
+          key: website-v2-${{ runner.os }}-${{ hashFiles('website/Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
           restore-keys: |
-            website-${{ runner.os }}-${{ env.HERMET_TAG }}-
-      - name: hermet (the released CLI)
-        run: command -v hermet || cargo install --git https://github.com/toshi-kuji/hermet --tag "$HERMET_TAG" hermet-cli --locked
+            website-v2-${{ runner.os }}-
+      - name: hermet (the CLI of this commit)
+        run: |
+          cargo build --locked --manifest-path crates/hermet-cli/Cargo.toml
+          echo "$GITHUB_WORKSPACE/crates/hermet-cli/target/debug" >> "$GITHUB_PATH"
+      - run: hermet --version
       - run: hermet check
+        working-directory: website
       - run: hermet build
+        working-directory: website
       - name: Prepare the build for GitHub Pages
+        working-directory: website
         run: sh tools/github-pages.sh _site
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -74,7 +89,9 @@ jobs:
 
   deploy:
     name: Publish to GitHub Pages
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # Only a run started by hand on main publishes: this workflow run by hand, or the Release workflow (which is run by
+    # hand on main and calls this one). A push and a pull request stop after the build
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

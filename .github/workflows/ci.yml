@@ -17,7 +17,7 @@ name: CI
 # When it runs (2026-11-23, to cut usage time): not on pushes or PRs that change only files unrelated to these checks.
 # Unrelated: docs (README.md and so on; but the body text in examples/guide/content is input to the guide's generation, so it counts),
 # and other workflows (ci.yml itself and .github/actions count).
-# The website (website/) is a site of its own, built against the released Hermet by website.yml: a change there runs none of these.
+# The website (website/) is a site of its own, built by website.yml (with the crates of the same commit): a change there alone runs none of these.
 # Manual runs (workflow_dispatch) always run everything.
 on:
   push:
