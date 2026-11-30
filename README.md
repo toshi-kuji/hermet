@@ -1686,7 +1686,15 @@ hermet check                                # checks cloudflare.rs (every mode),
 hermet check --deploy                       # also checks that hermet deploy can deploy mode default (--mode <name> for that mode)
 hermet check --format json                  # for each problem: a stable error code, the file, the config key, and how to fix it
 hermet check --full                         # then runs cargo check as well (also catches mistakes that the macros reject)
+hermet --version                            # which hermet this is (also -V)
 ```
+
+- `hermet --version` prints three lines and exits 0. The first, `hermet <version>`, is the one for scripts and reports; a site made by `hermet new` depends on Hermet at the tag `v<version>`. The other two are the pinned tools the results depend on: the workerd that `hermet dev` runs and the commit of workers-rs whose worker-build is used.
+  ```
+  hermet 0.1.0
+  workerd 1.20261113.1
+  worker-build 123b3a7 (workers-rs)
+  ```
 
 - `check` calls the same diagnostics (`hermet-build`) as the build (`build.rs`). Everything under [Mistakes the build catches](#mistakes-the-build-catches) is found without compiling, except what the macros reject (misspelled template fields, Load arguments, and so on). It reports all problems rather than stopping at the first.
 - Exit codes: 0 for no problems, 1 for problems found, 2 for invalid arguments and the like.
