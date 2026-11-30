@@ -1280,7 +1280,11 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(400) && err.contains("were not touched"), "{err}");
         assert_eq!(site_state(&site), before);
         drop(held);
-        lock_site(&hermet, &Options { progress: &quiet }, Duration::ZERO).expect("can be taken once released");
+        // Taken again once released. With a wait, not at once: the tests run in parallel, and a test that starts a child process
+        // holds a copy of every open file between its fork and its exec, this lock file among them, so for that moment the
+        // lock is not free yet (2026-11-30: with no wait this failed once in CI; with child processes started in a loop beside
+        // it, 6 of 3,000 tries failed with no wait and none with one). The wait ends as soon as the lock is free
+        lock_site(&hermet, &Options { progress: &quiet }, Duration::from_secs(10)).expect("can be taken once released");
     }
 
     /// The lock FD reaches only the children it is meant for (the parent's FD stays CLOEXEC; other children started do not get it)
