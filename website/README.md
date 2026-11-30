@@ -9,6 +9,7 @@ Client Islands in the browser.
 ## Build and look at it
 
 ```sh
+rustup target add wasm32-unknown-unknown
 cargo install --git https://github.com/toshi-kuji/hermet --tag v0.1.0 hermet-cli --locked   # the hermet command
 cd website
 hermet check                 # configuration, templates, CSS, Client Island JS
@@ -64,3 +65,9 @@ applied, and the script is not needed.
 `static/fonts/` holds the latin subsets of Geist (variable) and IBM Plex Mono (400 and 500), taken from the
 `@fontsource-variable/geist` 5.3.0 and `@fontsource/ibm-plex-mono` 5.3.0 packages. Both are under the SIL Open Font
 License 1.1: `licenses/Geist-OFL.txt` and `licenses/IBM-Plex-Mono-OFL.txt`.
+
+## Moving to a new release of Hermet
+
+The version is written in four places, and they move together: the three dependencies in `Cargo.toml` (then
+`cargo update` for `Cargo.lock`), `HERMET_TAG` in `.github/workflows/website.yml`, the install line the page shows
+(`src/components/start_commands.html`), and the install line above.

@@ -30,6 +30,8 @@ for page in "$out"/*.html; do
   mv "$page.tmp" "$page"
 done
 
-left=$(grep -l -E '(src|href)="/[^/]|url\("/[^/]' "$out"/*.html || true)
-[ -z "$left" ] || { echo "github-pages: an address from the root is left in $left" >&2; exit 1; }
+# Any attribute whose value is an address from the root (action, content, poster, …), not only the ones rewritten above:
+# such a page would be published with a link that points outside the site
+left=$(grep -n -o -E '[a-zA-Z-]+="/[^/"][^"]*"|[a-zA-Z-]+="/"|url\("/[^/]' "$out"/*.html | head -n 5 || true)
+[ -z "$left" ] || { echo "github-pages: an address from the root is left:" >&2; echo "$left" >&2; exit 1; }
 echo "github-pages: wrote $out ($(find "$out" -type f | wc -l | tr -d ' ') files)"
