@@ -49,7 +49,6 @@ pub trait Islands {
     /// The placeholders (`data-island`) in this template, outside `<template>`, in order.
     const PLACEHOLDER_NAMES: &'static [&'static str] = &[];
     /// Registers the Islands of the `islands { … }` block.
-    #[cfg(target_arch = "wasm32")]
     fn wire(_islands: &mut crate::IslandRegistry) {}
 }
 // Rendered Markup is not a template the macro made: it wires nothing (a page that returns it is refused at `Page::at`)
@@ -115,10 +114,7 @@ const fn str_eq(a: &str, b: &str) -> bool {
 /// `PageBody` (`PageAt<D, Closed>`). It cannot be made outside Hermet, so a `load` that returns rendered `Markup`, or a
 /// `.map(f)` whose `f` returns a fragment, does not become one. It is not a `Template`: it cannot be put inside another
 /// template.
-pub struct Closed(
-    // Read by the Renderer, which runs only in the Worker (wasm32)
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] pub(crate) Markup,
-);
+pub struct Closed(pub(crate) Markup);
 impl DocumentTemplate for Closed {}
 
 /// A marker that keeps `TextValue` and `AttrValue` from being implemented outside Hermet (sealed trait).

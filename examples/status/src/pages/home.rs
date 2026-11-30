@@ -3,7 +3,6 @@
 pub struct Home;
 hermet::template!(Home, "pages/home.html");
 
-#[cfg(target_arch = "wasm32")]
 pub async fn load(_params: hermet::RouteParams) -> hermet::Result<Option<Home>> {
     Ok(Some(Home))
 }

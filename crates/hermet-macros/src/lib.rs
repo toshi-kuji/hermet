@@ -344,8 +344,8 @@ fn island_problem(rel: &str, found: &[(&str, usize)], wired: Option<&(Vec<Wired>
     Some(Problem { msg: format!("{rel}:{l}: data-island=\"{name}\" has no Island: add \"{name}\": path::to::render to islands {{ … }}"), at: Some(*block) })
 }
 
-/// `impl Islands for View`: its placeholders, and, with an islands { … } block, the `wire` function that registers them (only in
-/// the Worker, where the runtime is). Built as tokens: each render function goes in as the second argument of its
+/// `impl Islands for View`: its placeholders, and, with an islands { … } block, the `wire` function that registers them (on
+/// every target since 2026-11-30: the manifest the render program builds natively is then the one the Worker builds). Built as tokens: each render function goes in as the second argument of its
 /// `islands.add(…)` exactly as the site wrote it, with its spans (a function of the wrong type is reported at its entry), and
 /// nothing else in the generated code is touched.
 fn islands_impl(ty: &str, found: &[&str], fragment: bool, wired: Option<&[Wired]>) -> TokenStream {
@@ -374,7 +374,7 @@ fn islands_impl(ty: &str, found: &[&str], fragment: bool, wired: Option<&[Wired]
                 TokenTree::Punct(Punct::new(';', Spacing::Alone)),
             ]);
         }
-        let head: TokenStream = "#[cfg(target_arch = \"wasm32\")] fn wire(islands: &mut ::hermet::IslandRegistry)".parse().unwrap();
+        let head: TokenStream = "fn wire(islands: &mut ::hermet::IslandRegistry)".parse().unwrap();
         items.extend(head);
         items.extend([TokenTree::Group(Group::new(Delimiter::Brace, adds))]);
     }
