@@ -132,8 +132,46 @@ pub fn session_values_ok(values: &[(String, String)]) -> bool {
     size <= SESSION_VALUES_LIMIT && values.iter().all(|(k, _)| key_ok(k))
 }
 
+/// Why `SessionCtl::set` does not write.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SetRefused {
+    /// `start` ran earlier in this request: the values belong in `start`, which makes the session's one write
+    AfterStart,
+    /// No session to change: a guest, or the cookie's session was ended in this request
+    NotSignedIn,
+}
+
+/// Which session `SessionCtl::set` changes: the one of the request's cookie, when it is still the visitor's.
+///
+/// - `started`: `start` made a session in this request. Refused whoever the visitor was: that session was written a
+///   moment ago, and its values go in `start`.
+/// - `cookie_retired`: `end` (or a `start` whose new session was ended again) retired the cookie's ID in this request.
+/// - `id`, `signed_in`: the cookie's ID, and whether it was accepted as a session.
+pub fn set_target(started: bool, cookie_retired: bool, id: Option<&str>, signed_in: bool) -> Result<&str, SetRefused> {
+    if started {
+        return Err(SetRefused::AfterStart);
+    }
+    match (id, signed_in && !cookie_retired) {
+        (Some(id), true) => Ok(id),
+        _ => Err(SetRefused::NotSignedIn),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn set_changes_the_cookies_session_and_no_other() {
+        // Signed in, nothing else happened: the cookie's session
+        assert_eq!(set_target(false, false, Some("id1"), true), Ok("id1"));
+        // After start, for a guest and for someone signed in alike: the values belong in start
+        assert_eq!(set_target(true, false, None, false), Err(SetRefused::AfterStart));
+        assert_eq!(set_target(true, true, Some("id1"), true), Err(SetRefused::AfterStart));
+        // A guest; a cookie that was not accepted; a session ended in this request
+        assert_eq!(set_target(false, false, None, false), Err(SetRefused::NotSignedIn));
+        assert_eq!(set_target(false, false, Some("id1"), false), Err(SetRefused::NotSignedIn));
+        assert_eq!(set_target(false, true, Some("id1"), true), Err(SetRefused::NotSignedIn));
+    }
+
     use super::*;
 
     #[test]

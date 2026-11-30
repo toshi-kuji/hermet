@@ -369,6 +369,15 @@ pub struct SessionCtl {
     current: Option<Session>,
     /// A marker placed by `revoke_user` within this request (user ID, time). Keeps a `start` right after it from being invalidated by that marker
     revoked: std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>,
+    /// The ID of the session `start` made in this request, if it did. `id` and `current` are the request's cookie and stay
+    /// as they came; from `start` on, the session of this visitor is this one: `end` ends it, a second `start` replaces
+    /// it, and `set` says that its values belong in `start` (see `set`). Shared by clones, like `revoked`: a helper given
+    /// `deps.clone()` may be the one that calls `start`.
+    started: std::rc::Rc<std::cell::RefCell<Option<String>>>,
+    /// Whether the cookie's ID was retired in this request (by `start` or `end`). It is retired once: the marker is one
+    /// KV key, KV takes one write a second to a key, and a second `start`, or `end` after `start`, would write it again
+    /// and be refused (429) with the first half of its work done.
+    cookie_retired: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 impl SessionCtl {
@@ -409,8 +418,13 @@ impl SessionCtl {
         if !cfg.members.contains(&member) {
             return Err(Reject::Internal(Error::RustError(format!("{} is not declared in Sessions::members", member.name()))));
         }
-        if let (Some(old), true) = (&self.id, self.stored) {
-            self.retire(old).await?;
+        self.retire_cookie_id().await?;
+        // A second start in the same request replaces the first: that session is retired like the cookie's. It is
+        // forgotten only once that worked, so a failure leaves it reachable (by `end`, or by trying again)
+        let earlier = self.started.borrow().clone();
+        if let Some(earlier) = earlier {
+            self.retire(&earlier).await?;
+            self.started.borrow_mut().take();
         }
         let id = crate::session_id_from(&random_16()?);
         let expires = now_secs() + cfg.ttl_secs();
@@ -427,6 +441,7 @@ impl SessionCtl {
             v: crate::SESSION_FORMAT_VERSION,
         };
         self.save(&id, &stored).await?;
+        *self.started.borrow_mut() = Some(id.clone());
         let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id);
         Ok(Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32))
     }
@@ -438,6 +453,15 @@ impl SessionCtl {
     /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and this succeeds. Before
     /// 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live session's
     /// cookie; KV deletes have an allowance of their own, which requests anyone can send use up (see `end`).
+    /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`).
+    async fn retire_cookie_id(&self) -> std::result::Result<(), Reject> {
+        if let (Some(old), true, false) = (&self.id, self.stored, self.cookie_retired.get()) {
+            self.retire(old).await?;
+            self.cookie_retired.set(true);
+        }
+        Ok(())
+    }
+
     async fn retire(&self, id: &str) -> std::result::Result<(), Reject> {
         let ttl = crate::marker_ttl_secs();
         let kv = self.kv()?;
@@ -475,8 +499,14 @@ impl SessionCtl {
     /// The one failure that fails a logout is the marker of a session KV showed: without it that session is still
     /// accepted, and answering as if it had ended would be wrong.
     pub async fn end(&self) -> std::result::Result<Cookie, Reject> {
+        // A session started in this request is ended too (its cookie was not sent yet, and must not become usable)
+        let started = self.started.borrow().clone();
+        if let Some(started) = started {
+            self.retire(&started).await?;
+            self.started.borrow_mut().take();
+        }
         match (&self.id, self.stored) {
-            (Some(id), true) => self.retire(id).await?,
+            (Some(_), true) => self.retire_cookie_id().await?,
             (Some(id), false) => {
                 if let Err(e) = self.kv()?.delete(&crate::session_key(id)).await {
                     console_warn!("session: logout with an ID KV does not show here: its key could not be deleted ({e}); a session created elsewhere a moment ago would not be ended");
@@ -493,8 +523,23 @@ impl SessionCtl {
     /// Adds just this key to the settings re-read from KV and writes them back. KV has no conditional writes, so
     /// if called at the same time as another settings save, one of the changes can be lost (the overlap is narrow but not zero).
     /// If a write-back overlaps with a logout, the logout marker means that ID is not accepted (`retire`).
+    ///
+    /// **Not after `start` in the same request: give the values to `start`.** `start` has just written the new session,
+    /// and KV takes one write a second to a key, so a second write here would be refused in production (429) with the
+    /// session already stored; the local KV of `hermet dev` has no such limit and would let it pass. So this is refused
+    /// everywhere, as a 500 whose log line says what to write: `start(user, member, &[(key, value)])` stores the values
+    /// in its one write. (Until 2026-11-30 it answered 401 to a guest and wrote to the retired session for someone
+    /// signed in.) After `end`, or a `start` that failed, there is no session: `Reject::Login`.
     pub async fn set(&self, key: &str, value: &str) -> std::result::Result<(), Reject> {
-        let (Some(id), Some(_)) = (&self.id, &self.current) else { return Err(Reject::Login) };
+        let id = match crate::set_target(self.started.borrow().is_some(), self.cookie_retired.get(), self.id.as_deref(), self.current.is_some()) {
+            Ok(id) => id,
+            Err(crate::SetRefused::AfterStart) => {
+                return Err(Reject::Internal(Error::RustError(format!(
+                    "sessions().set({key:?}, …) was called after sessions().start(…) in the same request. Give the session its first values in start: start(user, member, &[({key:?}, value)]). (KV takes one write a second to a key; start has just made it)"
+                ))))
+            }
+            Err(crate::SetRefused::NotSignedIn) => return Err(Reject::Login),
+        };
         let text = self.kv()?.get(&crate::session_key(id)).text().await.map_err(kv_err)?;
         let mut stored = text.and_then(|t| serde_json::from_str::<StoredSession>(&t).ok()).ok_or(Reject::Login)?;
         // Do not write if the value did not change (KV allows one write per second to the same key, so rapid clicks do not use up the quota)
@@ -528,8 +573,10 @@ impl SessionCtl {
 
 fn kv_err(e: impl std::fmt::Display) -> Reject {
     let message = e.to_string();
-    // KV refused due to the rate limit (one write per second to the same key). Return 429, not 500
-    if message.contains("429") || message.contains("Too Many Requests") {
+    // KV refused due to the rate limit (one write per second to the same key). Return 429, not 500.
+    // The status is looked for as a number of its own: "429" inside a longer number (a request ID, a byte count, a
+    // time such as …1429…) is another failure, which must stay a 500 and be logged as an error (2026-11-30)
+    if crate::names_status_429(&message) {
         console_warn!("session store: {message}");
         return Reject::TooManyRequests;
     }
@@ -2493,7 +2540,7 @@ impl App {
 
     fn session_ctl(&self, env: &Env, id: Option<CookieId>, current: Option<Session>) -> SessionCtl {
         let stored = id.as_ref().is_some_and(|c| c.stored);
-        SessionCtl { cfg: self.sessions.clone(), env: env.clone(), id: id.map(|c| c.id), stored, current, revoked: Default::default() }
+        SessionCtl { cfg: self.sessions.clone(), env: env.clone(), id: id.map(|c| c.id), stored, current, revoked: Default::default(), started: Default::default(), cookie_retired: Default::default() }
     }
 
     /// The login page. When a guest comes to an `only_for` page, they are sent here with a 302 (with the original page in `next`).
@@ -2876,6 +2923,12 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
             let Some(login) = &app.login else {
                 return plain(401, "Unauthorized");
             };
+            // The login page itself asks for a login: the redirect would lead back here, with a longer `next` each time,
+            // until the browser gives up. A manifest that cannot work answers 500 with the reason, like `only_for_mistake`
+            if crate::page_path(&path) == crate::page_path(login.as_str()) {
+                console_error!("{path}: this is the login page (App::login) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
+                return plain(500, "Internal Server Error");
+            }
             let headers = write_headers()?;
             headers.set("location", &login_location(login, &next))?;
             return Ok(Response::empty()?.with_status(302).with_headers(headers));

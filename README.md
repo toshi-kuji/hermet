@@ -1109,13 +1109,15 @@ Hermet provides the session machinery: unguessable IDs, an HttpOnly cookie with 
 - Limits and prices can change, so check [Workers KV pricing](https://developers.cloudflare.com/kv/platform/pricing/). If this is a concern, Cloudflare WAF rate limiting can throttle requests from the same source.
 
 ```rust
-// Login handler
+// Login handler. The third argument is the session's first values: &[("list", "in-stock")]
 let cookie = deps.sessions().start(User { id }, VIP, &[]).await?;
 Ok(Redirect::to(next).set_cookie(cookie))
 
 // Logout
 let cookie = deps.sessions().end().await?;
 ```
+
+A session's first values go in `start`, not in a `sessions().set(…)` after it in the same request. `start` has just written the session, and KV takes one write a second to a key: the second write would be refused in production (429) with the session already stored, while the local KV of `hermet dev` would let it pass. So `set` after `start` is refused everywhere: the handler answers 500, and the log says to give the values to `start`. In a later request `set` works as usual.
 
 `Member` is a snapshot taken at login. When a user's member type changes or their contract ends, revoke all of that user's sessions. (This stores a revocation marker for the user meaning "sessions older than this time are invalid." It adds one KV read to every request from a signed-in user.)
 

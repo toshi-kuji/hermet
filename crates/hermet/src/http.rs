@@ -200,8 +200,45 @@ impl Cookie {
     }
 }
 
+/// Whether an error text of a storage binding says the request was refused for its rate (HTTP 429): the words
+/// `Too Many Requests`, or `429` where a status is written (`KV PUT failed: 429 …`, `status 429`, `HTTP 429`) and
+/// nothing but the status (no letter or digit joins it). The digits anywhere else are something else: part of a request
+/// ID (`ray a429beef`), a size (`wrote 429 bytes`), a time.
+pub fn names_status_429(message: &str) -> bool {
+    if message.contains("Too Many Requests") {
+        return true;
+    }
+    let b = message.as_bytes();
+    message.match_indices("429").any(|(at, _)| {
+        let alone = !b.get(at + 3).is_some_and(|c| c.is_ascii_alphanumeric());
+        let as_status = ["failed: ", "status ", "status: ", "HTTP "].iter().any(|lead| message[..at].ends_with(lead));
+        alone && as_status
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rate_limit_is_told_from_other_numbers() {
+        for yes in ["KV PUT failed: 429 Too Many Requests", "KV PUT failed: 429", "status 429", "status: 429.", "HTTP 429", "Too Many Requests"] {
+            assert!(super::names_status_429(yes), "{yes}");
+        }
+        for no in [
+            "KV PUT failed: 500 Internal Server Error (ray 8a1429f3c)",
+            "KV GET failed: 500 Internal Server Error (ray 8a429f3c)",
+            "KV PUT failed: 500 Internal Server Error (ray a429beef)",
+            "wrote 429 bytes",
+            "wrote 14290 bytes",
+            "at 1733004291",
+            "status 4290",
+            "failed: 429ms",
+            "429",
+            "500",
+        ] {
+            assert!(!super::names_status_429(no), "{no}");
+        }
+    }
+
     /// Form redirects to external sites: only declared origins. Even if the destination URL is written differently (uppercase, :443, path and query), origins are compared
     #[test]
     fn form_redirect_origins() {

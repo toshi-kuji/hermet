@@ -37,6 +37,16 @@ impl Json {
         }
     }
 
+    /// A number, whichever way it was written (`3` is `Json::Int`, `3.5` and `3e2` are `Json::Num`). For a reader that
+    /// only compares or counts; one that needs every digit of an integer matches `Json::Int`.
+    pub fn number(&self) -> Option<f64> {
+        match self {
+            Json::Int(n) => Some(*n as f64),
+            Json::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+
     pub fn list(&self) -> &[Json] {
         match self {
             Json::Arr(a) => a,

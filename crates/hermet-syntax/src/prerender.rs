@@ -38,6 +38,13 @@ pub fn output_file(path: &str) -> Result<String, String> {
     if !dir && body.ends_with(".html") {
         return Err(format!("{path:?} ends with .html (Static Assets redirects to the URL without .html, so write that URL)"));
     }
+    // /docs/index would be written to docs/index.html, the file of /docs/: Static Assets serves it there and redirects
+    // /docs/index to it, while the page's _headers rule is written for /docs/index. The check of the finished pages then
+    // found no rule for /docs/ and said so without naming this URL (2026-11-30)
+    if !dir && body.rsplit('/').next() == Some("index") {
+        let folder = body.strip_suffix("index").unwrap_or_default();
+        return Err(format!("{path:?} ends with index (Static Assets serves that file as its folder, so write /{folder})"));
+    }
     Ok(if dir { format!("{body}/index.html") } else { format!("{body}.html") })
 }
 
@@ -1262,6 +1269,13 @@ mod tests {
         assert_eq!(output_file("/").unwrap(), "index.html");
         assert_eq!(output_file("/guide/part3/3-6/").unwrap(), "guide/part3/3-6/index.html");
         assert_eq!(output_file("/about").unwrap(), "about.html");
+        // A last segment "index" is the file of its folder: refused, and the message names the URL to write
+        for (bad, write) in [("/index", "write /)"), ("/docs/index", "write /docs/)"), ("/a/b/index", "write /a/b/)")] {
+            let why = output_file(bad).unwrap_err();
+            assert!(why.contains("ends with index") && why.contains(write), "{bad}: {why}");
+        }
+        assert_eq!(output_file("/docs/index/").unwrap(), "docs/index/index.html");
+        assert_eq!(output_file("/docs/indexes").unwrap(), "docs/indexes.html");
         for bad in ["guide/", "/a//b/", "/a/../b/", "/.well-known/x", "/a b/", "/a?x/", "/assets/x/", "/static/x", "/__hermet/x", "/%2e%2e/", "/a.html", "/日本/"] {
             assert!(output_file(bad).is_err(), "{bad}");
         }
