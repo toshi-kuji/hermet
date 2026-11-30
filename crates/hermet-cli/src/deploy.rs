@@ -182,9 +182,11 @@ pub(crate) fn connect(credentials: Credentials, me: &Resolved, words: &Words) ->
 ///
 /// `mode`: passed to the site's build script as `HERMET_MODE`, always, so that the Worker is built with the mode that was
 /// checked and is deployed, not `default` or whatever the caller's environment happens to hold.
+/// The folders of public files that are there go with it (`HERMET_PUBLIC_FOLDERS`), so that a `static/` or `public/` created or
+/// removed since the last build has the build script run again: cargo is told to watch only the folders that were there.
 fn build_process(argv: &[String], dir: &Path, mode: &str) -> Command {
     let mut command = credentials::command(&argv[0]);
-    command.args(&argv[1..]).current_dir(dir).env(hermet_build::MODE_ENV, mode);
+    command.args(&argv[1..]).current_dir(dir).env(hermet_build::MODE_ENV, mode).env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
     command
 }
 
@@ -204,6 +206,8 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
                 Some(bin) => argv[0] = bin.to_string_lossy().into_owned(),
                 None => return Err("the worker-build executable was not determined (the checks did not run)".to_string()),
             }
+            // The public directory is one for every profile: if a build of another profile wrote it with other folders than the site has now, the build script runs again
+            hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
             let status = build_process(&argv, dir, mode).status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
             if !status.success() {
                 println!("Failed: build. {stopped}");

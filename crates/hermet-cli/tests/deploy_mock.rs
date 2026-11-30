@@ -309,15 +309,21 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     assert_eq!(routes[..3], ["PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
     assert!(!routes.iter().any(|r| r.contains("assets")), "the public file API is not called: {routes:?}");
     assert!(!metadata(&mock.find("PUT /workers/scripts/plain")[0]).contains("\"assets\""));
+    // The site has neither static/ nor public/: a second deploy with nothing changed does not run the build script, so the site crate
+    // is not compiled again (2026-11-30. Before, both folders were watched while missing and cargo ran the build script every time)
+    // Cargo's line is "Compiling plain v0.1.0 (…)", with color codes between the two words when it is told to color its output (as in CI)
+    let compiled = |out: &str| out.lines().any(|l| l.contains("Compiling") && l.contains(" plain v"));
+    assert!(compiled(&out), "the first build compiles the site crate: {out}");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&plain, None, &mock);
+    assert!(ok && !compiled(&out), "nothing changed, so the site crate is not compiled again: {out}");
     let _ = fs::remove_dir_all(&base);
 
     // 2. Public files without static generation (the shop: Client Island JS served from Static Assets). Deployed to the shop's mode dev
     let shop = site("shop", "shop", "");
     let dev = Some("dev");
-    // Put an empty static/ and public/ in place (hermet-build watches both. Without them, cargo runs the build script every time and rewrites the public directory.
-    // With them, runs with unchanged sources skip the build script and leave the public directory alone. The "leftover file" in 3 happens on such a skipped run)
-    fs::create_dir_all(shop.join("static")).unwrap();
-    fs::create_dir_all(shop.join("public")).unwrap();
+    // The shop has neither static/ nor public/, and the build script watches neither, so a run with unchanged sources skips the build
+    // script and leaves the public directory alone. The "leftover file" in 3 happens on such a skipped run
     let mock = Mock::start(false);
     let (ok, out) = deploy(&shop, dev, &mock);
     assert!(ok, "{out}");
@@ -432,6 +438,42 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     let routes = mock.routes();
     assert!(routes.iter().any(|r| r.starts_with("POST /workers/assets/upload")), "{routes:?}");
     assert!(!routes.iter().any(|r| r.starts_with(&format!("PUT /workers/scripts/{name}"))), "the Worker is not sent: {routes:?}");
+
+    // 7. public/ created with no change to the sources (2026-11-30): the build script watches only the folders that were there, so
+    //    cargo alone would skip it, as in 3. The CLI passes the folders that are there to the build, and cargo runs the build script
+    //    when that value changes: the file is built and sent. Removed again, the file is gone from the public directory and from what is sent.
+    //    Between the two, a build of another profile (hermet check --full: cargo check, dev profile, wasm32) sees the new folder first.
+    //    Cargo keeps the value per profile, so the release build of the deploy still runs its build script (added in review: with one
+    //    record for the site, the check's build wrote the folder down and the deploy left the file out)
+    fs::create_dir_all(shop.join("public")).unwrap();
+    fs::write(shop.join("public/robots.txt"), "User-agent: *\n").unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["check", "--mode", "dev", "--full"]).envs(SHOP_DEV).current_dir(&shop).output().unwrap();
+    assert!(checked.status.success(), "{}{}", String::from_utf8_lossy(&checked.stdout), String::from_utf8_lossy(&checked.stderr));
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    assert_eq!(fs::read_to_string(public.join("robots.txt")).unwrap(), "User-agent: *\n");
+    assert!(mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().contains("\"/robots.txt\""), "{:?}", mock.routes());
+    fs::remove_dir_all(shop.join("public")).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    assert!(!public.join("robots.txt").exists());
+    assert!(!mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().contains("robots.txt"));
+    // The reverse (added in review): public/ is created, only the check's build (dev profile) sees it and writes its file to the
+    // public directory, and public/ is removed before the deploy. The release build is started with the same folders as its
+    // last run, so cargo alone would skip its build script and the file would stay and be sent. The public directory says which
+    // folders it was written with, and the deploy has the build script run when the site no longer has them
+    fs::create_dir_all(shop.join("public")).unwrap();
+    fs::write(shop.join("public/robots.txt"), "User-agent: *\n").unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["check", "--mode", "dev", "--full"]).envs(SHOP_DEV).current_dir(&shop).output().unwrap();
+    assert!(checked.status.success() && public.join("robots.txt").is_file(), "the check's build wrote the file: {}", String::from_utf8_lossy(&checked.stderr));
+    fs::remove_dir_all(shop.join("public")).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    assert!(!public.join("robots.txt").exists(), "the file of a removed public/ is not left in the public directory");
+    assert!(!mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().contains("robots.txt"));
     let _ = fs::remove_dir_all(&shop);
 
     // 4. Static generation (rendered by a Worker; no prerender settings in Cargo.toml). Mode default

@@ -420,6 +420,7 @@ pub(crate) fn worker_build_tool_of(dir: &Path, me: &target::Resolved, install: b
 
 /// Macro checks (typos in template fields and the like). Output is shown as is (to stderr in JSON mode).
 fn cargo_check(dir: &Path, json: bool, mode: &str) -> Result<bool, String> {
+    hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
     cargo_check_command(dir, json, mode).status().map(|s| s.success()).map_err(|e| format!("cannot start cargo: {e}"))
 }
 
@@ -430,7 +431,8 @@ fn cargo_check(dir: &Path, json: bool, mode: &str) -> Result<bool, String> {
 /// `default` or whatever the caller's environment happens to hold.
 fn cargo_check_command(dir: &Path, json: bool, mode: &str) -> Command {
     let mut command = credentials::command("cargo");
-    command.args(["check", "--target", "wasm32-unknown-unknown"]).current_dir(dir).env(hermet_build::MODE_ENV, mode);
+    // The folders of public files that are there, as for a build (the build script runs again when one was created or removed)
+    command.args(["check", "--target", "wasm32-unknown-unknown"]).current_dir(dir).env(hermet_build::MODE_ENV, mode).env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
     if json {
         // Keep stdout JSON only
         command.stdout(std::process::Stdio::null());
