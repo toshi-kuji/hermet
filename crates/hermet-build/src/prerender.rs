@@ -473,7 +473,7 @@ pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec
     for rel in &files {
         if let Some(url) = served_url(rel).filter(|u| u.len() > 1 && !u.ends_with('/')) {
             if public.join(&url[1..]).is_file() {
-                problems.push(Failure { step: Step::Check, url: Some(url.clone()), message: format!("{url} is both this page and the file {} already in .hermet/public (from the site's public/). Remove one of them", &url[1..]) });
+                problems.push(Failure { step: Step::Check, url: Some(url.clone()), message: format!("{url} is both this page and the file {} already in .hermet/public. Remove one of them", &url[1..]) });
             }
         }
     }
@@ -482,7 +482,7 @@ pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec
     for rel in files.iter().filter(|r| *r != "_headers") {
         if let Some(file) = Path::new(rel).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()).find(|a| public.join(a).is_file()) {
             let file = file.to_string_lossy().replace('\\', "/");
-            problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} is under {file}, which is a file already in .hermet/public (from the site's public/). Remove one of them") });
+            problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} is under {file}, which is a file already in .hermet/public. Remove one of them") });
         }
     }
     for rel in xmls {

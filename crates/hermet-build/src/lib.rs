@@ -250,7 +250,6 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
     }
     // Write the Client Island JS so it is served from Static Assets (the default since 2026-11-21; plan 9.2).
     // (Not written in a native build, which already returned above)
-    // Written after the font CSS check (whether _headers exists), so the JS _headers lines do not satisfy that check
     write_island_js(root, &island_js).map_err(|e| format!("cannot write the Client Island JS: {e}"))?;
     Ok(resolved)
 }
