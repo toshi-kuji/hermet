@@ -136,6 +136,34 @@ fn usage_errors_exit_2() {
     assert_eq!(run(&["secret", "put", "KEY"]), Some(2));
 }
 
+/// A site whose Cargo.lock has hermet-build from a git tag of another version gets the warning `site.hermet_version`; the
+/// checks still run and the exit code stays 0. A site as `hermet new --hermet-path` makes it (path dependencies) gets none.
+#[test]
+fn another_hermet_version_in_the_site_is_a_warning() {
+    let site = Site::fresh("version");
+    let warnings = |site: &Site| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["check", "--format", "json"]).current_dir(site.0.join("site")).output().unwrap();
+        let json = String::from_utf8(out.stdout).unwrap();
+        let codes: Vec<String> = json.split("{\"severity\":\"warning\",\"code\":\"").skip(1).map(|rest| rest.split('"').next().unwrap().to_string()).filter(|c| !c.starts_with("tool.")).collect();
+        (out.status.code(), codes, json)
+    };
+    // Path dependencies, with or without a lock file: nothing
+    let (code, codes, json) = warnings(&site);
+    assert_eq!((code, codes.is_empty()), (Some(0), true), "{json}");
+    // The lock file of a site that depends on another released version
+    let lock = "version = 4\n\n[[package]]\nname = \"hermet-build\"\nversion = \"9.9.9\"\nsource = \"git+https://github.com/toshi-kuji/hermet?tag=v9.9.9#0123456789abcdef0123456789abcdef01234567\"\n";
+    fs::write(site.file("Cargo.lock"), lock).unwrap();
+    let (code, codes, json) = warnings(&site);
+    assert_eq!((code, codes), (Some(0), vec!["site.hermet_version".to_string()]), "{json}");
+    assert!(json.contains("builds with Hermet 9.9.9") && json.contains(&format!("this hermet is {}", env!("CARGO_PKG_VERSION"))) && json.contains("\"file\":\"Cargo.lock\""), "{json}");
+    // In text, it is printed with the fix, and the checks after it still run. (The lock file is written again: evaluating
+    // cloudflare.rs ran cargo in the site, which dropped the package this site does not depend on)
+    fs::write(site.file("Cargo.lock"), lock).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hermet")).arg("check").current_dir(site.0.join("site")).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success() && text.contains("warning [site.hermet_version]") && text.contains("fix: use one version for both") && text.contains("No problems. Warnings: "), "{text}");
+}
+
 /// `hermet --version` and `-V`: three lines on standard output, exit 0. The first is `hermet <the version of this crate>`,
 /// which is the tag `hermet new` writes into a site (`v<version>`); the others name the pinned workerd and worker-build.
 #[test]

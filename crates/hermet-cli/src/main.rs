@@ -24,6 +24,7 @@ mod json;
 mod mime_table;
 mod new;
 mod record;
+mod site_version;
 mod worker_build;
 mod workerd;
 
@@ -321,7 +322,8 @@ fn config_code(code: &str) -> &'static str {
 /// Returns the diagnostics and the resolved environment of the checked mode, if it could be evaluated.
 pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_build_tools: bool) -> (Vec<Diagnostic>, Option<target::Resolved>) {
     use config_runner::{Ask, CONFIG_RS};
-    let mut found = Vec::new();
+    // First, whether the site builds with the same Hermet as this command (a warning): what follows is this command's checks
+    let mut found = site_version::diagnose(dir);
     // The mode the site-wide checks (and, with `deploy`, the deploy checks) run on
     let target_mode = mode.unwrap_or("default");
     // The results (`ok` records) printed for the checked mode. Exactly one is an answer: the site's own code runs in the
