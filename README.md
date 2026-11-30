@@ -142,7 +142,7 @@ You choose when and where HTML is rendered for each page. Static generation is a
 
 | | Rendered on request (the usual case) | Static generation: render program in the site's package | Static generation: render program in a package of its own |
 |---|---|---|---|
-| How to write it | `Page::at(…).cache(…)` or `.until_deploy()` | `Build::prerender()` in `cloudflare.rs`, a `[[bin]]` of the site, `native = "<the site's package>"` in Cargo.toml; `Page::at(…).prerender(paths)` shares the list of URLs | `Build::prerender()` in `cloudflare.rs`, `native = "<render package>"` in Cargo.toml |
+| How to write it | `Page::at(…).cache(…)` or `.until_deploy()` | `Page::at(…).prerender(paths)` in the manifest, `Build::prerender()` in `cloudflare.rs`, a one-line `[[bin]]` of the site (`hermet::render_main!`), `native = "<the site's package>"` in Cargo.toml | `Build::prerender()` in `cloudflare.rs`, `native = "<render package>"` in Cargo.toml |
 | When HTML is rendered | On request (by the Renderer entrypoint; the result goes into Workers Cache) | At build time (by the program, on the build machine) | At build time (by the program, on the build machine) |
 | Served by | The Worker | Static Assets (the Worker does not run) | Static Assets (the Worker does not run) |
 | Server Islands, members-only pages (`only_for`), `redirect_with` | Supported | Not supported | Not supported |
@@ -740,7 +740,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - A generated URL that ends with `/` is written to `<path>/index.html` (served at `/<path>/`; `/<path>` is redirected there with a 307). Otherwise it is written to `<path>.html` (served at `/<path>`).
   - Static generation (in `hermet build` and `hermet deploy`) runs worker-build (which writes the static files, the Client Island JS and their `_headers` rules), then runs the render program (`cargo run --locked -p <native> -- <temporary directory>`), which writes the pages and their `_headers` rules (the same headers the Gate adds to pages). No Worker is started to render.
   - A mode with static generation always serves `.hermet/public` (Hermet adds it to the configuration).
-  - Generated URLs may contain only alphanumerics, `-._~`, and `/`. `hermet::write_prerendered` rejects a URL whose file was already written in the run, and URLs under paths Hermet reserves (such as `/assets/`). Have the render program take its URLs from the same `paths` function the manifest's `Page::prerender` uses (as `examples/prerender-worker` does), so that the generated files and the pages the Gate answers 404 for agree.
+  - Generated URLs may contain only alphanumerics, `-._~`, and `/`. `hermet::write_prerendered` rejects a URL whose file was already written in the run, and URLs under paths Hermet reserves (such as `/assets/`). With the render program in the site's own package, the URLs come from the manifest itself (`.prerender(paths)`), so the generated files and the pages the Gate answers 404 for cannot differ.
   - For site-specific post-processing, such as inserting body content, set `[package.metadata.hermet.prerender] assemble = ["<command>", "<arg>", …]` in Cargo.toml. (When rendering natively, you can do this inside the render program instead, as `examples/guide` does.) The rendered pages and `_headers` are in a temporary directory (the `HERMET_PRERENDER_OUT` environment variable), and the post-processing step edits them there. The build command can be changed with `build` (default `["worker-build", "--release"]`).
   - After post-processing, the finished HTML that will actually be served is checked. If any check fails (including a rendering failure), generation fails.
     - The `_headers` rule for the URL includes `content-security-policy`.
@@ -765,12 +765,31 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - Pages with a Server Island, `only_for`, or `redirect_with` cannot be prerendered (neither the Gate nor the Renderer entrypoint runs for them in production). Passing one to the manifest stops the Worker at startup.
   - Child processes started by static generation (the build, the render program, post-processing) do not receive environment variables starting with `CLOUDFLARE_`, nor `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY`, or `CF_EMAIL`. This keeps the deploy token out of reach of site commands (including `build.rs`). Rendering does not need them.
   - A site that chooses static generation in `cloudflare.rs` and names no render package stops in `hermet check` and `hermet build` with `site.prerender_native_missing`, which says what to write where.
-- **The render program in the site's own package** (`examples/prerender-worker`): a `[[bin]]` of the site renders the pages with the same page code the Worker uses. The library is built twice, for the Worker (wasm32) and natively for the program.
+- **The render program in the site's own package** (`examples/prerender-worker`, `examples/status`): the manifest says which pages are generated, and it is the only place that does. The render program is one line: it walks the manifest and, for each URL of each page declared with `.prerender(paths)`, calls that page's own `load` and writes the result. The library is built twice, for the Worker (wasm32) and natively for the program; nothing in the site is written for one of the two only.
+
+  ```rust
+  // my-site/src/manifest.rs
+  pub fn app() -> App {
+      App::new(hermet::generated!())
+          .page(Page::at("/notes/{slug}", pages::note::load).prerender(pages::note::paths))
+  }
+
+  // my-site/src/pages/note.rs
+  pub fn paths() -> Vec<String> {
+      vec!["/notes/hello/".into(), "/notes/second/".into()]
+  }
+  pub async fn load(params: RouteParams) -> Result<Option<Note>> {   // called at build time, once per URL of paths()
+      Ok(find(params.get("slug").unwrap_or_default()))
+  }
+
+  // my-site/src/bin/render.rs: the whole file
+  hermet::render_main!(my_site::manifest::app);
+  ```
 
   ```toml
   # my-site/Cargo.toml
   [lib]
-  crate-type = ["cdylib", "rlib"]   # rlib: the program below uses the site's pages natively
+  crate-type = ["cdylib", "rlib"]   # rlib: the program uses the site's manifest natively
 
   [[bin]]
   name = "render"
@@ -778,26 +797,14 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
 
   [package.metadata.hermet.prerender]
   native = "my-site"                 # the site's own package name
-
-  [target.'cfg(target_arch = "wasm32")'.dependencies]
-  worker = { … }                     # only the Worker uses worker
   ```
 
-  ```rust
-  // my-site/src/lib.rs: the Gate and the Renderer (and the manifest) only in the Worker build; the pages in both
-  pub mod pages;
-  #[cfg(target_arch = "wasm32")] mod manifest;     // .page(Page::at("/notes/{slug}", …).prerender(pages::note::paths))
-  #[cfg(not(target_arch = "wasm32"))]
-  pub fn prerender(out: &std::path::Path) -> Result<usize, String> {
-      let generated = hermet::generated!();
-      for path in pages::note::paths() {
-          hermet::write_prerendered(out, generated, &path, &pages::note::view())?;
-      }
-      Ok(pages::note::paths().len())
-  }
-  // my-site/src/bin/render.rs: main() calls my_site::prerender(<the directory in its first argument>)
-  ```
-
+  - Only a page whose `load` does not take `Shared` can be declared with `.prerender(…)` (as for `.until_deploy()`; anything else does not compile). The program runs on the build machine, where there is no D1 or KV: the page uses what is deployed with the code (constants, `include_str!`, functions of the site). To generate pages from other sources, such as Markdown files converted by a tool, use a render package of its own (below).
+  - The generation stops, with the URL and the page's path in the reason, when a URL of `paths()` does not match the page's path (`/note/a` for `Page::at("/notes/{slug}", …)`), when `load` returns `None` or an error for a URL its own list names, or when `load` waits for something (there is nothing to wait for at build time).
+  - A URL of `paths()` may end with `/`: it is the same route, written as `<path>/index.html`.
+  - The manifest, the pages' `load` functions and the entry points (`#[event(fetch)]`) are written once, without `#[cfg(target_arch = "wasm32")]`: `hermet` and `worker` build natively too, so `worker` is an ordinary dependency. Code that calls a Worker API runs only in the Worker; at build time only the `load` of the generated pages is called.
+  - `hermet::render_main!` writes both forms of `main`: natively, the folder to write to is the first argument (`hermet build` passes a temporary one) and the exit code is 0, 1 with the reason, or 2 without the argument; in the Worker build the binary is compiled too and `main` is empty. To do more around it, call `my_site::manifest::app().write_prerendered(out)` from your own `main`.
+  - Until 2026-11-30 the render program repeated the list by hand and rendered a view of its own (`paths()` and `view()` beside `load()`), and nothing checked that it agreed with the manifest.
   - Client Islands work as on any page: the Worker build writes their JS to `.hermet/public`, and the page loads it with the hash the page's CSP allows.
   - The sample's `node tests/prerender.cjs` generates the page with `hermet build`, then serves it with `hermet dev --no-build` and checks the page, its Client Island's JS, the 404 for URLs that were not generated, and the rejection of pages that cannot be prerendered. It also runs in CI.
 - **The render program in a package of its own** (`examples/guide`): the code that renders the pages (Load, templates, CSS) is kept out of the production Worker's Wasm. The pages need not be in the production manifest. This is the form `examples/guide` uses (an index and three pages), and its shape is not final.

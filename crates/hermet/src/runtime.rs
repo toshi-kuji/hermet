@@ -35,7 +35,13 @@ use crate::prerender::TAIL;
 /// Not passed to until-deploy cached pages (D18). It cannot reach the Request, cookies, or the user.
 #[derive(Clone)]
 pub struct Shared {
+    #[cfg(target_arch = "wasm32")]
     env: Env,
+    /// Natively, `None` while pages are written at build time (`App::write_prerendered`): there is no Worker and nothing to
+    /// read from. A page declared with `.prerender(…)` has a `load` that does not take `Shared`, so no site code sees such
+    /// a value. In the Worker there is always an `Env`, and the field is not an `Option` (it would cost Wasm in every read)
+    #[cfg(not(target_arch = "wasm32"))]
+    env: Option<Env>,
     names: std::rc::Rc<SharedNames>,
 }
 
@@ -48,6 +54,24 @@ struct SharedNames {
 }
 
 impl Shared {
+    fn of(env: &Env, names: &std::rc::Rc<SharedNames>) -> Shared {
+        #[cfg(target_arch = "wasm32")]
+        let env = env.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let env = Some(env.clone());
+        Shared { env, names: names.clone() }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn env(&self) -> Result<&Env> {
+        Ok(&self.env)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn env(&self) -> Result<&Env> {
+        self.env.as_ref().ok_or_else(|| Error::RustError("shared data cannot be read while pages are generated at build time".into()))
+    }
+
     fn statement(&self, db: &str, sql: &str, params: &[JsValue]) -> Result<D1PreparedStatement> {
         if !crate::is_shared(db, &self.names.d1) {
             return Err(Error::RustError(format!("Shared: {db} is not a shared-data D1 declared with App::shared_d1")));
@@ -55,7 +79,7 @@ impl Shared {
         if !crate::read_only_sql(sql) {
             return Err(Error::RustError(format!("Shared: only reads are accepted (a single statement starting with SELECT): {sql}")));
         }
-        self.env.d1(db)?.prepare(sql).bind(params)
+        self.env()?.d1(db)?.prepare(sql).bind(params)
     }
 
     /// Reads all matching rows. `params` fill the SQL `?` in order.
@@ -94,7 +118,7 @@ impl Shared {
         if !crate::is_shared(kv, &self.names.kv) {
             return Err(Error::RustError(format!("Shared: {kv} is not a shared-data KV declared with App::shared_kv")));
         }
-        self.env.kv(kv)
+        self.env()?.kv(kv)
     }
 
     /// Reads a text value from a shared-data KV (`App::shared_kv`; plan 5.5, D27; 2026-11-27).
@@ -156,7 +180,7 @@ pub struct Bindings {
 impl Bindings {
     /// The read-only entry point the Renderer's loads use, for the same declared D1s and KVs (the one place a `Shared` is made from them)
     fn shared(&self) -> Shared {
-        Shared { env: self.env.clone(), names: self.shared.clone() }
+        Shared::of(&self.env, &self.shared)
     }
 
     fn check(&self, name: &str) -> Result<()> {
@@ -1751,15 +1775,33 @@ impl<D, V> PageAt<D, V> {
         Page { pattern: self.pattern, body: self.body, cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None }
     }
 
+    /// Chooses how long to keep the page in Workers Cache (Q4 of the tree in plan chapter 4).
+    pub fn cache(self, cache: Cache) -> Page
+    where
+        V: DocumentTemplate,
+    {
+        self.with(CachePolicy::Chosen(cache))
+    }
+}
+
+impl<V> PageAt<Bundled, V> {
     /// Declares that the page is turned into HTML at build time and served from Static Assets (plan 5.8, 6.1). `paths` returns
-    /// the list of URLs to generate: the site's render program (`[package.metadata.hermet.prerender] native`) writes those pages
-    /// with `hermet::write_prerendered`, and should take its list from the same function, so that the manifest and the
-    /// generated files agree.
+    /// the list of URLs to generate, each of which must match the page's path.
     ///
-    /// Static generation (`hermet build` / `hermet deploy`) builds the Worker, runs that program natively (no Worker is started),
-    /// checks the finished HTML and `_headers`, and writes them to `.hermet/public`. In production, Static Assets returns the
-    /// finished HTML. When a request matching this page's path reaches the Gate (a URL that was not generated, etc.), it returns
-    /// 404 without calling Load. There is no fallback to dynamic rendering.
+    /// The manifest is the one place that says which pages are generated. Static generation (`hermet build` /
+    /// `hermet deploy`) builds the Worker, then runs the site's render program natively (no Worker is started), which is
+    /// one line: `hermet::render_main!(my_site::manifest::app);`. It walks the manifest and, for each URL of each page
+    /// declared here, calls this page's own `load` with that URL's route values and writes the result
+    /// ([`App::write_prerendered`]). `hermet build` then checks the finished HTML and `_headers`, and writes them to
+    /// `.hermet/public`. (Until 2026-11-30 the render program repeated the list by hand and rendered a view of its own;
+    /// nothing checked the two against each other.)
+    ///
+    /// Only a page whose `load` does not take `Shared` can be generated (as for `.until_deploy()`): the program runs on
+    /// the build machine, where there is no D1 or KV to read, so the page can use only what is deployed with the code. A
+    /// `load` that waits for anything (a request, a timer) stops the generation.
+    ///
+    /// In production, Static Assets returns the finished HTML. When a request matching this page's path reaches the Gate (a
+    /// URL that was not generated, etc.), it returns 404 without calling Load. There is no fallback to dynamic rendering.
     ///
     /// A page with Server Islands, `only_for`, or `redirect_with` stops at startup when passed to the manifest
     /// (in production neither the Gate nor the Renderer runs, so nothing that runs per request can be attached).
@@ -1772,16 +1814,6 @@ impl<D, V> PageAt<D, V> {
         page
     }
 
-    /// Chooses how long to keep the page in Workers Cache (Q4 of the tree in plan chapter 4).
-    pub fn cache(self, cache: Cache) -> Page
-    where
-        V: DocumentTemplate,
-    {
-        self.with(CachePolicy::Chosen(cache))
-    }
-}
-
-impl<V> PageAt<Bundled, V> {
     /// Shared until the next deploy (Q3 of the tree in plan chapter 4, chapter 6). Only pages whose Load does not receive `Shared` can choose this.
     ///
     /// The cache is per data center, so Load runs at different times in each data center.
@@ -2243,7 +2275,42 @@ impl App {
 
     /// The read-only entry point to shared data that the Renderer's loads receive: the same lists as `Bindings::shared`
     fn shared(&self, env: &Env) -> Shared {
-        Shared { env: env.clone(), names: self.shared.clone() }
+        Shared::of(env, &self.shared)
+    }
+
+    /// Writes every page the manifest declares with `.prerender(paths)` to `out`, at build time, on the build machine
+    /// (static generation; called by the site's render program, [`crate::render_main!`]). Returns how many pages were written.
+    ///
+    /// For each URL of `paths()`, the page's own `load` is called with the route values of that URL, exactly as the
+    /// Renderer would call it, and its result is written as the Renderer and the Gate would send it
+    /// (`crate::prerender::write_html`: the same checks, closing tags and headers). Stops at the first problem:
+    /// - a URL that does not match its page's path (the Gate would never route it to this page);
+    /// - a `load` that returns `None` (a 404) or an error for a URL its own list names;
+    /// - a `load` that does not finish at once: nothing can be waited for here (no request, no storage, no timer).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn write_prerendered(&self, out: &std::path::Path) -> std::result::Result<usize, String> {
+        let mut written = 0;
+        for page in &self.pages {
+            let Some(paths) = page.prerender else { continue };
+            let at = page.pattern.source();
+            for path in paths() {
+                // A URL with a trailing / is the page's path served as a folder (guide/a/index.html); the route has none
+                let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(&path) } else { &path };
+                let Some(params) = page.pattern.matches(route) else {
+                    return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and it does not match the page's path"));
+                };
+                let shared = Shared { env: None, names: self.shared.clone() };
+                let html = match crate::prerender::finished((page.body.load)(shared, params, None)) {
+                    None => return Err(format!("{path}: the load of the page at {at} did not finish at once. A page generated at build time can use only what is deployed with the code: it cannot wait for a request, storage or a timer")),
+                    Some(Err(e)) => return Err(format!("{path}: the load of the page at {at} failed: {e}")),
+                    Some(Ok(None)) => return Err(format!("{path}: the load of the page at {at} returned None (a 404) for a URL its own .prerender(…) list names")),
+                    Some(Ok(Some(page))) => page.0.into_html(),
+                };
+                crate::prerender::write_html(out, self.generated, &path, &html)?;
+                written += 1;
+            }
+        }
+        Ok(written)
     }
 
     /// Declares the R2 location that files the same for everyone (`Download::public_file`) may read: a bucket (binding name) and a key prefix.

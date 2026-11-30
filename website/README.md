@@ -3,8 +3,12 @@
 The landing page of Hermet, built with Hermet (the released `v0.1.0`, named in `Cargo.toml`).
 
 The page is the same for every visitor, so all of it is shared HTML, generated at build time (static generation,
-with the render program in the site's own package, as `examples/prerender-worker`). What moves on it is done by
-Client Islands in the browser.
+with the render program in the site's own package). What moves on it is done by Client Islands in the browser.
+
+The site is written for `v0.1.0`, where the render program (`src/bin/render.rs`, `prerender` in `src/lib.rs`) repeats by
+hand what the manifest says, and the page has a `view()` beside its `load()`. Since 2026-11-30 Hermet's `main` branch
+generates from the manifest alone (`hermet::render_main!`, as `examples/prerender-worker` there). This site moves to that
+form with the next release: do not copy the render program from here.
 
 ## Build and look at it
 

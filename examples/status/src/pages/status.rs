@@ -2,12 +2,9 @@
 //! their cache setting in the manifest differs.
 
 use hermet::Markup;
-#[cfg(target_arch = "wasm32")]
 use hermet::{Result, RouteParams, Shared, Url};
 
-#[cfg(target_arch = "wasm32")]
 use crate::bindings::{NOTICES, STATUS_DB};
-#[cfg(target_arch = "wasm32")]
 use crate::source::{group, label, JoinedRow, Notice, SNAPSHOTS_SQL};
 
 pub struct Status {
@@ -56,7 +53,6 @@ pub struct HistoryRow {
 hermet::template!(HistoryRow, "pages/status_history.html");
 
 /// Reads the snapshots from D1 and the incident texts from KV. Both are shared data: the Load gets no Request, cookie or user.
-#[cfg(target_arch = "wasm32")]
 async fn read(shared: &Shared, heading: &'static str, freshness: &'static str) -> Result<Option<Status>> {
     // One statement for the snapshots and their states (source::SNAPSHOTS_SQL says why), grouped by run
     let snapshots = group(shared.all::<JoinedRow>(STATUS_DB, SNAPSHOTS_SQL, &[]).await?);
@@ -86,12 +82,10 @@ async fn read(shared: &Shared, heading: &'static str, freshness: &'static str) -
     Ok(Some(Status { heading, freshness, taken_at: latest.taken_at.clone(), description: latest.description.clone(), services, incidents, history }))
 }
 
-#[cfg(target_arch = "wasm32")]
 pub async fn load(shared: Shared, _params: RouteParams) -> Result<Option<Status>> {
     read(&shared, "Weekly snapshot", "This page is cached for up to a day, and cleared when a new snapshot is taken.").await
 }
 
-#[cfg(target_arch = "wasm32")]
 pub async fn load_live(shared: Shared, _params: RouteParams) -> Result<Option<Status>> {
     read(&shared, "Weekly snapshot (live)", "This page is checked with the database on every request.").await
 }

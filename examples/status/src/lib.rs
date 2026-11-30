@@ -17,7 +17,8 @@
 //!   the states.
 //!
 //! The library is built twice: for the Worker (wasm32) and natively, for the render program `src/bin/render.rs` that
-//! `hermet build` runs for the help pages, and for the tests of `source` (which read a saved copy of the status JSON).
+//! `hermet build` runs for the help pages (it walks the manifest and calls the `load` of each page declared with
+//! `.prerender(…)`), and for the tests of `source` (which read a saved copy of the status JSON).
 
 pub mod pages;
 pub mod source;
@@ -26,12 +27,9 @@ pub mod bindings {
     hermet::bindings!();
 }
 
-#[cfg(target_arch = "wasm32")]
 mod job;
-#[cfg(target_arch = "wasm32")]
-mod manifest;
+pub mod manifest;
 
-#[cfg(target_arch = "wasm32")]
 mod worker_entry {
     use worker::*;
 
@@ -56,17 +54,4 @@ mod worker_entry {
             console_error!("scheduled: {e}");
         }
     }
-}
-
-/// Writes every help page to `out` (the temporary directory static generation passes): the same template, head and CSP
-/// the Worker would use (`hermet::write_prerendered`).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn prerender(out: &std::path::Path) -> Result<usize, String> {
-    let generated = hermet::generated!();
-    let paths = pages::help::paths();
-    for path in &paths {
-        let view = pages::help::view(path).ok_or_else(|| format!("no help page for {path}"))?;
-        hermet::write_prerendered(out, generated, path, &view)?;
-    }
-    Ok(paths.len())
 }

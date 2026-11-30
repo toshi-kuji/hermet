@@ -28,15 +28,13 @@ pub use http::{allow_header, cookie_value, island_query, origin_allowed, same_or
 pub use session::{ended_key, marker_ttl_secs, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_value, session_expired, session_id_from, session_key, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
 pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
-pub use prerender::write_prerendered;
+pub use prerender::{render_main, write_prerendered};
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
 pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
 
-#[cfg(target_arch = "wasm32")]
 mod runtime;
-#[cfg(target_arch = "wasm32")]
 pub use runtime::*;
 
 pub use binding::{BindingName, Kv, D1, R2};

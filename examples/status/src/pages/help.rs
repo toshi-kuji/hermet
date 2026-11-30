@@ -1,8 +1,6 @@
 //! The help pages (static generation; `Page::prerender`). Fixed text: nothing to read at request time, so they become
-//! finished HTML at build time. The Worker (the manifest) and the render program (`crate::prerender`) share the list of
-//! URLs and the views.
+//! finished HTML at build time. The manifest names the URLs (`paths`), and the render program calls `load` for each.
 
-#[cfg(target_arch = "wasm32")]
 use hermet::{Result, RouteParams};
 
 pub struct Help {
@@ -28,20 +26,15 @@ const TOPICS: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 
-/// The list of URLs to generate: passed to `Page::prerender` in the manifest, and rendered by the render program
+/// The list of URLs to generate: passed to `Page::prerender` in the manifest
 pub fn paths() -> Vec<String> {
     TOPICS.iter().map(|t| format!("/help/{}/", t.0)).collect()
 }
 
-/// The page of a generated URL (`/help/<topic>/`)
-pub fn view(path: &str) -> Option<Help> {
-    let topic = path.strip_prefix("/help/")?.trim_end_matches('/');
-    TOPICS.iter().find(|t| t.0 == topic).map(|t| Help { title: t.1, lead: t.2, body: t.3 })
-}
-
-/// The page's Load. In production a URL of this pattern that reaches the Gate was not generated, and gets a 404 without
-/// calling this
-#[cfg(target_arch = "wasm32")]
+/// The page's Load: the topic named by the URL (`/help/<topic>/`), or a 404. At build time the render program calls it
+/// once for each URL of [`paths`]; it takes no `Shared`, so it uses only what is deployed with the code. In production a
+/// URL of this pattern that reaches the Gate was not generated, and gets a 404 without calling this
 pub async fn load(params: RouteParams) -> Result<Option<Help>> {
-    Ok(view(&format!("/help/{}/", params.get("topic").unwrap_or_default())))
+    let topic = params.get("topic").unwrap_or_default();
+    Ok(TOPICS.iter().find(|t| t.0 == topic).map(|t| Help { title: t.1, lead: t.2, body: t.3 }))
 }
