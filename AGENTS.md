@@ -20,6 +20,9 @@ summary of the release there, in a few lines of Markdown.
 Before releasing a new version, in one pull request:
 
 - set `version` in every `crates/*/Cargo.toml`, and in `website/Cargo.toml`;
+- set the same version where one crate names another (`version = "=X.Y.Z"` beside `path = …` in
+  `crates/hermet-build/Cargo.toml` and `crates/hermet-cli/Cargo.toml`): the crates published on crates.io depend on
+  each other at exactly the version they were released with;
 - update the three `Cargo.lock` files (the root one, `crates/hermet-cli/Cargo.lock` and `website/Cargo.lock`);
 - change the tag in the install lines: the README's, `website/README.md`'s, and the one the website shows
   (`website/src/components/start_commands.html`);

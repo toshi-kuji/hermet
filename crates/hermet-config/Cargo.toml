@@ -3,7 +3,8 @@ name = "hermet-config"
 version = "0.2.0"
 license = "MIT"
 edition = "2021"
-publish = false
-description = "Prototype: a site's Cloudflare configuration written in Rust (cloudflare.rs). Runs natively at build time and in the CLI; never part of the site's Wasm. No external dependencies"
+repository = "https://github.com/toshi-kuji/hermet"
+homepage = "https://hermet.build"
+description = "A site's Cloudflare configuration written in Rust (cloudflare.rs) for the Hermet web framework. Runs at build time and in the CLI; never part of the site's Wasm"
 
 [dependencies]
