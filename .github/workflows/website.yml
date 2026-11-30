@@ -1,5 +1,5 @@
 # Builds the Hermet website (website/) with the hermet of this repository and, when asked to, publishes it: the Worker
-# hermet-website on Cloudflare, which serves https://hermet.app
+# hermet-website on Cloudflare, which serves https://hermet.build
 #   1. build: the hermet CLI from crates/hermet-cli -> hermet check -> hermet build (the Worker, then the pages,
 #      natively; no token, no API calls) -> the outputs are saved
 #   2. deploy: the outputs of 1 are uploaded with hermet deploy --no-build (the API token is passed to this job only)
@@ -17,7 +17,7 @@
 # merged waits for the next release, or for a run by hand.
 #
 # Required settings: Secret CLOUDFLARE_API_TOKEN (it may edit Workers on the account; nothing else is needed), Variable
-# CLOUDFLARE_ACCOUNT_ID. The domain is not set here: hermet.app is assigned to the Worker once, in the Cloudflare
+# CLOUDFLARE_ACCOUNT_ID. The domain is not set here: hermet.build is assigned to the Worker once, in the Cloudflare
 # dashboard (website/README.md), and a deploy leaves that assignment as it is.
 name: Website
 
@@ -99,7 +99,7 @@ jobs:
           retention-days: 1
 
   deploy:
-    name: Publish to Cloudflare (hermet.app)
+    name: Publish to Cloudflare (hermet.build)
     # Only a run started by hand on main publishes: this workflow run by hand, or the Release workflow (which is run by
     # hand on main and calls this one). A push and a pull request stop after the build
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'

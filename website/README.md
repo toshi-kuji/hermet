@@ -85,7 +85,7 @@ The guide names the version of Hermet it is written for; `AGENTS.md` lists the p
 
 ## Where it is served
 
-https://hermet.app , by Cloudflare: the Worker `hermet-website` and its Static Assets. Every page is a file there, so
+https://hermet.build , by Cloudflare: the Worker `hermet-website` and its Static Assets. Every page is a file there, so
 a request for a page does not run the Worker; it answers only for a URL that has no file (404). The headers Hermet
 writes for each page (`_headers`: the Content Security Policy among them) are applied.
 
@@ -94,8 +94,8 @@ with `hermet deploy --no-build`. The second job runs only when the workflow is s
 "Publishing" below). It needs the secret `CLOUDFLARE_API_TOKEN` (a token that may edit Workers on the account) and the
 variable `CLOUDFLARE_ACCOUNT_ID`.
 
-The domain is not part of a deploy. `hermet.app` was assigned to the Worker once, in the Cloudflare dashboard
-(Workers & Pages → `hermet-website` → Settings → Domains & Routes → Add → Custom Domain), which also makes the DNS
+The domain is not part of a deploy. `hermet.build` was assigned to the Worker once, in the Cloudflare dashboard
+(Workers & Pages → `hermet-website` → Domains → Add Domain, with the subdomain left empty and "Production" chosen), which also makes the DNS
 record and the certificate. `hermet deploy` has no setting for a domain yet; a deploy leaves the assignment as it is.
 The Worker also answers at its `workers.dev` address, which the deploy prints.
 
