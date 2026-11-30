@@ -136,6 +136,30 @@ fn usage_errors_exit_2() {
     assert_eq!(run(&["secret", "put", "KEY"]), Some(2));
 }
 
+/// `hermet --version` and `-V`: three lines on standard output, exit 0. The first is `hermet <the version of this crate>`,
+/// which is the tag `hermet new` writes into a site (`v<version>`); the others name the pinned workerd and worker-build.
+#[test]
+fn version_is_printed() {
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(std::env::temp_dir()).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let (code, text, errors) = run(&["--version"]);
+    assert_eq!((code, errors.as_str()), (Some(0), ""), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines[0], format!("hermet {}", env!("CARGO_PKG_VERSION")));
+    let workerd = lines[1].strip_prefix("workerd ").expect("workerd line");
+    let parts: Vec<&str> = workerd.split('.').collect();
+    assert!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())), "{workerd}");
+    let rev = lines[2].strip_prefix("worker-build ").and_then(|l| l.strip_suffix(" (workers-rs)")).expect("worker-build line");
+    assert!(rev.len() == 7 && rev.bytes().all(|c| c.is_ascii_hexdigit()), "{rev}");
+    assert_eq!(run(&["-V"]), (code, text.clone(), errors));
+    // The usage names it, and it takes no arguments
+    assert!(run(&["--help"]).1.contains("hermet --version"));
+    assert_eq!(run(&["--version", "extra"]).0, Some(2));
+}
+
 /// Even when generated under a folder of another workspace (this repository), Cargo reads the generated project as its own
 /// workspace (the README runs `hermet new my-site` at the repository root.
 /// Without `[workspace]` it was taken as part of the parent workspace and cargo stopped. Fixed in review on 2026-11-21).

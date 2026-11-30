@@ -132,7 +132,7 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 
 Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from nothing else: it does not read `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, and every `hermet` command stops before anything else when one of them is next to `cloudflare.rs` (`config.wrangler_file`) or when there is no `cloudflare.rs` (`config.missing`). The cache settings for the Gate and the Renderer entrypoint, `main`, and the public directory (once you add a Client Island or files under `static/`) are not written in `cloudflare.rs`: Hermet adds them. For `wrangler dev`, the build writes a configuration Wrangler reads (`.hermet/wrangler/<mode>.json`; see [Development workflow](#development-workflow-with-or-without-wrangler)).
 
-- This step passes the checkout you installed the `hermet` command from to `--hermet-path`, so the generated site builds with the same version of Hermet. The dependencies are written as paths into that checkout. Without the flag, `hermet new` writes them as this repository's git URL (its default branch) instead.
+- This step passes the checkout you installed the `hermet` command from to `--hermet-path`, so the generated site builds with the same version of Hermet. The dependencies are written as paths into that checkout. Without the flag, `hermet new` writes them as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`) instead.
 - To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
 - To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
 
@@ -1686,14 +1686,22 @@ hermet check                                # checks cloudflare.rs (every mode),
 hermet check --deploy                       # also checks that hermet deploy can deploy mode default (--mode <name> for that mode)
 hermet check --format json                  # for each problem: a stable error code, the file, the config key, and how to fix it
 hermet check --full                         # then runs cargo check as well (also catches mistakes that the macros reject)
+hermet --version                            # which hermet this is (also -V)
 ```
+
+- `hermet --version` prints three lines and exits 0. The first, `hermet <version>`, is the one for scripts and reports; a site made by `hermet new` without `--hermet-path` depends on Hermet at the tag `v<version>`. The other two are the pins compiled into this `hermet`, the versions it is tested with: the workerd that `hermet dev` downloads, and the commit of workers-rs whose worker-build `hermet` installs for itself. They are not read from what runs. With `HERMET_WORKERD_BIN` set, `hermet dev` runs that executable whatever its version, and a build uses a worker-build found on `PATH` when it has the expected version number, also one whose origin cannot be verified (with the warning `tool.worker_build_unverified`), so a report from such a machine should name those as well.
+  ```
+  hermet <version>
+  workerd <version>
+  worker-build <first 7 characters of the commit> (workers-rs)
+  ```
 
 - `check` calls the same diagnostics (`hermet-build`) as the build (`build.rs`). Everything under [Mistakes the build catches](#mistakes-the-build-catches) is found without compiling, except what the macros reject (misspelled template fields, Load arguments, and so on). It reports all problems rather than stopping at the first.
 - Exit codes: 0 for no problems, 1 for problems found, 2 for invalid arguments and the like.
 - `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build]` serves a mode's build on this machine with workerd alone: see workflow B under [Development workflow](#development-workflow-with-or-without-wrangler).
 - With `--deploy` (or `--mode <name>`), it also checks that `hermet deploy` can create a Worker that matches the configuration of that mode (`default` without `--mode`). It stops on any of: an unusable Worker name; a placeholder value left as is (`<…>`); an unsupported setting. The `worker-build` version (0.9.0) and where it was installed from are checked in this mode, and by `hermet build` and `hermet deploy` (when it builds); plain `hermet check` does not need `worker-build`.
 - Before anything else, `check` (and `build`, `deploy`, `secret put`) stops when the site has no `cloudflare.rs` (`config.missing`) or has `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` next to it (`config.wrangler_file`, with that file's name). `.hermet/wrangler/<mode>.json`, which the build writes for `wrangler dev`, is not at the site root and is fine.
-- Hermet is not published yet. `--hermet-path` takes the checkout you installed the `hermet` command from, so the generated site builds with the same version of Hermet. Without it, `hermet new` writes dependencies on this repository's git URL (its default branch).
+- Hermet is not published yet. `--hermet-path` takes the checkout you installed the `hermet` command from, so the generated site builds with the same version of Hermet. Without it, `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`).
 
 ### hermet deploy
 
