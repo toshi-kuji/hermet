@@ -2284,9 +2284,12 @@ impl App {
     /// For each URL of `paths()`, the page's own `load` is called with the route values of that URL, exactly as the
     /// Renderer would call it, and its result is written as the Renderer and the Gate would send it
     /// (`crate::prerender::write_html`: the same checks, closing tags and headers). Stops at the first problem:
-    /// - a URL that does not match its page's path (the Gate would never route it to this page);
+    /// - a URL that does not match its page's path, or that the Gate would answer with another route (a page with a fixed
+    ///   segment there, a public text, a file, a GET API): the generated file would be served in that route's place,
+    ///   since Static Assets answers before the Gate;
     /// - a `load` that returns `None` (a 404) or an error for a URL its own list names;
-    /// - a `load` that does not finish at once: nothing can be waited for here (no request, no storage, no timer).
+    /// - a `load` that does not finish at once: nothing can be waited for here (no request, no storage, no timer);
+    /// - a `load` that panics (it called the Worker runtime, which is not there: the time, random numbers, `fetch`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_prerendered(&self, out: &std::path::Path) -> std::result::Result<usize, String> {
         let mut written = 0;
@@ -2299,12 +2302,28 @@ impl App {
                 let Some(params) = page.pattern.matches(route) else {
                     return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and it does not match the page's path"));
                 };
+                // The route the Gate would choose for this URL must be this page (Pattern::beats: a fixed segment wins)
+                let other = match self.find_get(route) {
+                    Some((GetRoute::Page(chosen), _)) if std::ptr::eq(chosen, page) => None,
+                    Some((GetRoute::Page(chosen), _)) => Some(("the page", chosen.pattern.source())),
+                    Some((GetRoute::Download(d), _)) => Some(("the public text", d.pattern.source())),
+                    Some((GetRoute::File(f), _)) => Some(("the private file", f.pattern.source())),
+                    Some((GetRoute::PublicFile(f), _)) => Some(("the public file", f.pattern.source())),
+                    None => None,
+                }
+                .or_else(|| self.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())));
+                if let Some((kind, pattern)) = other {
+                    return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). Take the URL out of the list, or change one of the paths"));
+                }
                 let shared = Shared { env: None, names: self.shared.clone() };
-                let html = match crate::prerender::finished((page.body.load)(shared, params, None)) {
-                    None => return Err(format!("{path}: the load of the page at {at} did not finish at once. A page generated at build time can use only what is deployed with the code: it cannot wait for a request, storage or a timer")),
-                    Some(Err(e)) => return Err(format!("{path}: the load of the page at {at} failed: {e}")),
-                    Some(Ok(None)) => return Err(format!("{path}: the load of the page at {at} returned None (a 404) for a URL its own .prerender(…) list names")),
-                    Some(Ok(Some(page))) => page.0.into_html(),
+                // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
+                let load = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::prerender::finished((page.body.load)(shared, params, None))));
+                let html = match load {
+                    Err(panic) => return Err(format!("{path}: the load of the page at {at} panicked: {}. A page generated at build time can use only what is deployed with the code: there is no Worker runtime here (the time, random numbers, fetch, storage)", crate::prerender::panic_text(&panic))),
+                    Ok(None) => return Err(format!("{path}: the load of the page at {at} did not finish at once. A page generated at build time can use only what is deployed with the code: it cannot wait for a request, storage or a timer")),
+                    Ok(Some(Err(e))) => return Err(format!("{path}: the load of the page at {at} failed: {e}")),
+                    Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404) for a URL its own .prerender(…) list names")),
+                    Ok(Some(Ok(Some(page)))) => page.0.into_html(),
                 };
                 crate::prerender::write_html(out, self.generated, &path, &html)?;
                 written += 1;

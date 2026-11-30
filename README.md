@@ -799,8 +799,14 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   native = "my-site"                 # the site's own package name
   ```
 
-  - Only a page whose `load` does not take `Shared` can be declared with `.prerender(…)` (as for `.until_deploy()`; anything else does not compile). The program runs on the build machine, where there is no D1 or KV: the page uses what is deployed with the code (constants, `include_str!`, functions of the site). To generate pages from other sources, such as Markdown files converted by a tool, use a render package of its own (below).
-  - The generation stops, with the URL and the page's path in the reason, when a URL of `paths()` does not match the page's path (`/note/a` for `Page::at("/notes/{slug}", …)`), when `load` returns `None` or an error for a URL its own list names, or when `load` waits for something (there is nothing to wait for at build time).
+  - Only a page whose `load` does not take `Shared` can be declared with `.prerender(…)` (as for `.until_deploy()`; anything else does not compile). The program runs on the build machine, where there is no D1 or KV: the page uses what is deployed with the code (constants, `include_str!`, functions of the site). To generate pages from other sources, such as Markdown files converted by a tool, use a render package of its own (below). The rule is the same there: a manifest entry with `.prerender(…)` is optional in that form and its `load` is never called, and it still may not take `Shared`.
+  - A `load` called at build time cannot use the Worker runtime either: the time (`worker::Date::now()`), random numbers, `fetch`. There is no Worker there, and such a call stops the generation.
+  - The generation stops, with the URL and the page's path in the reason (exit code 1), when:
+    - a URL of `paths()` does not match the page's path (`/note/a` for `Page::at("/notes/{slug}", …)`);
+    - another route answers that URL in the Worker: with `/notes/{slug}` generated and a page at `/notes/search`, listing `/notes/search` would put a generated note where the search page is, since Static Assets answers before the Gate. The same for a public text, a file or a GET API at that URL;
+    - `load` returns `None` or an error for a URL its own list names;
+    - `load` waits for something, or panics;
+    - the manifest itself stops (the checks that stop a Worker at startup: `.prerender(…)` on a page with a Server Island or `only_for`, a path that does not parse).
   - A URL of `paths()` may end with `/`: it is the same route, written as `<path>/index.html`.
   - The manifest, the pages' `load` functions and the entry points (`#[event(fetch)]`) are written once, without `#[cfg(target_arch = "wasm32")]`: `hermet` and `worker` build natively too, so `worker` is an ordinary dependency. Code that calls a Worker API runs only in the Worker; at build time only the `load` of the generated pages is called.
   - `hermet::render_main!` writes both forms of `main`: natively, the folder to write to is the first argument (`hermet build` passes a temporary one) and the exit code is 0, 1 with the reason, or 2 without the argument; in the Worker build the binary is compiled too and `main` is empty. To do more around it, call `my_site::manifest::app().write_prerendered(out)` from your own `main`.
