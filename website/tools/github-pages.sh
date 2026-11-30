@@ -15,6 +15,7 @@
 set -eu
 src=.hermet/public
 out=${1:-_site}
+out=${out%/}   # "_site/" and "_site" are the same folder: the paths find prints below start with "$out/"
 
 [ -f "$src/index.html" ] || { echo "github-pages: $src/index.html not found. Run hermet build first" >&2; exit 1; }
 

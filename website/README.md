@@ -78,6 +78,9 @@ In a chapter's file:
   a `<span class="doc-file">` before the `<pre>`;
 - a placeholder shown as text is written with a character reference, `&#123;name}`: left as `{name}`, the template
   reads it as a field;
+- an attribute with an address from the root, shown as text outside a highlighted sample (`href="/cart"`,
+  `action="/cart/add"`), is written with `&quot;` for its quotes: `tools/github-pages.sh` rewrites what looks like
+  such an attribute anywhere in a page, text included, and stops at one it does not rewrite;
 - a note is `<div class="doc-note">` (`data-kind="warn"` or `data-kind="example"` for the two special kinds), a table
   is inside `<div class="doc-table">` with `data-label` on the cells after the first (a narrow screen shows each row
   as a card), numbered steps are `<ol class="doc-steps">`.

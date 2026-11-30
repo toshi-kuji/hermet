@@ -146,7 +146,7 @@
 <span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">row</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">Row</span><span class="o">&gt;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">shared</span>
 <span class="w">        </span><span class="p">.</span><span class="n">first</span><span class="p">(</span><span class="k">crate</span><span class="p">::</span><span class="n">bindings</span><span class="p">::</span><span class="n">DB</span><span class="p">,</span><span class="w"> </span><span class="s">"SELECT * FROM products WHERE id = ?"</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="p">[</span><span class="n">id</span><span class="p">.</span><span class="n">into</span><span class="p">()])</span>
 <span class="w">        </span><span class="p">.</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
-<span class="w">    </span><span class="err">…</span>
+<span class="w">    </span><span class="c1">// …</span>
 <span class="p">}</span></code></pre></x-code><ul>
 <li>If you pass a constant of the wrong kind (a KV constant where a D1 goes, for example), compilation stops with an error. You can also write the name as a string (<code>"DB"</code>), but then the kind cannot be checked.</li>
 <li>Give one name the same kind in every mode. To check that no name has different kinds, run <code>hermet check</code> without a mode. It compares the modes that it could evaluate. What a binding connects to (a database ID, for example) can change per mode.</li>

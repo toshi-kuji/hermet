@@ -19,11 +19,11 @@
     </div>
     <div>
       <p class="parts-lead">When you build a page, you can combine the following parts.</p>
-      <div class="parts" aria-label="Parts of a page">
-        <div class="part"><i></i><div><b>Shared HTML</b><small>The HTML that is the same for everyone who views the same page. On a statute page, it holds the headings, the menu, the text of the statute and so on.</small></div></div>
-        <div class="part"><i></i><div><b>Server Island</b><small>A part that the server renders and adds on every request. Use it for things like the signed-in user's name or the number of items in the cart.</small></div></div>
-        <div class="part"><i></i><div><b>Client Island</b><small>A part that runs JavaScript in the browser. Use it for things like buttons that change a quantity.</small></div></div>
-      </div>
+      <ul class="parts">
+        <li class="part"><i></i><div><b>Shared HTML</b><small>The HTML that is the same for everyone who views the same page. On a statute page, it holds the headings, the menu, the text of the statute and so on.</small></div></li>
+        <li class="part"><i></i><div><b>Server Island</b><small>A part that the server renders and adds on every request. Use it for things like the signed-in user's name or the number of items in the cart.</small></div></li>
+        <li class="part"><i></i><div><b>Client Island</b><small>A part that runs JavaScript in the browser. Use it for things like buttons that change a quantity.</small></div></li>
+      </ul>
     </div>
   </div>
   <nav class="wrap contents" aria-label="Chapters">{toc}</nav>
@@ -38,7 +38,7 @@
 .lead { max-width: 34em; font-size: 20px; line-height: 1.6; color: var(--muted); }
 .begin { margin-top: var(--space-32); }
 .parts-lead { margin-bottom: var(--space-16); font-size: 15px; line-height: 1.7; color: var(--muted); }
-.parts { display: grid; gap: var(--space-8); padding: var(--space-8) 0; background: var(--surface); border: 1px solid var(--divider); border-radius: 12px; }
+.parts { margin: 0; list-style: none; display: grid; gap: var(--space-8); padding: var(--space-8) 0; background: var(--surface); border: 1px solid var(--divider); border-radius: 12px; }
 .part { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: var(--space-16); align-items: start; min-width: 0; padding: 12px var(--space-24); }
 /* The three swatches differ in shape and lightness, not in hue alone: an outline, an orange disc, a square in the text color */
 .part i { display: block; box-sizing: border-box; width: 12px; height: 12px; margin-top: 7px; border-radius: 3px; }
