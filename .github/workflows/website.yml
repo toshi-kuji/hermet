@@ -1,0 +1,89 @@
+# Builds the Hermet website (website/) with the released hermet CLI and, on main, publishes it to GitHub Pages.
+#   1. build: hermet check -> hermet build (the Worker, then the page, natively; no token, no API calls)
+#      -> tools/github-pages.sh (the built site, with addresses relative to the page; see website/README.md)
+#   2. deploy (main only): GitHub Pages
+# Uses none of Node.js, npm, or Wrangler.
+#
+# The site builds against the released Hermet, not against the crates of this repository: its Cargo.toml names the
+# tag, and the CLI here is installed from the same tag. To move the site to a new release, change both.
+#
+# Required setting: Settings -> Pages -> Build and deployment -> Source: GitHub Actions.
+name: Website
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "website/**"
+      - ".github/workflows/website.yml"
+  pull_request:
+    paths:
+      - "website/**"
+      - ".github/workflows/website.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publication at a time; a run that is publishing is not cancelled
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  HERMET_TAG: v0.1.0
+
+jobs:
+  build:
+    name: Build website/ with hermet
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust (stable) and wasm32
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+          rustup default stable
+      # ~/.cargo/bin/hermet: the CLI of HERMET_TAG. ~/.cache/hermet: the worker-build the first hermet build installs
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/hermet
+            ~/.cache/hermet
+            website/target
+          key: website-${{ runner.os }}-${{ env.HERMET_TAG }}-${{ hashFiles('website/Cargo.lock') }}
+          restore-keys: |
+            website-${{ runner.os }}-${{ env.HERMET_TAG }}-
+      - name: hermet (the released CLI)
+        run: command -v hermet || cargo install --git https://github.com/toshi-kuji/hermet --tag "$HERMET_TAG" hermet-cli --locked
+      - run: hermet check
+      - run: hermet build
+      - name: Prepare the build for GitHub Pages
+        run: sh tools/github-pages.sh _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/_site
+
+  deploy:
+    name: Publish to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
