@@ -41,7 +41,6 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
 | `static/` | The logo (two rasters, one per theme) and the fonts |
-| `tools/github-pages.sh` | Prepares the built site for GitHub Pages (below) |
 
 The Client Islands:
 
@@ -78,26 +77,27 @@ In a chapter's file:
   a `<span class="doc-file">` before the `<pre>`;
 - a placeholder shown as text is written with a character reference, `&#123;name}`: left as `{name}`, the template
   reads it as a field;
-- an attribute with an address from the root, shown as text outside a highlighted sample (`href="/cart"`,
-  `action="/cart/add"`), is written with `&quot;` for its quotes: `tools/github-pages.sh` rewrites what looks like
-  such an attribute anywhere in a page, text included, and stops at one it does not rewrite;
 - a note is `<div class="doc-note">` (`data-kind="warn"` or `data-kind="example"` for the two special kinds), a table
   is inside `<div class="doc-table">` with `data-label` on the cells after the first (a narrow screen shows each row
   as a card), numbered steps are `<ol class="doc-steps">`.
 
 The guide names the version of Hermet it is written for; `AGENTS.md` lists the places.
 
-## GitHub Pages
+## Where it is served
 
-`.github/workflows/website.yml` builds the site with the `hermet` CLI and, on `main`, publishes it to GitHub Pages.
+https://hermet.app , by Cloudflare: the Worker `hermet-website` and its Static Assets. Every page is a file there, so
+a request for a page does not run the Worker; it answers only for a URL that has no file (404). The headers Hermet
+writes for each page (`_headers`: the Content Security Policy among them) are applied.
 
-GitHub Pages serves a repository's site from `https://<owner>.github.io/<repository>/`, not from the root of a host,
-and reads no `_headers`. So the workflow runs `tools/github-pages.sh` on the build: it copies `.hermet/public`, turns
-the addresses Hermet writes from the root (`/assets/…`, `/static/…`, `/guide/…`) into ones relative to each page, and leaves `_headers` out.
-On GitHub Pages the pages' Content Security Policy is therefore not applied.
+`.github/workflows/website.yml` builds the site in one job, without a token, and uploads that build in a second job
+with `hermet deploy --no-build`. The second job runs only when the workflow is started by hand on `main` (see
+"Publishing" below). It needs the secret `CLOUDFLARE_API_TOKEN` (a token that may edit Workers on the account) and the
+variable `CLOUDFLARE_ACCOUNT_ID`.
 
-This is a first home. On its own host (`hermet.app`) the site is served from the root by Cloudflare, with `_headers`
-applied, and the script is not needed.
+The domain is not part of a deploy. `hermet.app` was assigned to the Worker once, in the Cloudflare dashboard
+(Workers & Pages → `hermet-website` → Settings → Domains & Routes → Add → Custom Domain), which also makes the DNS
+record and the certificate. `hermet deploy` has no setting for a domain yet; a deploy leaves the assignment as it is.
+The Worker also answers at its `workers.dev` address, which the deploy prints.
 
 ## Fonts
 
