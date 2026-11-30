@@ -76,8 +76,13 @@ pub fn decide(only_for: Option<&[Member]>, member: Option<Member>) -> Access {
 }
 
 /// Whether a path can be used for `App::login`. On top of the `LocalUrl` checks, it must not contain a query or `#` (Hermet appends `?next=` later).
+///
+/// Nor a `.` or `..` segment, written out or as `%2E`: a browser resolves them, so the page a guest lands on would have
+/// another path than the one written here, and the Gate compares the two (a login page with `only_for` is refused by
+/// that comparison; with `/account/../login` it was not, and the guest was redirected without end. 2026-11-30).
 pub fn login_path_ok(path: &str) -> bool {
-    crate::LocalUrl::new(path).is_some() && !path.contains(['?', '#'])
+    let dot_segment = path.split('/').any(|seg| matches!(seg.to_ascii_lowercase().replace("%2e", ".").as_str(), "." | ".."));
+    crate::LocalUrl::new(path).is_some() && !path.contains(['?', '#']) && !dot_segment
 }
 
 /// Where to send the visitor for login. The original page (path and query) goes into `next`.
@@ -188,7 +193,7 @@ mod tests {
         for ok in ["/login", "/", "/members/login"] {
             assert!(login_path_ok(ok), "{ok}");
         }
-        for bad in ["/login?x=1", "/login#a", "login", "//evil.example", "/\\evil", "https://evil.example/login", "/ログイン", "/a b", ""] {
+        for bad in ["/login?x=1", "/login#a", "login", "//evil.example", "/\\evil", "https://evil.example/login", "/ログイン", "/a b", "", "/account/../login", "/./login", "/login/..", "/a/%2e%2e/login", "/a/%2E/login"] {
             assert!(!login_path_ok(bad), "{bad:?}");
         }
     }

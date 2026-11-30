@@ -170,7 +170,9 @@ pub fn page_path(path: &str) -> String {
 }
 
 /// A path as it arrives in a request: every character a URL parser writes as `%xx` in a path is written so (UTF-8
-/// bytes, uppercase hex): everything outside ASCII, controls, the space, and `"` `<` `>` `` ` `` `{` `}` `^`.
+/// bytes, uppercase hex): everything outside ASCII, controls, the space, and `"` `<` `>` `` ` `` `{` `}`. The set is the
+/// one of the `url` crate, which gives a request its path here (2.5.8 leaves `^`, which the URL standard added to its own
+/// set later; a test compares the two, so a change of the crate shows).
 ///
 /// The Renderer tags a page with the path of its request, which is always in this form. A path a site writes by hand
 /// (`Purge::Page(Url::local("/tags/憲法"))`, a row of the purge queue) may hold the characters themselves; without this the
@@ -179,7 +181,7 @@ pub fn page_path(path: &str) -> String {
 fn as_requested(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {
-        if c.is_ascii() && !c.is_ascii_control() && !matches!(c, ' ' | '"' | '<' | '>' | '`' | '{' | '}' | '^') {
+        if c.is_ascii() && !c.is_ascii_control() && !matches!(c, ' ' | '"' | '<' | '>' | '`' | '{' | '}') {
             out.push(c);
         } else {
             let mut buf = [0u8; 4];
@@ -315,6 +317,19 @@ pub fn purge_rate_limited(response: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// `as_requested` writes as `%xx` exactly what the URL parser of the runtime does (the `url` crate, which gives a
+    /// request its path): a path that came through the parser is not changed again. `page_path` is also what the Gate
+    /// redirects to (308 when it differs from the request's path), so a character the parser leaves must be left here.
+    #[test]
+    fn a_requests_path_is_already_in_the_form_of_a_purge() {
+        let every_ascii: String = (0x20u8..0x7f).filter(|c| !matches!(c, b'/' | b'?' | b'#' | b'%' | b'\\')).map(|c| c as char).collect();
+        for raw in [format!("/a{every_ascii}z"), "/tags/憲法".to_string(), "/a b/c\u{7f}d".to_string(), "/é/ü".to_string()] {
+            let parsed = url::Url::parse(&format!("https://x{raw}")).unwrap();
+            assert_eq!(as_requested(parsed.path()), parsed.path(), "{raw:?}");
+            assert_eq!(as_requested(&raw), parsed.path(), "what a site writes becomes what a request has: {raw:?}");
+        }
+    }
+
     /// A path written by hand and the path of the request name the same page: the tag of a purge is the tag the Renderer
     /// put on the page, whatever characters the path holds.
     #[test]
@@ -325,7 +340,7 @@ mod tests {
             assert_eq!(page_path(written), requested, "{written}");
             assert_eq!(path_tag(written), path_tag(requested), "{written}");
         }
-        assert_eq!(page_path("/a b/\"c\"<d>`{e}^"), "/a%20b/%22c%22%3Cd%3E%60%7Be%7D%5E");
+        assert_eq!(page_path("/a b/\"c\"<d>`{e}^"), "/a%20b/%22c%22%3Cd%3E%60%7Be%7D^");
         // Plain paths are as they were
         for same in ["/", "/products/1", "/a-b_c.d~e/f", "/c++", "/x,y;z=1:@", "/a%2Fb"] {
             assert_eq!(page_path(same), same);
