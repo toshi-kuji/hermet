@@ -149,7 +149,7 @@ You choose when and where HTML is rendered for each page. Static generation is a
 | Client Islands | Supported | Supported (the Worker build writes their JS) | They run on the generated page, but the render package cannot emit their JS |
 | Images and fonts under `static/` | Supported | Supported | Not supported in the render package yet |
 | Rendering code in the production Wasm | Yes | Yes (the same pages are built for the Worker) | No |
-| Files at a fixed URL (`/favicon.svg` and the like) | Not possible (`static/` files get content-hashed names) | Possible (in the post-processing step or the render program) | Possible (in the post-processing step or the render program) |
+| Files at a fixed URL (`/favicon.ico`, `/robots.txt` and the like) | Supported (`public/`) | Supported (`public/`; also from the post-processing step or the render program) | Supported (`public/` of the site, not of the render package; also from the post-processing step or the render program) |
 | Node.js and Wrangler needed to build | No | No | No |
 | Sample | `examples/shop`, `examples/law` | `examples/prerender-worker` | `examples/guide` |
 
@@ -597,7 +597,7 @@ static/
   ```
   - With this rule, scripts (`<script>`, `onload=`, and so on) do not run even when the SVG is opened directly, and the document is isolated from the site's origin. `<style>` elements and `style` attributes inside the SVG still work.
   - Use a lowercase `.svg` extension (rule URLs are case-sensitive).
-  - SVGs under `static/` are served with content-hashed names like every other static file. To serve one at a fixed URL such as `/favicon.svg`, place it with static generation.
+  - SVGs under `static/` are served with content-hashed names like every other static file. To serve one at a fixed URL such as `/favicon.svg`, put it in `public/` ([Files at a fixed URL](#files-at-a-fixed-url-public)).
   - If you add your own rules to `_headers`, do not remove these two headers (`! Content-Security-Policy`) or set `X-Content-Type-Options` to another value in a rule that matches SVGs. The public-directory check (`hermet-check-public`, `hermet deploy`, including `--no-build`) verifies that the restriction applies to every SVG and stops if it does not (`public.svg`).
   - If you produce the output without Hermet's build or static generation, add the rule above yourself.
   - The verification record and the exact rules of the check are in [docs/verification.md](docs/verification.md#svg-rules).
@@ -611,6 +611,36 @@ static/
   - `"external"`: only the `@font-face` rules go into a content-hashed `/static/fonts.<hash>.css`, which browsers cache for a long time. It is loaded with `<link rel="stylesheet">`, so on a first visit the first paint waits for this file. `'self'` is added to `style-src` in the CSP.
   - `"deferred"`: the same file as `external`, loaded without blocking rendering (fetched with `<link rel="preload">`, then a small script allowed by hash adds the stylesheet; without JS, a `<link>` inside `<noscript>` is used). With `font-display: swap`, text is shown in a system font until the web font arrives. In a site where Hermet emits no JS, this loads the same way as `external`.
 - A page opened just before a deploy may request a file from the previous version and get a 404. For a font, the text is shown in a system font, and reloading fixes it.
+
+### Files at a fixed URL (`public/`)
+
+Some URLs are decided outside the site: browsers ask for `/favicon.ico` without being told, crawlers read `/robots.txt`, an `og:image` needs an address that stays the same. Files placed under the site's `public/` directory are served under their own names.
+
+```
+public/
+  favicon.ico                  → /favicon.ico
+  icons/app-192.png            → /icons/app-192.png
+  app.webmanifest              → /app.webmanifest
+  robots.txt                   → /robots.txt
+  .well-known/security.txt     → /.well-known/security.txt
+```
+
+- **Only for files that are public without authentication**, as in `static/`: Static Assets answers them before the Gate runs.
+- Allowed kinds: images (png, jpg, jpeg, webp, avif, gif, ico, svg), a web app manifest (`.webmanifest`), plain text (`.txt`) and XML (`.xml`), with a lowercase extension. HTML, JS, CSS, JSON and files without an extension fail the build, so a page, a Service Worker, `_headers` or `_redirects` cannot be placed from here. Fonts go in `static/`.
+- Names follow the rules of `static/` (alphanumerics, `-`, `_`, `.`; no name starting with `.`), with one exception: the first folder may be `.well-known`. Nothing may be placed under `assets/`, `static/` or `__hermet/` (Hermet writes there). Symbolic links are not allowed, including `public/` itself. At most 30 files.
+- When to use which: a file referenced only from your own pages goes in `static/` (the content-hashed name lets browsers keep it for a year). `public/` is for files whose URL someone else decides.
+- The build copies each file to `.hermet/public/` under its own name. There is no long cache: the name does not change with the content, so the browser asks again each time and Static Assets answers 304 when nothing changed. Every file is served with `X-Content-Type-Options: nosniff`.
+- The CSP follows what the folder holds, with no declaration: `img-src 'self'` when it holds images, `manifest-src 'self'` when it holds a `.webmanifest`. Writing the `<link rel="icon">` or `<link rel="manifest">` in your pages is your job.
+- SVGs get the same `/*.svg` rule as in `static/`. XML gets a rule of the same kind, because XML opened directly is also a document that can run script (`<script xmlns="http://www.w3.org/1999/xhtml">`). Crawlers and feed readers do not apply a CSP, so a sitemap or a feed is read as before. The public-directory check verifies it for every XML file (`public.xml`), as it does for SVGs.
+  ```
+  /*.xml
+    Content-Security-Policy: default-src 'none'; sandbox
+    X-Content-Type-Options: nosniff
+  ```
+- A route written at the same URL as a file (`Page::at("/robots.txt", …)` beside `public/robots.txt`) stops the Worker when the manifest is built: the file would answer and the route would never be reached. A route with a `{param}` that also matches (`/{slug}`) is allowed; the file answers its own URL. A statically generated page at a file's URL stops static generation.
+- Text that is built in code or read from D1 (a sitemap of the articles) is still `Download::bundled` or `Download::public` ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). `public/` is for files that are the same until the next deploy.
+- In a site whose pages are rendered natively by a package of its own, `public/` belongs to the site (beside `cloudflare.rs`), not to the render package. The render package cannot see it, so the pages it renders still declare `images = ["self"]` or `manifest = ["self"]` in its Cargo.toml ([Web app manifest and icons](#web-app-manifest-and-icons)).
+- The sample is `examples/min-form` (`public/favicon.svg`, `public/robots.txt`, `public/.well-known/security.txt`).
 
 ### Audio and video
 
@@ -628,7 +658,7 @@ media = ["self", "blob"]
 
 ### Web app manifest and icons
 
-A page that loads a web app manifest (`<link rel="manifest">`) or icons that the site places at fixed URLs (`/favicon.png`, `/icons/…`) declares it in Cargo.toml. The declaration adds `manifest-src 'self'` and `img-src 'self'` to the CSP. "Manifest" here means the Web App Manifest that browsers read, not Hermet's manifest (`src/manifest.rs`).
+A manifest or icons placed in `public/` need no declaration ([Files at a fixed URL](#files-at-a-fixed-url-public)). A page that loads a web app manifest (`<link rel="manifest">`) or icons that the site places at fixed URLs another way (during static generation, or from a render package) declares it in Cargo.toml. The declaration adds `manifest-src 'self'` and `img-src 'self'` to the CSP. "Manifest" here means the Web App Manifest that browsers read, not Hermet's manifest (`src/manifest.rs`).
 
 ```toml
 [package.metadata.hermet]
@@ -636,9 +666,9 @@ manifest = ["self"]
 images = ["self"]
 ```
 
-- The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without `manifest`, no `manifest-src` is added. Without `images`, `img-src 'self'` is still added whenever `static/` contains images, as before.
+- The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without `manifest`, no `manifest-src` is added. Without `images`, `img-src 'self'` is still added whenever `static/` or `public/` contains images; without `manifest`, `manifest-src 'self'` is still added whenever `public/` contains a `.webmanifest`.
 - Both declarations apply to pages rendered by the Worker and to statically generated pages. (For other directives, a site using static generation can edit `_headers` itself, as in the Service Worker case below.) When static generation renders natively, write the declarations in the render package's Cargo.toml (`examples/guide/render/Cargo.toml`).
-- Placing the files and writing the `<link>` are your job. A site that uses static generation can place files at fixed URLs during generation. A site that does not has no way to place a file at a fixed URL yet (files under `static/` are served with content-hashed names). Images under `static/` get `img-src 'self'` without any declaration.
+- Placing the files and writing the `<link>` are your job. Any site can place them in `public/`; a site that uses static generation can also place files at fixed URLs during generation.
 - A page that registers a Service Worker also needs `worker-src` and a Trusted Types policy allowance. Hermet has no declaration for these yet; `examples/guide` edits `_headers` during generation.
 
 ### Shared data
@@ -803,7 +833,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - `hermet::write_prerendered` writes the same HTML and the same header rules (CSP and so on) as the Worker would answer the page with.
   - Static Assets serves the generated URLs; for any other URL the Gate returns 404 because no route matches.
   - `{hermet:head}` and the CSP are built from the render package's templates and CSS (`hermet_build::run_static()`; the package has no Cloudflare configuration). Server Island placeholders (`data-island`) are not allowed, since the Gate does not run. Client Islands do run on generated pages, but emitting their JS from the render package and `static/` files are not supported yet (the build fails).
-  - Files served at fixed URLs (`/sw.js`, `/favicon.svg`, `/manifest.webmanifest` and its icons, and so on) are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Any CSP directives the pages need for them (`img-src 'self'` for icons, `manifest-src 'self'` for the manifest, `worker-src 'self'` for a Service Worker) are also added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). `render/src/main.rs` in `examples/guide` is an example.
+  - Files served at fixed URLs that `public/` does not take (`/sw.js`), or that the generation itself produces, are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Any CSP directives the pages need for them (`img-src 'self'` for icons, `manifest-src 'self'` for the manifest, `worker-src 'self'` for a Service Worker) are also added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). `render/src/main.rs` in `examples/guide` is an example.
   - In `examples/guide`, the production Wasm went from 703,467 to 678,510 bytes (241,315 to 234,523 bytes gzipped), and the template markers, the template's `<meta>`, and the CSS disappeared from the Wasm.
   - The sample is `examples/guide` (the `render/` package renders the templates and inserts body content converted from Markdown with fhl; the content is three pages copied from the learn-workers-rs guide; no Node.js involved). It is configured in `cloudflare.rs`: generate it with `hermet build`.
 - **Place HTML your site has finished itself**: without `prerender`, HTML that your own build has finished can go to the same destination (`.hermet/public`). In static generation's post-processing step, write the HTML to `HERMET_PRERENDER_OUT` and add a rule for its URL (including `content-security-policy`) to `HERMET_PRERENDER_OUT/_headers`. Only output that passes the same checks as prerendered pages is applied. This path does not require conversion to `TrustedHtml`.
@@ -1492,6 +1522,7 @@ The build fails on mistakes like these:
 - `disable_ctx_exports` in `compatibility_flags`, or a compatibility date before 2025-11-17 (checked for every mode)
 - Two bindings (D1, KV, R2) in the same mode that point to the same storage. Hermet's protections (what a Load may read, the session KV, webhook secrets) are keyed by binding name, so an alias would bypass them. What is caught is **an alias within one mode that can be determined from the configuration**.
 - A value in `form_redirects` that is not an HTTPS origin
+- In `public/`: a kind that is not allowed (HTML, JS, CSS, a file without an extension), an uppercase extension, a symbolic link, a file under `assets/`, `static/` or `__hermet/`, more than 30 files
 - A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
 - With Client Island bundling enabled (`experimental-island-bundle`): a Client Island that does not parse as an ES module, `import`/`export` declarations, `import.meta`, or a leading `#!` line
 
@@ -1501,6 +1532,7 @@ The following mistakes stop the Worker when the manifest is built. (If, like the
 - A page, form, or API under `/assets/` or `/__hermet/` (paths reserved by Hermet)
 - An unreachable route or a broken `{param}`: a trailing `/` (other than `/` itself) or `//`, `?` or `#`, non-normalized spellings such as `%41` (the Gate redirects to the normalized path with 308, so the route is never reached), an unclosed `{` or `}`, an empty or duplicate `{param}` name
 - `{param}` in a form or API path
+- A route at the URL of a file in `public/`
 - `.prerender(…)` on a page with a Server Island, `only_for`, or `redirect_with`
 
 The following mistake is caught neither by the build nor by the manifest and fails only at run time:

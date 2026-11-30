@@ -13,7 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use hermet_syntax::{asset_name_ok, base64, check_comments, check_scripts, extract_scripts, hex, data_islands, scope_file, sha256, site_css, static_kind, static_rel_ok, static_url, StaticKind};
+use hermet_syntax::{asset_name_ok, base64, check_comments, check_scripts, extract_scripts, hex, data_islands, scope_file, sha256, site_css, static_kind, static_rel_ok, static_url, FixedKind, StaticKind};
+use hermet_syntax::{fixed_kind, fixed_rel_ok};
 
 pub mod credentials;
 pub mod diag;
@@ -135,7 +136,7 @@ pub fn wrangler_config(root: &Path, env: &target::Resolved) -> Result<String, St
         *directory = format!("{UP}{directory}");
     }
     // What a rebuild depends on: the sources, the public files, and the configuration and build settings themselves
-    let watch: Vec<toml::Value> = ["src", "static", CONFIG_RS, "build.rs", "Cargo.toml"].iter().filter(|p| root.join(p).exists()).map(|p| toml::Value::String(format!("{UP}{p}"))).collect();
+    let watch: Vec<toml::Value> = ["src", "static", FIXED_DIR, CONFIG_RS, "build.rs", "Cargo.toml"].iter().filter(|p| root.join(p).exists()).map(|p| toml::Value::String(format!("{UP}{p}"))).collect();
     let mut build = toml::Table::new();
     build.insert("command".to_string(), toml::Value::String(format!("hermet build --mode {mode}")));
     build.insert("watch_dir".to_string(), toml::Value::Array(watch));
@@ -229,6 +230,7 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
     fs::write(out.join(BINDINGS_RS), bindings).map_err(|e| format!("cannot write {BINDINGS_RS}: {e}"))?;
     // static/ is checked in every build (the same mistake also stops a native build)
     let files = collect_static(root).map_err(|e| format!("problems in static/\n{e}"))?;
+    let fixed = collect_fixed(root).map_err(|e| format!("problems in {FIXED_DIR}/\n{e}"))?;
     // Write to the public directory (.hermet/public) only in a Worker (wasm32) build (2026-11-22, proposal 3 in learn-workers-rs's
     // findings notes). If the same package has a static generation executable or native cargo tests, this function also runs in those builds.
     // Previously it cleared and rewrote the public directory every time, so the pages just generated were deleted
@@ -236,13 +238,13 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
         return Ok(resolved);
     }
     watch_rebuild_stamp(root);
-    // Write the public files from static/ to .hermet/public/ under hashed names (wrangler's [assets] serves this folder)
-    write_static(root, &files).map_err(|e| format!("cannot write the static/ files: {e}"))?;
+    // Write the public files to .hermet/public/ (served by Static Assets): static/ under hashed names, public/ under their own names
+    write_static(root, &files, &fixed).map_err(|e| format!("cannot write the static/ and {FIXED_DIR}/ files: {e}"))?;
     // If @font-face is configured to go in a separate file, write that too
     if let Some(css) = collect_site_css(root).ok().and_then(|s| s.font_css) {
         let to = root.join(PUBLIC_DIR).join(font_css_url(&css).trim_start_matches('/'));
         fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::write(&to, css)).map_err(|e| format!("cannot write the font CSS: {e}"))?;
-        if !root.join(PUBLIC_DIR).join("_headers").exists() {
+        if files.is_empty() {
             return Err("a separate font CSS file requires fonts under static/".to_string());
         }
     }
@@ -280,6 +282,24 @@ pub struct StaticFile {
     /// Served path (`/static/fonts/serif-1.3fa9c1e20b7d4a55.woff2`)
     pub url: String,
     pub kind: StaticKind,
+    pub bytes: Vec<u8>,
+}
+
+/// The site folder whose files are served under their own names (`public/favicon.ico` at `/favicon.ico`).
+pub const FIXED_DIR: &str = "public";
+
+/// How many files `public/` may hold. Each file other than SVG and XML takes one `_headers` rule, and Cloudflare reads 100 rules
+/// (statically generated pages take rules from the same 100).
+pub const FIXED_MAX_FILES: usize = 30;
+
+/// A file served under its own name (one file in `public/`).
+#[derive(Debug, Clone)]
+pub struct FixedFile {
+    /// Path relative to `public/` (`icons/app-192.png`)
+    pub rel: String,
+    /// Served path (`/icons/app-192.png`)
+    pub url: String,
+    pub kind: FixedKind,
     pub bytes: Vec<u8>,
 }
 
@@ -493,19 +513,8 @@ pub const PUBLIC_DIR: &str = ".hermet/public";
 /// This keeps "only what is actually placed in `static/` is public" from being broken by how files are laid out.
 pub fn collect_static(root: &Path) -> Result<Vec<StaticFile>, String> {
     let dir = root.join("static");
-    match fs::symlink_metadata(&dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read static/: {e}")),
-        Ok(m) if m.file_type().is_symlink() => {
-            return Err("static/ is a symbolic link. Put public files in static/ itself (the link target would be served without authentication)".to_string())
-        }
-        Ok(m) if !m.is_dir() => return Ok(Vec::new()),
-        Ok(_) => {}
-    }
-    let mut paths = Vec::new();
     let mut problems = Vec::new();
-    collect_all(&dir, &dir, &mut paths, &mut problems).map_err(|e| e.to_string())?;
-    paths.sort();
+    let paths = collect_folder(&dir, "static", &mut problems)?;
     let mut files = Vec::new();
     for path in paths {
         let rel = path.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
@@ -531,8 +540,61 @@ pub fn collect_static(root: &Path) -> Result<Vec<StaticFile>, String> {
     Ok(files)
 }
 
-/// Collects the regular files in `static/` without following links. Symbolic links, and anything that is neither a file nor a folder, are returned as problems.
-fn collect_all(base: &Path, dir: &Path, out: &mut Vec<PathBuf>, problems: &mut Vec<String>) -> std::io::Result<()> {
+/// Reads `public/`: files served under their own names, without authentication (`public/favicon.ico` at `/favicon.ico`).
+/// Empty if there is no `public/`.
+///
+/// - Kinds: images, a web app manifest, plain text and XML ([`fixed_kind`]). Nothing that the browser would open as a page or run
+///   (HTML, JS, CSS), and no file without an extension, so `_headers` and `_redirects` cannot be placed from here
+/// - Names as in `static/`, and the first folder may be `.well-known`. Not under the folders Hermet writes (`assets`, `static`, `__hermet`)
+/// - No symbolic links, as in `static/` (a link could serve a file from outside the folder)
+/// - At most [`FIXED_MAX_FILES`] files
+pub fn collect_fixed(root: &Path) -> Result<Vec<FixedFile>, String> {
+    let dir = root.join(FIXED_DIR);
+    let mut problems = Vec::new();
+    let paths = collect_folder(&dir, FIXED_DIR, &mut problems)?;
+    let mut files = Vec::new();
+    for path in paths {
+        let rel = path.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
+        if !fixed_rel_ok(&rel) {
+            problems.push(format!("{FIXED_DIR}/{rel}: names may contain only alphanumeric characters, -, _, and ., must not start with . (except the folder .well-known), and must not be under assets/, static/ or __hermet/ (Hermet writes there)"));
+            continue;
+        }
+        let Some(kind) = fixed_kind(&rel) else {
+            problems.push(format!("{FIXED_DIR}/{rel}: only images (png, jpg, jpeg, webp, avif, gif, ico, svg), a web app manifest (webmanifest), text (txt) and XML (xml) are allowed, with a lowercase extension (nothing a browser opens as a page or runs, such as HTML, JS or CSS; fonts go in static/)"));
+            continue;
+        };
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read {FIXED_DIR}/{rel}: {e}"))?;
+        files.push(FixedFile { url: format!("/{rel}"), rel, kind, bytes });
+    }
+    if files.len() > FIXED_MAX_FILES {
+        problems.push(format!("{FIXED_DIR}/: {} files, and at most {FIXED_MAX_FILES} are allowed (each takes a _headers rule, of which Cloudflare reads 100). Files that need no fixed URL go in static/", files.len()));
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\n"));
+    }
+    Ok(files)
+}
+
+/// The regular files under the site folder `dir` (called `label` in messages), sorted, without following links. Empty if there is no such folder.
+/// The folder itself being a symbolic link stops; links and other non-files inside are added to `problems`.
+fn collect_folder(dir: &Path, label: &str, problems: &mut Vec<String>) -> Result<Vec<PathBuf>, String> {
+    match fs::symlink_metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {label}/: {e}")),
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(format!("{label}/ is a symbolic link. Put public files in {label}/ itself (the link target would be served without authentication)"))
+        }
+        Ok(m) if !m.is_dir() => return Ok(Vec::new()),
+        Ok(_) => {}
+    }
+    let mut paths = Vec::new();
+    collect_all(dir, dir, label, &mut paths, problems).map_err(|e| e.to_string())?;
+    paths.sort();
+    Ok(paths)
+}
+
+/// Collects the regular files in a folder of public files without following links. Symbolic links, and anything that is neither a file nor a folder, are returned as problems.
+fn collect_all(base: &Path, dir: &Path, label: &str, out: &mut Vec<PathBuf>, problems: &mut Vec<String>) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -540,37 +602,56 @@ fn collect_all(base: &Path, dir: &Path, out: &mut Vec<PathBuf>, problems: &mut V
         let kind = entry.file_type()?;
         let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         if kind.is_symlink() {
-            problems.push(format!("static/{rel}: symbolic links are not allowed. Put the file itself in static/ (the link target would be served without authentication)"));
+            problems.push(format!("{label}/{rel}: symbolic links are not allowed. Put the file itself in {label}/ (the link target would be served without authentication)"));
         } else if kind.is_dir() {
-            collect_all(base, &path, out, problems)?;
+            collect_all(base, &path, label, out, problems)?;
         } else if kind.is_file() {
             out.push(path);
         } else {
-            problems.push(format!("static/{rel}: not a regular file"));
+            problems.push(format!("{label}/{rel}: not a regular file"));
         }
     }
     Ok(())
 }
 
 /// Writes the public files to `.hermet/public/`. Removes the previous contents first (so deleted files are not left behind and served).
-/// In `_headers`, they get a one-year cache because the names contain a hash, plus nosniff (Static Assets does not go through the Gate, so it is set here).
-pub fn write_static(root: &Path, files: &[StaticFile]) -> std::io::Result<()> {
+/// Static Assets does not go through the Gate, so the headers are set in `_headers`:
+/// - `static/` files (`files`): a one-year cache because the names contain a hash, plus nosniff
+/// - `public/` files (`fixed`): written under their own names. No cache line (the name does not change with the content, so the
+///   browser asks again each time; Static Assets answers with an ETag). nosniff, by one rule per file
+/// - SVG and XML, from either folder: the SVG rule and the XML rule (a CSP and nosniff), one rule each for any number of files
+pub fn write_static(root: &Path, files: &[StaticFile], fixed: &[FixedFile]) -> std::io::Result<()> {
     let public = root.join(PUBLIC_DIR);
     if public.exists() {
         fs::remove_dir_all(&public)?;
     }
-    if files.is_empty() {
+    if files.is_empty() && fixed.is_empty() {
         return Ok(());
     }
+    let mut headers = String::new();
     for f in files {
         let to = public.join(f.url.trim_start_matches('/'));
         fs::create_dir_all(to.parent().unwrap())?;
         fs::write(to, &f.bytes)?;
     }
-    let mut headers = "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n".to_string();
+    if !files.is_empty() {
+        headers.push_str("/static/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n");
+    }
+    for f in fixed {
+        let to = public.join(&f.rel);
+        fs::create_dir_all(to.parent().unwrap())?;
+        fs::write(to, &f.bytes)?;
+        // SVG and XML get nosniff from their own rule below
+        if !f.rel.ends_with(".svg") && f.kind != FixedKind::Xml {
+            headers.push_str(&format!("{}\n  X-Content-Type-Options: nosniff\n", f.url));
+        }
+    }
     // If there are SVGs, add the SVG rule (CSP). The same rule as for SVGs placed by static generation (2026-11-23)
-    if files.iter().any(|f| f.rel.to_ascii_lowercase().ends_with(".svg")) {
+    if files.iter().any(|f| f.rel.to_ascii_lowercase().ends_with(".svg")) || fixed.iter().any(|f| f.rel.ends_with(".svg")) {
         headers.push_str(&hermet_syntax::prerender::svg_rule());
+    }
+    if fixed.iter().any(|f| f.kind == FixedKind::Xml) {
+        headers.push_str(&hermet_syntax::prerender::xml_rule());
     }
     fs::write(public.join("_headers"), headers)
 }
@@ -596,8 +677,8 @@ fn check_assets_table(table: &toml::Table, has_static: bool) -> Vec<Diagnostic> 
         Some(toml::Value::String(d)) if d == PUBLIC_DIR => {}
         // If a directory to serve is set, stop when it is not where Hermet writes, even if static/ is empty (2026-11-20, fixed in review.
         // Previously it was checked only when static/ had files, so for an empty site another folder's contents could be served without authentication, bypassing the Gate)
-        Some(other) => problems.push(w("wrangler.assets_directory", "assets.directory", format!("[assets] directory is {}. Put public files in static/ and set directory to \"{PUBLIC_DIR}\" (any other folder would be served without authentication)", other))),
-        None if has_static => problems.push(w("wrangler.assets_missing", "assets.directory", format!("static/ contains public files, but the configuration does not serve {PUBLIC_DIR}"))),
+        Some(other) => problems.push(w("wrangler.assets_directory", "assets.directory", format!("[assets] directory is {}. Put public files in static/ or public/ and set directory to \"{PUBLIC_DIR}\" (any other folder would be served without authentication)", other))),
+        None if has_static => problems.push(w("wrangler.assets_missing", "assets.directory", format!("static/ or public/ contains public files, but the configuration does not serve {PUBLIC_DIR}"))),
         None => {}
     }
     if assets.is_some_and(|a| !a.is_table()) {
@@ -792,6 +873,7 @@ fn watch_sources() {
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-env-changed=HERMET_FONT_CSS");
     println!("cargo:rerun-if-changed=static");
+    println!("cargo:rerun-if-changed={FIXED_DIR}");
 }
 
 /// Marker that forces the public directory to be rebuilt (path relative to the site folder). When static generation restores `.hermet/public` after a failed run,
@@ -893,6 +975,13 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         problems.extend(split_problems("static.invalid", "static", &e));
         Vec::new()
     });
+    let fixed = collect_fixed(root).unwrap_or_else(|e| {
+        problems.extend(split_problems("public.invalid", FIXED_DIR, &e));
+        Vec::new()
+    });
+    if site == Site::Static && !fixed.is_empty() {
+        problems.push(Diagnostic::new("static_site.public_files", FIXED_DIR, "a natively rendered static generation package does not serve files under public/ (put them in the Worker site's public/)"));
+    }
     if site == Site::Static && !statics.is_empty() {
         problems.push(Diagnostic::new("static_site.static_files", "static", "a natively rendered static generation package does not support public files under static/ yet (put them in the Worker site's static/)"));
     }
@@ -1052,12 +1141,12 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                         Err(e) => problems.push(Diagnostic::new("site.prerender", "Cargo.toml", e).key("package.metadata.hermet.prerender")),
                     }
                 }
-                let public_files = !statics.is_empty() || has_client_js || prerender;
+                let public_files = !statics.is_empty() || !fixed.is_empty() || has_client_js || prerender;
                 match target::Resolved::from_config_json(text, public_files) {
                     Err(e) => problems.push(config_problem(e)),
                     Ok(env) => {
                         let toml = env.table.to_string();
-                        let found = diagnose_wrangler(&toml).into_iter().chain(diagnose_wrangler_assets(&toml, !statics.is_empty())).chain(diagnose_bindings(&toml));
+                        let found = diagnose_wrangler(&toml).into_iter().chain(diagnose_wrangler_assets(&toml, !statics.is_empty() || !fixed.is_empty())).chain(diagnose_bindings(&toml));
                         // The checks name an internal file; the configuration is the Rust file
                         problems.extend(found.map(|d| rust_config_diagnostic(in_mode(d, &env))));
                         *resolved_out = Some(env);
@@ -1168,7 +1257,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // If the public files include images, allow img-src, and if they include fonts, font-src, for the same site only (plan 11.2).
     // img-src is also added when the site declares images in Cargo.toml (icons placed at fixed URLs outside static/, etc.)
     let mut media = String::new();
-    if images_src || statics.iter().any(|f| f.kind == StaticKind::Image) {
+    // Images and a web app manifest in public/ are allowed the same way (the build sees them, so no declaration is needed)
+    if images_src || statics.iter().any(|f| f.kind == StaticKind::Image) || fixed.iter().any(|f| f.kind == FixedKind::Image) {
         media.push_str("; img-src 'self'");
     }
     if statics.iter().any(|f| f.kind == StaticKind::Font) {
@@ -1177,7 +1267,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     if !media_src.is_empty() {
         media.push_str(&format!("; media-src {}", media_src.join(" ")));
     }
-    if manifest_src {
+    if manifest_src || fixed.iter().any(|f| f.kind == FixedKind::Manifest) {
         media.push_str("; manifest-src 'self'");
     }
     let form_action = std::iter::once("'self'").chain(form_redirects.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
@@ -1193,7 +1283,9 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         return Err(vec![Diagnostic::new("csp.too_large", "src", problem)]);
     }
 
-    let code = format!("::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?} }}");
+    // The URLs of the files in public/: the manifest stops a route written at one of them (Static Assets answers first)
+    let fixed_files: Vec<&str> = fixed.iter().map(|f| f.url.as_str()).collect();
+    let code = format!("::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?} }}");
     // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
     let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).map(|a| (a.path.clone(), a.body.clone())).collect();
@@ -1680,6 +1772,10 @@ mod tests {
         // Public files in static/ (cannot be written out yet)
         put("static/img/dot.png", "png");
         assert_eq!(codes(Site::Static), ["static_site.static_files"]);
+        fs::remove_dir_all(d.join("static")).unwrap();
+        // Files in public/ (served by the Worker site)
+        put("public/robots.txt", "User-agent: *\n");
+        assert_eq!(codes(Site::Static), ["static_site.public_files"]);
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1938,6 +2034,106 @@ type = "worker"
         }
     }
 
+    /// Files served under their own names (public/): kinds, names, what is written, the _headers rules, the CSP and Generated
+    #[test]
+    fn fixed_files_in_public() {
+        let root = std::env::temp_dir().join(format!("hermet-fixed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("src/pages/A.html"), "<!doctype html><html><head><title>a</title></head><body><p>x</p></body></html>").unwrap();
+        // No public/: nothing changes
+        assert!(collect_fixed(&root).unwrap().is_empty());
+        let code = generate(&root);
+        assert!(code.contains("fixed_files: &[]") && !code.contains("img-src") && !code.contains("manifest-src"), "{code}");
+        write_static(&root, &[], &[]).unwrap();
+        assert!(!root.join(PUBLIC_DIR).exists());
+
+        fs::create_dir_all(root.join("public/.well-known")).unwrap();
+        fs::write(root.join("public/robots.txt"), "User-agent: *\n").unwrap();
+        fs::write(root.join("public/.well-known/security.txt"), "Contact: mailto:security@example.com\n").unwrap();
+        // Text only: no img-src, no manifest-src; the URLs go into Generated (sorted by path)
+        let code = generate(&root);
+        assert!(code.contains("fixed_files: &[\"/.well-known/security.txt\", \"/robots.txt\"]") && !code.contains("img-src") && !code.contains("manifest-src"), "{code}");
+        fs::create_dir_all(root.join("public/icons")).unwrap();
+        fs::write(root.join("public/favicon.ico"), b"ico").unwrap();
+        fs::write(root.join("public/icons/app-192.png"), b"png").unwrap();
+        fs::write(root.join("public/app.webmanifest"), "{}").unwrap();
+        let code = generate(&root);
+        assert!(code.contains("; img-src 'self'") && code.contains("; manifest-src 'self'"), "{code}");
+        let fixed = collect_fixed(&root).unwrap();
+        assert_eq!(fixed.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["/.well-known/security.txt", "/app.webmanifest", "/favicon.ico", "/icons/app-192.png", "/robots.txt"]);
+        // The configuration must serve the public directory, as for static/
+        assert!(!check_wrangler_assets(GOOD, !fixed.is_empty()).is_empty());
+
+        // Written under their own names; one nosniff rule per file, no cache line, no SVG or XML rule
+        write_static(&root, &[], &fixed).unwrap();
+        let public = root.join(PUBLIC_DIR);
+        for f in &fixed {
+            assert_eq!(fs::read(public.join(&f.rel)).unwrap(), f.bytes, "{}", f.rel);
+        }
+        let headers = fs::read_to_string(public.join("_headers")).unwrap();
+        assert_eq!(headers, fixed.iter().map(|f| format!("{}\n  X-Content-Type-Options: nosniff\n", f.url)).collect::<String>());
+        assert!(hermet_syntax::prerender::headers_problems(&headers).is_empty());
+
+        // SVG and XML: one rule for each kind, shared with static/, and no rule of their own
+        fs::create_dir_all(root.join("static/img")).unwrap();
+        fs::write(root.join("static/img/mark.svg"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        fs::write(root.join("public/favicon.svg"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
+        fs::write(root.join("public/sitemap.xml"), b"<urlset/>").unwrap();
+        let (statics, fixed) = (collect_static(&root).unwrap(), collect_fixed(&root).unwrap());
+        write_static(&root, &statics, &fixed).unwrap();
+        let headers = fs::read_to_string(public.join("_headers")).unwrap();
+        assert_eq!((headers.matches("/*.svg").count(), headers.matches("/*.xml").count(), headers.matches("immutable").count()), (1, 1, 1), "{headers}");
+        assert!(!headers.contains("/favicon.svg\n") && !headers.contains("/sitemap.xml\n"), "{headers}");
+        assert_eq!(hermet_syntax::prerender::svg_problem("/favicon.svg", &headers), None);
+        assert_eq!(hermet_syntax::prerender::svg_problem(&statics[0].url, &headers), None);
+        assert_eq!(hermet_syntax::prerender::xml_problem("/sitemap.xml", &headers), None);
+        assert!(public.join("favicon.svg").is_file() && public.join(statics[0].url.trim_start_matches('/')).is_file());
+        // A file removed from public/ is not left in the public directory
+        fs::remove_file(root.join("public/sitemap.xml")).unwrap();
+        write_static(&root, &statics, &collect_fixed(&root).unwrap()).unwrap();
+        assert!(!public.join("sitemap.xml").exists() && !fs::read_to_string(public.join("_headers")).unwrap().contains("/*.xml"));
+
+        // Refused: pages and code, the rule files of Static Assets, fonts, uppercase extensions, hidden names, folders Hermet writes
+        for bad in ["index.html", "sw.js", "site.css", "data.json", "_headers", "_redirects", "font.woff2", "LOGO.PNG", "a.SVG", ".hidden.txt", "a b.png"] {
+            fs::write(root.join("public").join(bad), b"x").unwrap();
+            let err = collect_fixed(&root).unwrap_err();
+            assert!(err.contains(&format!("public/{bad}: ")), "{bad}: {err}");
+            assert!(try_generate_parts(&root, Site::Worker, ConfigSource::Unavailable).err().unwrap_or_default().iter().any(|d| d.code == "public.invalid"), "{bad}");
+            fs::remove_file(root.join("public").join(bad)).unwrap();
+        }
+        for dir in ["assets", "static", "__hermet", ".git"] {
+            fs::create_dir_all(root.join("public").join(dir)).unwrap();
+            fs::write(root.join("public").join(dir).join("a.png"), b"x").unwrap();
+            assert!(collect_fixed(&root).unwrap_err().contains(&format!("public/{dir}/a.png: ")), "{dir}");
+            fs::remove_dir_all(root.join("public").join(dir)).unwrap();
+        }
+        // Symbolic links, inside and public/ itself
+        #[cfg(unix)]
+        {
+            let outside = root.join("private");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("secret.png"), b"SECRET").unwrap();
+            std::os::unix::fs::symlink(outside.join("secret.png"), root.join("public/linked.png")).unwrap();
+            let err = collect_fixed(&root).unwrap_err();
+            assert!(err.contains("symbolic link") && err.contains("public/linked.png"), "{err}");
+            fs::remove_file(root.join("public/linked.png")).unwrap();
+            let real = root.join("public-real");
+            fs::rename(root.join("public"), &real).unwrap();
+            std::os::unix::fs::symlink(&real, root.join("public")).unwrap();
+            assert!(collect_fixed(&root).unwrap_err().contains("public/ is a symbolic link"));
+            fs::remove_file(root.join("public")).unwrap();
+            fs::rename(&real, root.join("public")).unwrap();
+        }
+        // Too many files
+        let before = collect_fixed(&root).unwrap().len();
+        for n in 0..=(FIXED_MAX_FILES - before) {
+            fs::write(root.join("public").join(format!("n{n}.png")), b"x").unwrap();
+        }
+        assert!(collect_fixed(&root).unwrap_err().contains(&format!("{} files, and at most {FIXED_MAX_FILES}", FIXED_MAX_FILES + 1)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn static_files_fonts_and_images() {
         // Public files: images and fonts only. Written under hashed names, and img-src and font-src are added to the CSP for the same site only (plan 11.2)
@@ -1958,7 +2154,7 @@ type = "worker"
         let code = generate(&root);
         assert!(code.contains("img-src 'self'") && code.contains("font-src 'self'"), "{code}");
         assert!(code.contains(&font.url), "url() in global.css is rewritten to the served path: {code}");
-        write_static(&root, &files).unwrap();
+        write_static(&root, &files, &[]).unwrap();
         assert!(root.join(PUBLIC_DIR).join(font.url.trim_start_matches('/')).is_file());
         assert!(fs::read_to_string(root.join(PUBLIC_DIR).join("_headers")).unwrap().contains("immutable"));
         // Stop without [assets]. run_worker_first also stops
@@ -1989,7 +2185,7 @@ type = "worker"
         assert!(!fs::read_to_string(root.join(PUBLIC_DIR).join("_headers")).unwrap().contains("/*.svg"));
         fs::write(root.join("static/img/mark.svg"), b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").unwrap();
         let with_svg = collect_static(&root).unwrap();
-        write_static(&root, &with_svg).unwrap();
+        write_static(&root, &with_svg, &[]).unwrap();
         let headers = fs::read_to_string(root.join(PUBLIC_DIR).join("_headers")).unwrap();
         let svg = with_svg.iter().find(|f| f.rel == "img/mark.svg").unwrap();
         assert!(svg.kind == StaticKind::Image && svg.url.ends_with(".svg"), "{}", svg.url);

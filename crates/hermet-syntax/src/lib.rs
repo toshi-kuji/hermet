@@ -111,6 +111,38 @@ pub fn static_url(rel: &str, bytes: &[u8]) -> String {
     format!("/static/{stem}.{}.{}", &hex(&sha256(bytes))[..16], ext.to_ascii_lowercase())
 }
 
+/// Kinds of files served under their own name (the site's `public/`). Unlike `static/`, the URL is the path in the folder (`/favicon.ico`),
+/// for files whose URL is decided outside the site: icons browsers ask for, the image of `og:image`, `robots.txt`, `/.well-known/security.txt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedKind {
+    Image,
+    /// A web app manifest (`.webmanifest`)
+    Manifest,
+    /// Plain text (`.txt`)
+    Text,
+    /// XML (`.xml`: a sitemap, a feed). Opened directly, XML is a document that can run script, so it is served with [`prerender::xml_rule`]
+    Xml,
+}
+
+/// Decides the kind from the extension of a path relative to `public/`. `None` if the kind is not allowed: HTML, JS, CSS, JSON and
+/// files without an extension (`_headers`, `_redirects`) are not. The extension is lowercase (`_headers` rule URLs are case-sensitive).
+pub fn fixed_kind(rel: &str) -> Option<FixedKind> {
+    Some(match rel.rsplit_once('.')?.1 {
+        "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif" | "ico" | "svg" => FixedKind::Image,
+        "webmanifest" => FixedKind::Manifest,
+        "txt" => FixedKind::Text,
+        "xml" => FixedKind::Xml,
+        _ => return None,
+    })
+}
+
+/// Whether this is a valid path relative to `public/`. The same names as [`static_rel_ok`], and the first folder may also be `.well-known`.
+/// A path under a folder Hermet uses (`assets`, `static`, `__hermet`) is not valid.
+pub fn fixed_rel_ok(rel: &str) -> bool {
+    let (first, rest) = rel.split_once('/').unwrap_or(("", rel));
+    !["assets", "static", "__hermet"].contains(&first) && if first == ".well-known" { static_rel_ok(rest) } else { static_rel_ok(rel) }
+}
+
 /// Whether the characters are allowed in an asset name (the name part of `/assets/<name>.<hash>.js`, made from the Client Island file name).
 /// Lowercase letters, digits, `-`, and `_` only. Both the build (when it makes the name) and the Gate (when it serves old assets from KV) check with this function.
 pub fn asset_name_ok(name: &str) -> bool {
@@ -1423,6 +1455,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn fixed_files_kinds_and_names() {
+        for (rel, kind) in [("favicon.ico", FixedKind::Image), ("icons/app-192.png", FixedKind::Image), ("og.jpg", FixedKind::Image), ("favicon.svg", FixedKind::Image), ("app.webmanifest", FixedKind::Manifest), ("robots.txt", FixedKind::Text), (".well-known/security.txt", FixedKind::Text), ("sitemap.xml", FixedKind::Xml)] {
+            assert_eq!(fixed_kind(rel), Some(kind), "{rel}");
+            assert!(fixed_rel_ok(rel), "{rel}");
+        }
+        // Not served from public/: documents and code, files without an extension (the rule files of Static Assets), fonts, uppercase extensions
+        for rel in ["index.html", "sw.js", "site.css", "data.json", "_headers", "_redirects", "_worker.js", "font.woff2", "FAVICON.ICO", "a.SVG", "page.xhtml", "a.svgz"] {
+            assert_eq!(fixed_kind(rel), None, "{rel}");
+        }
+        for rel in ["", "assets/a.png", "static/a.png", "__hermet/a.txt", ".hidden.txt", ".git/a.txt", "a/.well-known/b.txt", ".well-known", ".well-known/", ".well-known/.x.txt", "a b.png", "a//b.png", "../a.png", "/a.png"] {
+            assert!(!fixed_rel_ok(rel), "{rel}");
+        }
+    }
 
     fn lit(s: &str) -> Part {
         Part::Lit(s.to_string())

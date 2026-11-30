@@ -1215,12 +1215,16 @@ async fn read_limited_bytes(req: &mut Request, limit: usize) -> Result<Option<Ve
 }
 
 /// Checks of manifest routes (plan chapter 14). A later route with the same shape is never chosen, and a route under a path Hermet uses
-/// is either mistaken for an asset or unreachable, so both stop when the manifest is built. If a site builds the manifest per request
+/// is either mistaken for an asset or unreachable, so both stop when the manifest is built. So does a route written at the URL of a file
+/// in `public/` (`fixed_files`): Static Assets answers that URL before the Worker runs. If a site builds the manifest per request
 /// (calling `manifest::app()` in the entry point), these checks also run per request, so comparisons build no strings.
-fn check_route<'a>(kind: &str, pattern: &Pattern, existing: impl Iterator<Item = &'a Pattern>) {
+fn check_route<'a>(kind: &str, pattern: &Pattern, existing: impl Iterator<Item = &'a Pattern>, fixed_files: &[&str]) {
     assert!(!pattern.reserved(), "{kind} path {} is under a path reserved by Hermet (/assets/, /static/, /__hermet/). Use another path", pattern.source());
     if let Some(same) = existing.into_iter().find(|p| p.same_shape(pattern)) {
         panic!("{kind} path {} has the same shape as {}, declared earlier (the later one would never be selected)", pattern.source(), same.source());
+    }
+    if let Some(problem) = crate::fixed_file_refusal(kind, pattern, fixed_files) {
+        panic!("{problem}");
     }
 }
 
@@ -2286,7 +2290,7 @@ impl App {
     /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
     /// (`/assets/`, `/static/`, `/__hermet/`) (plan chapter 14).
     pub fn page(mut self, page: Page) -> Self {
-        check_route("page", &page.pattern, self.get_routes());
+        check_route("page", &page.pattern, self.get_routes(), self.generated.fixed_files);
         if page.prerender.is_some() {
             if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.body.per_member, page.redirect.is_some()) {
                 panic!("{why}");
@@ -2298,7 +2302,7 @@ impl App {
 
     /// Adds a form. Forms and POST APIs are both POST, so it stops at startup if a form or POST API already exists at the same path.
     pub fn form(mut self, form: Form) -> Self {
-        check_route("form", &form.pattern, self.post_routes());
+        check_route("form", &form.pattern, self.post_routes(), self.generated.fixed_files);
         self.forms.push(form);
         self
     }
@@ -2307,9 +2311,9 @@ impl App {
     /// A GET API stops if a page or GET API with the same shape already exists (one GET API and one POST API can share a path).
     pub fn api(mut self, api: Api) -> Self {
         if api.is_get() {
-            check_route("GET API", &api.pattern, self.get_routes());
+            check_route("GET API", &api.pattern, self.get_routes(), self.generated.fixed_files);
         } else {
-            check_route("API", &api.pattern, self.post_routes());
+            check_route("API", &api.pattern, self.post_routes(), self.generated.fixed_files);
         }
         self.apis.push(api);
         self
@@ -2363,26 +2367,26 @@ impl App {
     }
 
     fn add_public_download(mut self, download: Download) -> Self {
-        check_route("public text", &download.pattern, self.get_routes());
+        check_route("public text", &download.pattern, self.get_routes(), self.generated.fixed_files);
         self.downloads.push(download);
         self
     }
 
     fn add_public_file(mut self, file: PublicFile) -> Self {
-        check_route("public file", &file.pattern, self.get_routes());
+        check_route("public file", &file.pattern, self.get_routes(), self.generated.fixed_files);
         self.public_files.push(file);
         self
     }
 
     fn add_private_download(mut self, file: PrivateDownload) -> Self {
-        check_route("private file", &file.pattern, self.get_routes());
+        check_route("private file", &file.pattern, self.get_routes(), self.generated.fixed_files);
         self.files.push(file);
         self
     }
 
     /// Adds a webhook entry point. Stops at startup if a POST entry point (form, POST API, webhook) has the same path.
     pub fn webhook(mut self, webhook: Webhook) -> Self {
-        check_route("Webhook", &webhook.pattern, self.post_routes());
+        check_route("Webhook", &webhook.pattern, self.post_routes(), self.generated.fixed_files);
         self.webhooks.push(webhook);
         self
     }
