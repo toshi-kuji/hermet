@@ -72,6 +72,18 @@
 <td data-label="What to check and how to fix it">Check that the artifacts include what is under <code>.hermet/</code>. For <code>upload-artifact</code> in GitHub Actions, set <code>include-hidden-files: true</code>.</td>
 </tr>
 <tr>
+<td>A login form answers 500, and the log says <code>sessions().set(…) was called after sessions().start(…) in the same request</code></td>
+<td data-label="What to check and how to fix it">Give the values to <code>start</code>, as its third argument: <code>start(user, member, &amp;[("key", "value")])</code>. KV accepts one write per second to the same key, and <code>start</code> has just written the session, so a <code>set</code> right after it is refused.</td>
+</tr>
+<tr>
+<td>The login page answers 500, and the log says it is the login page and has <code>only_for</code></td>
+<td data-label="What to check and how to fix it">Take <code>only_for</code> off the page at the path you gave to <code>App::login</code>. A guest is sent to that page to sign in, so it must be open to guests.</td>
+</tr>
+<tr>
+<td>After a purge, a page whose path has characters outside ASCII (such as Japanese) still showed the old content</td>
+<td data-label="What to check and how to fix it">Update Hermet to 0.2.1 or later. Before that, <code>Purge::Page</code> for such a path reported success and purged nothing. Until you update, purge by tag (<code>Purge::Tag</code>).</td>
+</tr>
+<tr>
 <td>On your own domain, the browser console says <code>Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/…' violates the following Content Security Policy directive</code></td>
 <td data-label="What to check and how to fix it">Cloudflare Web Analytics adds this script on a domain that Cloudflare proxies, and the page's policy refuses it. The site works; only the measurement is missing. To use Web Analytics, add <code>.web_analytics()</code> to the mode in <code>cloudflare.rs</code> and deploy (see <a href="/guide/deploy">Deploying</a>). If you do not want it, turn Web Analytics off for the domain in the Cloudflare dashboard.</td>
 </tr>
@@ -96,4 +108,5 @@
 <li><code>{…}</code> in a form or API path</li>
 <li><code>.prerender(…)</code> on a page with a Server Island, <code>only_for</code> or <code>redirect_with</code></li>
 <li>A route at the same URL as a file in <code>public/</code> (<code>Page::at("/robots.txt", …)</code> and <code>public/robots.txt</code>, for example)</li>
+<li>A login path (<code>App::login</code>) with a query, <code>#</code>, or a <code>.</code> or <code>..</code> part</li>
 </ul><p>On a site that builds the manifest on every request, every request returns 500, and the reason is in the log.</p><p>To find out more, see <code>hermet check --format json</code> (error codes and how to fix them), the "Local vs. production" table in the README (how local runs differ from production), and <code>docs/verification.md</code> (verification records and edge-case rules).</p>
