@@ -778,8 +778,10 @@ pub async fn api_get(_deps: hermet::GetDeps, _session: Option<hermet::Session>, 
     let document = "is not a whole HTML document, so a page cannot return it as it is";
     let not_a_load = "cannot be registered as a page with `Page::at`";
     let map_closes = "`PageBody::map(f)` closes the page, so `f` returns a whole document";
+    // The first case matches the type up to `Doc`: what follows is the load function's own type, which rustc shortens
+    // by the width of the output and by its version. `Live` is what tells why
     let cases: [(&str, &str, &[&str]); 13] = [
-        ("until_deploy on a load that takes Shared", r#".page(Page::at("/x", shapes::a2).until_deploy())"#, &["no method named `until_deploy` found for struct `PageAt<Live, Doc>`"]),
+        ("until_deploy on a load that takes Shared", r#".page(Page::at("/x", shapes::a2).until_deploy())"#, &["no method named `until_deploy` found for struct `PageAt<Live, Doc"]),
         ("the cache chosen before only_for on a load that takes Member", r#".page(Page::at("/x", shapes::m0).cache(Cache::None))"#, &["no method named `cache` found for struct `MemberPageAt<"]),
         ("a load that takes the request", r#".page(Page::at("/x", shapes::with_request).cache(Cache::None))"#, &[not_a_load, "cannot take the request, the session or `Deps`"]),
         ("a load that takes GetDeps", r#".page(Page::at("/x", shapes::with_deps).cache(Cache::None))"#, &[not_a_load, "cannot take the request, the session or `Deps`"]),
