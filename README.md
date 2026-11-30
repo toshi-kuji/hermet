@@ -737,6 +737,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   ```
 
   - `.prerender(…)` replaces `.cache(…)` and `.until_deploy()`; you do not choose a cache duration.
+  - The Worker does not carry a generated page. It never renders one (Static Assets answers with the finished HTML, and the Gate answers 404 for a URL that was not generated), so when the Worker is built, `.prerender(…)` keeps neither the page's `load` function nor the function that lists the URLs: they, and the templates only they use, are compiled into the render program alone. (This holds for a `load` function given to `Page::at`; a `PageBody` is kept.) Measured on the Hermet website with its 17-chapter guide (2026-11-30): the Wasm is 830,414 bytes, where it was 1,042,622 while the Worker kept the pages.
   - A generated URL that ends with `/` is written to `<path>/index.html` (served at `/<path>/`; `/<path>` is redirected there with a 307). Otherwise it is written to `<path>.html` (served at `/<path>`).
   - Static generation (in `hermet build` and `hermet deploy`) runs worker-build (which writes the static files, the Client Island JS and their `_headers` rules), then runs the render program (`cargo run --locked -p <native> -- <temporary directory>`), which writes the pages and their `_headers` rules (the same headers the Gate adds to pages). No Worker is started to render.
   - A mode with static generation always serves `.hermet/public` (Hermet adds it to the configuration).
