@@ -91,7 +91,12 @@ impl Resolved {
             Some(toml::Value::String(n)) => Some(n.clone()),
             _ => return Err("the resolved configuration has no Worker name".to_string()),
         };
-        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler })
+        let web_analytics = match json.get("web_analytics") {
+            None => false,
+            Some(Json::Bool(on)) => *on,
+            Some(_) => return Err("the resolved configuration's web_analytics is not true or false".to_string()),
+        };
+        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics })
     }
 
     /// The configuration as `wrangler.json` text, for `wrangler dev --config`. Written from this resolved environment on
@@ -110,6 +115,9 @@ pub struct Resolved {
     pub name: Option<String>,
     /// The settings
     pub table: toml::Table,
+    /// `Config::web_analytics()`: the pages' Content Security Policy lets Cloudflare Web Analytics' script load. Not a
+    /// setting of Wrangler's, so it is beside `table` and not in it
+    pub web_analytics: bool,
 }
 
 impl Resolved {
@@ -553,7 +561,7 @@ id = "kv-alice"
     fn resolved(settings: &str) -> Resolved {
         let table: toml::Table = settings.parse().unwrap();
         let name = table.get("name").and_then(|v| v.as_str()).map(str::to_string);
-        Resolved { env: Some("alice".to_string()), name, table }
+        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false }
     }
 
     /// The error codes in order (warnings excluded)

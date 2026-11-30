@@ -13,7 +13,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
 - [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
-- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, `hermet deploy`, deployment settings
+- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, `hermet deploy`, Cloudflare Web Analytics, deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
 - Verification records and edge-case rules live in a separate document: [docs/verification.md](docs/verification.md)
@@ -1773,6 +1773,23 @@ hermet deploy --mode dev --no-build
 - HTTP is built into `hermet` (no external `curl` or similar is needed). Proxies follow the environment (`HTTPS_PROXY`), and trusted CAs follow the OS certificate store (plus `SSL_CERT_FILE` on Linux).
 - Child processes started by `hermet` (the build in `build` and `deploy`, `cargo check` in `check --full`, the `worker-build` version check) do not receive environment variables starting with `CLOUDFLARE_`, nor `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY`, or `CF_EMAIL` (so the site's `build.rs` cannot read them; `hermet_build::credentials`). On Linux, `hermet` also makes itself non-dumpable at start (`prctl(PR_SET_DUMPABLE, 0)`): otherwise a child of the same user could read the token from `/proc/<hermet's pid>/environ` (2026-11-28, review; checked with a child run as an ordinary user, which read the token before and got "Permission denied" after). Root, or a process with `CAP_SYS_PTRACE`, can still read it: the token is as safe as the account that runs `hermet`.
 - `tools/dev-env.sh`, which creates the storage, is a setup tool for the sample and uses `curl`, `sed`, and `awk` (the token is passed to `curl` on standard input, not as an argument). If storage with the same name already exists, it stops without creating anything.
+
+### Cloudflare Web Analytics
+
+On a domain that Cloudflare proxies, Cloudflare Web Analytics can add its script to every HTML page on the way to the browser. A Hermet page's Content Security Policy allows only the site's own scripts, each by its hash, so the browser refuses that script: nothing is measured, and every page logs an error in the console ("Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/…' violates the following Content Security Policy directive"). The `workers.dev` address does not show it, because Cloudflare adds the script only on a domain of yours.
+
+To let it run, say so in the mode's configuration:
+
+```rust
+// cloudflare.rs
+Config::new().compatibility_date("2026-11-13").web_analytics().worker(Worker::new("my-site"))
+```
+
+- The policy of every page then names the one host the script is served from: `script-src … https://static.cloudflareinsights.com`. Cloudflare adds the script after the page is written, so there is no hash to name it by.
+- Nothing else changes. The script reports to `/cdn-cgi/rum` on the page's own host, which `connect-src 'self'` already allows, and it runs under `require-trusted-types-for 'script'` as the site's own scripts do (checked in Chromium on 2026-11-30, with the script Cloudflare adds on `hermet.build`).
+- It is off unless written, and it is per mode: a site that does not ask for it loads no script from another host. There is no setting for other hosts.
+- It does not turn Web Analytics on or off. That is a setting of the domain at Cloudflare. To keep the script off a site that does not want it, turn it off there (a Configuration Rule with "Disable Real User Monitoring (RUM)" takes precedence over the other settings).
+- A static generation package rendered apart from the Worker (`hermet_build::run_static`, as `examples/guide`) has no mode to read, and its pages keep the policy without the host.
 
 ### Deployment settings
 
