@@ -132,7 +132,7 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 
 Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from nothing else: it does not read `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, and every `hermet` command stops before anything else when one of them is next to `cloudflare.rs` (`config.wrangler_file`) or when there is no `cloudflare.rs` (`config.missing`). The cache settings for the Gate and the Renderer entrypoint, `main`, and the public directory (once you add a Client Island or files under `static/`) are not written in `cloudflare.rs`: Hermet adds them. For `wrangler dev`, the build writes a configuration Wrangler reads (`.hermet/wrangler/<mode>.json`; see [Development workflow](#development-workflow-with-or-without-wrangler)).
 
-- This step passes the checkout you installed the `hermet` command from to `--hermet-path`, so the generated site builds with the same version of Hermet. The dependencies are written as paths into that checkout. Without the flag, `hermet new` writes them as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`) instead.
+- `hermet new` writes the site's dependencies on Hermet as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`), so the site builds with the same version of Hermet as the command. Working in a clone of this repository instead, pass it with `--hermet-path <path to the clone>`: the dependencies are then written as paths into that checkout.
 - To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
 - To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
 
@@ -1700,8 +1700,8 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 ### CLI (`hermet new`, `hermet check`, `hermet build`, `hermet dev`, `hermet deploy`)
 
 ```sh
-cargo install --path crates/hermet-cli      # installs hermet (run from the root of this repository)
-hermet new my-site --hermet-path <path to this repository>   # creates a minimal project (see "Create a minimal site" above)
+# hermet is installed as in "Prerequisites" above
+hermet new my-site                          # creates a minimal project (see "Create a minimal site" above)
 cd my-site
 hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)
 hermet check --deploy                       # also checks that hermet deploy can deploy mode default (--mode <name> for that mode)
@@ -1720,10 +1720,10 @@ hermet --version                            # which hermet this is (also -V)
 - `check` calls the same diagnostics (`hermet-build`) as the build (`build.rs`). Everything under [Mistakes the build catches](#mistakes-the-build-catches) is found without compiling, except what the macros reject (misspelled template fields, Load arguments, and so on). It reports all problems rather than stopping at the first.
 - Exit codes: 0 for no problems, 1 for problems found, 2 for invalid arguments and the like.
 - The site and the `hermet` command are two installs of Hermet: the site's `build.rs` runs the `hermet-build` its `Cargo.toml` names, and the command runs its own. "The same diagnostics" holds while they are the same version. `check`, `build`, `dev` and `deploy` warn when the `hermet-build` the site's build script is built with is another version than the command (`site.hermet_version`, with both versions and what to change; `dev` says it once, not at each rebuild). Which one that is comes from Cargo (`cargo metadata` in the site folder, after it has brought `Cargo.lock` in step with the manifests), so in a workspace each site is compared with its own copy. It is a warning: trying a newer `hermet` on an older site stays possible. Path dependencies (`hermet new --hermet-path`, the samples here) are not compared. Only the version numbers are compared, not a branch or a commit against the tag. `secret put` and `d1 migrate` do not give the warning.
-- `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build]` serves a mode's build on this machine with workerd alone: see workflow B under [Development workflow](#development-workflow-with-or-without-wrangler).
+- `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>]` serves a mode's build on this machine with workerd alone: see workflow B under [Development workflow](#development-workflow-with-or-without-wrangler).
 - With `--deploy` (or `--mode <name>`), it also checks that `hermet deploy` can create a Worker that matches the configuration of that mode (`default` without `--mode`). It stops on any of: an unusable Worker name; a placeholder value left as is (`<…>`); an unsupported setting. The `worker-build` version (0.9.0) and where it was installed from are checked in this mode, and by `hermet build` and `hermet deploy` (when it builds); plain `hermet check` does not need `worker-build`.
 - Before anything else, `check` (and `build`, `deploy`, `secret put`) stops when the site has no `cloudflare.rs` (`config.missing`) or has `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` next to it (`config.wrangler_file`, with that file's name). `.hermet/wrangler/<mode>.json`, which the build writes for `wrangler dev`, is not at the site root and is fine.
-- Hermet is not published yet. `--hermet-path` takes the checkout you installed the `hermet` command from, so the generated site builds with the same version of Hermet. Without it, `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`).
+- Hermet is not on crates.io. `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`). With `--hermet-path <checkout>`, it writes paths into that checkout instead, for working on Hermet itself.
 
 ### hermet deploy
 
