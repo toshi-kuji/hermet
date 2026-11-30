@@ -311,10 +311,12 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     assert!(!metadata(&mock.find("PUT /workers/scripts/plain")[0]).contains("\"assets\""));
     // The site has neither static/ nor public/: a second deploy with nothing changed does not run the build script, so the site crate
     // is not compiled again (2026-11-30. Before, both folders were watched while missing and cargo ran the build script every time)
-    assert!(out.contains("Compiling plain "), "the first build compiles the site crate: {out}");
+    // Cargo's line is "Compiling plain v0.1.0 (…)", with color codes between the two words when it is told to color its output (as in CI)
+    let compiled = |out: &str| out.lines().any(|l| l.contains("Compiling") && l.contains(" plain v"));
+    assert!(compiled(&out), "the first build compiles the site crate: {out}");
     let mock = Mock::start(false);
     let (ok, out) = deploy(&plain, None, &mock);
-    assert!(ok && !out.contains("Compiling plain "), "nothing changed, so the site crate is not compiled again: {out}");
+    assert!(ok && !compiled(&out), "nothing changed, so the site crate is not compiled again: {out}");
     let _ = fs::remove_dir_all(&base);
 
     // 2. Public files without static generation (the shop: Client Island JS served from Static Assets). Deployed to the shop's mode dev
