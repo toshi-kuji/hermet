@@ -60,6 +60,12 @@ jobs:
               echo "$manifest is version $found, not ${VERSION#v}: set the version in the crates first." >&2; exit 1
             fi
           done
+          # Where one crate names another for crates.io (version = "=X.Y.Z" beside its path), it is this version
+          for manifest in crates/hermet-build/Cargo.toml crates/hermet-cli/Cargo.toml; do
+            if grep -E 'version = "=[0-9]' "$manifest" | grep -v -F "version = \"=${VERSION#v}\"" | grep -q .; then
+              echo "$manifest names another Hermet crate at a version that is not ${VERSION#v}: set it there first." >&2; exit 1
+            fi
+          done
           # The install lines name the tag being made (the README's, the website's README, and the one the website shows)
           for file in README.md website/README.md website/src/components/start_commands.html; do
             if ! grep -q -- "--tag $VERSION hermet-cli" "$file"; then
