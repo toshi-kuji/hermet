@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Hermet: SSR. Islands. Rust.</title>
+<meta name="description" content="Hermet is a Rust web framework for Cloudflare Workers. Shared HTML is cached, personal islands are streamed apart from it, and the boundary between them is enforced by types, builds and CI.">
+{hermet:head}
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="/" aria-label="Hermet">
+      <img class="logo logo-dark" src="{logo_dark}" width="479" height="136" alt="hermet">
+      <img class="logo logo-light" src="{logo_light}" width="479" height="136" alt="hermet">
+      <span class="tagline">SSR. Islands. Rust.</span>
+    </a>
+    <nav class="nav" aria-label="Site">
+      {theme_toggle}
+      <a class="nav-link" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
+      <a class="nav-link" href="https://github.com/toshi-kuji/hermet">GitHub <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <!-- All three headlines are in the HTML and share one grid cell, so the tallest sets the height. <x-headline>
+         shows one of them per visit; without JS the first one stays -->
+    <x-headline class="wrap hero-grid">
+      <h1 class="stack">
+        <span data-headline="workers" data-on>Shared HTML.<br><mark class="hm-highlight">Personal islands.<svg class="hm-highlight__stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/><path fill="none" stroke="currentColor" stroke-opacity=".52" stroke-width=".8" stroke-linecap="round" d="M24 4.2C60 3.4 104 4 140 3.2S170 3.4 183 4"/></svg></mark></span>
+        <span data-headline="rust">Rust <mark class="hm-highlight">end to end.<svg class="hm-highlight__stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/><path fill="none" stroke="currentColor" stroke-opacity=".52" stroke-width=".8" stroke-linecap="round" d="M24 4.2C60 3.4 104 4 140 3.2S170 3.4 183 4"/></svg></mark></span>
+        <span data-headline="ai">Built for <mark class="hm-highlight">AI-assisted<svg class="hm-highlight__stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/><path fill="none" stroke="currentColor" stroke-opacity=".52" stroke-width=".8" stroke-linecap="round" d="M24 4.2C60 3.4 104 4 140 3.2S170 3.4 183 4"/></svg></mark> development.</span>
+      </h1>
+      <div class="hero-row">
+        <div class="hero-copy">
+          <div class="hero-lines">
+            <p class="lead">A Rust web framework for Cloudflare Workers.</p>
+            <p class="what stack">
+              <span data-headline="workers" data-on>Cache what's shared. Isolate what's personal. By design, not by discipline.</span>
+              <span data-headline="rust">No Node.js. No npm. No Wrangler.</span>
+              <span data-headline="ai">Architecture enforced by types, builds, and CI.</span>
+            </p>
+          </div>
+          <div class="cta">
+            <a class="hm-button" href="#start">Get started</a>
+            <a class="hm-button hm-button--secondary" href="https://github.com/toshi-kuji/hermet">View on GitHub</a>
+          </div>
+        </div>
+        <div class="art hm-island-illustration" aria-hidden="true">
+          <svg viewBox="0 0 520 420">
+            <g transform="translate(36 112) skewY(-8)" stroke-width="1.5">
+              <rect class="hm-island-illustration__sheet" x="56" y="52" width="400" height="250" rx="10"/>
+              <rect class="hm-island-illustration__sheet" x="28" y="26" width="400" height="250" rx="10"/>
+              <rect class="hm-island-illustration__front" x="0" y="0" width="400" height="250" rx="10"/>
+              <g stroke="none">
+                <path class="hm-island-illustration__chrome" d="M.75 10A9.25 9.25 0 0 1 10 .75h380A9.25 9.25 0 0 1 399.25 10v18H.75z"/>
+                <circle class="hm-island-illustration__light--red" cx="18" cy="14.5" r="5"/><circle class="hm-island-illustration__light--yellow" cx="34" cy="14.5" r="5"/><circle class="hm-island-illustration__light--green" cx="50" cy="14.5" r="5"/>
+                <rect class="hm-island-illustration__field" x="72" y="7.5" width="230" height="14" rx="7"/>
+                <rect class="hm-island-illustration__line" x="20" y="42" width="120" height="12" rx="6"/>
+                <rect class="hm-island-illustration__line" x="20" y="73" width="360" height="1.5"/>
+                <rect class="hm-island-illustration__line" x="20" y="92" width="200" height="14" rx="7"/>
+                <rect class="hm-island-illustration__line" x="20" y="118" width="240" height="10" rx="5"/>
+                <rect class="hm-island-illustration__line" x="20" y="136" width="180" height="10" rx="5"/>
+              </g>
+              <rect class="hm-island-illustration__slot" x="280" y="34" width="100" height="26" rx="6"/>
+              <rect class="hm-island-illustration__slot" x="284" y="92" width="96" height="72" rx="6"/>
+              <rect class="hm-island-illustration__slot" x="20" y="184" width="360" height="46" rx="6"/>
+              <g class="hm-island-illustration__island hm-island-illustration__island--first" stroke="none"><rect class="hm-island-illustration__fill" x="280" y="34" width="100" height="26" rx="6"/><rect class="hm-island-illustration__ink" x="292" y="43" width="56" height="8" rx="4"/></g>
+              <g class="hm-island-illustration__island hm-island-illustration__island--second" stroke="none"><rect class="hm-island-illustration__fill" x="284" y="92" width="96" height="72" rx="6"/><rect class="hm-island-illustration__ink" x="296" y="106" width="60" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="296" y="122" width="44" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="296" y="142" width="32" height="10" rx="5"/></g>
+              <g class="hm-island-illustration__island hm-island-illustration__island--third" stroke="none"><rect class="hm-island-illustration__fill" x="20" y="184" width="360" height="46" rx="6"/><rect class="hm-island-illustration__ink" x="36" y="198" width="120" height="8" rx="4"/><rect class="hm-island-illustration__ink" x="36" y="212" width="200" height="8" rx="4"/></g>
+            </g>
+          </svg>
+        </div>
+      </div>
+    </x-headline>
+  </section>
+
+  <nav class="hm-feature-nav" aria-label="What Hermet is about">
+    <div class="wrap hm-feature-nav__list">
+      <a class="hm-feature-nav__item" href="#cache"><span class="hm-feature-nav__number">01</span><b class="hm-feature-nav__title">Cache by design.</b><span class="hm-feature-nav__text">Shared HTML is cached. Personal parts are streamed apart from it.</span></a>
+      <a class="hm-feature-nav__item" href="#rust"><span class="hm-feature-nav__number">02</span><b class="hm-feature-nav__title">Rust end to end.</b><span class="hm-feature-nav__text">No Node.js and no Wrangler, from the first build to the deploy.</span></a>
+      <a class="hm-feature-nav__item" href="#ai"><span class="hm-feature-nav__number">03</span><b class="hm-feature-nav__title">AI-assisted development.</b><span class="hm-feature-nav__text">Mistakes that cross a boundary stop in the compiler and in CI.</span></a>
+    </div>
+  </nav>
+
+  <section class="band" id="cache">
+    <div class="wrap band-inner">
+      <div class="hm-section-head">
+        <span class="hm-section-head__numeral" aria-hidden="true">01</span>
+        <div class="hm-section-head__copy">
+          <h2>Cache by design.</h2>
+          <p class="hm-section-head__lede">One page, one HTTP response. The shared HTML comes from Workers Cache. Each Server Island is rendered for the visitor and streamed after it.</p>
+        </div>
+      </div>
+      {island_demo}
+    </div>
+  </section>
+
+  <section class="band alt" id="rust">
+    <div class="wrap band-inner">
+      <div class="split">
+        <div class="split-left">
+          <div class="hm-section-head hm-section-head--stacked">
+            <span class="hm-section-head__numeral" aria-hidden="true">02</span>
+            <div class="hm-section-head__copy">
+              <h2>Rust end to end.</h2>
+              <p class="hm-section-head__lede">One CLI takes a site from a new folder to a deployed Worker. The configuration is Rust too: <code>cloudflare.rs</code>.</p>
+            </div>
+          </div>
+          <p class="nolist"><span><span class="no">No</span> Node.js.</span><span><span class="no">No</span> npm.</span><span><span class="no">No</span> Wrangler.</span></p>
+        </div>
+        {terminal}
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="ai">
+    <div class="wrap band-inner">
+      <div class="hm-section-head">
+        <span class="hm-section-head__numeral" aria-hidden="true">03</span>
+        <div class="hm-section-head__copy">
+          <h2>Give AI guardrails.</h2>
+          <p class="hm-section-head__lede">Don't just instruct AI. A mistake that crosses one of Hermet's boundaries does not build, whoever wrote it.</p>
+        </div>
+      </div>
+      {code_check}
+    </div>
+  </section>
+
+  <section class="shut hm-on-accent" id="start">
+    <div class="wrap shut-inner">
+      <h2 class="shut-title">Less to manage.<br>More to build.</h2>
+      <div class="say">
+        <p>No hydration. No client state store. No configuration language. No Node.js.</p>
+        <p>Rust. HTML. Web standards.</p>
+      </div>
+      {start_commands}
+      <div class="cta">
+        <a class="hm-button" href="https://github.com/toshi-kuji/hermet#getting-started">Get started</a>
+        <a class="hm-button hm-button--secondary" href="https://github.com/toshi-kuji/hermet/tree/main/examples">Browse the samples</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <p class="foot-note">For server-led sites: content, member sites, stores, admin screens. Cloudflare Workers only. An early prototype: the API will change.</p>
+    <nav class="foot-nav" aria-label="Footer">
+      <a class="hm-link" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
+      <a class="hm-link" href="https://github.com/toshi-kuji/hermet">GitHub</a>
+      <a class="hm-link" href="https://github.com/toshi-kuji/hermet/tree/main/website">This site's source</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>
+<style>
+/* Header */
+.top-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); padding-block: var(--space-24); }
+.brand { display: grid; gap: var(--space-4); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
+.brand:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.logo { height: 40px; width: auto; margin-left: -4px; }
+.logo-dark { display: var(--logo-dark); }
+.logo-light { display: var(--logo-light); }
+.tagline { font: 600 11px/1.4 var(--font-sans); letter-spacing: .22em; text-transform: uppercase; }
+.nav { display: flex; align-items: center; gap: var(--space-8); }
+.nav-link { display: inline-flex; align-items: center; gap: var(--space-4); height: var(--control-height); padding: 0 var(--space-16); color: var(--text); font-weight: 500; text-decoration: none; border-radius: var(--radius-control); }
+.nav-link:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
+.nav-link:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.out { width: 14px; height: 14px; }
+
+/* Hero: the headline runs the full width; under it the copy, and the page whose islands arrive */
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-48); padding-block: var(--space-64) calc(var(--space-64) + var(--space-48)); }
+.stack { display: grid; }
+.stack > * { grid-area: 1 / 1; visibility: hidden; }
+.stack > [data-on] { visibility: visible; }
+.hero-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 520px); gap: var(--space-48); align-items: start; }
+.hero-copy { display: grid; gap: var(--space-32); justify-items: start; min-width: 0; }
+.hero-lines { display: grid; gap: var(--space-4); }
+.lead { font-size: 20px; line-height: 1.5; }
+.what { font-size: 20px; line-height: 1.5; color: var(--muted); }
+.cta { display: flex; flex-wrap: wrap; gap: var(--space-16); padding-top: var(--space-8); }
+.art { margin-top: calc(-1 * var(--space-64)); }
+
+/* Sections */
+.band { border-top: 1px solid var(--divider); scroll-margin-top: env(safe-area-inset-top, 0px); }
+.band-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-64); padding-block: var(--space-128); }
+.alt { background: var(--surface); }
+.split { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: var(--space-64); align-items: center; }
+.split-left { display: grid; gap: var(--space-64); }
+.nolist { display: grid; font: 700 clamp(28px, 3.6vw, 48px)/1.08 var(--font-sans); letter-spacing: -0.035em; }
+.no { color: var(--muted); }
+
+/* The closing band */
+.shut { scroll-margin-top: env(safe-area-inset-top, 0px); }
+.shut-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-48); justify-items: start; padding-block: var(--space-160); }
+.shut-title { font-size: clamp(48px, 9.4vw, 128px); line-height: .96; letter-spacing: -0.05em; }
+.say { display: grid; gap: var(--space-8); font: 600 clamp(20px, 2.6vw, 32px)/1.25 var(--font-sans); letter-spacing: -0.02em; }
+
+/* Footer */
+.foot-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-16) var(--space-32); padding-block: var(--space-48) var(--space-64); color: var(--muted); }
+.foot-note { max-width: 44em; }
+.foot-nav { display: flex; flex-wrap: wrap; gap: var(--space-8) var(--space-24); }
+
+@media (max-width: 900px) {
+  .hero-row { grid-template-columns: minmax(0, 1fr); }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .art { max-width: 440px; margin-top: 0; }
+}
+@media (max-width: 720px) {
+  .nav-link { padding: 0 var(--space-8); }
+  .hero-grid { gap: var(--space-32); padding-block: var(--space-48) calc(var(--space-64) + var(--space-16)); }
+  .band-inner { gap: var(--space-48); padding-block: var(--space-96); }
+  .split { gap: var(--space-48); }
+  .split-left { gap: var(--space-48); }
+  .shut-inner { gap: var(--space-32); padding-block: var(--space-128); }
+  .foot-row { padding-block: var(--space-48); }
+}
+</style>

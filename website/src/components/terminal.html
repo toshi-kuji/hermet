@@ -1,0 +1,73 @@
+<x-stage class="stage">
+  <div class="stage-bar">{play}</div>
+  <x-terminal class="hm-window term">
+    <div class="hm-window__bar"><span class="hm-window__lights" aria-hidden="true"><i></i><i></i><i></i></span><span>my-site</span></div>
+    <div class="term-body" role="img" aria-label="Terminal: hermet new, hermet check, hermet dev, hermet build and hermet deploy --no-build, each succeeding.">
+      <div class="line cmd" data-line data-command>hermet new my-site</div>
+      <div class="line" data-line>Created my-site (9 files).</div>
+      <div class="line cmd" data-line data-command>hermet check</div>
+      <div class="line" data-line>No problems. Warnings: 0</div>
+      <div class="line cmd" data-line data-command>hermet dev</div>
+      <div class="line" data-line>Ready: http://127.0.0.1:8787</div>
+      <div class="line cmd" data-line data-command>hermet build</div>
+      <div class="line" data-line>Built mode default: 5 Worker files</div>
+      <div class="line cmd" data-line data-command>hermet deploy --no-build</div>
+      <div class="line" data-line>Deployed: my-site</div>
+      <div class="line cmd" data-line data-idle></div>
+    </div>
+  </x-terminal>
+</x-stage>
+<style>
+.stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-24); min-width: 0; }
+.stage-bar { display: flex; justify-content: flex-end; }
+.term { display: block; }
+.term-body { padding: var(--space-24); font: 400 16px/1.7 var(--font-mono); color: var(--muted); }
+.line { min-height: 1.7em; overflow-wrap: anywhere; }
+.line[data-off] { visibility: hidden; }
+.cmd { margin-top: var(--space-8); color: var(--text); font-weight: 500; }
+.cmd:first-child { margin-top: 0; }
+.cmd::before { content: "$ "; color: var(--muted); font-weight: 400; }
+.cmd[data-typing]::after { content: ""; display: inline-block; width: .55em; height: 1.05em; margin-left: 2px; vertical-align: -.18em; background: var(--accent); animation: term-blink 1s steps(1) infinite; }
+.cmd[data-idle]::after { content: ""; display: inline-block; width: .55em; height: 1.05em; margin-left: 2px; vertical-align: -.18em; background: var(--accent); animation: term-blink 1s steps(1) infinite; }
+@keyframes term-blink { 50% { opacity: 0; } }
+@media (max-width: 720px) {
+  .term-body { padding: var(--space-16); font-size: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cmd[data-typing]::after { animation: none; }
+  .cmd[data-idle]::after { animation: none; }
+}
+</style>
+<script type="module">
+// <x-terminal>: the session is complete in the HTML. Playing it hides the lines (data-off) and brings them back in
+// order: a command (data-command) is typed a character at a time, with the cursor (data-typing); an output line
+// appears whole. The last line is the prompt that waits (data-idle).
+customElements.define("x-terminal", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    const stage = this.closest("x-stage");
+    customElements.whenDefined("x-stage").then(() => stage.use(() => this.script()));
+  }
+
+  script() {
+    const steps = [];
+    let at = 200;
+    for (const line of this.querySelectorAll("[data-line]")) {
+      const text = line.dataset.text ?? (line.dataset.text = line.textContent);
+      line.setAttribute("data-off", "");
+      line.removeAttribute("data-typing");
+      line.textContent = text;
+      if (line.hasAttribute("data-command")) {
+        steps.push([at, () => { line.textContent = ""; line.removeAttribute("data-off"); line.setAttribute("data-typing", ""); }]);
+        for (let n = 1; n <= text.length; n++) { at += 34; steps.push([at, () => { line.textContent = text.slice(0, n); }]); }
+        at += 300; steps.push([at, () => line.removeAttribute("data-typing")]);
+      } else {
+        at += 220; steps.push([at, () => line.removeAttribute("data-off")]); at += 60;
+      }
+    }
+    return { steps, end: at };
+  }
+
+});
+</script>

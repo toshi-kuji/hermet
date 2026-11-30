@@ -1,0 +1,64 @@
+<script type="module">
+// <x-stage>: the clock a demo plays on, and its one button (play_button.html). A demo inside it hands over a script
+// with `stage.use(build)`: build() puts the demo in its starting state and returns { steps: [[ms, fn], …], frame, end }.
+// The clock runs only while playing, so the same button plays, pauses and resumes, and a time shown by the demo
+// does not count a pause. The demo plays once, the first time it is on screen; with reduced motion it only plays
+// when asked. data-state on the button and data-paused on the stage are what the CSS reads.
+customElements.define("x-stage", class extends HTMLElement {
+  #build = null; #steps = []; #frame = null; #end = 0; #t = 0; #last = 0; #next = 0; #state = "idle"; #raf = 0; #seen = false;
+
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    this.button = this.querySelector("[data-play]");
+    this.button.addEventListener("click", () => {
+      if (this.#state === "playing") { this.#state = "paused"; cancelAnimationFrame(this.#raf); this.#show(); }
+      else if (this.#state === "paused") { this.#state = "playing"; this.#last = performance.now(); this.#show(); this.#raf = requestAnimationFrame(this.#loop); }
+      else this.start();
+    });
+    if ("IntersectionObserver" in window && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      const once = new IntersectionObserver((entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        once.disconnect();
+        this.#seen = true;
+        if (this.#build) this.start();
+      }, { threshold: 0.5 });
+      once.observe(this);
+    }
+  }
+
+  // Called by the demo inside this stage, once its own element is ready
+  use(build) {
+    this.#build = build;
+    if (this.#seen && this.#state === "idle") this.start();
+  }
+
+  start() {
+    if (!this.#build) return;
+    cancelAnimationFrame(this.#raf);
+    const made = this.#build();
+    this.#steps = made.steps.slice().sort((a, b) => a[0] - b[0]);
+    this.#frame = made.frame || null;
+    this.#end = made.end;
+    this.#t = 0; this.#next = 0; this.#state = "playing"; this.#last = performance.now();
+    this.#show();
+    this.#raf = requestAnimationFrame(this.#loop);
+  }
+
+  #loop = (now) => {
+    if (this.#state !== "playing") return;
+    this.#t += Math.min(now - this.#last, 100);
+    this.#last = now;
+    while (this.#next < this.#steps.length && this.#steps[this.#next][0] <= this.#t) this.#steps[this.#next++][1](this.#t);
+    if (this.#frame) this.#frame(this.#t);
+    if (this.#next >= this.#steps.length && this.#t >= this.#end) { this.#state = "idle"; this.#show(); return; }
+    this.#raf = requestAnimationFrame(this.#loop);
+  };
+
+  #show() {
+    this.button.dataset.state = this.#state;
+    this.button.setAttribute("aria-label", this.#state === "playing" ? "Pause" : this.#state === "paused" ? "Resume" : "Play again");
+    this.toggleAttribute("data-paused", this.#state === "paused");
+  }
+});
+</script>

@@ -80,3 +80,18 @@ SOFTWARE.
 - License: Apache-2.0
 - Not in this repository and not redistributed: `hermet dev` downloads the pinned workerd package from the npm
   registry to the user's cache folder and checks its SHA-256 (`crates/hermet-cli/src/workerd.rs`).
+
+## Geist
+
+- https://github.com/vercel/geist-font
+- License: SIL Open Font License 1.1 (`website/licenses/Geist-OFL.txt`)
+- Used: the website serves the font. `website/static/fonts/geist-latin-wght-normal.woff2` is the latin subset of the
+  variable font, taken from the `@fontsource-variable/geist` 5.3.0 package, unchanged.
+
+## IBM Plex Mono
+
+- https://github.com/IBM/plex
+- License: SIL Open Font License 1.1 (`website/licenses/IBM-Plex-Mono-OFL.txt`)
+- Used: the website serves the font. `website/static/fonts/ibm-plex-mono-latin-400-normal.woff2` and
+  `ibm-plex-mono-latin-500-normal.woff2` are the latin subsets of two weights, taken from the
+  `@fontsource/ibm-plex-mono` 5.3.0 package, unchanged.

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Copies the built site (.hermet/public) to a folder GitHub Pages can serve from a project address
+# (https://<owner>.github.io/<repository>/), where the site is not at the root of its host.
+#
+# Hermet writes same-site addresses from the root (/assets/…, /static/…). At a project address those would point
+# outside the site, so this turns them into addresses relative to the page. That is only right for pages at the
+# site's top level, which is all the site has now; a page in a folder stops this script.
+# _headers is left out: it is for Cloudflare Static Assets, and GitHub Pages does not read it (so the Content Security
+# Policy Hermet writes there is not applied on GitHub Pages).
+#
+# Temporary: on its own host (hermet.app) the site is served from the root, by Cloudflare, with _headers applied, and
+# this script is not needed.
+#
+# usage: tools/github-pages.sh [output folder]   (run in website/, after hermet build; default output: _site)
+set -eu
+src=.hermet/public
+out=${1:-_site}
+
+[ -f "$src/index.html" ] || { echo "github-pages: $src/index.html not found. Run hermet build first" >&2; exit 1; }
+nested=$(find "$src" -name '*.html' -not -path "$src/*.html" | head -n 1)
+[ -z "$nested" ] || { echo "github-pages: $nested is in a folder; relative addresses are only right for top-level pages" >&2; exit 1; }
+
+rm -rf "$out"
+mkdir -p "$out"
+cp -R "$src"/. "$out"/
+rm -f "$out/_headers" "$out/_redirects"
+
+for page in "$out"/*.html; do
+  sed -e 's#\(src\|href\)="/\([^/"]\)#\1="./\2#g' -e 's#href="/"#href="./"#g' -e 's#url("/\([^/"]\)#url("./\1#g' "$page" > "$page.tmp"
+  mv "$page.tmp" "$page"
+done
+
+left=$(grep -l -E '(src|href)="/[^/]|url\("/[^/]' "$out"/*.html || true)
+[ -z "$left" ] || { echo "github-pages: an address from the root is left in $left" >&2; exit 1; }
+echo "github-pages: wrote $out ($(find "$out" -type f | wc -l | tr -d ' ') files)"

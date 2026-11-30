@@ -1,0 +1,14 @@
+<script type="module">
+// <x-headline> (written in pages/home.html): all three headlines are in the HTML. One is shown per visit, chosen at
+// random; #for-workers, #for-rust or #for-ai in the address fixes it. What is shown is data-on, which the page's CSS reads.
+customElements.define("x-headline", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    const names = [...new Set([...this.querySelectorAll("[data-headline]")].map((el) => el.dataset.headline))];
+    const asked = location.hash.startsWith("#for-") ? location.hash.slice(5) : "";
+    const name = names.includes(asked) ? asked : names[Math.floor(Math.random() * names.length)];
+    for (const el of this.querySelectorAll("[data-headline]")) el.toggleAttribute("data-on", el.dataset.headline === name);
+  }
+});
+</script>

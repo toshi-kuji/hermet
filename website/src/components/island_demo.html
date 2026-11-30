@@ -1,0 +1,145 @@
+<x-stage class="demo">
+  <x-island-demo class="demo-inner">
+    <div class="demo-bar">
+      <div class="hm-segment" role="group" aria-label="View as">
+        <span class="hm-segment__label">View as</span>
+        <button type="button" data-as="guest" aria-pressed="false">Guest</button>
+        <button type="button" data-as="member" aria-pressed="true">Member</button>
+        <button type="button" data-as="vip" aria-pressed="false">VIP</button>
+      </div>
+      {play}
+    </div>
+    <div class="demo-grid">
+      <div class="hm-window frame">
+        <div class="hm-window__bar">
+          <span class="hm-window__lights" aria-hidden="true"><i></i><i></i><i></i></span>
+          <svg class="go" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
+          <svg class="go" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+          <span class="hm-window__address">/products/1</span>
+          <span class="hit"><span class="wide">Shared HTML: </span>HIT</span>
+        </div>
+        <div class="shop">
+          <div class="shop-head">
+            <div><span class="tag">Shared HTML</span><div class="shop-name">Hermet Coffee</div></div>
+            <div class="slot" data-slot="header" data-state="filled"><span class="tag">Server Island</span><div class="slot-body" data-body><span>Hi, mika</span></div></div>
+          </div>
+          <div class="shop-main">
+            <span class="tag">Shared HTML</span>
+            <h3 class="shop-title">Ethiopia, light roast</h3>
+            <p class="shop-text">This month's roast. The same HTML for everyone.</p>
+          </div>
+          <div class="slot" data-slot="cart" data-state="filled"><span class="tag">Server Island</span><div class="slot-body" data-body><strong>mika's cart</strong><span>In your cart: 2 items</span></div></div>
+        </div>
+      </div>
+      <div class="timeline" aria-label="When each part of the response arrived">
+        <div class="hm-arrival"><span>Shared HTML</span><span class="hm-arrival__time">0 ms</span><span class="hm-arrival__track"><i class="hm-arrival__bar" data-at="0"></i></span></div>
+        <div class="hm-arrival hm-arrival--island" data-row="header"><span>Island: header</span><span class="hm-arrival__time" data-time>400 ms</span><span class="hm-arrival__track"><i class="hm-arrival__bar" data-at="40" data-bar></i></span></div>
+        <div class="hm-arrival hm-arrival--island" data-row="cart"><span>Island: cart</span><span class="hm-arrival__time" data-time>900 ms</span><span class="hm-arrival__track"><i class="hm-arrival__bar" data-at="90" data-bar></i></span></div>
+        <div class="axis" aria-hidden="true"><span>0</span><span>500</span><span>1000 ms</span></div>
+      </div>
+    </div>
+  </x-island-demo>
+  <p class="muted">A reproduction in your browser, delayed on purpose so you can watch the islands arrive. The <a class="hm-link" href="https://github.com/toshi-kuji/hermet/tree/main/examples/shop">shop sample</a> streams real ones.</p>
+</x-stage>
+<style>
+.demo { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-24); }
+.demo-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-24); }
+.demo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-16); }
+.demo-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-24); align-items: stretch; }
+.frame { display: grid; grid-template-rows: auto 1fr; }
+.go { flex: none; width: 16px; height: 16px; }
+.hit { flex: none; margin-left: var(--space-8); color: var(--text); }
+.shop { display: grid; gap: var(--space-24); align-content: start; padding: var(--space-24); }
+.shop-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-16); padding-bottom: var(--space-16); border-bottom: 1px solid var(--window-edge); }
+.shop-name { font-weight: 600; }
+.shop-main { display: grid; gap: var(--space-8); }
+.shop-title { font: 600 20px/1.35 var(--font-sans); }
+.shop-text { color: var(--muted); }
+.tag { font: 500 12px/1.4 var(--font-mono); letter-spacing: .06em; color: var(--muted); }
+.slot { display: grid; gap: var(--space-4); min-width: 0; }
+.slot-body { display: grid; align-content: center; gap: 2px; min-height: 28px; padding: var(--space-8) var(--space-16); border: 1px solid var(--window-edge); border-radius: var(--radius-control); }
+.slot-body a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: var(--space-4); }
+.slot[data-state="loading"] .slot-body { border-style: dashed; color: var(--muted); }
+.slot[data-new] .slot-body { animation: island-arrive 1.4s ease-out; }
+@keyframes island-arrive { 0%, 35% { border-color: var(--accent-ink); box-shadow: 0 0 0 2px var(--accent-ink); } 100% { border-color: var(--window-edge); box-shadow: 0 0 0 2px transparent; } }
+.timeline { display: grid; gap: var(--space-24); align-content: center; min-width: 0; padding: var(--space-24); border: 1px solid var(--divider); border-radius: var(--radius-control); }
+.axis { display: flex; justify-content: space-between; font: 400 12px var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 900px) {
+  .demo-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .shop { padding: var(--space-16); }
+  .timeline { padding: var(--space-16); }
+  .go { display: none; }
+  .wide { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .slot[data-new] .slot-body { animation: none; }
+}
+</style>
+<script type="module">
+// <x-island-demo>: a reproduction of a page whose Server Islands arrive after the shared HTML. The shared HTML is
+// there at once; each island is filled in after its delay, and the bar beside it shows when. Choosing another
+// visitor plays it again: the shared HTML stays as it is and only the islands change.
+const PEOPLE = {
+  guest:  { header: null,       cart: ["Guest cart", 0] },
+  member: { header: "Hi, mika", cart: ["mika's cart", 2] },
+  vip:    { header: "Hi, ren",  cart: ["ren's cart", 5] },
+};
+const DELAYS = { header: 400, cart: 900 };
+const el = (tag, text) => { const node = document.createElement(tag); node.textContent = text; return node; };
+
+customElements.define("x-island-demo", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    this.person = "member";
+    const stage = this.closest("x-stage");
+    customElements.whenDefined("x-stage").then(() => stage.use(() => this.script()));
+    for (const button of this.querySelectorAll("[data-as]")) button.addEventListener("click", () => {
+      this.person = button.dataset.as;
+      for (const other of this.querySelectorAll("[data-as]")) other.setAttribute("aria-pressed", String(other === button));
+      stage.start();
+    });
+  }
+
+  content(name) {
+    const who = PEOPLE[this.person];
+    if (name === "cart") return [el("strong", who.cart[0]), el("span", "In your cart: " + who.cart[1] + " items")];
+    if (who.header) return [el("span", who.header)];
+    const login = el("a", "Log in");
+    login.setAttribute("href", "#cache");
+    return [login];
+  }
+
+  // ms is null while the island is on its way
+  row(name, ms) {
+    const row = this.querySelector('[data-row="' + name + '"]');
+    row.querySelector("[data-time]").textContent = ms === null ? "waiting" : ms + " ms";
+    row.querySelector("[data-bar]").style.width = (ms === null ? 0 : Math.min(100, ms / 10)) + "%";
+  }
+
+  script() {
+    const names = Object.keys(DELAYS), slot = (name) => this.querySelector('[data-slot="' + name + '"]');
+    for (const name of names) {
+      slot(name).dataset.state = "loading";
+      slot(name).removeAttribute("data-new");
+      slot(name).querySelector("[data-body]").replaceChildren(el("span", "Loading…"));
+      this.row(name, null);
+    }
+    return {
+      end: 900 + 1400,
+      steps: names.map((name) => [DELAYS[name], (t) => {
+        slot(name).querySelector("[data-body]").replaceChildren(...this.content(name));
+        slot(name).dataset.state = "filled";
+        slot(name).setAttribute("data-new", "");
+        this.row(name, Math.round(t));
+      }]),
+      // the bars of the islands still on their way grow with the clock
+      frame: (t) => {
+        for (const name of names) if (slot(name).dataset.state === "loading") this.querySelector('[data-row="' + name + '"] [data-bar]').style.width = Math.min(100, t / 10) + "%";
+      },
+    };
+  }
+});
+</script>
