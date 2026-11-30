@@ -477,6 +477,14 @@ pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec
             }
         }
     }
+    // An output under a path that is a file already in public (public/robots.txt and a page at /robots.txt/ or /robots.txt/sub): it could not be
+    // written, and the reason would be an error of the file system that names neither of them
+    for rel in files.iter().filter(|r| *r != "_headers") {
+        if let Some(file) = Path::new(rel).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()).find(|a| public.join(a).is_file()) {
+            let file = file.to_string_lossy().replace('\\', "/");
+            problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} is under {file}, which is a file already in .hermet/public (from the site's public/). Remove one of them") });
+        }
+    }
     for rel in xmls {
         if let Some(why) = hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &combined) {
             problems.push(Failure { step: Step::Check, url: Some(format!("/{rel}")), message: why });
@@ -941,6 +949,18 @@ mod tests {
         let problems = reflect(&out, &public).unwrap_err();
         assert!(problems.iter().any(|f| f.url.as_deref() == Some("/robots.txt") && f.message.contains("both this page and the file robots.txt")), "{problems:?}");
         assert!(!public.join("robots.txt.html").exists());
+        // The same for outputs under the file's path: a page at /robots.txt/, a deeper page, a file placed by the site
+        for under in ["robots.txt/index.html", "robots.txt/sub.html", "robots.txt/x.txt"] {
+            let (out, public, _) = setup(&format!("fixed-under-{}", under.replace(['/', '.'], "-")), "<p>b</p>");
+            write(&public.join("robots.txt"), "User-agent: *\n");
+            fs::create_dir_all(out.join("robots.txt")).unwrap();
+            fs::copy(out.join("guide/b/index.html"), out.join(under)).unwrap();
+            let before = snapshot(&public);
+            let problems = reflect(&out, &public).unwrap_err();
+            assert!(problems.iter().any(|f| f.step == Step::Check && f.message.contains(&format!("{under} is under robots.txt, which is a file already in .hermet/public"))), "{under}: {problems:?}");
+            assert_eq!(snapshot(&public), before, "{under}");
+            assert!(!public.with_extension("next").exists(), "{under}");
+        }
     }
 
     /// SVGs placed by the site get the SVG rule when published (only once). If the site wrote a rule that removes the CSP, nothing is published

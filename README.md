@@ -627,7 +627,7 @@ public/
 
 - **Only for files that are public without authentication**, as in `static/`: Static Assets answers them before the Gate runs.
 - Allowed kinds: images (png, jpg, jpeg, webp, avif, gif, ico, svg), a web app manifest (`.webmanifest`), plain text (`.txt`) and XML (`.xml`), with a lowercase extension. HTML, JS, CSS, JSON and files without an extension fail the build, so a page, a Service Worker, `_headers` or `_redirects` cannot be placed from here. Fonts go in `static/`.
-- Names follow the rules of `static/` (alphanumerics, `-`, `_`, `.`; no name starting with `.`), with one exception: the first folder may be `.well-known`. Nothing may be placed under `assets/`, `static/` or `__hermet/` (Hermet writes there). Symbolic links are not allowed, including `public/` itself. At most 30 files.
+- Names follow the rules of `static/` (alphanumerics, `-`, `_`, `.`; no name starting with `.`), with one exception: the first folder may be `.well-known`. Nothing may be placed under `assets/`, `static/` or `__hermet/` (Hermet writes there), and no path may start with `_worker.js` (the upload of public files stops on it). Symbolic links are not allowed, including `public/` itself. At most 30 files.
 - When to use which: a file referenced only from your own pages goes in `static/` (the content-hashed name lets browsers keep it for a year). `public/` is for files whose URL someone else decides.
 - The build copies each file to `.hermet/public/` under its own name. There is no long cache: the name does not change with the content, so the browser asks again each time and Static Assets answers 304 when nothing changed. Every file is served with `X-Content-Type-Options: nosniff`.
 - The CSP follows what the folder holds, with no declaration: `img-src 'self'` when it holds images, `manifest-src 'self'` when it holds a `.webmanifest`. Writing the `<link rel="icon">` or `<link rel="manifest">` in your pages is your job.
@@ -666,7 +666,7 @@ manifest = ["self"]
 images = ["self"]
 ```
 
-- The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without `manifest`, no `manifest-src` is added. Without `images`, `img-src 'self'` is still added whenever `static/` or `public/` contains images; without `manifest`, `manifest-src 'self'` is still added whenever `public/` contains a `.webmanifest`.
+- The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without the declarations, the build still adds `img-src 'self'` whenever `static/` or `public/` contains images, and `manifest-src 'self'` whenever `public/` contains a `.webmanifest`; otherwise neither directive is added.
 - Both declarations apply to pages rendered by the Worker and to statically generated pages. (For other directives, a site using static generation can edit `_headers` itself, as in the Service Worker case below.) When static generation renders natively, write the declarations in the render package's Cargo.toml (`examples/guide/render/Cargo.toml`).
 - Placing the files and writing the `<link>` are your job. Any site can place them in `public/`; a site that uses static generation can also place files at fixed URLs during generation.
 - A page that registers a Service Worker also needs `worker-src` and a Trusted Types policy allowance. Hermet has no declaration for these yet; `examples/guide` edits `_headers` during generation.
@@ -1522,7 +1522,7 @@ The build fails on mistakes like these:
 - `disable_ctx_exports` in `compatibility_flags`, or a compatibility date before 2025-11-17 (checked for every mode)
 - Two bindings (D1, KV, R2) in the same mode that point to the same storage. Hermet's protections (what a Load may read, the session KV, webhook secrets) are keyed by binding name, so an alias would bypass them. What is caught is **an alias within one mode that can be determined from the configuration**.
 - A value in `form_redirects` that is not an HTTPS origin
-- In `public/`: a kind that is not allowed (HTML, JS, CSS, a file without an extension), an uppercase extension, a symbolic link, a file under `assets/`, `static/` or `__hermet/`, more than 30 files
+- In `public/`: a kind that is not allowed (HTML, JS, CSS, a file without an extension), an uppercase extension, a symbolic link, a file under `assets/`, `static/` or `__hermet/`, a path starting with `_worker.js`, more than 30 files
 - A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
 - With Client Island bundling enabled (`experimental-island-bundle`): a Client Island that does not parse as an ES module, `import`/`export` declarations, `import.meta`, or a leading `#!` line
 

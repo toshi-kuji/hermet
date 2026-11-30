@@ -556,7 +556,7 @@ pub fn collect_fixed(root: &Path) -> Result<Vec<FixedFile>, String> {
     for path in paths {
         let rel = path.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/");
         if !fixed_rel_ok(&rel) {
-            problems.push(format!("{FIXED_DIR}/{rel}: names may contain only alphanumeric characters, -, _, and ., must not start with . (except the folder .well-known), and must not be under assets/, static/ or __hermet/ (Hermet writes there)"));
+            problems.push(format!("{FIXED_DIR}/{rel}: names may contain only alphanumeric characters, -, _, and ., must not start with . (except the folder .well-known), must not be under assets/, static/ or __hermet/ (Hermet writes there), and must not start with _worker.js (the upload of public files stops on it)"));
             continue;
         }
         let Some(kind) = fixed_kind(&rel) else {
@@ -863,10 +863,10 @@ pub fn run_static() {
 
 /// Tells cargo when to rerun the build script (shared by [`run_site`] and [`run_static`]).
 ///
-/// `static/` is watched even when it does not exist, to notice when it is created later (so adding only an image, without changing sources, still produces
-/// the public files and `_headers`. 2026-11-22, fixed in review. The previous version did not watch it when absent and missed added files).
-/// The trade-off: cargo reruns the build script every time a watched path is missing, so a site without `static/` recompiles the site
-/// crate on every build (about 5 seconds for the smallest site measured. Skipping the rewrite when the generated code is unchanged was also tried, but cargo
+/// `static/` and `public/` are watched even when they do not exist, to notice when one is created later (so adding only an image, without changing sources, still produces
+/// the public files and `_headers`. 2026-11-22, fixed in review. The previous version did not watch `static/` when absent and missed added files).
+/// The trade-off: cargo reruns the build script every time a watched path is missing, so a site without `static/` or without `public/` recompiles the site
+/// crate on every build; an empty folder of each name avoids it (about 5 seconds for the smallest site measured. Skipping the rewrite when the generated code is unchanged was also tried, but cargo
 /// still recompiled).
 fn watch_sources() {
     println!("cargo:rerun-if-changed=src");
@@ -2102,7 +2102,7 @@ type = "worker"
             assert!(try_generate_parts(&root, Site::Worker, ConfigSource::Unavailable).err().unwrap_or_default().iter().any(|d| d.code == "public.invalid"), "{bad}");
             fs::remove_file(root.join("public").join(bad)).unwrap();
         }
-        for dir in ["assets", "static", "__hermet", ".git"] {
+        for dir in ["assets", "static", "__hermet", ".git", "_worker.js"] {
             fs::create_dir_all(root.join("public").join(dir)).unwrap();
             fs::write(root.join("public").join(dir).join("a.png"), b"x").unwrap();
             assert!(collect_fixed(&root).unwrap_err().contains(&format!("public/{dir}/a.png: ")), "{dir}");

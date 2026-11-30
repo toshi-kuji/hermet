@@ -1230,7 +1230,6 @@ mod tests {
         }
     }
 
-    /// With two rules for the same URL, Cloudflare uses only the later one. Adding in the earlier one does not pass if the later one removes it
     /// XML gets the same kind of rule and check as SVG, with its own CSP
     #[test]
     fn xml_rule_and_check() {
@@ -1248,6 +1247,7 @@ mod tests {
         assert!(rule_matches(XML_RULE_URL, "/a/b.xml") && !rule_matches(XML_RULE_URL, "/a.xml.txt") && !rule_matches(XML_RULE_URL, "/a.svg"));
     }
 
+    /// With two rules for the same URL, Cloudflare uses only the later one. Adding in the earlier one does not pass if the later one removes it
     #[test]
     fn svg_rule_overwritten_by_a_later_rule_with_the_same_url() {
         let ok = svg_rule();

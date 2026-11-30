@@ -137,10 +137,11 @@ pub fn fixed_kind(rel: &str) -> Option<FixedKind> {
 }
 
 /// Whether this is a valid path relative to `public/`. The same names as [`static_rel_ok`], and the first folder may also be `.well-known`.
-/// A path under a folder Hermet uses (`assets`, `static`, `__hermet`) is not valid.
+/// A path under a folder Hermet uses (`assets`, `static`, `__hermet`) is not valid, and neither is one that starts with `_worker.js`
+/// (a file or a folder: the upload of public files stops on any such path, as Wrangler does, so the build stops first).
 pub fn fixed_rel_ok(rel: &str) -> bool {
     let (first, rest) = rel.split_once('/').unwrap_or(("", rel));
-    !["assets", "static", "__hermet"].contains(&first) && if first == ".well-known" { static_rel_ok(rest) } else { static_rel_ok(rel) }
+    !["assets", "static", "__hermet"].contains(&first) && !rel.starts_with("_worker.js") && if first == ".well-known" { static_rel_ok(rest) } else { static_rel_ok(rel) }
 }
 
 /// Whether the characters are allowed in an asset name (the name part of `/assets/<name>.<hash>.js`, made from the Client Island file name).
@@ -1466,7 +1467,7 @@ mod tests {
         for rel in ["index.html", "sw.js", "site.css", "data.json", "_headers", "_redirects", "_worker.js", "font.woff2", "FAVICON.ICO", "a.SVG", "page.xhtml", "a.svgz"] {
             assert_eq!(fixed_kind(rel), None, "{rel}");
         }
-        for rel in ["", "assets/a.png", "static/a.png", "__hermet/a.txt", ".hidden.txt", ".git/a.txt", "a/.well-known/b.txt", ".well-known", ".well-known/", ".well-known/.x.txt", "a b.png", "a//b.png", "../a.png", "/a.png"] {
+        for rel in ["", "assets/a.png", "static/a.png", "__hermet/a.txt", ".hidden.txt", ".git/a.txt", "a/.well-known/b.txt", ".well-known", ".well-known/", ".well-known/.x.txt", "a b.png", "a//b.png", "../a.png", "/a.png", "_worker.js/a.png", "_worker.js.png", "_worker.jsx/a.txt"] {
             assert!(!fixed_rel_ok(rel), "{rel}");
         }
     }

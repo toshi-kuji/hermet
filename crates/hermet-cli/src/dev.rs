@@ -877,7 +877,7 @@ impl Live {
 
 /// The files under `roots` that a build may depend on, each with its time of change and its size. Left out: directly
 /// under a root, what a build writes there (`.hermet`, `build`, `target`); at any depth, `node_modules`, every other
-/// name that starts with a dot except `.dev.vars`, and the files editors leave while saving. A link to a folder is
+/// name that starts with a dot except `.dev.vars` and `.well-known` (a folder of `public/`), and the files editors leave while saving. A link to a folder is
 /// followed (a folder already walked, by its real path, is not walked again: links may form a ring).
 fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)> {
     type Found = BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>;

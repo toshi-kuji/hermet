@@ -228,7 +228,7 @@ fn site(sample: &str, tag: &str, cargo_extra: &str) -> PathBuf {
     let from = repo.join("examples").join(sample);
     let dir = std::env::temp_dir().join(format!("hermet-deploy-mock-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    for f in ["build.rs", "cloudflare.rs", "src", "static", "db"] {
+    for f in ["build.rs", "cloudflare.rs", "src", "static", "public", "db"] {
         if from.join(f).exists() {
             copy(&from.join(f), &dir.join(f));
         }
@@ -314,9 +314,10 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     // 2. Public files without static generation (the shop: Client Island JS served from Static Assets). Deployed to the shop's mode dev
     let shop = site("shop", "shop", "");
     let dev = Some("dev");
-    // Put an empty static/ in place (hermet-build watches static/. Without it, cargo runs the build script every time and rewrites the public directory.
-    // With it, runs with unchanged sources skip the build script and leave the public directory alone. The "leftover file" in 3 happens on such a skipped run)
+    // Put an empty static/ and public/ in place (hermet-build watches both. Without them, cargo runs the build script every time and rewrites the public directory.
+    // With them, runs with unchanged sources skip the build script and leave the public directory alone. The "leftover file" in 3 happens on such a skipped run)
     fs::create_dir_all(shop.join("static")).unwrap();
+    fs::create_dir_all(shop.join("public")).unwrap();
     let mock = Mock::start(false);
     let (ok, out) = deploy(&shop, dev, &mock);
     assert!(ok, "{out}");
