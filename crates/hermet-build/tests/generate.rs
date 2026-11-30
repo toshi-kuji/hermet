@@ -322,6 +322,24 @@ fn generate_is_callable_as_a_library() {
     assert!(new_dots.len() == 1 && new_dots != old_dots, "the retry gives the changed image a new name: {old_dots:?} -> {new_dots:?}");
     let _ = fs::remove_dir_all(&copy);
 
+    // 5c. A site whose own package renders natively: public/ with an image created between two runs, with no change to the sources
+    //     (2026-11-30, added in review). Both build scripts of the package must run again, the Worker's (it writes the file) and the
+    //     native renderer's (its CSP goes into the page's _headers rule): generation passes the folders that are there to each build
+    //     it starts. Removed again, the file and the directive are gone
+    let copy = copy_sample(Path::new(env!("CARGO_TARGET_TMPDIR")), "prerender-worker", "folder", r#"["true"]"#, None);
+    let page_rule = |root: &Path| headers(root).split("\n/").find(|rule| rule.trim_start_matches('/').starts_with("notes/hello")).map(str::to_string).unwrap_or_default();
+    generate_site(&copy, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("before public/: {f:?}"));
+    assert!(page_rule(&copy).contains("content-security-policy") && !page_rule(&copy).contains("img-src"), "{}", headers(&copy));
+    fs::create_dir_all(copy.join("public")).unwrap();
+    fs::write(copy.join("public/icon.png"), b"png").unwrap();
+    generate_site(&copy, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("with public/: {f:?}"));
+    assert!(copy.join(".hermet/public/icon.png").is_file(), "the Worker build wrote the file");
+    assert!(page_rule(&copy).contains("img-src 'self'"), "the native build's CSP allows the image: {}", headers(&copy));
+    fs::remove_dir_all(copy.join("public")).unwrap();
+    generate_site(&copy, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("public/ removed: {f:?}"));
+    assert!(!copy.join(".hermet/public/icon.png").exists() && !page_rule(&copy).contains("img-src"), "{}", headers(&copy));
+    let _ = fs::remove_dir_all(&copy);
+
     // Leave the sample in a successful state (other checks use it next)
     generate_site(&sample, &Options { progress: &quiet }).unwrap();
 

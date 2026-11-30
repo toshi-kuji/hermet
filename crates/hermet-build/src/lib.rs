@@ -153,7 +153,7 @@ pub fn wrangler_config(root: &Path, env: &target::Resolved) -> Result<String, St
 pub fn run_site(site: &hermet_config::Site) {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    watch_sources();
+    watch_sources(false);
     let resolved = hermet_config::evaluate_in_build_script(site).unwrap_or_else(|e| panic!("hermet: {CONFIG_RS}: {}: {e}", e.code()));
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").ok();
     build_site(&root, &out, &resolved, target_arch.as_deref()).unwrap_or_else(|problem| panic!("hermet: {problem}"));
@@ -238,8 +238,6 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
         return Ok(resolved);
     }
     watch_rebuild_stamp(root);
-    // Which of static/ and public/ this build saw (the CLI compares before the next build: notice_public_folders)
-    fs::write(root.join(WATCHED_FOLDERS), public_folders_now(root)).map_err(|e| format!("cannot write {WATCHED_FOLDERS}: {e}"))?;
     // Write the public files to .hermet/public/ (served by Static Assets): static/ under hashed names, public/ under their own names
     write_static(root, &files, &fixed).map_err(|e| format!("cannot write the static/ and {FIXED_DIR}/ files: {e}"))?;
     // If @font-face is configured to go in a separate file, write that too
@@ -857,7 +855,7 @@ enum Site {
 pub fn run_static() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    watch_sources();
+    watch_sources(true);
     let (code, _, _) = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable).unwrap_or_else(|problems| panic!("hermet: {}", problems_text(&problems)));
     fs::write(out.join("hermet_gen.rs"), code).expect("cannot write hermet_gen.rs");
 }
@@ -867,43 +865,46 @@ const PUBLIC_FOLDERS: [&str; 2] = ["static", FIXED_DIR];
 
 /// Tells cargo when to rerun the build script (shared by [`run_site`] and [`run_static`]).
 ///
-/// `static/` and `public/` are watched only when they are there: cargo reruns a build script every time a path it was told
-/// to watch is missing, so watching a folder a site does not have recompiled the site crate on every build (about 5 seconds
-/// for the smallest site measured). Until 2026-11-30 both were watched always, to notice a folder created later; that is
-/// now the CLI's job ([`notice_public_folders`]), through what the Worker build wrote down ([`WATCHED_FOLDERS`]).
-/// A build started with cargo directly is not covered: a folder created without any change to the sources is picked up at
-/// the next change cargo does see.
-fn watch_sources() {
+/// Cargo reruns a build script every time a path it was told to watch is missing, so watching `static/` and `public/` in a
+/// site that has neither recompiled the site crate on every build (about 4 seconds for the smallest site measured). Until
+/// 2026-11-30 both were watched always, to notice a folder created later.
+///
+/// `always` false (a site, [`run_site`]): a folder is watched when it is there, and a folder created or removed later is
+/// noticed through [`FOLDERS_ENV`]. The commands that start a build pass in it the folders that are there
+/// ([`public_folders`]), and cargo runs the build script again when the value changes. Cargo keeps the value for each kind
+/// of build (target, profile) by itself, so the Worker build, a native build of the same package and a check in another
+/// profile each notice. A folder the variable names is watched even if it is gone by now (removed between the command's
+/// look and this one): a missing watched path has the next build run this again.
+/// A build started with cargo directly has no variable, so there a folder created with no other change is picked up at
+/// the next change cargo does see; and going from one way of building to the other reruns the build script once.
+///
+/// `always` true (a render package of its own, [`run_static`]): both are watched whether they are there or not. Such a
+/// package may not have either folder, and one put there must stop the next build, whoever starts it. It reruns its
+/// build script on every build, as before.
+fn watch_sources(always: bool) {
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-env-changed=HERMET_FONT_CSS");
+    println!("cargo:rerun-if-env-changed={FOLDERS_ENV}");
+    let named = std::env::var(FOLDERS_ENV).unwrap_or_default();
     // The build script runs in the package's folder
-    for folder in PUBLIC_FOLDERS.iter().filter(|f| fs::symlink_metadata(f).is_ok()) {
-        println!("cargo:rerun-if-changed={folder}");
+    for folder in PUBLIC_FOLDERS {
+        if always || fs::symlink_metadata(folder).is_ok() || named.split(',').any(|n| n == folder) {
+            println!("cargo:rerun-if-changed={folder}");
+        }
     }
 }
 
-/// Where the Worker build writes down which of `static/` and `public/` were there when its build script ran (path relative to
-/// the site folder): one name per line. The build script watches only those ([`watch_sources`]).
-pub const WATCHED_FOLDERS: &str = ".hermet/watched-folders";
+/// The environment variable in which a command that starts a build of a site (`hermet build`, `hermet dev`,
+/// `hermet deploy`, `hermet check --full`, static generation) passes which of `static/` and `public/` are in the site
+/// folder: [`public_folders`]. The build script has cargo run it again when the value changes ([`watch_sources`]).
+pub const FOLDERS_ENV: &str = "HERMET_PUBLIC_FOLDERS";
 
-/// Which of `static/` and `public/` are in the site folder now, as [`WATCHED_FOLDERS`] holds them.
-fn public_folders_now(root: &Path) -> String {
-    PUBLIC_FOLDERS.iter().filter(|f| fs::symlink_metadata(root.join(f)).is_ok()).map(|f| format!("{f}\n")).collect()
-}
-
-/// Called before a build of the Worker is started (`hermet build`, `hermet dev`, `hermet deploy`, static generation): if
-/// `static/` or `public/` was created or removed since the build script last ran, has the next build run it again, by setting
-/// the time of [`REBUILD_STAMP`] to now. `true` if it did. Cargo cannot tell: the build script watches only the folders
-/// that were there. With no record (no Worker build yet, or `.hermet` removed, which removes the marker the build script
-/// watches) nothing is done: the build script runs anyway.
-pub fn notice_public_folders(root: &Path) -> std::io::Result<bool> {
-    let Ok(seen) = fs::read_to_string(root.join(WATCHED_FOLDERS)) else { return Ok(false) };
-    if seen == public_folders_now(root) {
-        return Ok(false);
-    }
-    request_rebuild(root)?;
-    Ok(true)
+/// Which of `static/` and `public/` are in the site folder now, as the value of [`FOLDERS_ENV`]: the names that are
+/// there, joined with `,` (`static,public`), empty when neither is. Always set by the commands, also when empty: cargo
+/// tells an empty value from no variable.
+pub fn public_folders(root: &Path) -> String {
+    PUBLIC_FOLDERS.iter().filter(|f| fs::symlink_metadata(root.join(f)).is_ok()).copied().collect::<Vec<_>>().join(",")
 }
 
 /// Has the next Worker build run its build script again: sets the time of [`REBUILD_STAMP`] to now.
@@ -2171,35 +2172,23 @@ type = "worker"
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A folder of public files created or removed since the Worker build's record asks for the build script again; otherwise nothing is touched
+    /// The value the commands pass to a build: the folders of public files that are there, in a fixed order
     #[test]
-    fn a_created_or_removed_public_folder_asks_for_a_rebuild() {
-        let root = std::env::temp_dir().join(format!("hermet-notice-{}", std::process::id()));
+    fn public_folders_names_what_is_there() {
+        let root = std::env::temp_dir().join(format!("hermet-folders-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join(".hermet")).unwrap();
-        let stamp = root.join(REBUILD_STAMP);
-        // No record: nothing is done (the build script runs anyway)
-        assert!(!notice_public_folders(&root).unwrap() && !stamp.exists());
-        let record = |root: &Path| fs::write(root.join(WATCHED_FOLDERS), public_folders_now(root)).unwrap();
-        record(&root);
-        assert_eq!(fs::read_to_string(root.join(WATCHED_FOLDERS)).unwrap(), "");
-        assert!(!notice_public_folders(&root).unwrap() && !stamp.exists());
-        // public/ appears, then static/, then public/ goes: each is noticed once, and not again after the build recorded it
-        let steps: [(&dyn Fn(), &str); 3] = [
-            (&|| fs::create_dir_all(root.join("public")).unwrap(), "public\n"),
-            (&|| fs::create_dir_all(root.join("static")).unwrap(), "static\npublic\n"),
-            (&|| fs::remove_dir_all(root.join("public")).unwrap(), "static\n"),
-        ];
-        for (change, now) in steps {
-            change();
-            let _ = fs::remove_file(&stamp);
-            assert!(notice_public_folders(&root).unwrap(), "{now:?}");
-            assert!(stamp.metadata().unwrap().modified().unwrap().elapsed().unwrap() < std::time::Duration::from_secs(60), "{now:?}");
-            record(&root);
-            assert_eq!(fs::read_to_string(root.join(WATCHED_FOLDERS)).unwrap(), now);
-            fs::remove_file(&stamp).unwrap();
-            assert!(!notice_public_folders(&root).unwrap() && !stamp.exists(), "{now:?}");
-        }
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(public_folders(&root), "");
+        fs::create_dir_all(root.join("public")).unwrap();
+        assert_eq!(public_folders(&root), "public");
+        fs::create_dir_all(root.join("static")).unwrap();
+        assert_eq!(public_folders(&root), "static,public");
+        fs::remove_dir_all(root.join("public")).unwrap();
+        assert_eq!(public_folders(&root), "static");
+        // Other folders, and files inside, do not change the value
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("static/a.png"), b"x").unwrap();
+        assert_eq!(public_folders(&root), "static");
         let _ = fs::remove_dir_all(&root);
     }
 
