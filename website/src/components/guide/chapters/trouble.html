@@ -1,0 +1,95 @@
+<!-- Getting started: Troubleshooting (/guide/trouble). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>Hermet is designed to stop mistakes as early as possible (at compile time or build time). When something stops, first read the whole message. In many cases, it also says how to fix the problem.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Symptom</th>
+<th>What to check and how to fix it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A page returns 500, and the log says <code>placeholder data-island="…" has no registered Island</code></td>
+<td data-label="What to check and how to fix it">Check that the placeholder is in the template of the page or the layout, and that its name is in that template's <code>islands { … }</code>. If you compose two documents one after the other with <code>.map</code>, keep the placeholder in only one of them.</td>
+</tr>
+<tr>
+<td><code>hermet check --deploy</code> warns about <code>worker-build</code></td>
+<td data-label="What to check and how to fix it">Hermet installs <code>worker-build</code> itself the first time you run <code>hermet build</code>, <code>hermet dev</code> or <code>hermet deploy</code> (1–2 minutes, once). <code>hermet check --deploy</code> installs nothing, so it warns before the first build. Run <code>hermet build</code> first. The crates.io version that <code>cargo install worker-build</code> installs is not used.</td>
+</tr>
+<tr>
+<td><code>wrangler dev</code> cannot find the configuration file</td>
+<td data-label="What to check and how to fix it">Run <code>hermet build</code> in the site folder. Then add <code>--config .hermet/wrangler/default.json</code> to the command. If you built another mode, give the JSON file with that mode's name.</td>
+</tr>
+<tr>
+<td><code>config.env_missing</code> appears</td>
+<td data-label="What to check and how to fix it">Set a value for each variable that <code>cloudflare.rs</code> asks for with <code>require_env</code>. The diagnostic shows the names of the missing variables.</td>
+</tr>
+<tr>
+<td><code>deploy --no-build</code> stops with an error about the build record</td>
+<td data-label="What to check and how to fix it">Check that the build and the deploy use the same mode and the same configuration values. If needed, build again, and hand over the artifacts and the build record together.</td>
+</tr>
+<tr>
+<td>A page returns 500 and is not cached</td>
+<td data-label="What to check and how to fix it">Look at the Worker's log. If the error is about a Server Island placeholder, match the <code>data-island</code> names in the HTML one to one with the names in the template's <code>islands { … }</code>. If the log says that an Island with the same name was registered twice, rename the placeholder in one of the two documents you composed one after the other with <code>.map</code>.</td>
+</tr>
+<tr>
+<td>"Could not load." is shown where a component should be</td>
+<td data-label="What to check and how to fix it">In the Worker's log, look for <code>island &lt;name&gt;: …</code>. Check whether it was an error or a timeout.</td>
+</tr>
+<tr>
+<td>The page does not change when you change <code>?q=</code></td>
+<td data-label="What to check and how to fix it">A page's Load does not receive the query string. Put the value in the URL path, call <code>Api::get</code> from a Client Island, or declare the name for a Server Island with <code>with query(…)</code> so that it receives the value (only the content of that Island changes).</td>
+</tr>
+<tr>
+<td>You cannot check caching or purge locally</td>
+<td data-label="What to check and how to fix it">They do not work in <code>wrangler dev</code>. When you start the site with <code>hermet dev</code>, the response header <code>x-hermet-renderer-cache</code> (<code>MISS</code> or <code>HIT</code>) shows whether the response came from the cache, and purge works too. To check how Cloudflare's own cache behaves (rate limits, the time until a purge takes effect), deploy to a development Worker.</td>
+</tr>
+<tr>
+<td>A warning <code>site.hermet_version</code> appears</td>
+<td data-label="What to check and how to fix it">The site builds with another version of Hermet than the <code>hermet</code> command you run. Use one version for both: change the tag of <code>hermet</code>, <code>hermet-build</code> and <code>hermet-config</code> in <code>Cargo.toml</code> and run <code>cargo update -p hermet-build</code>, or install the <code>hermet</code> of the site's version. <code>hermet --version</code> shows the one installed. It is a warning: the command still runs.</td>
+</tr>
+<tr>
+<td><code>hermet dev</code> stops with "port 8787 … is in use"</td>
+<td data-label="What to check and how to fix it">Another <code>hermet dev</code> or another program is using that port. Stop it, or choose another port number with <code>--port</code>.</td>
+</tr>
+<tr>
+<td><code>hermet dev</code> stops on a migration SQL file whose content changed after it was applied</td>
+<td data-label="What to check and how to fix it">Do not rewrite SQL that is already applied. Write the change in a new numbered file. If it is fine to recreate your local storage, start from an empty state with <code>hermet dev --fresh</code>.</td>
+</tr>
+<tr>
+<td>Right after a deploy, buttons on a page that was already open do not work</td>
+<td data-label="What to check and how to fix it">The old JavaScript URL may return 404. Reload the page to get the new HTML and JavaScript.</td>
+</tr>
+<tr>
+<td>D1 fails with <code>Type 'bigint' not supported</code></td>
+<td data-label="What to check and how to fix it">Check the <code>u64</code> and <code>i64</code> values you pass to <code>bind</code>. Pass integers that fit as <code>i32</code> or <code>u32</code>. Pass large IDs as strings.</td>
+</tr>
+<tr>
+<td><code>hermet deploy</code> cannot choose an account</td>
+<td data-label="What to check and how to fix it">Set the target account ID in <code>CLOUDFLARE_ACCOUNT_ID</code>, or set <code>Config::account_id</code> in the mode's configuration.</td>
+</tr>
+<tr>
+<td>In CI, <code>--no-build</code> reports that files or the build record are missing</td>
+<td data-label="What to check and how to fix it">Check that the artifacts include what is under <code>.hermet/</code>. For <code>upload-artifact</code> in GitHub Actions, set <code>include-hidden-files: true</code>.</td>
+</tr>
+</tbody>
+</table></div><h3>Mistakes the build catches (some of them)</h3><ul>
+<li>A misspelled template field, a string in <code>href</code>, <code>onclick</code></li>
+<li>A page that does not say how it is cached</li>
+<li>Adding the request to Load's arguments</li>
+<li><code>.until_deploy()</code> on a page that reads the database</li>
+<li>Passing a name constant of the wrong kind (a KV constant where a D1 one belongs, and so on)</li>
+<li><code>&lt;script&gt;</code> in the HTML of <code>src/pages/</code> (write JS in a component in <code>src/components/</code>)</li>
+<li>HTML outside <code>src/pages/</code> and <code>src/components/</code>, and files that still have an old name (<code>.page.html</code> and so on). The message shows where HTML files belong</li>
+<li>A template whose name does not end in <code>.html</code> (<code>.htm</code> and so on). The build collects <code>&lt;script&gt;</code> and CSS only from <code>.html</code> files</li>
+<li>A <code>load</code> registered as it is with <code>Page::at</code> when its template is not a whole HTML document</li>
+<li><code>innerHTML</code> in Client Island JS</li>
+<li>A setting that enables the cache for the Gate</li>
+<li>Two bindings in the same mode that point to the same storage</li>
+</ul><h3>Mistakes that stop the Worker when it starts</h3><ul>
+<li>The same route shape declared twice (<code>/products/&#123;id}</code> and <code>/products/&#123;slug}</code>)</li>
+<li>A page under <code>/assets/</code> or <code>/__hermet/</code></li>
+<li>A path that ends in <code>/</code> (other than <code>/</code> itself), or that contains <code>//</code>, <code>?</code> or <code>#</code></li>
+<li><code>{…}</code> in a form or API path</li>
+<li><code>.prerender(…)</code> on a page with a Server Island, <code>only_for</code> or <code>redirect_with</code></li>
+<li>A route at the same URL as a file in <code>public/</code> (<code>Page::at("/robots.txt", …)</code> and <code>public/robots.txt</code>, for example)</li>
+</ul><p>On a site that builds the manifest on every request, every request returns 500, and the reason is in the log.</p><p>To find out more, see <code>hermet check --format json</code> (error codes and how to fix them), the "Local vs. production" table in the README (how local runs differ from production), and <code>docs/verification.md</code> (verification records and edge-case rules).</p>

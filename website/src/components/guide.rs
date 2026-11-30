@@ -1,0 +1,64 @@
+//! The parts of the getting-started guide (`/guide`, `/guide/{chapter}`): its contents, the links between chapters, and
+//! one template per chapter. A chapter's text is the HTML file itself; none of them takes a value.
+
+use hermet::{Markup, Url};
+
+/// One group of the contents ("The big picture", …) and its chapters.
+pub struct TocGroup {
+    pub name: &'static str,
+    pub items: Markup,
+}
+hermet::template!(TocGroup, "components/guide/toc_group.html");
+
+/// One chapter in the contents. `current` is the value of `aria-current`: `"page"` or `"false"`.
+pub struct TocItem {
+    pub href: Url,
+    pub title: &'static str,
+    pub current: &'static str,
+}
+hermet::template!(TocItem, "components/guide/toc_item.html");
+
+/// The link to the chapter before or after the one being read. `to` is `"previous"` or `"next"`.
+pub struct PagerLink {
+    pub href: Url,
+    pub to: &'static str,
+    pub label: &'static str,
+    pub title: &'static str,
+}
+hermet::template!(PagerLink, "components/guide/pager_link.html");
+
+// The chapters, in the order of `pages::guide::CHAPTERS`
+pub struct About;
+hermet::template!(About, "components/guide/chapters/about.html");
+pub struct What;
+hermet::template!(What, "components/guide/chapters/what.html");
+pub struct How;
+hermet::template!(How, "components/guide/chapters/how.html");
+pub struct State;
+hermet::template!(State, "components/guide/chapters/state.html");
+pub struct Setup;
+hermet::template!(Setup, "components/guide/chapters/setup.html");
+pub struct First;
+hermet::template!(First, "components/guide/chapters/first.html");
+pub struct Pages;
+hermet::template!(Pages, "components/guide/chapters/pages.html");
+pub struct Server;
+hermet::template!(Server, "components/guide/chapters/server.html");
+pub struct Client;
+hermet::template!(Client, "components/guide/chapters/client.html");
+pub struct Forms;
+hermet::template!(Forms, "components/guide/chapters/forms.html");
+pub struct Members;
+hermet::template!(Members, "components/guide/chapters/members.html");
+pub struct Static;
+hermet::template!(Static, "components/guide/chapters/static.html");
+pub struct Deploy;
+hermet::template!(Deploy, "components/guide/chapters/deploy.html");
+pub struct Trouble;
+hermet::template!(Trouble, "components/guide/chapters/trouble.html");
+pub struct Changes;
+hermet::template!(Changes, "components/guide/chapters/changes.html");
+pub struct More;
+hermet::template!(More, "components/guide/chapters/more.html");
+pub struct Words;
+hermet::template!(Words, "components/guide/chapters/words.html");

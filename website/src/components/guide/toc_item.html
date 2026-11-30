@@ -1,0 +1,8 @@
+<!-- One chapter in the guide's contents. aria-current is "page" on the chapter being read, "false" on the others. -->
+<li><a class="item" href="{href}" aria-current="{current}">{title}</a></li>
+<style>
+.item { display: flex; align-items: center; min-height: var(--control-compact); padding: var(--space-4) 12px; border-radius: var(--radius-control); color: var(--muted); font-size: 14px; line-height: 1.5; text-decoration: none; box-shadow: inset 2px 0 0 transparent; }
+.item:hover { color: var(--text); background: var(--raised); }
+.item:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.item[aria-current="page"] { color: var(--text); background: var(--nav-active); box-shadow: inset 2px 0 0 var(--accent-ink); font-weight: 600; }
+</style>

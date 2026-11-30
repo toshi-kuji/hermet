@@ -1,0 +1,87 @@
+<!-- Getting started: Showing per-user content (/guide/server). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>Parts that differ per user, such as the cart contents or "Hello, (name)", are added as a <strong>Server Island</strong>. In the page's HTML, you prepare a <strong>placeholder</strong> (a marker in the HTML that shows where a Server Island goes, written with the <code>data-island</code> attribute). In the Worker, you register a function that makes the content for that place.</p><ol class="doc-steps">
+<li>
+<p><strong>Write the placeholder in the page's HTML.</strong> Until the content arrives, the page shows what is inside this element.</p>
+
+<x-code class="doc-code" data-file><span class="doc-file">src/pages/product.html (excerpt: put it inside &lt;body&gt;)</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">div</span> <span class="na">data-island</span><span class="o">=</span><span class="s">"cart"</span><span class="p">&gt;&lt;</span><span class="nt">p</span><span class="p">&gt;</span>Checking your cart…<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;&lt;/</span><span class="nt">div</span><span class="p">&gt;</span></code></pre></x-code>
+</li>
+<li>
+<p><strong>Write the type, the template and the render function.</strong> In <code>src/components/</code>, put <code>&lt;name&gt;.rs</code> and <code>&lt;name&gt;.html</code>.</p>
+
+<x-code class="doc-code" data-file><span class="doc-file">src/components/cart.rs (shortened from the shop sample)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">CartView</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">greeting</span><span class="p">:</span><span class="w"> </span><span class="nb">String</span><span class="p">,</span><span class="w"> </span><span class="n">count</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="w"> </span><span class="p">}</span>
+<span class="n">hermet</span><span class="p">::</span><span class="n">template</span><span class="o">!</span><span class="p">(</span><span class="n">CartView</span><span class="p">,</span><span class="w"> </span><span class="s">"components/cart.html"</span><span class="p">);</span>
+
+<span class="k">pub</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">render</span><span class="p">(</span><span class="n">deps</span><span class="p">:</span><span class="w"> </span><span class="nc">GetDeps</span><span class="p">,</span><span class="w"> </span><span class="n">session</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">Session</span><span class="o">&gt;</span><span class="p">,</span><span class="w"> </span><span class="n">params</span><span class="p">:</span><span class="w"> </span><span class="nc">RouteParams</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">CartView</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">greeting</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">match</span><span class="w"> </span><span class="o">&amp;</span><span class="n">session</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nb">Some</span><span class="p">(</span><span class="n">s</span><span class="p">)</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="fm">format!</span><span class="p">(</span><span class="s">"{}'s cart"</span><span class="p">,</span><span class="w"> </span><span class="n">s</span><span class="p">.</span><span class="n">user</span><span class="p">.</span><span class="n">id</span><span class="p">),</span><span class="w">   </span><span class="c1">// signed in</span>
+<span class="w">        </span><span class="nb">None</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="s">"Guest cart"</span><span class="p">.</span><span class="n">to_string</span><span class="p">(),</span><span class="w">              </span><span class="c1">// not signed in</span>
+<span class="w">    </span><span class="p">};</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">count</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">crate</span><span class="p">::</span><span class="n">api</span><span class="p">::</span><span class="n">cart</span><span class="p">::</span><span class="n">items</span><span class="p">(</span><span class="n">deps</span><span class="p">.</span><span class="n">bindings</span><span class="p">(),</span><span class="w"> </span><span class="n">session</span><span class="p">.</span><span class="n">as_ref</span><span class="p">()).</span><span class="k">await</span><span class="o">?</span><span class="p">.</span><span class="n">len</span><span class="p">();</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="n">CartView</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">greeting</span><span class="p">,</span><span class="w"> </span><span class="n">count</span><span class="w"> </span><span class="p">})</span>
+<span class="p">}</span></code></pre></x-code>
+<p><code>src/components/cart.html</code> shows the fields it receives from the Rust type.</p>
+<x-code class="doc-code"><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;</span>&#123;greeting} · &#123;count} items<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span></code></pre></x-code>
+</li>
+<li>
+<p><strong>Wire it to the template.</strong> In the declaration of the template that has the placeholder, list the name and the render function. The name (<code>"cart"</code>) must be the same as <code>data-island</code> in the HTML. You do not write it in the manifest.</p>
+
+<x-code class="doc-code" data-file><span class="doc-file">src/pages/product.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">ProductView</span><span class="p">,</span> <span class="s">&#34;pages/product.html&#34;</span><span class="p">,</span> <span class="n">islands</span> <span class="p">{</span> <span class="s">&#34;cart&#34;</span>: <span class="nc">crate</span>::<span class="n">components</span>::<span class="n">cart</span>::<span class="n">render</span> <span class="p">});</span>
+</code></pre></x-code>
+</li>
+</ol><div class="doc-note" data-kind="warn"><b>Placeholders and registrations match one to one</b><p>Some mistakes are within one template: a misspelled name in <code>islands { … }</code>, a placeholder with no entry, the same placeholder twice, or the same name twice. <code>hermet check --full</code> stops on them and shows the file and the line. A placeholder that is only inside <code>&lt;template&gt;</code> does not count. If a page and its layout have placeholders with the same name, <code>hermet build</code> stops.</p><p>A template with placeholders needs <code>islands { … }</code>. Without the block, compilation stops. You cannot embed a template with placeholders in another template with <code>Markup::of</code> or <code>Markup::each</code>. If you try, compilation stops at that line. (To put a page's view into the layout, use <code>.layout</code>. See <a href="/guide/pages#layout-example">the law article example</a>.) A render function also cannot return a template that has placeholders.</p><p><strong>You cannot put a placeholder inside another placeholder.</strong> When an Island arrives, it replaces all the content of its placeholder. So a placeholder inside it is lost, whichever of the two arrives first. If you nest them within one template, compilation stops and shows the line of the inner one. If you write <code>&#123;main}</code> (the page's HTML, <code>PageMarkup</code>) inside a placeholder of the layout, compilation also stops, at the line of the layout's declaration. Write <code>&#123;main}</code> outside placeholders.</p><p>If the <code>data-island</code> attributes in the HTML still do not match the registrations, the Renderer returns 500 the first time it renders that page. This keeps the page from showing "loading" forever. If you chain two documents with <code>.map</code> and both have an Island with the same name, that Island is registered twice on the same page. That page returns 500 without running any Island. Other pages are not affected.</p></div><h2>What render receives</h2><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Argument</th>
+<th>Contents</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>deps: GetDeps</code></td>
+<td data-label="Contents">Connections to storage (<code>bindings()</code>), shared data (<code>shared()</code>), cookies (<code>cookie()</code>), and the URL of the login page (<code>login_url()</code>)</td>
+</tr>
+<tr>
+<td><code>session: Option&lt;Session&gt;</code></td>
+<td data-label="Contents">The signed-in user (who it is, and which member type). <code>None</code> if no one is signed in</td>
+</tr>
+<tr>
+<td><code>params: RouteParams</code></td>
+<td data-label="Contents">Values from the URL path (<code>&#123;id}</code> and so on). The query (<code>?sort=…</code>) is not passed as it is. If you declare names in <code>islands { … }</code>, the function receives the values of only those names, as a fourth argument (see "Receiving the query" below)</td>
+</tr>
+</tbody>
+</table></div><p><code>GetDeps</code> has no operation that signs the user out or purges the cache. A GET can arrive just because someone followed a link on another site, and such a GET must not cause these things. Write operations that require the user's intent, such as purchases or contract changes, in a form or a POST API. A write such as recording "this page was viewed" is fine in a Server Island.</p><h3 id="island-query">Receiving the query</h3><p>To change an Island's content with the URL's <code>?sort=…</code>, for sorting or paging for example, declare the names to receive in the page's template.</p><x-code class="doc-code"><pre class="highlight" data-lang="rust"><code class="language-rust">hermet::template!(TagView, "pages/tag.html", islands {
+    "articles": crate::components::tag_listing::render with query("sort", "page"),
+});</code></pre></x-code><ul>
+<li>Only the values of the declared names arrive. The Island cannot see the rest of the query.</li>
+<li>The shared HTML is the same whatever the query, so the cache is still used. Only the content of the Island changes.</li>
+<li>The function receives the query as its fourth argument. If it returns <code>Ok(None)</code>, the content already in the placeholder stays as it is. For the full way to write it, see "Passing the page's query to a Server Island" in the README.</li>
+</ul><h2>Things to know</h2><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>When it runs</td>
+<td data-label="Behavior">The Gate runs Server Islands while it is still waiting for the shared HTML. They start even when the page later turns out to be a 404. So a component that writes data must check for itself that its target exists.</td>
+</tr>
+<tr>
+<td>When it fails</td>
+<td data-label="Behavior">"Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual</td>
+</tr>
+<tr>
+<td>Time limit</td>
+<td data-label="Behavior">5 seconds by default. You can change it with <code>App::new(…).island_timeout(Duration::from_secs(3))</code>. Writes that the Island already issued may still complete after the time runs out</td>
+</tr>
+<tr>
+<td>JavaScript is needed to show it</td>
+<td data-label="Behavior">The Worker sends the component's HTML later, and Hermet's JavaScript in the browser shows it in its place. If JavaScript does not run, the page shows the content you wrote in the placeholder.</td>
+</tr>
+<tr>
+<td>Not cached</td>
+<td data-label="Behavior">It runs on every request. For heavy data that people rarely open, have a Client Island call an API when it is opened</td>
+</tr>
+</tbody>
+</table></div>

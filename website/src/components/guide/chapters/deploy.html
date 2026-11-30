@@ -1,0 +1,72 @@
+<!-- Getting started: Deploying (/guide/deploy). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>Making your Worker available on Cloudflare is called <strong>deploying</strong>. <code>hermet deploy</code> sends data directly to the Cloudflare API. This needs neither Node.js nor Wrangler.</p><h2>Check before you deploy</h2><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Command</th>
+<th>What it checks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hermet check</code></td>
+<td data-label="What it checks">Checks the configuration, templates, CSS, and Client Island JavaScript. To also compile the site's own Rust code, add <code>--full</code>.</td>
+</tr>
+<tr>
+<td><code>hermet check --full</code></td>
+<td data-label="What it checks">Runs <code>cargo check</code> in addition to the usual checks. It also catches misspelled template fields and similar mistakes.</td>
+</tr>
+<tr>
+<td><code>hermet check --deploy</code></td>
+<td data-label="What it checks">In addition to the usual checks, checks what is needed to deploy a Worker that matches the configuration. The check runs on your machine.</td>
+</tr>
+<tr>
+<td><code>hermet check --mode &lt;name&gt;</code></td>
+<td data-label="What it checks">Checks the configuration of the given mode, and also runs the checks before a deploy. If you leave out the mode, it evaluates the registered modes.</td>
+</tr>
+<tr>
+<td><code>hermet check --format json</code></td>
+<td data-label="What it checks">Returns diagnostic codes, file names, mode names and so on as JSON. When the config key or the fix is known, it is included too.</td>
+</tr>
+</tbody>
+</table></div><p>Exit codes: 0 for no problems, 1 for problems found, 2 for invalid arguments and the like.</p><h2>How a deploy runs</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Set CLOUDFLARE_API_TOKEN first, then run</span>
+hermet<span class="w"> </span>check<span class="w"> </span>--deploy<span class="w">          </span><span class="c1"># check that it can be deployed</span>
+hermet<span class="w"> </span>deploy<span class="w">                  </span><span class="c1"># build and deploy; prints the workers.dev URL on success</span></code></pre></x-code><ol class="doc-steps">
+<li>Runs the same checks as <code>hermet check --deploy</code>. If it finds a problem, it stops before writing anything to Cloudflare</li>
+<li>Builds (a site with static generation also renders its pages here)</li>
+<li>Checks the public files (<code>.hermet/public</code>)</li>
+<li>Uploads the static files (only those that Cloudflare does not have yet)</li>
+<li>Uploads the Worker</li>
+<li>Sets the cron triggers</li>
+<li>Sets up workers.dev and the preview URLs</li>
+</ol><p>The account to deploy to is chosen in this order: the <code>cloudflare.rs</code> setting <code>Config::account_id</code>, the environment variable <code>CLOUDFLARE_ACCOUNT_ID</code>, then the only account that the token can see. If no single account can be found, the deploy stops.</p><p>If it fails partway, look at the printed result to see which steps were applied. Fix the cause, then run the same command again.</p><h2>Separate environments (production and development)</h2><ul>
+<li>In <code>cloudflare.rs</code>, write one function per mode. <code>default</code> is the configuration used when you deploy without a mode. If your site uses <code>default</code> for production, add a development configuration such as <code>.mode("dev", dev)</code> and give it a different Worker name. check, build, dev, deploy, secret put and d1 migrate all take <code>--mode &lt;name&gt;</code> to choose the mode.</li>
+<li>Nothing is inherited between modes. Put the shared parts in an ordinary Rust function and call it from both modes.</li>
+<li>Only the function of the chosen mode runs. When you use a development mode, you do not need the production environment variables.</li>
+<li>To take a value from an environment variable, use <code>ctx.require_env("NAME")?</code>. If the variable is not set, it stops and says which variable is missing. If you prepare separate D1 and KV for development, you do not damage production data.</li>
+<li><code>hermet check</code> without a mode reads every mode. It also checks that storage with the same name is not a different kind in different modes. If a mode cannot be read only because environment variables are missing, it warns that it did not read that mode.</li>
+<li>Each build writes <code>.hermet/wrangler/&lt;mode&gt;.json</code> for that mode. It is the file you pass to <code>wrangler dev</code> to run the site locally (<code>hermet dev</code> does not use it).</li>
+</ul><h2>Secrets</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="nb">printf</span><span class="w"> </span><span class="s1">'%s'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$VALUE</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>hermet<span class="w"> </span>secret<span class="w"> </span>put<span class="w"> </span>ADMIN_NAME
+<span class="c1"># to choose a mode</span>
+<span class="nb">printf</span><span class="w"> </span><span class="s1">'%s'</span><span class="w"> </span><span class="s2">"</span><span class="nv">$VALUE</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>hermet<span class="w"> </span>secret<span class="w"> </span>put<span class="w"> </span>ADMIN_NAME<span class="w"> </span>--mode<span class="w"> </span>dev</code></pre></x-code><ul>
+<li>Set secrets after the first deploy. Pass the value on standard input (a value written as an argument stays in your shell history).</li>
+<li>Redeploying does not delete secrets. In code, read them from <code>deps.bindings()</code> with <code>secret</code>.</li>
+<li>For local runs with <code>hermet dev</code>, write the values in <code>.dev.vars</code> in the site folder, one <code>NAME=value</code> per line. Do not commit this file to Git (<code>hermet new</code> lists it in the <code>.gitignore</code> it creates).</li>
+</ul><h2>Create D1 tables (<code>hermet d1 migrate</code>)</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet d1 migrate DB --plan   # shows which files it applies to which database; writes nothing
+hermet d1 migrate DB          # applies the SQL files not applied yet, in number order</code></pre></x-code><ul>
+<li>Put the SQL files, numbered, in <code>db/migrations/DB/</code> (<code>DB</code> is the binding name you gave in <code>cloudflare.rs</code>).</li>
+<li>It does not create the database itself. Create the database first in the Cloudflare dashboard or with the API, and write its ID in <code>cloudflare.rs</code>.</li>
+<li>It uses neither Node.js nor Wrangler. It needs <code>CLOUDFLARE_API_TOKEN</code>.</li>
+<li>Locally, <code>hermet dev</code> applies the same files to local storage when it starts, and when it detects a change and rebuilds (no token needed).</li>
+</ul><h2>Separate build and deploy in CI</h2><p>CI (continuous integration) runs builds and checks automatically, for example with GitHub Actions. If you put build and deploy in separate jobs, you can give the Cloudflare token to the deploy job only. The deploy job uses <code>--no-build</code> and deploys what was built earlier. The example below uses <code>default</code>. To choose another mode, pass the same <code>--mode</code> to both jobs.</p><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># 1. Build job (no token; sends nothing to Cloudflare)</span>
+hermet<span class="w"> </span>build
+
+<span class="c1"># 2. Deploy job (with the token; does not build)</span>
+hermet<span class="w"> </span>deploy<span class="w"> </span>--no-build</code></pre></x-code><ul>
+<li><code>hermet build</code> writes the <strong>build record</strong> (<code>.hermet/build-record.json</code>) only when the checks, the build (static generation included) and the checks of the output all pass. It deletes the previous record when it starts, so a failed build leaves no record.</li>
+<li>Before it sends anything to Cloudflare, <code>hermet deploy --no-build</code> compares what is on your machine with the record. If the mode, the configuration, the Worker files or the public files differ, it stops without sending anything. It sends exactly what it compared.</li>
+<li>Hand over <code>build/</code> and <code>.hermet/build-record.json</code> between the jobs. For a site with public files, also hand over <code>.hermet/public/</code>.</li>
+<li>Give the deploy job the same environment variables as the build (the ones that <code>cloudflare.rs</code> reads with <code>require_env</code>). If a value differs, the configuration changes, and the comparison stops the deploy.</li>
+<li>GitHub Actions <code>upload-artifact</code> skips folders whose names start with <code>.</code>, so set <code>include-hidden-files: true</code>.</li>
+</ul><div class="doc-note" id="api-token"><b>Handling the API token</b></div><p>Pass the token in the environment variable <code>CLOUDFLARE_API_TOKEN</code>. In CI, store it as a secret and assign it to an environment variable of the deploy job. In Bash on your machine, you can set the value without showing what you type, as below. Do not save the token in a file or in Git.</p><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="nb">read</span><span class="w"> </span>-rsp<span class="w"> </span><span class="s2">"Cloudflare API token: "</span><span class="w"> </span>CLOUDFLARE_API_TOKEN
+<span class="nb">export</span><span class="w"> </span>CLOUDFLARE_API_TOKEN
+<span class="nb">echo</span></code></pre></x-code><p>Processes that <code>hermet</code> starts (loading <code>cloudflare.rs</code>, the site's <code>build.rs</code>, <code>cargo check</code>, worker-build, static generation) do not receive environment variables starting with <code>CLOUDFLARE_</code>, nor <code>CF_API_TOKEN</code>, <code>CF_ACCOUNT_ID</code>, <code>CF_API_KEY</code> or <code>CF_EMAIL</code>. This keeps the site's code from reading the token.</p>

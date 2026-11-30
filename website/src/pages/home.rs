@@ -1,14 +1,12 @@
 //! The landing page (static generation). Everything on it is the same for every visitor, so the whole page is shared
 //! HTML; what moves is done by Client Islands in the browser.
 
-use hermet::{Markup, Result, RouteParams, Url};
+use hermet::{Markup, Result, RouteParams};
 
-use crate::components::{CodeCheck, IslandDemo, PlayButton, StartCommands, Terminal, ThemeToggle};
+use crate::components::{CodeCheck, IslandDemo, PlayButton, SiteHeader, StartCommands, Terminal};
 
 pub struct Home {
-    logo_dark: Url,
-    logo_light: Url,
-    theme_toggle: Markup,
+    header: Markup,
     island_demo: Markup,
     terminal: Markup,
     code_check: Markup,
@@ -28,9 +26,7 @@ pub async fn load(_params: RouteParams) -> Result<Option<Home>> {
     // Each demo has its own play button: the same component, rendered once per demo
     let play = || Markup::of(&PlayButton);
     Ok(Some(Home {
-        logo_dark: hermet::static_url!("img/hermet-logo-dark.png"),
-        logo_light: hermet::static_url!("img/hermet-logo-light.png"),
-        theme_toggle: Markup::of(&ThemeToggle),
+        header: SiteHeader::markup(),
         island_demo: Markup::of(&IslandDemo { play: play() }),
         terminal: Markup::of(&Terminal { play: play() }),
         code_check: Markup::of(&CodeCheck { play: play() }),

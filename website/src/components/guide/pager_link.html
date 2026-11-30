@@ -1,0 +1,13 @@
+<!-- A link to the chapter before or after this one, under the chapter's text. data-to is "previous" or "next". -->
+<a class="pager" href="{href}" data-to="{to}"><span class="way">{label}</span><span class="title">{title}</span></a>
+<style>
+.pager { display: grid; gap: var(--space-4); min-width: 0; padding: var(--space-16) var(--space-24); border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); color: var(--text); text-decoration: none; }
+.pager:hover { border-color: var(--window-edge); }
+.pager:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.pager[data-to="next"] { grid-column: 2; text-align: right; }
+.way { font: 500 13px/1.4 var(--font-mono); color: var(--muted); }
+.title { font: 600 17px/1.4 var(--font-sans); }
+@media (max-width: 640px) {
+  .pager[data-to="next"] { grid-column: 1; }
+}
+</style>

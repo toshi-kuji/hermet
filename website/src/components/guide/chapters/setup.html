@@ -1,0 +1,41 @@
+<!-- Getting started: What you need (/guide/setup). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>First, make sure you can use Rust, Cargo and <code>rustup</code>. The installation and the first <code>hermet check</code> and <code>hermet build</code> need a network connection to download dependencies. The first run takes a few minutes. The first command that builds takes 1–2 minutes to install worker-build (only once), and the first build of the site takes about 30 seconds.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Item</th>
+<th>When you need it</th>
+<th>What it is for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rust (stable) with the <code>wasm32-unknown-unknown</code> target</td>
+<td data-label="When you need it">When you make a site</td>
+<td data-label="What it is for">Compiles Rust code to WebAssembly (Wasm), which runs in the Worker</td>
+</tr>
+<tr>
+<td><code>worker-build</code> (<code>hermet</code> installs it for you at the first build)</td>
+<td data-label="When you need it">When you build a site</td>
+<td data-label="What it is for">Makes the Wasm and the JavaScript that starts the Worker</td>
+</tr>
+<tr>
+<td>The <code>hermet</code> command</td>
+<td data-label="When you need it">When you make a site</td>
+<td data-label="What it is for">Creates, checks, builds, runs locally and deploys a site. Install it with Cargo, using the commands below</td>
+</tr>
+<tr>
+<td>A Cloudflare account and API token</td>
+<td data-label="When you need it">When you deploy</td>
+<td data-label="What it is for">Creates the Worker on Cloudflare</td>
+</tr>
+<tr>
+<td>Node.js 22.12 or later and Wrangler 4.162.0</td>
+<td data-label="When you need it">Only when you want to use <code>wrangler dev</code> instead of <code>hermet dev</code> (usually not needed)</td>
+<td data-label="What it is for">Runs the Worker locally with <code>wrangler dev</code>. Not used to build or deploy</td>
+</tr>
+</tbody>
+</table></div><p>The standard steps, <code>hermet check</code>, <code>hermet build</code>, <code>hermet dev</code> and <code>hermet deploy</code>, do not use Node.js or Wrangler. To run the Worker locally and view it in a browser, use <code>hermet dev</code>. The first time only, it downloads Cloudflare's Workers runtime (workerd, about 45 MB) for you.</p><h2>How to install</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># 1. Add the Wasm target to Rust</span>
+rustup<span class="w"> </span>target<span class="w"> </span>add<span class="w"> </span>wasm32-unknown-unknown
+
+<span class="c1"># 2. Install the hermet command from the tag of a release (hermet installs worker-build at the first build)</span>
+cargo<span class="w"> </span>install<span class="w"> </span>--git<span class="w"> </span>https://github.com/toshi-kuji/hermet<span class="w"> </span>--tag<span class="w"> </span>v0.2.0<span class="w"> </span>hermet-cli<span class="w"> </span>--locked</code></pre></x-code><p>To see which version is installed, run <code>hermet --version</code>. The first line is <code>hermet 0.2.0</code>.</p><p>If you work in a clone of the repository, run <code>cargo install --path crates/hermet-cli</code> from its root.</p><div class="doc-note"><b><code>worker-build</code> is installed by <code>hermet</code></b><p>The <code>worker-build</code> that Hermet uses has a change that emits the Worker's entrypoints other than the Gate (in this guide, the Renderer). The version from crates.io (<code>cargo install worker-build</code>) has the same version number, 0.9.0, but does not emit them.</p><p>So <code>hermet</code> installs the version it needs at the first <code>hermet build</code>, <code>hermet dev</code> or <code>hermet deploy</code>. It installs it with Cargo into a cache folder (<code>~/.cache/hermet/worker-build/</code> or similar) and runs it from there. You do not need to install it yourself. If the same version of <code>worker-build</code> is on your <code>PATH</code>, it uses that one. It never uses the version from crates.io. If you run <code>hermet check --deploy</code> before it is installed, you get a warning that the build will install it.</p></div>

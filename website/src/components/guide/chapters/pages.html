@@ -1,0 +1,219 @@
+<!-- Getting started: Writing pages (/guide/pages). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>As in your first site, you write how the page looks in HTML and the data you pass to it in Rust. To add a page, follow these steps.</p><ol class="doc-steps">
+<li>Create an HTML template and a Rust type with the fields that you pass to it.</li>
+<li>Write a function that prepares the values to show. This guide calls this function <strong>Load</strong>.</li>
+<li>Include the new page's Rust file from <code>src/pages/mod.rs</code>, and register the URL and the page in <code>src/manifest.rs</code>. This pairing of a URL and what handles it is called a <strong>route</strong>.</li>
+</ol><h2>Where files go</h2><p>The folder that you put a file in gives the file its role. File names are plain, such as <code>product.rs</code> and <code>product.html</code> (names in lowercase letters and <code>_</code> are recommended).</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Folder</th>
+<th>What goes there</th>
+<th><code>&lt;script&gt;</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>src/pages/</code></td>
+<td data-label="What goes there">Pages and their parts. Pair <code>product.rs</code> (the type and Load) with <code>product.html</code>.</td>
+<td data-label="&lt;script&gt;">Not allowed</td>
+</tr>
+<tr>
+<td><code>src/components/</code></td>
+<td data-label="What goes there">Everything else. Put the shared layout (<code>layout.html</code>), components that you embed in pages, Server Islands and Client Islands here.</td>
+<td data-label="&lt;script&gt;">At most one per file</td>
+</tr>
+</tbody>
+</table></div><ul>
+<li>If you put HTML outside these two folders, the build stops and tells you where HTML goes.</li>
+<li><strong>The file name does not decide whether a component shows per-user data (a Server Island).</strong> A component is a Server Island when a page's or a layout's template wires it in <code>islands { … }</code> (<a href="/guide/server">Server Islands</a>). Only the function wired there receives the session (who is viewing). Every other component goes into the HTML of whatever calls it. When a page's Load calls it, it becomes part of the shared HTML. When a Server Island's function calls it, it becomes part of that Island's fragment. You can use the same component from both.</li>
+</ul><p>Everything that you put in <code>src/components/</code> is a component. Components come in three kinds, by role.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">Component (src/components/)
+├─ plain component : rendered as it is into whatever calls it: the shared HTML, or an Island's fragment (layout, badge, ...)
+├─ Server Island   : data-island plus islands { … }; filled in later, per user
+└─ Client Island   : has a &lt;script type="module"&gt; and runs in the browser
+   (one component can be both a Server Island and a Client Island, for example cart.html)</code></pre></x-code><h3>Where small parts go</h3><p>Small pieces of HTML, such as one row of a list or a message shown only on an error, are also each a template of their own (<a href="#template-rules">Template rules</a>). So that you do not get lost when there are many, <strong>put them in a folder named after the one that uses them</strong>.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Where</th>
+<th>Example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Used by one page only</td>
+<td data-label="Where"><code>src/pages/&lt;page&gt;/</code></td>
+<td data-label="Example"><code>pages/article/paragraph.html</code></td>
+</tr>
+<tr>
+<td>Used only inside one component</td>
+<td data-label="Where"><code>src/components/&lt;component&gt;/</code> (the component itself stays <code>components/&lt;component&gt;.rs</code> and <code>.html</code>)</td>
+<td data-label="Example"><code>components/post_form/error.html</code></td>
+</tr>
+<tr>
+<td>Used by several pages or components</td>
+<td data-label="Where">Directly in <code>src/components/</code></td>
+<td data-label="Example"><code>components/article_row.html</code></td>
+</tr>
+</tbody>
+</table></div><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
+  pages/
+    article.rs, article.html
+    article/                 ← parts only article.rs uses
+      paragraph.html
+      tag.html
+  components/
+    layout.html              ← the shared layout
+    article_row.html         ← a part that several pages use
+    post_form.rs, post_form.html
+    post_form/               ← parts only post_form uses
+      error.html
+      notice.html</code></pre></x-code><p>This way, you only need to look directly inside <code>pages/</code> and <code>components/</code> to see which pages and main components the site has.</p><ul>
+<li>Small parts get no <code>.rs</code> of their own. Write their type and their <code>hermet::template!</code> line in the <code>.rs</code> of the one that uses them (<code>article.rs</code> in the example above). When a part gets more work of its own, create a <code>.rs</code> next to its HTML.</li>
+<li>Give a component with a <code>&lt;script&gt;</code> a name of its own, such as <code>components/search.html</code>. Do not use a name like <code>components/search/index.html</code> (JS is served under the file name, so if two of them have the same name, the build stops).</li>
+<li>Use the function name <code>render</code> only for functions that you wire in <code>islands { … }</code>. Give another name to a function that a page's Load also calls. This is a convention of the samples. The build does not check it.</li>
+</ul><h2>Three layers</h2><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Where</th>
+<th>What you write</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The site's list of URLs (<code>src/manifest.rs</code>)</td>
+<td data-label="What you write">You state what each URL returns, who may view it, and how long it is cached.</td>
+</tr>
+<tr>
+<td>Pages and handlers (functions that handle requests)</td>
+<td data-label="What you write">They prepare the data that a page shows, and handle form submissions.</td>
+</tr>
+<tr>
+<td>Middleware (only for sites that need it)</td>
+<td data-label="What you write">It blocks a request, or redirects it to another URL, before the request reaches a page. You can also use it to add headers to the response.</td>
+</tr>
+</tbody>
+</table></div><h2>The shape of a page</h2><p>Take a product page as an example. For the URL <code>/products/42</code>, Load takes out <code>42</code>, finds the product, and passes its name and price to the template. In this excerpt, <code>catalog</code> finds the product and <code>cart</code> shows the cart. Both are components that your site provides.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/product.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">struct</span> <span class="nc">ProductView</span> <span class="p">{</span> <span class="n">name</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span> <span class="n">price</span>: <span class="nb">String</span> <span class="p">}</span>
+<span class="c1">// product.html is a whole HTML document. Wire cart::render to its data-island=&#34;cart&#34;
+</span><span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">ProductView</span><span class="p">,</span> <span class="s">&#34;pages/product.html&#34;</span><span class="p">,</span> <span class="n">islands</span> <span class="p">{</span> <span class="s">&#34;cart&#34;</span>: <span class="nc">cart</span>::<span class="n">render</span> <span class="p">});</span>
+
+<span class="k">pub</span> <span class="k">async</span> <span class="k">fn</span> <span class="nf">load</span><span class="p">(</span><span class="n">_shared</span>: <span class="nc">Shared</span><span class="p">,</span> <span class="n">params</span>: <span class="nc">RouteParams</span><span class="p">)</span> -&gt; <span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="nc">ProductView</span><span class="o">&gt;&gt;</span> <span class="p">{</span>
+    <span class="kd">let</span> <span class="nb">Some</span><span class="p">(</span><span class="n">p</span><span class="p">)</span> <span class="o">=</span> <span class="n">catalog</span>::<span class="n">find</span><span class="p">(</span><span class="n">params</span><span class="p">.</span><span class="n">require</span><span class="p">(</span><span class="s">&#34;id&#34;</span><span class="p">)</span><span class="o">?</span><span class="p">)</span> <span class="k">else</span> <span class="p">{</span> <span class="k">return</span> <span class="nb">Ok</span><span class="p">(</span><span class="nb">None</span><span class="p">)</span> <span class="p">};</span> <span class="c1">// 404
+</span>    <span class="nb">Ok</span><span class="p">(</span><span class="nb">Some</span><span class="p">(</span><span class="n">ProductView</span> <span class="p">{</span> <span class="n">name</span>: <span class="nc">p</span><span class="p">.</span><span class="n">name</span><span class="p">,</span> <span class="n">price</span>: <span class="nc">catalog</span>::<span class="n">yen</span><span class="p">(</span><span class="n">p</span><span class="p">.</span><span class="n">price</span><span class="p">)</span> <span class="p">}))</span>
+<span class="p">}</span>
+</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span>::<span class="n">at</span><span class="p">(</span><span class="s">&#34;/products/&#123;id}&#34;</span><span class="p">,</span> <span class="n">product</span>::<span class="n">load</span><span class="p">).</span><span class="n">cache</span><span class="p">(</span><span class="n">Cache</span>::<span class="n">Ttl</span><span class="p">(</span><span class="mi">300</span><span class="p">)))</span>   <span class="c1">// may be up to 300 seconds old
+</span></code></pre></x-code><ul>
+<li><code>product.html</code> is a whole HTML document with <code>&lt;head&gt;</code> (with <code>&#123;hermet:head}</code> inside) and <code>&lt;body&gt;</code>. A <code>load</code> that returns a whole document can go to <code>Page::at</code> as it is. Server Islands are written in the template's <code>islands { … }</code>, so they come with the view. In the manifest, write only the route, who may view the page, and how long it is cached.</li>
+<li>If the template is a fragment with only the main content (meant to go into the site's shared layout), make it a document on the page side with <code>.layout(layout)</code> (the samples' <code>framed(…)</code> does this). <code>layout</code> must be a function that returns a whole document. <code>.layout</code> wires both the Islands of the page's template and the Islands of the layout's template (<a href="#layout-example">the law article example</a>). Compilation stops if you pass a fragment's <code>PageBody</code> to <code>Page::at</code> as it is, return a fragment from <code>.map()</code>, or return rendered <code>Markup</code> from Load.</li>
+<li>A part of the path in curly braces, such as <code>&#123;id}</code>, can be read in Load with <code>params.require("id")?</code>. If the name differs from the one in the manifest, the result is an error, not a 404, and the log shows the name that was asked for and the names that the route has. For a value that may or may not be there, use <code>params.get("id")</code>.</li>
+<li>If Load returns <code>Ok(None)</code>, the response is a 404.</li>
+<li><strong>A page's Load does not receive the query string (<code>?q=…</code>).</strong> The shared HTML is the same whatever the query is. To change the content by a value, put the value in the path, such as <code>/search/&#123;q}</code>, call an API from a Client Island, or pass the query names that you declared to a Server Island (<a href="/guide/server#island-query">Receiving the query</a>).</li>
+<li>When several routes match one path, the path is compared from the left, and the route whose fixed text comes first wins (<code>/docs/search</code> wins over <code>/docs/&#123;slug}</code>). The order in the manifest does not matter.</li>
+</ul><div class="doc-note"><b>Three ways to write a page</b><ul>
+<li><strong>A whole document</strong>: you can pass the <code>load</code> function to <code>Page::at</code> as it is (the same shape as your first site; for example, <code>.page(Page::at("/about", about::load).until_deploy())</code>). If the page has a Server Island, write it in the template's <code>islands { … }</code>, and it comes along (the shape of the product page above). <code>load</code> can take only <code>Shared</code>, <code>RouteParams</code> and <code>Member</code>, in this order, and each one is optional. It returns <code>Result&lt;View&gt;</code> or <code>Result&lt;Option&lt;View&gt;&gt;</code>, where <code>None</code> is a 404.</li>
+<li><strong>A fragment with only the main content</strong>: put it in the shared layout on the page side with <code>.layout(layout)</code> (the samples' <code>framed(…)</code>). The Islands of both the page and the layout are wired. If you pass the fragment to <code>Page::at</code> as it is, compilation stops.</li>
+<li><strong>Load returns a plain struct (data that is not a template)</strong>: in <code>PageBody::new(load).map(f)</code>, <code>f</code> turns it into a whole-document template. The Islands that are wired are those of the document template that <code>f</code> returns.</li>
+</ul></div><h2>Choosing the cache</h2><p>For a page whose HTML is made when it is requested, state on the route how long an old response may be reused. For a page that uses static generation, write <code>.prerender(…)</code> instead.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>When to use it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.until_deploy()</code></td>
+<td data-label="When to use it">A page that can keep the same content until the next deploy. You can choose it for a page whose Load does not take shared data (<code>Shared</code>), such as <code>PageBody::bundled</code> or a <code>load</code> without <code>Shared</code> in its arguments.</td>
+</tr>
+<tr>
+<td><code>.cache(Cache::Ttl(seconds))</code></td>
+<td data-label="When to use it">A page that may show older content for a set time. For example, <code>Ttl(300)</code> is 5 minutes. TTL is how long a cached copy may be reused.</td>
+</tr>
+<tr>
+<td><code>.cache(Cache::None)</code></td>
+<td data-label="When to use it">A page whose shared HTML is made again on every request.</td>
+</tr>
+</tbody>
+</table></div><p>Even with <code>.until_deploy()</code>, the HTML is made in each data center when the first request arrives there. So that every data center has the same content, made from the data at deploy time, a page that uses <code>Shared</code> to read data that can change after the deploy cannot use this setting.</p><h2>Reading data that everyone shares (Shared), and typed names</h2><p>Cloudflare has <strong>D1</strong>, which handles data with SQL, <strong>KV</strong>, which stores pairs of names and values, and <strong>R2</strong>, which stores files. To use them from a Worker, give each one that you connect to a name in <code>cloudflare.rs</code>. Such a named connection is called a <strong>binding</strong>.</p><p><code>Shared</code> is the way in for a page's Load to read shared data. The build makes a Rust constant for each binding, which holds the binding's name and kind (<code>hermet::D1</code>, <code>hermet::Kv</code>, <code>hermet::R2</code>). In <code>src/lib.rs</code>, put <code>pub mod bindings { hermet::bindings!(); }</code>. Then you can pass the constants as they are to the manifest, to queries and to R2 files.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">const</span><span class="w"> </span><span class="n">DB</span><span class="p">:</span><span class="w"> </span><span class="nc">D1</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">D1</span><span class="p">::</span><span class="n">binding</span><span class="p">(</span><span class="s">"DB"</span><span class="p">);</span>
+
+<span class="k">fn</span><span class="w"> </span><span class="nf">default</span><span class="p">(</span><span class="n">_</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Ctx</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Config</span><span class="p">,</span><span class="w"> </span><span class="n">ConfigError</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="n">Config</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">compatibility_date</span><span class="p">(</span><span class="s">"2026-11-13"</span><span class="p">).</span><span class="n">worker</span><span class="p">(</span>
+<span class="w">        </span><span class="n">Worker</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"my-site"</span><span class="p">).</span><span class="n">d1</span><span class="p">(</span><span class="n">DB</span><span class="p">,</span><span class="w"> </span><span class="n">D1Db</span><span class="p">::</span><span class="n">id</span><span class="p">(</span><span class="s">"…"</span><span class="p">).</span><span class="n">name</span><span class="p">(</span><span class="s">"my-site-db"</span><span class="p">)),</span>
+<span class="w">    </span><span class="p">))</span>
+<span class="p">}</span></code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs and Load</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="n">App</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">hermet</span><span class="p">::</span><span class="n">generated</span><span class="o">!</span><span class="p">()).</span><span class="n">shared_d1</span><span class="p">(</span><span class="k">crate</span><span class="p">::</span><span class="n">bindings</span><span class="p">::</span><span class="n">DB</span><span class="p">)</span><span class="w">   </span><span class="c1">// declare the D1 that pages' Load reads</span>
+
+<span class="k">pub</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span><span class="n">shared</span><span class="p">:</span><span class="w"> </span><span class="nc">Shared</span><span class="p">,</span><span class="w"> </span><span class="n">params</span><span class="p">:</span><span class="w"> </span><span class="nc">RouteParams</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">ProductView</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">params</span><span class="p">.</span><span class="n">require</span><span class="p">(</span><span class="s">"id"</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">row</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">Row</span><span class="o">&gt;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">shared</span>
+<span class="w">        </span><span class="p">.</span><span class="n">first</span><span class="p">(</span><span class="k">crate</span><span class="p">::</span><span class="n">bindings</span><span class="p">::</span><span class="n">DB</span><span class="p">,</span><span class="w"> </span><span class="s">"SELECT * FROM products WHERE id = ?"</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="p">[</span><span class="n">id</span><span class="p">.</span><span class="n">into</span><span class="p">()])</span>
+<span class="w">        </span><span class="p">.</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="err">…</span>
+<span class="p">}</span></code></pre></x-code><ul>
+<li>If you pass a constant of the wrong kind (a KV constant where a D1 goes, for example), compilation stops with an error. You can also write the name as a string (<code>"DB"</code>), but then the kind cannot be checked.</li>
+<li>Give one name the same kind in every mode. To check that no name has different kinds, run <code>hermet check</code> without a mode. It compares the modes that it could evaluate. What a binding connects to (a database ID, for example) can change per mode.</li>
+<li><code>Shared</code> is read-only. It accepts a single statement that starts with <code>SELECT</code>.</li>
+<li>Use <code>shared.first</code> for one row and <code>shared.all</code> for several. <code>Row</code> is a <code>serde::Deserialize</code> type that you define.</li>
+<li>A site normally has one D1. Give each kind of data, such as articles or posts, its own table, and declare that D1 with <code>App::shared_d1</code>. A page's Load reads it through <code>Shared</code>. Forms, APIs and Server Islands read and write the same D1 through <code>deps.bindings().d1(…)</code>. When a form changes an article, clear that page's cache with <code>deps.purge(…)</code>.</li>
+<li>What Hermet guards is this: a page's Load does not receive who is viewing, and it only reads. So one person's data never gets into the HTML that is served to everyone. Which tables to read, and from where to write, is for your site's code to decide.</li>
+</ul><h3>Putting data that everyone shares in KV</h3><p>Data for which pairs of names and values are enough, such as notices or settings, can also go in KV. Declare the KV with <code>App::shared_kv</code> in the manifest, and a Load can read it through <code>Shared</code>. <code>Shared</code> only reads it.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs and Load</span><pre class="highlight" data-lang="rust"><code class="language-rust">App::new(hermet::generated!()).shared_kv(crate::bindings::NOTICES)   // declare a KV for shared data
+
+pub async fn load(shared: Shared, _params: RouteParams) -&gt; Result&lt;Option&lt;NoticeView&gt;&gt; {
+    let banner: Option&lt;String&gt; = shared.kv_text(crate::bindings::NOTICES, "banner").await?;
+    let notice: Option&lt;Notice&gt; = shared.kv_json(crate::bindings::NOTICES, "maintenance").await?;
+    …
+}</code></pre></x-code><ul>
+<li>There are four ways to read: <code>kv_text</code> for text, <code>kv_json</code> to turn JSON into your own type, <code>kv_bytes</code> for bytes, and <code>kv_html</code> for HTML that is already converted (only HTML that passes the check for safe HTML).</li>
+<li>A key that is not there gives <code>Ok(None)</code> (a normal case: there is just no value). A KV that is not declared, JSON that does not fit the type, and HTML that fails the check give <code>Err</code>, and the page answers 500 (it is not cached either).</li>
+<li>You cannot write through <code>Shared</code>. Forms, APIs, scheduled jobs and the like do the writing (they use the same KV through <code>deps.bindings().kv(…)</code>).</li>
+<li>The KV that stores login sessions (<code>App::sessions</code>) cannot be declared as shared data. If you declare it, the Worker stops at startup.</li>
+<li><strong>D1 or KV</strong>: in production, a value written to KV can take a little time before it can be read everywhere (eventual consistency). So even if you clear the cache right after a write, a page may be made with the old value and be cached again. Keep data that must change at once (stock, status) in D1, and data that may lag a little (guidance text, settings) in KV.</li>
+</ul><h2 id="template-rules">Template rules</h2><p>Values are escaped automatically to fit the place they go into (escaping replaces characters such as <code>&lt;</code> with a safe form). For safety, there are rules like these:</p><ul>
+<li>You can put values only into element content and quoted attribute values.</li>
+<li><code>href</code> and <code>src</code> accept only the validated <code>Url</code> type. The whole attribute value must be a single <code>&#123;field}</code>.</li>
+<li>Event attributes such as <code>onclick</code>, and the <code>style</code> attribute, are not allowed.</li>
+<li>Templates have no if or for. The HTML only fills in values, and you write branches and loops in Rust. This is because the server makes the HTML either way, and Rust already has <code>match</code> and <code>if / else</code> (the compiler finds a case that you forgot). Use <code>Markup::each</code> for loops and <code>Markup::of</code> for embedding. "Show only when there is one" can be written as a list of zero or one item (<code>Markup::each(reason.map(|message| FieldError { message }))</code>). A template with a Server Island placeholder (<code>data-island</code>) cannot be passed to either of them (write placeholders in a page's or a layout's template).</li>
+<li>Hermet decides which types you can put in. Convert your own types to <code>String</code> or a number first.</li>
+<li>You cannot use markup that browsers and Hermet read differently (<code>&lt;iframe&gt;</code>, <code>&lt;noscript&gt;</code> and others). If you make a mistake, the build stops, so you do not need to memorize these.</li>
+</ul><h3>Why templates are HTML files bound with <code>hermet::template!</code></h3><ul>
+<li>They are ordinary <code>.html</code> files, so editor highlighting, completion and display on GitHub work as they are.</li>
+<li>The only syntax is <code>&#123;field}</code> and <code>&#123;hermet:head}</code>, so it never breaks how HTML is written.</li>
+<li><code>hermet::template!</code> turns the HTML into Rust code at compile time. A misspelled field name or a wrong type is a compile error, and the Worker needs no template engine.</li>
+<li>A template with <code>&lt;head&gt;</code> and <code>&lt;body&gt;</code> is treated as a whole page document. If you forget to put a fragment in the layout, compilation stops where the page is registered.</li>
+</ul><h2>A shared layout (header, footer)</h2><p>When several pages use the same header and footer, your site provides a layout. Load passes each page's data, and <code>.layout(layout)</code> combines the page's content with the shared layout. Write the layout's Islands (such as the header) in the <code>islands { … }</code> of the layout's template. For a page that is rendered on request, the HTML of the frame and the main content together is cached per URL.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/mod.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">trait</span> <span class="n">PageView</span>: <span class="nc">Template</span> <span class="p">{</span> <span class="k">fn</span> <span class="nf">title</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span> -&gt; <span class="nb">String</span><span class="p">;</span> <span class="p">}</span>
+
+<span class="k">pub</span> <span class="k">struct</span> <span class="nc">Layout</span> <span class="p">{</span> <span class="n">title</span>: <span class="nb">String</span><span class="p">,</span> <span class="n">main</span>: <span class="nc">PageMarkup</span> <span class="p">}</span>   <span class="c1">// the page's HTML, from main.into_markup()</span>
+<span class="c1">// wire the layout's Island (the header) in the layout's template
+</span><span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">Layout</span><span class="p">,</span> <span class="s">&#34;components/layout.html&#34;</span><span class="p">,</span> <span class="n">islands</span> <span class="p">{</span> <span class="s">&#34;header&#34;</span>: <span class="nc">header</span>::<span class="n">render</span> <span class="p">});</span>
+
+<span class="c1">// .layout gives the view as a PageMain. Read it with view(), and make it the main content with into_markup()
+</span><span class="k">fn</span> <span class="nf">layout</span><span class="o">&lt;</span><span class="n">V</span>: <span class="nc">PageView</span><span class="o">&gt;</span><span class="p">(</span><span class="n">main</span>: <span class="nc">PageMain</span><span class="o">&lt;</span><span class="nc">V</span><span class="o">&gt;</span><span class="p">)</span> -&gt; <span class="nc">Layout</span> <span class="p">{</span>
+    <span class="n">Layout</span> <span class="p">{</span> <span class="n">title</span>: <span class="nc">main</span><span class="p">.</span><span class="n">view</span><span class="p">().</span><span class="n">title</span><span class="p">(),</span> <span class="n">main</span>: <span class="nc">main</span><span class="p">.</span><span class="n">into_markup</span><span class="p">()</span> <span class="p">}</span>
+<span class="p">}</span>
+
+<span class="c1">// .layout(layout) closes the page (the Layout that layout returns is a whole document with &lt;head&gt; and &lt;body&gt;).
+// It wires both the Islands of the page's view and the Islands of the layout
+</span><span class="k">pub</span> <span class="k">fn</span> <span class="nf">framed</span><span class="o">&lt;</span><span class="n">V</span>: <span class="nc">PageView</span> <span class="o">+</span> <span class="nb">&#39;static</span><span class="p">,</span> <span class="n">K</span><span class="p">,</span> <span class="n">D</span><span class="o">&gt;</span><span class="p">(</span><span class="n">body</span>: <span class="nc">PageBody</span><span class="o">&lt;</span><span class="nc">V</span><span class="p">,</span> <span class="nc">K</span><span class="p">,</span> <span class="nc">D</span><span class="o">&gt;</span><span class="p">)</span> -&gt; <span class="nc">PageBody</span><span class="o">&lt;</span><span class="nc">Closed</span><span class="p">,</span> <span class="nc">K</span><span class="p">,</span> <span class="nc">D</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="n">body</span><span class="p">.</span><span class="n">layout</span><span class="p">(</span><span class="n">layout</span><span class="p">)</span>
+<span class="p">}</span>
+
+<span class="c1">// each page
+</span><span class="k">pub</span> <span class="k">fn</span> <span class="nf">page</span><span class="p">()</span> -&gt; <span class="nc">PageBody</span> <span class="p">{</span> <span class="n">framed</span><span class="p">(</span><span class="n">PageBody</span>::<span class="n">new</span><span class="p">(</span><span class="n">load</span><span class="p">))</span> <span class="p">}</span>
+</code></pre></x-code><h3 id="layout-example">Example: a law article (the page's Island and the layout's Island)</h3><p>In the law sample, the article page has "Favorites" (favorite), and the shared layout has a header (header). List each Island in the declaration of the template that has its placeholder.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/article.rs (excerpt)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="c1">// wire the render function of Favorites to data-island=&#34;favorite&#34; in article.html
+</span><span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">ArticleView</span><span class="p">,</span> <span class="s">&#34;pages/article.html&#34;</span><span class="p">,</span> <span class="n">islands</span> <span class="p">{</span> <span class="s">&#34;favorite&#34;</span>: <span class="nc">crate</span>::<span class="n">components</span>::<span class="n">favorite</span>::<span class="n">render</span> <span class="p">});</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">page</span><span class="p">()</span> -&gt; <span class="nc">PageBody</span> <span class="p">{</span>
+    <span class="n">framed</span><span class="p">(</span><span class="n">PageBody</span>::<span class="n">new</span><span class="p">(</span><span class="n">load</span><span class="p">))</span>   <span class="c1">// do not write the Islands here (they come with the template)
+</span><span class="p">}</span>
+</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/components/mod.rs (excerpt)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="c1">// wire the header's render function to data-island=&#34;header&#34; in layout.html
+</span><span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">Layout</span><span class="p">,</span> <span class="s">&#34;components/layout.html&#34;</span><span class="p">,</span> <span class="n">islands</span> <span class="p">{</span> <span class="s">&#34;header&#34;</span>: <span class="nc">crate</span>::<span class="n">components</span>::<span class="n">header</span>::<span class="n">render</span> <span class="p">});</span>
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="nf">framed</span><span class="o">&lt;</span><span class="n">V</span>: <span class="nc">PageView</span> <span class="o">+</span> <span class="nb">&#39;static</span><span class="p">,</span> <span class="n">K</span><span class="p">,</span> <span class="n">D</span><span class="o">&gt;</span><span class="p">(</span><span class="n">body</span>: <span class="nc">PageBody</span><span class="o">&lt;</span><span class="nc">V</span><span class="p">,</span> <span class="nc">K</span><span class="p">,</span> <span class="nc">D</span><span class="o">&gt;</span><span class="p">)</span> -&gt; <span class="nc">PageBody</span><span class="o">&lt;</span><span class="nc">Closed</span><span class="p">,</span> <span class="nc">K</span><span class="p">,</span> <span class="nc">D</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="n">body</span><span class="p">.</span><span class="n">layout</span><span class="p">(</span><span class="n">layout</span><span class="p">)</span>   <span class="c1">// wires the Islands of both the page (favorite) and the layout (header)
+</span><span class="p">}</span>
+</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs (excerpt)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="c1">// the manifest has only the route, who may view it, and the cache. It says nothing about Islands
+</span><span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span>::<span class="n">at</span><span class="p">(</span><span class="s">&#34;/law/&#123;slug}/&#123;num}&#34;</span><span class="p">,</span> <span class="n">pages</span>::<span class="n">article</span>::<span class="n">page</span><span class="p">()).</span><span class="n">cache</span><span class="p">(</span><span class="n">Cache</span>::<span class="n">Ttl</span><span class="p">(</span><span class="no">LAW_TTL</span><span class="p">)))</span>
+</code></pre></x-code><p>When you open an article, the header and favorite Islands arrive once each. The law sample's <code>tests/islands.cjs</code> counts them to check this.</p><div class="doc-note" data-kind="warn"><b>Put a page that has Islands in the layout with <code>.layout</code></b><p><code>.map(f)</code> wires only the Islands of the document that <code>f</code> returns (here, the layout). Suppose that you write <code>framed</code> above with <code>.map</code> and try to embed the article with <code>Markup::of(&amp;view)</code>. The article's template has a placeholder (favorite), so <code>hermet check --full</code> points to that line and stops compilation (<code>`ArticleView` has Server Island placeholders</code>). With <code>.layout</code>, the layout function receives a <code>PageMain</code>, and its <code>into_markup()</code> makes the article the main content. The article's Islands are wired too. Then add a test that checks that the page's Islands arrived by counting the Island fragments that arrived, not by an HTTP 200.</p></div><h2>Styles (CSS)</h2><ul>
+<li>Write the CSS of a page or component in a <code>&lt;style&gt;</code> in its HTML. Write site-wide CSS in <code>src/global.css</code>. The build merges all of it into one and puts it in <code>&#123;hermet:head}</code>.</li>
+<li>Classes defined in a file are renamed per file (<code>counter</code> → <code>counter_1a2b3c</code>). They never collide with classes in other files.</li>
+<li>To change a component's state from JavaScript, add or remove an attribute such as <code>data-open</code>, instead of a class (the build renames classes). CSS can select that state with <code>[data-open]</code>.</li>
+<li>In a component's CSS, choose what a rule applies to with classes defined in that file. Rules for elements, such as <code>button { … }</code>, go in <code>global.css</code>. ID selectors, <code>:is()</code> and CSS nesting are not allowed either. If you make a mistake, the build stops.</li>
+</ul>

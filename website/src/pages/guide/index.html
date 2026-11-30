@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Getting started · Hermet guide</title>
+<meta name="description" content="Getting started with Hermet: create a one-page site, view it in a browser, change it, and read about deploying, login and the other features when you need them.">
+{hermet:head}
+</head>
+<body>
+{header}
+<main>
+  <div class="wrap hero">
+    <div>
+      <p class="eyebrow">Guide</p>
+      <h1 class="title">Getting started</h1>
+      <p class="lead">Hermet is a framework for building websites in Rust that run on Cloudflare Workers. In this guide, you first create a one-page site, view it in a browser, and change one piece of text. You can read the steps for deploying, and features such as login, when you need them.</p>
+      <p class="begin"><a class="hm-button" href="{start}">Start reading</a></p>
+    </div>
+    <div>
+      <p class="parts-lead">When you build a page, you can combine the following parts.</p>
+      <div class="parts" aria-label="Parts of a page">
+        <div class="part"><i></i><div><b>Shared HTML</b><small>The HTML that is the same for everyone who views the same page. On a statute page, it holds the headings, the menu, the text of the statute and so on.</small></div></div>
+        <div class="part"><i></i><div><b>Server Island</b><small>A part that the server renders and adds on every request. Use it for things like the signed-in user's name or the number of items in the cart.</small></div></div>
+        <div class="part"><i></i><div><b>Client Island</b><small>A part that runs JavaScript in the browser. Use it for things like buttons that change a quantity.</small></div></div>
+      </div>
+    </div>
+  </div>
+  <nav class="wrap contents" aria-label="Chapters">{toc}</nav>
+</main>
+<footer class="wrap foot">Hermet: Getting started · The sources are the README and samples of <code>toshi-kuji/hermet</code> (version 0.2.0).</footer>
+</body>
+</html>
+<style>
+.hero { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-48); align-items: center; padding-top: var(--space-64); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); }
+.eyebrow { font: 600 11px/1.4 var(--font-sans); letter-spacing: .22em; text-transform: uppercase; color: var(--muted); }
+.title { font: 700 clamp(40px, 7vw, 64px)/1.1 var(--font-sans); letter-spacing: -.03em; margin: var(--space-16) 0 var(--space-24); color: var(--accent-ink); text-wrap: balance; }
+.lead { max-width: 34em; font-size: 20px; line-height: 1.6; color: var(--muted); }
+.begin { margin-top: var(--space-32); }
+.parts-lead { margin-bottom: var(--space-16); font-size: 15px; line-height: 1.7; color: var(--muted); }
+.parts { display: grid; gap: var(--space-8); padding: var(--space-8) 0; background: var(--surface); border: 1px solid var(--divider); border-radius: 12px; }
+.part { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: var(--space-16); align-items: start; min-width: 0; padding: 12px var(--space-24); }
+/* The three swatches differ in shape and lightness, not in hue alone: an outline, an orange disc, a square in the text color */
+.part i { display: block; box-sizing: border-box; width: 12px; height: 12px; margin-top: 7px; border-radius: 3px; }
+.part:nth-child(1) i { border: 2px solid var(--muted); }
+.part:nth-child(2) i { border-radius: 50%; background: var(--accent-ink); }
+.part:nth-child(3) i { background: var(--text); }
+.part b { display: block; font: 600 17px/1.5 var(--font-sans); }
+.part small { display: block; font-size: 14px; line-height: 1.7; color: var(--muted); }
+.contents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-48); align-items: start; padding-top: var(--space-48); padding-bottom: var(--space-96); border-top: 1px solid var(--divider); }
+.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font-size: 13px; }
+@media (max-width: 920px) {
+  .hero { grid-template-columns: minmax(0, 1fr); gap: var(--space-32); padding-top: var(--space-48); }
+  .contents { grid-template-columns: minmax(0, 1fr); gap: var(--space-32); }
+}
+@media (max-width: 640px) {
+  .lead { font-size: 18px; }
+  .part { padding: 12px var(--space-16); }
+}
+</style>

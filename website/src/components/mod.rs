@@ -4,9 +4,30 @@
 //! - Client Islands with HTML: `theme_toggle`, `island_demo`, `terminal`, `code_check`, `start_commands`.
 //! - Client Islands that are a script alone (their element is written where it is used): `stage` (`<x-stage>`: the
 //!   clock every demo plays on, and its play button) and `headline` (`<x-headline>`: which headline shows).
-//! - A plain component: `play_button`.
+//! - Client Islands that are a script alone, continued: `code_copy` (`<x-code>`: the Copy button of a code sample).
+//! - Plain components: `site_header` (the header of every page), `play_button`, and the guide's parts (`guide`).
 
-use hermet::Markup;
+use hermet::{Markup, Url};
+
+pub mod guide;
+
+/// The header of every page: the logo, the theme switch and the links.
+pub struct SiteHeader {
+    logo_dark: Url,
+    logo_light: Url,
+    theme_toggle: Markup,
+}
+hermet::template!(SiteHeader, "components/site_header.html");
+
+impl SiteHeader {
+    pub fn markup() -> Markup {
+        Markup::of(&SiteHeader {
+            logo_dark: hermet::static_url!("img/hermet-logo-dark.png"),
+            logo_light: hermet::static_url!("img/hermet-logo-light.png"),
+            theme_toggle: Markup::of(&ThemeToggle),
+        })
+    }
+}
 
 /// The one control of a demo: play, pause, resume. `<x-stage>` drives it.
 pub struct PlayButton;

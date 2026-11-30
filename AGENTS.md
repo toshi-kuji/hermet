@@ -22,7 +22,11 @@ Before releasing a new version, in one pull request:
 - set `version` in every `crates/*/Cargo.toml`, and in `website/Cargo.toml`;
 - update the three `Cargo.lock` files (the root one, `crates/hermet-cli/Cargo.lock` and `website/Cargo.lock`);
 - change the tag in the install lines: the README's, `website/README.md`'s, and the one the website shows
-  (`website/src/components/start_commands.html`).
+  (`website/src/components/start_commands.html`);
+- change the version in the guide on the website: the install line and the output of `hermet --version` in
+  `website/src/components/guide/chapters/setup.html`, and "(version X.Y.Z)" in `chapters/about.html` and in the footers
+  of `website/src/pages/guide/index.html` and `chapter.html`. Read the guide against the release while there: it
+  describes what the released Hermet does.
 
 `hermet new` writes a new site's dependency on Hermet at the tag of the CLI's own version, so the tag and the crates'
 version must be the same.

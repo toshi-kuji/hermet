@@ -1,4 +1,4 @@
-//! The Hermet website. The landing page becomes finished HTML at build time (static generation, `Page::prerender`), with
+//! The Hermet website. Every page (the landing page and the guide) becomes finished HTML at build time (static generation, `Page::prerender`), with
 //! its Client Islands; `hermet build` writes it to `.hermet/public`.
 //!
 //! The manifest says which pages are generated, and it is the only place that does. The library is built twice: for the
