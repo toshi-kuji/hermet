@@ -369,6 +369,10 @@ pub struct SessionCtl {
     current: Option<Session>,
     /// A marker placed by `revoke_user` within this request (user ID, time). Keeps a `start` right after it from being invalidated by that marker
     revoked: std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>,
+    /// The ID of the session `start` made in this request, if it did. `id` and `current` are the request's cookie and stay
+    /// as they came; from `start` on, the session of this visitor is this one, and `set` and `end` work on it
+    /// (2026-11-30: `set` after `start` answered 401 to a guest, and wrote to the retired session for someone who was signed in)
+    started: std::cell::RefCell<Option<String>>,
 }
 
 impl SessionCtl {
@@ -412,6 +416,11 @@ impl SessionCtl {
         if let (Some(old), true) = (&self.id, self.stored) {
             self.retire(old).await?;
         }
+        // A second start in the same request replaces the first: that session is retired like the cookie's
+        let earlier = self.started.borrow_mut().take();
+        if let Some(earlier) = earlier {
+            self.retire(&earlier).await?;
+        }
         let id = crate::session_id_from(&random_16()?);
         let expires = now_secs() + cfg.ttl_secs();
         // The Workers clock only advances after waiting (I/O), so a start right after revoke_user in the same handler
@@ -427,6 +436,7 @@ impl SessionCtl {
             v: crate::SESSION_FORMAT_VERSION,
         };
         self.save(&id, &stored).await?;
+        *self.started.borrow_mut() = Some(id.clone());
         let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id);
         Ok(Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32))
     }
@@ -475,6 +485,11 @@ impl SessionCtl {
     /// The one failure that fails a logout is the marker of a session KV showed: without it that session is still
     /// accepted, and answering as if it had ended would be wrong.
     pub async fn end(&self) -> std::result::Result<Cookie, Reject> {
+        // A session started in this request is ended too (its cookie was not sent yet, and must not become usable)
+        let started = self.started.borrow_mut().take();
+        if let Some(started) = started {
+            self.retire(&started).await?;
+        }
         match (&self.id, self.stored) {
             (Some(id), true) => self.retire(id).await?,
             (Some(id), false) => {
@@ -493,8 +508,16 @@ impl SessionCtl {
     /// Adds just this key to the settings re-read from KV and writes them back. KV has no conditional writes, so
     /// if called at the same time as another settings save, one of the changes can be lost (the overlap is narrow but not zero).
     /// If a write-back overlaps with a logout, the logout marker means that ID is not accepted (`retire`).
+    ///
+    /// After `start` in the same handler, the current session is the one just started: `set` adds to it.
     pub async fn set(&self, key: &str, value: &str) -> std::result::Result<(), Reject> {
-        let (Some(id), Some(_)) = (&self.id, &self.current) else { return Err(Reject::Login) };
+        let started = self.started.borrow().clone();
+        let id = match (started, &self.id, &self.current) {
+            (Some(started), _, _) => started,
+            (None, Some(id), Some(_)) => id.clone(),
+            _ => return Err(Reject::Login),
+        };
+        let id = &id;
         let text = self.kv()?.get(&crate::session_key(id)).text().await.map_err(kv_err)?;
         let mut stored = text.and_then(|t| serde_json::from_str::<StoredSession>(&t).ok()).ok_or(Reject::Login)?;
         // Do not write if the value did not change (KV allows one write per second to the same key, so rapid clicks do not use up the quota)
@@ -528,8 +551,10 @@ impl SessionCtl {
 
 fn kv_err(e: impl std::fmt::Display) -> Reject {
     let message = e.to_string();
-    // KV refused due to the rate limit (one write per second to the same key). Return 429, not 500
-    if message.contains("429") || message.contains("Too Many Requests") {
+    // KV refused due to the rate limit (one write per second to the same key). Return 429, not 500.
+    // The status is looked for as a number of its own: "429" inside a longer number (a request ID, a byte count, a
+    // time such as …1429…) is another failure, which must stay a 500 and be logged as an error (2026-11-30)
+    if crate::names_status_429(&message) {
         console_warn!("session store: {message}");
         return Reject::TooManyRequests;
     }
@@ -2493,7 +2518,7 @@ impl App {
 
     fn session_ctl(&self, env: &Env, id: Option<CookieId>, current: Option<Session>) -> SessionCtl {
         let stored = id.as_ref().is_some_and(|c| c.stored);
-        SessionCtl { cfg: self.sessions.clone(), env: env.clone(), id: id.map(|c| c.id), stored, current, revoked: Default::default() }
+        SessionCtl { cfg: self.sessions.clone(), env: env.clone(), id: id.map(|c| c.id), stored, current, revoked: Default::default(), started: Default::default() }
     }
 
     /// The login page. When a guest comes to an `only_for` page, they are sent here with a 302 (with the original page in `next`).
@@ -2876,6 +2901,12 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
             let Some(login) = &app.login else {
                 return plain(401, "Unauthorized");
             };
+            // The login page itself asks for a login: the redirect would lead back here, with a longer `next` each time,
+            // until the browser gives up. A manifest that cannot work answers 500 with the reason, like `only_for_mistake`
+            if crate::page_path(&path) == crate::page_path(login.as_str()) {
+                console_error!("{path}: this is the login page (App::login) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
+                return plain(500, "Internal Server Error");
+            }
             let headers = write_headers()?;
             headers.set("location", &login_location(login, &next))?;
             return Ok(Response::empty()?.with_status(302).with_headers(headers));

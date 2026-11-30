@@ -601,7 +601,7 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     };
     let json = Json::parse(&text).ok_or_else(|| format!("cannot read {}", file.display()))?;
     let port = json.get("port").and_then(|p| match p {
-        Json::Num(n) if n.fract() == 0.0 && (1.0..=65535.0).contains(n) => Some(*n as u16),
+        Json::Int(n) if (1..=65535).contains(n) => Some(*n as u16),
         _ => None,
     });
     let (Some(port), Some(token)) = (port, json.get("token").and_then(Json::str)) else {
@@ -694,7 +694,7 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
 fn running(admin_file: &Path) -> Option<u16> {
     let json = Json::parse(&fs::read_to_string(admin_file).ok()?)?;
     let port = match json.get("port")? {
-        Json::Num(n) if n.fract() == 0.0 && (1.0..=65535.0).contains(n) => *n as u16,
+        Json::Int(n) if (1..=65535).contains(n) => *n as u16,
         _ => return None,
     };
     let token = json.get("token").and_then(Json::str)?;
@@ -1158,7 +1158,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     println!("  Storage: {} (--fresh empties it). The Renderer's cache and purge are local stand-ins, kept in memory", PathBuf::from(".hermet").join("dev").join(&mode).join("state").display());
     if redirects_text.is_some() {
         let found = redirect_note.as_ref().and_then(|j| j.get("redirects"));
-        let rules = found.and_then(|f| f.get("rules")).and_then(|r| match r { Json::Num(n) => Some(*n as u64), _ => None }).unwrap_or(0);
+        let rules = found.and_then(|f| f.get("rules")).and_then(Json::number).map(|n| n as u64).unwrap_or(0);
         println!("  _redirects: {rules} rule(s), applied before public files and the site");
         for line in found.and_then(|f| f.get("invalid")).map(|i| i.list().to_vec()).unwrap_or_default() {
             println!("    left out: {}", line.str().unwrap_or_default());

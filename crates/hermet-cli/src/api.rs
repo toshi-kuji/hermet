@@ -53,7 +53,7 @@ impl Reply {
     /// The error codes.
     pub(crate) fn codes(&self) -> Vec<i64> {
         let errors = self.json.as_ref().and_then(|j| j.get("errors")).map(Json::list).unwrap_or_default();
-        errors.iter().filter_map(|e| match e.get("code") { Some(Json::Num(n)) => Some(*n as i64), _ => None }).collect()
+        errors.iter().filter_map(|e| e.get("code").and_then(Json::number).map(|n| n as i64)).collect()
     }
 
     /// Description of the failure (for humans).
@@ -61,8 +61,8 @@ impl Reply {
         let errors = self.json.as_ref().and_then(|j| j.get("errors")).map(Json::list).unwrap_or_default();
         let messages: Vec<String> = errors
             .iter()
-            .map(|e| match (e.get("code"), e.get("message").and_then(Json::str)) {
-                (Some(Json::Num(code)), Some(m)) => format!("{m} ({})", *code as i64),
+            .map(|e| match (e.get("code").and_then(Json::number), e.get("message").and_then(Json::str)) {
+                (Some(code), Some(m)) => format!("{m} ({})", code as i64),
                 (_, Some(m)) => m.to_string(),
                 _ => "(no message)".to_string(),
             })
@@ -193,8 +193,8 @@ impl Credentials {
             }
             let info = reply.json.as_ref().and_then(|j| j.get("result_info"));
             let num = |k: &str| match info.and_then(|i| i.get(k)) {
-                Some(Json::Num(n)) => Some(*n),
-                _ => None,
+                Some(n) => n.number(),
+                None => None,
             };
             let more = matches!((num("page"), num("per_page"), num("total_count")), (Some(p), Some(pp), Some(t)) if p * pp < t);
             if !more {

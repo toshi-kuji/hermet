@@ -200,8 +200,32 @@ impl Cookie {
     }
 }
 
+/// Whether an error text of a storage binding says the request was refused for its rate (HTTP 429): the words
+/// `Too Many Requests`, or `429` standing as a number of its own, not as part of a longer one.
+pub fn names_status_429(message: &str) -> bool {
+    if message.contains("Too Many Requests") {
+        return true;
+    }
+    let b = message.as_bytes();
+    message.match_indices("429").any(|(at, _)| {
+        let before = at.checked_sub(1).map(|i| b[i]);
+        let after = b.get(at + 3).copied();
+        !before.is_some_and(|c| c.is_ascii_digit()) && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_rate_limit_is_told_from_other_numbers() {
+        for yes in ["KV PUT failed: 429 Too Many Requests", "status 429", "429", "error (429): slow down", "Too Many Requests"] {
+            assert!(super::names_status_429(yes), "{yes}");
+        }
+        for no in ["KV PUT failed: 500 Internal Server Error (ray 8a1429f3c)", "wrote 14290 bytes", "at 1733004291", "request 4290", "500"] {
+            assert!(!super::names_status_429(no), "{no}");
+        }
+    }
+
     /// Form redirects to external sites: only declared origins. Even if the destination URL is written differently (uppercase, :443, path and query), origins are compared
     #[test]
     fn form_redirect_origins() {
