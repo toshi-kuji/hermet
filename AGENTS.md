@@ -37,7 +37,8 @@ The website (`website/`) is built with the crates of this repository at the same
 A change to the framework that the site or its text must follow changes the site in the same pull request; the
 Website workflow builds the site for every pull request that touches `crates/` or `website/`.
 
-It is published in two ways, and only these:
+It is served at https://hermet.app (the Worker `hermet-website` on Cloudflare; `website/README.md` says how). It is
+published in two ways, and only these:
 
 - **with a release**: the Release workflow publishes the site of the released commit after it has made the release;
 - **the site alone**: run the Website workflow by hand on `main` (`workflow: .github/workflows/website.yml   ref: main`),

@@ -11,7 +11,7 @@ name: Release
 # page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
 #
 # The website goes out with the release: after the release is made, the Website workflow (website.yml) builds website/
-# at the released commit and publishes it. The site is built with the crates of the same commit, so the framework and
+# at the released commit and publishes it (the Worker hermet-website on Cloudflare, https://hermet.app). The site is built with the crates of the same commit, so the framework and
 # what its website says about it are one release. If that part fails, the release stands; run the Website workflow by
 # hand on main to publish the site. The site alone, without a release, is published the same way.
 on:
@@ -96,6 +96,7 @@ jobs:
     needs: release
     permissions:
       contents: read
-      pages: write
-      id-token: write
     uses: ./.github/workflows/website.yml
+    # The token the Website workflow deploys with, and nothing else of this repository's secrets
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
