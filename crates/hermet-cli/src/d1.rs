@@ -822,7 +822,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     let credentials = Credentials::from_env()?;
-    let Some(checked) = deploy::guard(&dir, env.as_deref(), false, deploy::NO_API)? else {
+    let Some(checked) = deploy::guard(&dir, env.as_deref(), false, false, deploy::NO_API)? else {
         return Ok(ExitCode::from(1));
     };
     let (db, db_name) = match database(&checked, binding) {

@@ -49,19 +49,58 @@ pub(crate) struct Output {
     pub stdout: String,
 }
 
+/// What Cargo resolves the site's build script to (`cargo metadata` run in the site folder, so after Cargo has brought
+/// `Cargo.lock` in step with the manifests as they are now).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SiteCrates {
+    /// The folder of the `hermet-config` the site's build script is built with
+    pub config_dir: PathBuf,
+    /// The `hermet-build` the site's build script is built with (none when the site depends on `hermet-config` alone)
+    pub hermet_build: Vec<HermetBuild>,
+    /// The `Cargo.lock` those come from, relative to the site folder (`Cargo.lock`; `../Cargo.lock` for a member of a
+    /// workspace one folder up). Cargo names the workspace root; it is not worked out here
+    pub lock: String,
+}
+
+/// One `hermet-build` package as Cargo resolved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HermetBuild {
+    pub version: String,
+    /// Where it comes from (`git+https://…?tag=v0.1.0#<commit>`, `registry+…`). `None` for a path dependency
+    pub source: Option<String>,
+}
+
 /// Builds the runner if needed and runs it. `Err` when it could not be run at all (no `cloudflare.rs`, `hermet-config`
 /// not among the site's dependencies, `cloudflare.rs` does not compile): the text says what to do.
+#[cfg(test)]
 pub(crate) fn run(site: &Path, ask: Ask) -> Result<Output, String> {
-    let site = crate::canonical(site).map_err(|e| format!("cannot read the site folder {}: {e}", site.display()))?;
+    evaluate(site, ask).1
+}
+
+/// [`run`], and what Cargo resolved the site's build script to. That part is there whenever `cargo metadata` could be
+/// read, also when the configuration then could not be evaluated: a site on another version of Hermet is a likely reason.
+pub(crate) fn evaluate(site: &Path, ask: Ask) -> (Option<SiteCrates>, Result<Output, String>) {
+    let site = match crate::canonical(site) {
+        Ok(site) => site,
+        Err(e) => return (None, Err(format!("cannot read the site folder {}: {e}", site.display()))),
+    };
     let config = site.join(CONFIG_RS);
     if !config.is_file() {
-        return Err(format!("{} has no {CONFIG_RS} (the site's Cloudflare configuration)", site.display()));
+        return (None, Err(format!("{} has no {CONFIG_RS} (the site's Cloudflare configuration)", site.display())));
     }
-    let config_crate = hermet_config_dir(&site)?;
+    let crates = match site_crates(&site) {
+        Ok(crates) => crates,
+        Err((crates, e)) => return (crates, Err(e)),
+    };
+    let result = run_runner(&site, &config, &crates.config_dir, ask);
+    (Some(crates), result)
+}
+
+fn run_runner(site: &Path, config: &Path, config_crate: &Path, ask: Ask) -> Result<Output, String> {
     let runner = site.join(".hermet").join("config-runner");
     fs::create_dir_all(runner.join("src")).map_err(|e| format!("cannot create {}: {e}", runner.display()))?;
-    write_if_changed(&runner.join("Cargo.toml"), &runner_manifest(&config_crate))?;
-    write_if_changed(&runner.join("src").join("main.rs"), &runner_main(&config))?;
+    write_if_changed(&runner.join("Cargo.toml"), &runner_manifest(config_crate))?;
+    write_if_changed(&runner.join("src").join("main.rs"), &runner_main(config))?;
 
     let mut cargo = credentials::command("cargo");
     cargo.args(["run", "--quiet", "--manifest-path"]).arg(runner.join("Cargo.toml")).arg("--target-dir").arg(runner.join("target"));
@@ -84,7 +123,14 @@ pub(crate) fn run(site: &Path, ask: Ask) -> Result<Output, String> {
 }
 
 /// The folder of the `hermet-config` the site's build script is built with.
+#[cfg(test)]
 fn hermet_config_dir(site: &Path) -> Result<PathBuf, String> {
+    site_crates(site).map(|c| c.config_dir).map_err(|(_, e)| e)
+}
+
+/// What the site's build script is built with ([`SiteCrates`]). When `hermet-config` cannot be told (the error), the
+/// `hermet-build` found is still returned with it, if `cargo metadata` could be read.
+fn site_crates(site: &Path) -> Result<SiteCrates, (Option<SiteCrates>, String)> {
     let output = credentials::command("cargo")
         // --filter-platform: only the dependencies that are active for this machine. A build script (and what it links) is
         // built for the machine doing the build, so a dependency under [target.'cfg(windows)'.build-dependencies] counts
@@ -94,25 +140,32 @@ fn hermet_config_dir(site: &Path) -> Result<PathBuf, String> {
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
-        .map_err(|e| format!("cannot start cargo metadata: {e}"))?;
+        .map_err(|e| (None, format!("cannot start cargo metadata: {e}")))?;
     if !output.status.success() {
-        return Err(format!("cargo metadata failed in {} ({})", site.display(), output.status));
+        return Err((None, format!("cargo metadata failed in {} ({})", site.display(), output.status)));
     }
-    let text = String::from_utf8(output.stdout).map_err(|_| "cargo metadata printed text that is not UTF-8".to_string())?;
-    let metadata = Json::parse(&text).ok_or("cannot read the output of cargo metadata")?;
-    hermet_config_of(&metadata, &site.join("Cargo.toml"))
+    let text = String::from_utf8(output.stdout).map_err(|_| (None, "cargo metadata printed text that is not UTF-8".to_string()))?;
+    let metadata = Json::parse(&text).ok_or((None, "cannot read the output of cargo metadata".to_string()))?;
+    let manifest = site.join("Cargo.toml");
+    let hermet_build = hermet_build_of(&metadata, &manifest);
+    let lock = lock_from(site, metadata.get("workspace_root").and_then(Json::str).unwrap_or_default());
+    match hermet_config_of(&metadata, &manifest) {
+        Ok(config_dir) => Ok(SiteCrates { config_dir, hermet_build, lock }),
+        Err(e) => Err((Some(SiteCrates { config_dir: PathBuf::new(), hermet_build, lock }), e)),
+    }
 }
 
-/// Picks `hermet-config` out of `cargo metadata`'s output for the package whose manifest is `site_manifest`:
-/// the one reached from that package through a build dependency (directly, or through `hermet-build`), then through
-/// ordinary dependencies. That is the copy the site's build script links, which Cargo resolves to exactly one.
-///
-/// `metadata` must be filtered to this machine's platform (see [`hermet_config_dir`]), so a dependency that is declared
-/// for another target is not in the graph.
-///
-/// Searching all packages by name would be wrong in a workspace: another member may use another `hermet-config`
-/// (two found, though this site's is unambiguous), or be the only one that has it (found, though this site has none).
-fn hermet_config_of(metadata: &Json, site_manifest: &Path) -> Result<PathBuf, String> {
+/// `Cargo.lock` of the workspace root Cargo named, as a path relative to the site folder: `Cargo.lock` when the site is the
+/// root, `../Cargo.lock` one folder below it, and so on. The bare name when the root is not above the site.
+fn lock_from(site: &Path, workspace_root: &str) -> String {
+    let root = crate::canonical(Path::new(workspace_root)).unwrap_or_else(|_| PathBuf::from(workspace_root));
+    let up = site.strip_prefix(&root).map(|below| below.components().count()).unwrap_or(0);
+    format!("{}Cargo.lock", "../".repeat(up))
+}
+
+/// The packages the build script of the package at `site_manifest` links: reached from it through a build dependency, then
+/// through ordinary dependencies. `Err` when `cargo metadata` does not list that package.
+fn build_script_packages<'a>(metadata: &'a Json, site_manifest: &Path) -> Result<Vec<&'a Json>, String> {
     let packages = metadata.get("packages").map(Json::list).unwrap_or_default();
     let field = |p: &Json, key: &str| p.get(key).and_then(Json::str).unwrap_or_default().to_string();
     let Some(site_id) = packages.iter().find(|p| Path::new(&field(p, "manifest_path")) == site_manifest).map(|p| field(p, "id")) else {
@@ -143,7 +196,21 @@ fn hermet_config_of(metadata: &Json, site_manifest: &Path) -> Result<PathBuf, St
         queue.extend(deps_of(&id).into_iter().filter(|(_, _, normal)| *normal).map(|(id, _, _)| id));
         seen.push(id);
     }
-    let found: Vec<String> = packages.iter().filter(|p| field(p, "name") == "hermet-config" && seen.contains(&field(p, "id"))).map(|p| field(p, "manifest_path")).collect();
+    Ok(packages.into_iter().filter(|p| seen.contains(&field(p, "id"))).collect())
+}
+
+/// Picks `hermet-config` out of `cargo metadata`'s output for the package whose manifest is `site_manifest`:
+/// the one reached from that package through a build dependency (directly, or through `hermet-build`), then through
+/// ordinary dependencies. That is the copy the site's build script links, which Cargo resolves to exactly one.
+///
+/// `metadata` must be filtered to this machine's platform (see [`hermet_config_dir`]), so a dependency that is declared
+/// for another target is not in the graph.
+///
+/// Searching all packages by name would be wrong in a workspace: another member may use another `hermet-config`
+/// (two found, though this site's is unambiguous), or be the only one that has it (found, though this site has none).
+fn hermet_config_of(metadata: &Json, site_manifest: &Path) -> Result<PathBuf, String> {
+    let field = |p: &Json, key: &str| p.get(key).and_then(Json::str).unwrap_or_default().to_string();
+    let found: Vec<String> = build_script_packages(metadata, site_manifest)?.into_iter().filter(|p| field(p, "name") == "hermet-config").map(|p| field(p, "manifest_path")).collect();
     match found.as_slice() {
         [one] => Path::new(one).parent().map(Path::to_path_buf).ok_or_else(|| format!("unexpected manifest path {one}")),
         [] => Err(format!(
@@ -151,6 +218,19 @@ fn hermet_config_of(metadata: &Json, site_manifest: &Path) -> Result<PathBuf, St
         )),
         many => Err(format!("the site's build depends on more than one hermet-config ({}). Use one source for the Hermet crates", many.join(", "))),
     }
+}
+
+/// The `hermet-build` packages the site's build script links, as Cargo resolved them (the same graph as
+/// [`hermet_config_of`], so another workspace member's copy does not count). Empty when there is none or the site's
+/// package is not listed.
+fn hermet_build_of(metadata: &Json, site_manifest: &Path) -> Vec<HermetBuild> {
+    let field = |p: &Json, key: &str| p.get(key).and_then(Json::str).map(str::to_string);
+    build_script_packages(metadata, site_manifest)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|p| field(p, "name").as_deref() == Some("hermet-build"))
+        .map(|p| HermetBuild { version: field(p, "version").unwrap_or_default(), source: field(p, "source") })
+        .collect()
 }
 
 fn runner_manifest(config_crate: &Path) -> String {
@@ -369,6 +449,74 @@ fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
         assert_eq!(main_of(&b), "build/from-the-other-copy.js");
         // Two hermet-config packages are in the workspace, and neither is this member's
         assert!(run(&none, Ask::Modes).unwrap_err().starts_with("the site's build does not depend on hermet-config."));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The hermet-build of a site is the one Cargo resolves for that site (2026-11-30, from review of the first version, which
+    /// read Cargo.lock by hand): in a workspace whose lock file holds two, each member gets its own; a path dependency has no
+    /// source; the lock file is the workspace's, relative to the member, whatever lies in the member's folder; and a
+    /// manifest brought back in step is seen at once, though the lock file on disk still held the other version.
+    #[test]
+    fn a_site_gets_the_hermet_build_cargo_resolves_for_it() {
+        let root = std::env::temp_dir().join(format!("hermet-site-crates-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        // A hermet-build of another version in a git repository on this machine (Cargo gives it a source, as for a tag)
+        let other = root.join("other");
+        fs::create_dir_all(other.join("src")).unwrap();
+        fs::write(other.join("Cargo.toml"), "[package]\nname = \"hermet-build\"\nversion = \"9.9.9\"\nedition = \"2021\"\n").unwrap();
+        fs::write(other.join("src/lib.rs"), "").unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "init.defaultBranch=main"]).args(args).current_dir(&other).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "--quiet"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "hermet-build 9.9.9"]);
+        let from_git = format!("{{ git = {} }}", toml_string(&format!("file://{}", other.to_string_lossy().replace('\\', "/"))));
+        let from_path = format!("{{ path = {} }}", toml_string(&crates.join("hermet-build").to_string_lossy()));
+
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("Cargo.toml"), "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"2\"\n").unwrap();
+        let member = |name: &str, hermet_build: &str| {
+            let dir = work.join(name);
+            fs::create_dir_all(dir.join("src")).unwrap();
+            let config = toml_string(&crates.join("hermet-config").to_string_lossy());
+            fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"site-{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[build-dependencies]\nhermet-build = {hermet_build}\nhermet-config = {{ path = {config} }}\n")).unwrap();
+            fs::write(dir.join("src/lib.rs"), "").unwrap();
+            crate::canonical(&dir).unwrap()
+        };
+        let (a, b) = (member("a", &from_git), member("b", &from_path));
+        // A leftover lock file in a member's folder: Cargo uses the workspace's, so this one is not read
+        fs::write(a.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = \"hermet-build\"\nversion = \"1.2.3\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n").unwrap();
+
+        let of_a = site_crates(&a).unwrap();
+        assert_eq!(of_a.lock, "../Cargo.lock");
+        assert_eq!(of_a.hermet_build.len(), 1, "{of_a:?}");
+        assert_eq!(of_a.hermet_build[0].version, "9.9.9");
+        assert!(of_a.hermet_build[0].source.as_deref().is_some_and(|s| s.starts_with("git+file://")), "{of_a:?}");
+        // The other member, in the same lock file: its own copy, a path, so no source
+        let of_b = site_crates(&b).unwrap();
+        assert_eq!(of_b.hermet_build, [HermetBuild { version: env!("CARGO_PKG_VERSION").to_string(), source: None }]);
+        assert_eq!(of_b.config_dir, of_a.config_dir);
+        let lock = fs::read_to_string(work.join("Cargo.lock")).unwrap();
+        assert!(lock.contains("version = \"9.9.9\"") && lock.matches("name = \"hermet-build\"").count() == 2, "both are in the workspace's lock file: {lock}");
+
+        // The manifest of a is brought in step: the same call sees it, with the old version still in the lock file when it started
+        fs::write(a.join("Cargo.toml"), fs::read_to_string(a.join("Cargo.toml")).unwrap().replace(&from_git, &from_path)).unwrap();
+        assert!(fs::read_to_string(work.join("Cargo.lock")).unwrap().contains("version = \"9.9.9\""));
+        assert_eq!(site_crates(&a).unwrap().hermet_build, of_b.hermet_build);
+        assert!(!fs::read_to_string(work.join("Cargo.lock")).unwrap().contains("version = \"9.9.9\""));
+
+        // A site that is its own workspace root (only [workspace.dependencies], no bare [workspace] line) under a folder with
+        // another project's lock file: Cargo names the site's own folder
+        let alone = work.join("alone");
+        fs::create_dir_all(alone.join("src")).unwrap();
+        fs::write(alone.join("Cargo.toml"), fs::read_to_string(b.join("Cargo.toml")).unwrap().replace("site-b", "site-alone") + "\n[workspace.dependencies]\n").unwrap();
+        fs::write(alone.join("src/lib.rs"), "").unwrap();
+        let of_alone = site_crates(&crate::canonical(&alone).unwrap()).unwrap();
+        assert_eq!((of_alone.lock.as_str(), of_alone.hermet_build.as_slice()), ("Cargo.lock", of_b.hermet_build.as_slice()));
         let _ = fs::remove_dir_all(&root);
     }
 
