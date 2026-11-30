@@ -1577,10 +1577,14 @@ pub struct PageAt<D = Live, V = Closed, L = PageBody<Closed, Placed, Placed>> {
     _data: std::marker::PhantomData<(D, V)>,
 }
 
-/// What a [`PageAt`] holds until its cache is chosen.
-#[doc(hidden)]
+/// What a [`PageAt`] holds until its cache is chosen: the third type parameter of `PageAt`.
+///
+/// A site names it only where it names the type of a page in progress, in a function of its own:
+/// `fn with_site_cache<V: DocumentTemplate>(page: PageAt<Bundled, V, impl PageContents>) -> Page`. Hermet implements it
+/// (for a `PageBody`, and for a `load` function given to `Page::at`); its methods are Hermet's and are not called by a site.
 pub trait PageContents: Sized {
     /// The contents as the Renderer calls them.
+    #[doc(hidden)]
     fn into_body(self) -> PageBody<Closed, Placed, Placed>;
 
     /// The contents of a page generated at build time, as the Worker holds them. The Worker never renders such a page:
@@ -1593,6 +1597,7 @@ pub trait PageContents: Sized {
     /// What keeps the pages out, all three needed: this function does not touch the `load` function; `prerender` is
     /// inlined and does not use its `paths` on wasm32; nothing else in the Worker refers to either. No size is asserted;
     /// CI looks for a generated page's text in the Wasm of `examples/prerender-worker` (`ci.yml`).
+    #[doc(hidden)]
     fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
         self.into_body()
     }

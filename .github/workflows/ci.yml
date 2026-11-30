@@ -184,6 +184,8 @@ jobs:
           hermet build
           marker=HERMET_PRERENDER_WORKER_BODY
           grep -r -q "$marker" .hermet/public || { echo "$marker is not in the generated HTML: this check has nothing to look for" >&2; exit 1; }
+          # Without the file grep fails, and inside "if" that reads as "not found": the check would pass having looked at nothing
+          [ -f build/index_bg.wasm ] || { echo "build/index_bg.wasm is not there: this check has nothing to look in" >&2; exit 1; }
           if grep -q -a "$marker" build/index_bg.wasm; then
             echo "$marker is in build/index_bg.wasm: the Worker carries a page that is generated at build time (see PageContents::into_unused_body in crates/hermet/src/runtime.rs)" >&2; exit 1
           fi

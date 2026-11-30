@@ -57,8 +57,7 @@ impl Record {
             }
             files
         });
-        // The resolved configuration is written with its keys in order (a sorted table), so the same configuration gives the same text
-        Record { mode: mode.to_string(), config: hex(me.wrangler_json().as_bytes()), worker, public }
+        Record { mode: mode.to_string(), config: hex(config_text(me).as_bytes()), worker, public }
     }
 
     fn to_json(&self) -> String {
@@ -138,6 +137,22 @@ impl Record {
     }
 }
 
+/// The text the record's `config` is the hash of: everything of the mode's configuration that a build depends on.
+///
+/// Wrangler's settings, written with their keys in order (a sorted table), so the same configuration gives the same
+/// text; then the settings that are Hermet's own and are kept beside them. `web_analytics` is one: it changes the pages'
+/// Content Security Policy, which is written at build time, so artifacts built without it must not pass for a
+/// configuration that has it, nor the other way round (2026-11-30, found in review: only Wrangler's settings were
+/// hashed, and `deploy --no-build` took the earlier build). A setting that is off adds nothing, so a record made before
+/// the setting existed still matches.
+fn config_text(me: &Resolved) -> String {
+    let mut text = me.wrangler_json();
+    if me.web_analytics {
+        text.push_str("\nweb_analytics=true");
+    }
+    text
+}
+
 /// Removes the record (a build is starting: until it finishes, what is in the site folder is not one build's output).
 pub(crate) fn remove(dir: &Path) -> Result<(), String> {
     match fs::remove_file(dir.join(FILE)) {
@@ -154,6 +169,23 @@ mod tests {
     fn record(mode: &str, config: &str, worker: &[(&str, &str)], public: Option<&[(&str, &str)]>) -> Record {
         let map = |m: &[(&str, &str)]| m.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
         Record { mode: mode.to_string(), config: config.to_string(), worker: map(worker), public: public.map(map) }
+    }
+
+    /// What a build depends on is in the hash: Wrangler's settings, and Hermet's own beside them (web_analytics).
+    #[test]
+    fn the_configuration_hash_covers_hermets_own_settings() {
+        let of = |extra: &str| {
+            let json = format!("{{\"mode\":\"default\",\"wrangler\":{{\"name\":\"x\",\"main\":\"build/index.js\"}},\"assets\":{{}}{extra}}}");
+            let me = Resolved::from_config_json(&json, false).unwrap();
+            Record::of("default", &me, &BTreeMap::new(), None).config
+        };
+        let (off, on) = (of(""), of(",\"web_analytics\":true"));
+        assert_ne!(off, on, "a build without web_analytics must not pass for a configuration with it");
+        // Off, written or not, is the same configuration: records made before the setting existed still match
+        assert_eq!(off, of(",\"web_analytics\":false"));
+        let (built_off, now_on) = (record("default", &off, &[], None), record("default", &on, &[], None));
+        assert!(built_off.difference(&now_on).is_some_and(|why| why.contains("configuration of mode default")));
+        assert!(now_on.difference(&built_off).is_some());
     }
 
     #[test]
