@@ -255,7 +255,7 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     let deploy = deploy || env.is_some();
     // A site that is not configured in cloudflare.rs alone is not checked any further: its configuration would be a guess
     let files = target::diagnose_config_files(&dir);
-    let found = if files.is_empty() { gather_rust(&dir, env.as_deref(), deploy, true).0 } else { files };
+    let found = if files.is_empty() { gather_rust(&dir, env.as_deref(), deploy, true, true).0 } else { files };
     let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
     let warnings = found.len() - errors;
 
@@ -320,16 +320,23 @@ fn config_code(code: &str) -> &'static str {
 /// When the configuration cannot be evaluated (it does not compile, the mode is not registered, a value is wrong), that is
 /// reported and the checks that do not need it (templates, CSS, static files, Client Island JS) still run.
 /// Returns the diagnostics and the resolved environment of the checked mode, if it could be evaluated.
-pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_build_tools: bool) -> (Vec<Diagnostic>, Option<target::Resolved>) {
+///
+/// `hermet_version`: also warn when the site builds with another version of Hermet than this command ([`site_version`]).
+pub(crate) fn gather_rust(dir: &Path, mode: Option<&str>, deploy: bool, with_build_tools: bool, hermet_version: bool) -> (Vec<Diagnostic>, Option<target::Resolved>) {
     use config_runner::{Ask, CONFIG_RS};
-    // First, whether the site builds with the same Hermet as this command (a warning): what follows is this command's checks
-    let mut found = site_version::diagnose(dir);
+    let mut found = Vec::new();
     // The mode the site-wide checks (and, with `deploy`, the deploy checks) run on
     let target_mode = mode.unwrap_or("default");
     // The results (`ok` records) printed for the checked mode. Exactly one is an answer: the site's own code runs in the
     // runner and can print too, so none, two, or one for a mode that was not asked for is never read as the configuration
     let mut answers: Vec<String> = Vec::new();
-    match config_runner::run(dir, if let Some(m) = mode { Ask::Mode(m) } else { Ask::All }) {
+    let (site_crates, evaluated) = config_runner::evaluate(dir, if let Some(m) = mode { Ask::Mode(m) } else { Ask::All });
+    // First, whether the site builds with the same Hermet as this command (a warning): what follows is this command's
+    // checks. Taken from what Cargo resolved just now, so also when the configuration below could not be evaluated
+    if let (true, Some(site_crates)) = (hermet_version, &site_crates) {
+        found.extend(site_version::diagnose_once(site_crates));
+    }
+    match evaluated {
         Err(e) => found.push(Diagnostic::new("config.unevaluated", CONFIG_RS, e)),
         Ok(out) => {
             // One JSON record per line (hermet_config::run_cli). What a record is about is in its fields

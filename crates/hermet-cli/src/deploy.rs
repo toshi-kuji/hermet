@@ -110,14 +110,17 @@ impl Words {
 /// The configuration is evaluated once here, for the chosen mode, and that one result is both what the checks ran on and
 /// what is sent ([`crate::gather_rust`] takes it only when the evaluation printed exactly one result, for that mode). It is
 /// not evaluated again and no stored file is read.
-pub(crate) fn guard(dir: &Path, env: Option<&str>, will_build: bool, stopped: &str) -> Result<Option<Checked>, String> {
+///
+/// `hermet_version`: also warn when the site builds with another version of Hermet than this command (the commands that
+/// check the site's code or build it; not `secret put` or `d1 migrate`).
+pub(crate) fn guard(dir: &Path, env: Option<&str>, will_build: bool, hermet_version: bool, stopped: &str) -> Result<Option<Checked>, String> {
     let files = target::diagnose_config_files(dir);
     if !files.is_empty() {
         print_text(&files);
         println!("Problems: {}. {stopped}", files.len());
         return Ok(None);
     }
-    let (mut found, resolved) = crate::gather_rust(dir, env, true, false);
+    let (mut found, resolved) = crate::gather_rust(dir, env, true, false, hermet_version);
     let mut worker_build = None;
     if will_build {
         let (tool, path) = match &resolved {
@@ -332,7 +335,7 @@ pub(crate) struct Built {
 /// checks, before the build record is removed and before anything is built: a site it cannot serve is not built first.
 pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, unsupported: impl Fn(&Resolved, &str) -> Result<Option<String>, String>) -> Result<Option<Built>, String> {
     const STOPPED: &str = "Nothing was started";
-    let Some(Checked { me, worker_build, mode, .. }) = guard(dir, env, !no_build, STOPPED)? else {
+    let Some(Checked { me, worker_build, mode, .. }) = guard(dir, env, !no_build, true, STOPPED)? else {
         return Ok(None);
     };
     if let Some(why) = unsupported(&me, &mode)? {
@@ -374,7 +377,7 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     if let Some(extra) = rest.first() {
         return Err(format!("build: unexpected argument: {extra}"));
     }
-    let Some(Checked { me, worker_build, mode, .. }) = guard(&dir, env.as_deref(), true, "Nothing was built")? else {
+    let Some(Checked { me, worker_build, mode, .. }) = guard(&dir, env.as_deref(), true, true, "Nothing was built")? else {
         return Ok(ExitCode::from(1));
     };
     // From here until the record is written again, what is in the site folder is not one finished build's output
@@ -403,7 +406,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     if no_build {
         println!("--no-build: skipping the build and static generation. Deploying the existing build/ and {PUBLIC_DIR} as they are");
     }
-    let Some(Checked { me, worker_build, mode, words }) = guard(&dir, env.as_deref(), !no_build, NO_API)? else {
+    let Some(Checked { me, worker_build, mode, words }) = guard(&dir, env.as_deref(), !no_build, true, NO_API)? else {
         return Ok(ExitCode::from(1));
     };
     let name = worker_name(&me)?;
@@ -624,7 +627,7 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
     }
     let credentials = Credentials::from_env()?;
     // Same checks as deploy (no build tools needed)
-    let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, NO_API)? else {
+    let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, false, NO_API)? else {
         return Ok(ExitCode::from(1));
     };
     let name = worker_name(&me)?;
