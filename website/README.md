@@ -1,25 +1,26 @@
 # The Hermet website
 
-The landing page of Hermet, built with Hermet (the released `v0.1.0`, named in `Cargo.toml`).
+The landing page of Hermet, built with Hermet: the crates of this repository at the same commit (`Cargo.toml` names
+them by path), so the site always uses the Hermet it describes.
 
 The page is the same for every visitor, so all of it is shared HTML, generated at build time (static generation,
 with the render program in the site's own package). What moves on it is done by Client Islands in the browser.
-
-The site is written for `v0.1.0`, where the render program (`src/bin/render.rs`, `prerender` in `src/lib.rs`) repeats by
-hand what the manifest says, and the page has a `view()` beside its `load()`. Since 2026-11-30 Hermet's `main` branch
-generates from the manifest alone (`hermet::render_main!`, as `examples/prerender-worker` there). This site moves to that
-form with the next release: do not copy the render program from here.
+The manifest (`src/manifest.rs`) says which page is generated, and the render program is one line
+(`src/bin/render.rs`: `hermet::render_main!`).
 
 ## Build and look at it
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install --git https://github.com/toshi-kuji/hermet --tag v0.1.0 hermet-cli --locked   # the hermet command
+cargo install --path crates/hermet-cli --locked   # the hermet command of this checkout (run at the repository root)
 cd website
 hermet check                 # configuration, templates, CSS, Client Island JS
 hermet build                 # the Worker, then the page, natively: .hermet/public
 hermet dev --no-build        # serves it at http://127.0.0.1:8787, with the page's headers (its CSP included)
 ```
+
+A site outside this repository depends on a released Hermet instead (`hermet new` writes that): install the CLI with
+`cargo install --git https://github.com/toshi-kuji/hermet --tag v0.2.0 hermet-cli --locked`.
 
 ## What is where
 
@@ -70,8 +71,8 @@ applied, and the script is not needed.
 `@fontsource-variable/geist` 5.3.0 and `@fontsource/ibm-plex-mono` 5.3.0 packages. Both are under the SIL Open Font
 License 1.1: `licenses/Geist-OFL.txt` and `licenses/IBM-Plex-Mono-OFL.txt`.
 
-## Moving to a new release of Hermet
+## Publishing
 
-The version is written in four places, and they move together: the three dependencies in `Cargo.toml` (then
-`cargo update` for `Cargo.lock`), `HERMET_TAG` in `.github/workflows/website.yml`, the install line the page shows
-(`src/components/start_commands.html`), and the install line above.
+The site is published with a release of Hermet (the Release workflow publishes the site of the released commit), or
+alone, by running the Website workflow by hand on `main`. Merging a change here publishes nothing by itself. The
+steps of a release, the places that name the version among them, are in `AGENTS.md`.

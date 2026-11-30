@@ -13,7 +13,7 @@ use crate::Args;
 /// The Hermet repository. Used unless `--hermet-path` is given, at the tag of this CLI's own version ([`HERMET_TAG`]):
 /// the crates a new site builds with are the ones this `hermet` was released with.
 const HERMET_GIT: &str = "https://github.com/toshi-kuji/hermet";
-/// The tag of this CLI's version in [`HERMET_GIT`] (`v0.1.0`).
+/// The tag of this CLI's version in [`HERMET_GIT`] (`v0.2.0` for the CLI of version 0.2.0).
 const HERMET_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 /// The workers-rs used by the site. Pinned to the same commit as Hermet (the workspace Cargo.toml).
 const WORKER_DEP: &str = r#"{ git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0" }"#;

@@ -14,10 +14,29 @@ workflow: .github/workflows/release.yml   ref: main   inputs: { version: "vX.Y.Z
 ```
 
 The workflow makes the release and its tag on the commit it ran on, with its own token, after checking that every
-crate under `crates/` has that version. Before releasing a new version: set `version` in every `crates/*/Cargo.toml`,
-update the two `Cargo.lock` files (the root one and `crates/hermet-cli/Cargo.lock`), and change the tag in the README's
-install line. `hermet new` writes a new site's dependency on Hermet at the tag of the CLI's own version, so the tag and
-the crates' version must be the same.
+crate under `crates/` has that version. `notes` goes above the list of merged pull requests GitHub writes: give a
+summary of the release there, in a few lines of Markdown.
 
-The website (`website/`) builds against a released tag, so it does not move with a release by itself. After the
-release, move it in a change of its own: `website/README.md` lists the places that name the version.
+Before releasing a new version, in one pull request:
+
+- set `version` in every `crates/*/Cargo.toml`, and in `website/Cargo.toml`;
+- update the three `Cargo.lock` files (the root one, `crates/hermet-cli/Cargo.lock` and `website/Cargo.lock`);
+- change the tag in the install lines: the README's, `website/README.md`'s, and the one the website shows
+  (`website/src/components/start_commands.html`).
+
+`hermet new` writes a new site's dependency on Hermet at the tag of the CLI's own version, so the tag and the crates'
+version must be the same.
+
+## The website
+
+The website (`website/`) is built with the crates of this repository at the same commit (paths in its `Cargo.toml`).
+A change to the framework that the site or its text must follow changes the site in the same pull request; the
+Website workflow builds the site for every pull request that touches `crates/` or `website/`.
+
+It is published in two ways, and only these:
+
+- **with a release**: the Release workflow publishes the site of the released commit after it has made the release;
+- **the site alone**: run the Website workflow by hand on `main` (`workflow: .github/workflows/website.yml   ref: main`),
+  for a correction that should not wait for a release.
+
+Merging a change to `website/` publishes nothing by itself.
