@@ -1546,7 +1546,12 @@ pub struct Page {
     tags: fn(&RouteParams) -> Vec<String>,
     only_for: Option<Vec<Member>>,
     redirect: Option<RedirectFn>,
-    /// `Page::prerender`: the list of URLs turned into HTML at build time. If present, the production Gate returns 404 without calling Load
+    /// `Page::prerender`: the list of URLs turned into HTML at build time. If present, the production Gate returns 404 without calling Load.
+    ///
+    /// **In the Worker (wasm32) only `is_some()` means anything.** `.prerender(…)` stores a stand-in there that returns an
+    /// empty list, and a stand-in `load` in `body` that returns an error, so that the Worker does not carry the pages
+    /// ([`PageContents::into_unused_body`]). The real list and the real `load` exist natively, in the render program
+    /// ([`App::write_prerendered`]). Code that needs the generated URLs in the Worker cannot take them from here.
     prerender: Option<PrerenderFn>,
 }
 
@@ -1584,6 +1589,10 @@ pub trait PageContents: Sized {
     /// template only it uses, out of the Wasm (2026-11-30: 17 chapters of the website's guide were 200 KB of a Worker
     /// that could not serve them). The Server Islands of the view are kept: a page that has any is refused at startup,
     /// and that check counts them.
+    ///
+    /// What keeps the pages out, all three needed: this function does not touch the `load` function; `prerender` is
+    /// inlined and does not use its `paths` on wasm32; nothing else in the Worker refers to either. No size is asserted;
+    /// CI looks for a generated page's text in the Wasm of `examples/prerender-worker` (`ci.yml`).
     fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
         self.into_body()
     }
@@ -1784,7 +1793,11 @@ macro_rules! direct_load {
                 PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
             }
             fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
-                let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| Box::pin(async { Ok(None) }));
+                // Never called: the Gate answers 404 for such a page before the Renderer. An error, not a 404 of its
+                // own, so that a later change that does call it is seen
+                let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
+                    Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
+                });
                 PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
             }
         }
