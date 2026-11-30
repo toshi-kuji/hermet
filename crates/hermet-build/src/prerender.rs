@@ -244,7 +244,8 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
         (opts.progress)(&format!("removed {} files applied by the previous prerender (HTML and files placed by post-processing) and {} header rules", removed.0, removed.1));
     }
 
-    // 1. Build the site
+    // 1. Build the site. If a build of another profile wrote the public directory with other folders than the site has now, the build script runs again
+    crate::rebuild_if_public_is_stale(root).map_err(|e| at(Step::Build)(format!("cannot write {}: {e}", crate::REBUILD_STAMP)))?;
     (opts.progress)(&format!("1. {}", cfg.build.join(" ")));
     command(root, build, &mode, Some(lock)).map_err(at(Step::Build))?;
     // With no files to serve, hermet-build does not create .hermet/public

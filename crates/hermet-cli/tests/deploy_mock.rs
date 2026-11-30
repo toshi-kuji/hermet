@@ -309,6 +309,12 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     assert_eq!(routes[..3], ["PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
     assert!(!routes.iter().any(|r| r.contains("assets")), "the public file API is not called: {routes:?}");
     assert!(!metadata(&mock.find("PUT /workers/scripts/plain")[0]).contains("\"assets\""));
+    // The site has neither static/ nor public/: a second deploy with nothing changed does not run the build script, so the site crate
+    // is not compiled again (2026-11-30. Before, both folders were watched while missing and cargo ran the build script every time)
+    assert!(out.contains("Compiling plain "), "the first build compiles the site crate: {out}");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&plain, None, &mock);
+    assert!(ok && !out.contains("Compiling plain "), "nothing changed, so the site crate is not compiled again: {out}");
     let _ = fs::remove_dir_all(&base);
 
     // 2. Public files without static generation (the shop: Client Island JS served from Static Assets). Deployed to the shop's mode dev
@@ -451,6 +457,20 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     let (ok, out) = deploy(&shop, dev, &mock);
     assert!(ok, "{out}");
     assert!(!public.join("robots.txt").exists());
+    assert!(!mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().contains("robots.txt"));
+    // The reverse (added in review): public/ is created, only the check's build (dev profile) sees it and writes its file to the
+    // public directory, and public/ is removed before the deploy. The release build is started with the same folders as its
+    // last run, so cargo alone would skip its build script and the file would stay and be sent. The public directory says which
+    // folders it was written with, and the deploy has the build script run when the site no longer has them
+    fs::create_dir_all(shop.join("public")).unwrap();
+    fs::write(shop.join("public/robots.txt"), "User-agent: *\n").unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["check", "--mode", "dev", "--full"]).envs(SHOP_DEV).current_dir(&shop).output().unwrap();
+    assert!(checked.status.success() && public.join("robots.txt").is_file(), "the check's build wrote the file: {}", String::from_utf8_lossy(&checked.stderr));
+    fs::remove_dir_all(shop.join("public")).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    assert!(!public.join("robots.txt").exists(), "the file of a removed public/ is not left in the public directory");
     assert!(!mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().contains("robots.txt"));
     let _ = fs::remove_dir_all(&shop);
 

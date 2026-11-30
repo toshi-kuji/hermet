@@ -420,6 +420,7 @@ pub(crate) fn worker_build_tool_of(dir: &Path, me: &target::Resolved, install: b
 
 /// Macro checks (typos in template fields and the like). Output is shown as is (to stderr in JSON mode).
 fn cargo_check(dir: &Path, json: bool, mode: &str) -> Result<bool, String> {
+    hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
     cargo_check_command(dir, json, mode).status().map(|s| s.success()).map_err(|e| format!("cannot start cargo: {e}"))
 }
 

@@ -206,6 +206,8 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
                 Some(bin) => argv[0] = bin.to_string_lossy().into_owned(),
                 None => return Err("the worker-build executable was not determined (the checks did not run)".to_string()),
             }
+            // The public directory is one for every profile: if a build of another profile wrote it with other folders than the site has now, the build script runs again
+            hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
             let status = build_process(&argv, dir, mode).status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
             if !status.success() {
                 println!("Failed: build. {stopped}");

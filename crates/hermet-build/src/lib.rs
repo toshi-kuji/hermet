@@ -229,6 +229,8 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
     };
     fs::write(out.join(BINDINGS_RS), bindings).map_err(|e| format!("cannot write {BINDINGS_RS}: {e}"))?;
     // static/ is checked in every build (the same mistake also stops a native build)
+    // Which of the two folders are there, looked at once, before their files are read (written down below: PUBLIC_BUILT_WITH)
+    let folders = public_folders(root);
     let files = collect_static(root).map_err(|e| format!("problems in static/\n{e}"))?;
     let fixed = collect_fixed(root).map_err(|e| format!("problems in {FIXED_DIR}/\n{e}"))?;
     // Write to the public directory (.hermet/public) only in a Worker (wasm32) build (2026-11-22, proposal 3 in learn-workers-rs's
@@ -240,6 +242,7 @@ fn build(root: &Path, out: &Path, config: ConfigSource, target_arch: Option<&str
     watch_rebuild_stamp(root);
     // Write the public files to .hermet/public/ (served by Static Assets): static/ under hashed names, public/ under their own names
     write_static(root, &files, &fixed).map_err(|e| format!("cannot write the static/ and {FIXED_DIR}/ files: {e}"))?;
+    fs::write(root.join(PUBLIC_BUILT_WITH), &folders).map_err(|e| format!("cannot write {PUBLIC_BUILT_WITH}: {e}"))?;
     // If @font-face is configured to go in a separate file, write that too
     if let Some(css) = collect_site_css(root).ok().and_then(|s| s.font_css) {
         let to = root.join(PUBLIC_DIR).join(font_css_url(&css).trim_start_matches('/'));
@@ -907,8 +910,31 @@ pub fn public_folders(root: &Path) -> String {
     PUBLIC_FOLDERS.iter().filter(|f| fs::symlink_metadata(root.join(f)).is_ok()).copied().collect::<Vec<_>>().join(",")
 }
 
+/// Where a build that wrote the public directory writes down which of `static/` and `public/` it wrote it with (path
+/// relative to the site folder; the value of [`public_folders`]).
+///
+/// `.hermet/public` is one folder for every kind of build, while cargo keeps [`FOLDERS_ENV`] for each kind. So a build of
+/// another profile can write a file there that the release build never hears of (2026-11-30, found in review): `public/`
+/// is created, `hermet check --full` (dev profile) writes its file, `public/` is removed, and the release build is started
+/// with the same value as its last run, so its build script is skipped and the file stays, and is deployed.
+/// [`rebuild_if_public_is_stale`] closes this with what was written here.
+pub const PUBLIC_BUILT_WITH: &str = ".hermet/public-folders";
+
+/// Called by the commands before they start a build of the site: if the public directory was last written with other
+/// folders than the site has now ([`PUBLIC_BUILT_WITH`]), has the build scripts run again by setting the time of
+/// [`REBUILD_STAMP`], which the Worker build of every profile watches. `true` if it did. With nothing written down (no
+/// build wrote the public directory yet) nothing is done.
+pub fn rebuild_if_public_is_stale(root: &Path) -> std::io::Result<bool> {
+    let Ok(built_with) = fs::read_to_string(root.join(PUBLIC_BUILT_WITH)) else { return Ok(false) };
+    if built_with == public_folders(root) {
+        return Ok(false);
+    }
+    request_rebuild(root)?;
+    Ok(true)
+}
+
 /// Has the next Worker build run its build script again: sets the time of [`REBUILD_STAMP`] to now.
-pub fn request_rebuild(root: &Path) -> std::io::Result<()> {
+pub(crate) fn request_rebuild(root: &Path) -> std::io::Result<()> {
     let stamp = root.join(REBUILD_STAMP);
     fs::create_dir_all(stamp.parent().unwrap())?;
     fs::OpenOptions::new().create(true).truncate(false).write(true).open(&stamp)?.set_modified(std::time::SystemTime::now())
@@ -2169,6 +2195,34 @@ type = "worker"
             fs::write(root.join("public").join(format!("n{n}.png")), b"x").unwrap();
         }
         assert!(collect_fixed(&root).unwrap_err().contains(&format!("{} files, and at most {FIXED_MAX_FILES}", FIXED_MAX_FILES + 1)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The public directory written with other folders than the site has now (by a build of another profile) asks every profile for its build script
+    #[test]
+    fn a_public_directory_built_with_other_folders_asks_for_a_rebuild() {
+        let root = std::env::temp_dir().join(format!("hermet-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".hermet")).unwrap();
+        let stamp = root.join(REBUILD_STAMP);
+        // Nothing written down: nothing is done
+        assert!(!rebuild_if_public_is_stale(&root).unwrap() && !stamp.exists());
+        // public/ was there when a build wrote the public directory, and is gone now
+        fs::write(root.join(PUBLIC_BUILT_WITH), "public").unwrap();
+        assert!(rebuild_if_public_is_stale(&root).unwrap());
+        assert!(stamp.metadata().unwrap().modified().unwrap().elapsed().unwrap() < std::time::Duration::from_secs(60));
+        fs::remove_file(&stamp).unwrap();
+        // The same folders: nothing is touched
+        for (make, value) in [("", ""), ("public", "public"), ("static", "static,public")] {
+            if !make.is_empty() {
+                fs::create_dir_all(root.join(make)).unwrap();
+            }
+            fs::write(root.join(PUBLIC_BUILT_WITH), value).unwrap();
+            assert!(!rebuild_if_public_is_stale(&root).unwrap() && !stamp.exists(), "{value:?}");
+        }
+        // A folder that was not there when it was written
+        fs::write(root.join(PUBLIC_BUILT_WITH), "static").unwrap();
+        assert!(rebuild_if_public_is_stale(&root).unwrap() && stamp.exists());
         let _ = fs::remove_dir_all(&root);
     }
 
