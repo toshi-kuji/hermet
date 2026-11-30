@@ -150,7 +150,8 @@ fn version_is_printed() {
     assert_eq!(lines.len(), 3, "{text}");
     assert_eq!(lines[0], format!("hermet {}", env!("CARGO_PKG_VERSION")));
     let workerd = lines[1].strip_prefix("workerd ").expect("workerd line");
-    assert!(workerd.split('.').count() == 3 && workerd.bytes().all(|c| c.is_ascii_digit() || c == b'.'), "{workerd}");
+    let parts: Vec<&str> = workerd.split('.').collect();
+    assert!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit())), "{workerd}");
     let rev = lines[2].strip_prefix("worker-build ").and_then(|l| l.strip_suffix(" (workers-rs)")).expect("worker-build line");
     assert!(rev.len() == 7 && rev.bytes().all(|c| c.is_ascii_hexdigit()), "{rev}");
     assert_eq!(run(&["-V"]), (code, text.clone(), errors));

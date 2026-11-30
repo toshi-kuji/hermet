@@ -37,7 +37,8 @@ use hermet_build::{credentials, diag::json_string, prerender, target, target::Bu
 
 const USAGE: &str = "Usage:
   hermet --version   (or -V)
-      Print the version of hermet, then the workerd and the worker-build it is tested with and uses
+      Print the version of hermet, then the workerd and the worker-build pinned in it (the versions it is tested
+      with and downloads; not read from the executables that run, which HERMET_WORKERD_BIN or the build command can change)
   hermet new <project> [--hermet-path <path to the Hermet repository>]
       Create a minimal Hermet project in the folder <project>
   hermet check [--deploy] [--mode <name>] [--format text|json] [--full] [--dir <site folder>]
@@ -193,9 +194,12 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 }
 
 /// What `hermet --version` prints. The first line is the one scripts read (`hermet <version>`: the version of this
-/// executable, which is also the tag `hermet new` writes into a new site, `v<version>`). The other two are the pinned tools
-/// the answers of `hermet dev` and of a build depend on: the workerd `hermet dev` downloads, and the commit of workers-rs
-/// whose worker-build is used (the first 7 characters, as the messages about worker-build show it).
+/// executable, which is also the tag `hermet new` writes into a new site without `--hermet-path`, `v<version>`). The other
+/// two are the pins compiled into it, the versions it is tested with: the workerd `hermet dev` downloads, and the commit of
+/// workers-rs whose worker-build it installs for itself (the first 7 characters, as the messages about worker-build show
+/// it). They are constants, not read from what runs: with `HERMET_WORKERD_BIN` set `hermet dev` runs that executable
+/// whatever its version, and a build uses a worker-build on `PATH` with the expected version number, also one whose origin
+/// cannot be verified (with the warning `tool.worker_build_unverified`).
 fn version_text() -> String {
     format!("hermet {}\nworkerd {}\nworker-build {} (workers-rs)", env!("CARGO_PKG_VERSION"), workerd::VERSION, &hermet_build::WORKER_BUILD_REV[..7])
 }
