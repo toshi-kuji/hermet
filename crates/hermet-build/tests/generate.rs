@@ -262,8 +262,6 @@ fn generate_is_callable_as_a_library() {
     let copy = copy_sample(Path::new(env!("CARGO_TARGET_TMPDIR")), "guide", "twice", r#"["true"]"#, Some("render"));
     fs::create_dir_all(copy.join("static/img")).unwrap();
     fs::write(copy.join("static/img/dot.png"), b"png").unwrap();
-    // public/ is watched like static/: with the folder there (empty), the second run's build skips the build script
-    fs::create_dir_all(copy.join("public")).unwrap();
     let guide = |p: &str| copy.join("content/guide/part3-handlers").join(p);
     let html_of = |p: &str| copy.join(".hermet/public/guide/part3-handlers").join(p).join("index.html");
     let original = fs::read_to_string(guide("3-6-connect-tcp.md")).unwrap();

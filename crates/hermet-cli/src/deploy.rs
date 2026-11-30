@@ -204,6 +204,8 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
                 Some(bin) => argv[0] = bin.to_string_lossy().into_owned(),
                 None => return Err("the worker-build executable was not determined (the checks did not run)".to_string()),
             }
+            // A static/ or public/ created or removed since the last build: cargo watches only the folders that were there
+            hermet_build::notice_public_folders(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
             let status = build_process(&argv, dir, mode).status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
             if !status.success() {
                 println!("Failed: build. {stopped}");

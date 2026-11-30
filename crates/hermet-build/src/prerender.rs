@@ -241,7 +241,8 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
         (opts.progress)(&format!("removed {} files applied by the previous prerender (HTML and files placed by post-processing) and {} header rules", removed.0, removed.1));
     }
 
-    // 1. Build the site
+    // 1. Build the site. A static/ or public/ created or removed since the last build has its build script run again
+    crate::notice_public_folders(root).map_err(|e| at(Step::Build)(format!("cannot write {}: {e}", crate::REBUILD_STAMP)))?;
     (opts.progress)(&format!("1. {}", cfg.build.join(" ")));
     command(root, build, &mode, Some(lock)).map_err(at(Step::Build))?;
     // With no files to serve, hermet-build does not create .hermet/public
@@ -375,8 +376,7 @@ fn restore_previous(hermet: &Path, public: &Path) -> Result<(), String> {
     }
     let _ = fs::remove_dir_all(&failed);
     // The restored public files were not written from the current sources (e.g. a run that changed an image in static/). Make the next build rebuild them
-    let stamp = hermet.parent().unwrap_or(hermet).join(crate::REBUILD_STAMP);
-    fs::OpenOptions::new().create(true).truncate(false).write(true).open(&stamp).and_then(|f| f.set_modified(std::time::SystemTime::now())).map_err(e)?;
+    crate::request_rebuild(hermet.parent().unwrap_or(hermet)).map_err(e)?;
     discard_previous(hermet);
     Ok(())
 }

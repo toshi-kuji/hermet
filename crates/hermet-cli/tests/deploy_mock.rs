@@ -314,10 +314,8 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     // 2. Public files without static generation (the shop: Client Island JS served from Static Assets). Deployed to the shop's mode dev
     let shop = site("shop", "shop", "");
     let dev = Some("dev");
-    // Put an empty static/ and public/ in place (hermet-build watches both. Without them, cargo runs the build script every time and rewrites the public directory.
-    // With them, runs with unchanged sources skip the build script and leave the public directory alone. The "leftover file" in 3 happens on such a skipped run)
-    fs::create_dir_all(shop.join("static")).unwrap();
-    fs::create_dir_all(shop.join("public")).unwrap();
+    // The shop has neither static/ nor public/, and the build script watches neither, so a run with unchanged sources skips the build
+    // script and leaves the public directory alone. The "leftover file" in 3 happens on such a skipped run
     let mock = Mock::start(false);
     let (ok, out) = deploy(&shop, dev, &mock);
     assert!(ok, "{out}");
@@ -432,6 +430,25 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     let routes = mock.routes();
     assert!(routes.iter().any(|r| r.starts_with("POST /workers/assets/upload")), "{routes:?}");
     assert!(!routes.iter().any(|r| r.starts_with(&format!("PUT /workers/scripts/{name}"))), "the Worker is not sent: {routes:?}");
+
+    // 7. public/ created with no change to the sources (2026-11-30): the build script watches only the folders that were there, so
+    //    cargo alone would skip it, as in 3. The CLI sees that the folder is new and has the build script run: the file is built and sent.
+    //    Removed again, the file is gone from the public directory and from what is sent
+    fs::create_dir_all(shop.join("public")).unwrap();
+    fs::write(shop.join("public/robots.txt"), "User-agent: *\n").unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    assert_eq!(fs::read_to_string(public.join("robots.txt")).unwrap(), "User-agent: *\n");
+    assert!(mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().contains("\"/robots.txt\""), "{:?}", mock.routes());
+    assert_eq!(fs::read_to_string(shop.join(hermet_build::WATCHED_FOLDERS)).unwrap(), "public\n");
+    fs::remove_dir_all(shop.join("public")).unwrap();
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&shop, dev, &mock);
+    assert!(ok, "{out}");
+    assert!(!public.join("robots.txt").exists());
+    assert!(!mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().contains("robots.txt"));
+    assert_eq!(fs::read_to_string(shop.join(hermet_build::WATCHED_FOLDERS)).unwrap(), "");
     let _ = fs::remove_dir_all(&shop);
 
     // 4. Static generation (rendered by a Worker; no prerender settings in Cargo.toml). Mode default
