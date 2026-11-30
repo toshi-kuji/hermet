@@ -30,7 +30,7 @@ pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prerender::write_prerendered;
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
-pub use route::{best_match, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
+pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
 pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
 
@@ -49,6 +49,9 @@ pub struct Generated {
     pub csp: &'static str,
     /// External origins a form submission may redirect to (`form_redirects` in Cargo.toml). The same normalized list as the CSP `form-action`
     pub form_redirects: &'static [&'static str],
+    /// The URLs of the files in the site's `public/` (`/favicon.ico`). Static Assets answers them before the Worker runs,
+    /// so the manifest stops a route written at one of them
+    pub fixed_files: &'static [&'static str],
 }
 
 static HEAD: OnceLock<&'static str> = OnceLock::new();

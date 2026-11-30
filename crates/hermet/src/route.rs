@@ -126,7 +126,23 @@ pub fn reserved_path(path: &str) -> bool {
     RESERVED_SEGMENTS.contains(&first)
 }
 
+/// Why a route cannot be written at `pattern`: a file in the site's `public/` is served at the same URL (`fixed_files`, from the build).
+/// Static Assets answers a file's URL before the Worker runs, so the route would never be reached. `None` if there is no such file.
+/// Only a route without `{param}` is compared: `/{slug}` beside `public/robots.txt` is allowed, and `/robots.txt` is the file.
+/// Compares without building strings (the manifest may be built per request).
+pub fn fixed_file_refusal(kind: &str, pattern: &Pattern, fixed_files: &[&str]) -> Option<String> {
+    let file = fixed_files.iter().find(|file| pattern.is_path(file))?;
+    Some(format!("{kind} path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them"))
+}
+
 impl Pattern {
+    /// Whether the route has no `{param}` and is written exactly as `path` (`/robots.txt`).
+    pub fn is_path(&self, path: &str) -> bool {
+        let Some(rest) = path.strip_prefix('/') else { return false };
+        let mut segments = rest.split('/');
+        self.0.iter().all(|s| matches!((s, segments.next()), (Segment::Fixed(f), Some(p)) if f == p)) && segments.next().is_none()
+    }
+
     /// Parses a path written in the manifest. Unreachable routes and broken `{param}` stop where they are written (added 2026-11-18 after a review comment):
     /// - Starts with `/`. Except for `/` alone, empty segments (trailing `/`, `//`) are not allowed (the Gate 308-redirects to the normalized path, so they are unreachable)
     /// - No `?` or `#` (they are not part of a path)
@@ -245,6 +261,20 @@ pub fn best_match<'a, T>(routes: impl IntoIterator<Item = (&'a Pattern, T)>, pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A route written at the URL of a file in public/ stops; a route with {param} that would also match it does not
+    #[test]
+    fn a_route_at_a_fixed_file_is_refused() {
+        let files = ["/robots.txt", "/icons/app-192.png", "/.well-known/security.txt"];
+        for path in files {
+            let why = fixed_file_refusal("page", &Pattern::parse(path), &files).unwrap();
+            assert!(why.contains(&format!("page path {path} is also the file public{path}")), "{why}");
+        }
+        for path in ["/", "/robots", "/robots.txt/x", "/icons", "/{name}", "/icons/{file}", "/.well-known/{file}"] {
+            assert_eq!(fixed_file_refusal("page", &Pattern::parse(path), &files), None, "{path}");
+        }
+        assert_eq!(fixed_file_refusal("page", &Pattern::parse("/robots.txt"), &[]), None);
+    }
 
     #[test]
     fn a_required_route_value_is_there_or_the_error_names_what_the_route_has() {

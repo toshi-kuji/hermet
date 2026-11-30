@@ -436,6 +436,18 @@ pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec
         }
         staged_headers.push_str(&hermet_syntax::prerender::svg_rule());
     }
+    // XML files get the XML rule the same way (the same rule as for XML in public/)
+    let is_xml = |rel: &String| rel.to_ascii_lowercase().ends_with(".xml");
+    let mut xmls: Vec<&String> = files.iter().chain(public_files.iter()).filter(|r| is_xml(r)).collect();
+    xmls.sort();
+    xmls.dedup();
+    let has_xml_rule = |text: &str| parse_headers(text).iter().any(|(u, _)| u == hermet_syntax::prerender::XML_RULE_URL);
+    if !xmls.is_empty() && !has_xml_rule(&current_headers) && !has_xml_rule(&staged_headers) {
+        if !staged_headers.is_empty() && !staged_headers.ends_with('\n') {
+            staged_headers.push('\n');
+        }
+        staged_headers.push_str(&hermet_syntax::prerender::xml_rule());
+    }
     // Only when the rules exceed the limit (100, Cloudflare's _headers limit; Wrangler ignores rules after the 100th), merge page rules with the same headers
     // in the same parent folder into /parent/:p/. With 100 or fewer, do not merge, so the served responses do not change at all
     let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
@@ -455,6 +467,27 @@ pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec
     for rel in &files {
         if rel != "_headers" && public.join(rel).exists() {
             problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} already exists in .hermet/public (a file written by hermet-build cannot be overwritten)") });
+        }
+    }
+    // A page whose URL is the URL of a file already in public (public/robots.txt and a page at /robots.txt): Static Assets would serve only one of them
+    for rel in &files {
+        if let Some(url) = served_url(rel).filter(|u| u.len() > 1 && !u.ends_with('/')) {
+            if public.join(&url[1..]).is_file() {
+                problems.push(Failure { step: Step::Check, url: Some(url.clone()), message: format!("{url} is both this page and the file {} already in .hermet/public. Remove one of them", &url[1..]) });
+            }
+        }
+    }
+    // An output under a path that is a file already in public (public/robots.txt and a page at /robots.txt/ or /robots.txt/sub): it could not be
+    // written, and the reason would be an error of the file system that names neither of them
+    for rel in files.iter().filter(|r| *r != "_headers") {
+        if let Some(file) = Path::new(rel).ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()).find(|a| public.join(a).is_file()) {
+            let file = file.to_string_lossy().replace('\\', "/");
+            problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} is under {file}, which is a file already in .hermet/public. Remove one of them") });
+        }
+    }
+    for rel in xmls {
+        if let Some(why) = hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &combined) {
+            problems.push(Failure { step: Step::Check, url: Some(format!("/{rel}")), message: why });
         }
     }
     // Whether each SVG served after publishing gets the required restrictions from the combined _headers (that the site has not lifted them with its own rules)
@@ -541,7 +574,8 @@ fn check_pages(base: &Path, files: &[String], headers: &str, exists: &dyn Fn(&st
 /// - No symbolic links (`public.symlink`). Unreadable files or folders are `public.unreadable`
 ///
 /// A diagnostic's `file` is the path relative to `dir` (`_headers` for `_headers` problems).
-/// Files copied from `static/` (fonts and images) and Client Island JS are not HTML, so only the `_headers` limits concern them.
+/// Files copied from `static/` and `public/` and Client Island JS are not HTML, so only the `_headers` limits concern them
+/// (and, for SVG and XML, the two checks below).
 pub fn diagnose_public(dir: &Path) -> Vec<Diagnostic> {
     let mut files = Vec::new();
     if let Err(e) = walk(dir, dir, &mut files) {
@@ -560,6 +594,12 @@ pub fn diagnose_public(dir: &Path) -> Vec<Diagnostic> {
     for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".svg")) {
         if let Some(why) = hermet_syntax::prerender::svg_problem(&format!("/{rel}"), &headers) {
             problems.push(Diagnostic::new("public.svg", rel.as_str(), why));
+        }
+    }
+    // The same for each XML file (the XML CSP and nosniff) (`public.xml`)
+    for rel in files.iter().filter(|r| r.to_ascii_lowercase().ends_with(".xml")) {
+        if let Some(why) = hermet_syntax::prerender::xml_problem(&format!("/{rel}"), &headers) {
+            problems.push(Diagnostic::new("public.xml", rel.as_str(), why));
         }
     }
     problems
@@ -877,6 +917,49 @@ mod tests {
             let e = tmp("public-link");
             std::os::unix::fs::symlink(d.join("assets/x.js"), e.join("y.js")).unwrap();
             assert_eq!(codes(&e), [("public.symlink", String::new())]);
+        }
+    }
+
+    /// XML placed by the site gets the XML rule when published (only once), and a page at the URL of a file from public/ stops
+    #[test]
+    fn reflect_adds_the_xml_rule_and_refuses_a_page_over_a_fixed_file() {
+        let (out, public, _) = setup("xml", "<p>b</p>");
+        write(&out.join("sitemap.xml"), "<urlset/>");
+        let report = reflect(&out, &public).unwrap();
+        let headers = fs::read_to_string(public.join("_headers")).unwrap();
+        assert_eq!(headers.matches("/*.xml").count(), 1, "{headers}");
+        assert_eq!(hermet_syntax::prerender::xml_problem("/sitemap.xml", &headers), None);
+        assert!(report.rule_urls.iter().any(|u| u == "/*.xml"), "{:?}", report.rule_urls);
+        assert_eq!(diagnose_public(&public), Vec::new());
+        // Without the rule, the check of the public directory names the file
+        write(&public.join("_headers"), &headers.replace("/*.xml", "/other.xml"));
+        let found = diagnose_public(&public);
+        assert!(found.iter().any(|d| d.code == "public.xml" && d.file == "sitemap.xml"), "{found:?}");
+        // Already there (XML in public/): not added again
+        let (out, public, _) = setup("xml-fixed", "<p>b</p>");
+        let h = fs::read_to_string(public.join("_headers")).unwrap() + &hermet_syntax::prerender::xml_rule();
+        write(&public.join("_headers"), &h);
+        write(&public.join("sitemap.xml"), "<urlset/>");
+        reflect(&out, &public).unwrap();
+        assert_eq!(fs::read_to_string(public.join("_headers")).unwrap().matches("/*.xml").count(), 1);
+        // A generated page at /robots.txt while public/ placed robots.txt: nothing is published
+        let (out, public, _) = setup("fixed-page", "<p>b</p>");
+        write(&public.join("robots.txt"), "User-agent: *\n");
+        fs::copy(out.join("guide/b/index.html"), out.join("robots.txt.html")).unwrap();
+        let problems = reflect(&out, &public).unwrap_err();
+        assert!(problems.iter().any(|f| f.url.as_deref() == Some("/robots.txt") && f.message.contains("both this page and the file robots.txt")), "{problems:?}");
+        assert!(!public.join("robots.txt.html").exists());
+        // The same for outputs under the file's path: a page at /robots.txt/, a deeper page, a file placed by the site
+        for under in ["robots.txt/index.html", "robots.txt/sub.html", "robots.txt/x.txt"] {
+            let (out, public, _) = setup(&format!("fixed-under-{}", under.replace(['/', '.'], "-")), "<p>b</p>");
+            write(&public.join("robots.txt"), "User-agent: *\n");
+            fs::create_dir_all(out.join("robots.txt")).unwrap();
+            fs::copy(out.join("guide/b/index.html"), out.join(under)).unwrap();
+            let before = snapshot(&public);
+            let problems = reflect(&out, &public).unwrap_err();
+            assert!(problems.iter().any(|f| f.step == Step::Check && f.message.contains(&format!("{under} is under robots.txt, which is a file already in .hermet/public"))), "{under}: {problems:?}");
+            assert_eq!(snapshot(&public), before, "{under}");
+            assert!(!public.with_extension("next").exists(), "{under}");
         }
     }
 

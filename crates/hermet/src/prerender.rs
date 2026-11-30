@@ -83,7 +83,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[] };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[] };
         write_prerendered(&out, &generated, "/guide/a/", &Doc("<!doctype html><html><head></head><body><p>a</p>\n</body>\n</html>\n")).unwrap();
         write_prerendered(&out, &generated, "/about", &Doc("<!doctype html><html><head></head><body>b</body></html>")).unwrap();
         // Cut everything after the last </body> and append the closing tags the Gate streams (same as rendered in the Worker)

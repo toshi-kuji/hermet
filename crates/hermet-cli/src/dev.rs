@@ -256,7 +256,9 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     let mut front_bindings = format!("    (name = \"SITE\", service = \"site\"),\n    (name = \"TOKEN\", text = {}),\n", q(&plan.token));
     match &plan.public {
         Some((folder, files, headers)) => {
-            services.push_str(&format!("    (name = \"public\", disk = (path = {}, writable = false)),\n", q(folder)));
+            // allowDotfiles: the disk service otherwise answers 404 under a folder whose name starts with . (/.well-known/security.txt
+            // from the site's public/). front.js asks it only for files listed in FILES, so nothing else is reachable
+            services.push_str(&format!("    (name = \"public\", disk = (path = {}, writable = false, allowDotfiles = true)),\n", q(folder)));
             front_bindings.push_str(&format!("    (name = \"PUBLIC\", service = \"public\"),\n    (name = \"FILES\", json = {}),\n    (name = \"HEADERS\", json = {}),\n", q(files), q(headers)));
         }
         None => front_bindings.push_str("    (name = \"FILES\", json = \"{}\"),\n    (name = \"HEADERS\", json = \"[]\"),\n"),
@@ -875,7 +877,7 @@ impl Live {
 
 /// The files under `roots` that a build may depend on, each with its time of change and its size. Left out: directly
 /// under a root, what a build writes there (`.hermet`, `build`, `target`); at any depth, `node_modules`, every other
-/// name that starts with a dot except `.dev.vars`, and the files editors leave while saving. A link to a folder is
+/// name that starts with a dot except `.dev.vars` and `.well-known` (a folder of `public/`), and the files editors leave while saving. A link to a folder is
 /// followed (a folder already walked, by its real path, is not walked again: links may form a ring).
 fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)> {
     type Found = BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>;
@@ -916,7 +918,8 @@ fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTim
 /// Whether a file or folder of this name is looked at by [`snapshot`] wherever it is (`build` and `target` are left out
 /// only directly under a root: deeper, they are folders of the site like any other).
 fn watched(name: &str) -> bool {
-    if name == VARS_FILE {
+    // Dot names are left out, except the local secrets file and the folder of public/ that holds files such as security.txt
+    if name == VARS_FILE || name == ".well-known" {
         return true;
     }
     !(name.starts_with('.') || matches!(name, "node_modules" | "4913") || name.ends_with('~') || name.ends_with(".swp") || name.ends_with(".swx") || name.ends_with(".tmp"))
@@ -1178,7 +1181,7 @@ mod tests {
 
     #[test]
     fn watched_names() {
-        for name in ["src", "static", "Cargo.toml", "cloudflare.rs", "db", ".dev.vars", "content", "home.html", "build", "target"] {
+        for name in ["src", "static", "public", ".well-known", "Cargo.toml", "cloudflare.rs", "db", ".dev.vars", "content", "home.html", "build", "target"] {
             assert!(watched(name), "{name}");
         }
         for name in [".hermet", ".git", "node_modules", ".DS_Store", "home.html~", ".home.html.swp", "x.swp", "4913", "a.tmp"] {
@@ -1319,7 +1322,7 @@ mod tests {
         assert!(text.contains("(name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\"))"));
         assert!(text.contains("(name = \"CRONS\", json = \"[\\\"0 0 1 1 *\\\"]\")"));
         assert_eq!(text.matches("HermetDevCron").count(), 1);
-        assert!(text.contains("(name = \"public\", disk = (path = \"/site/.hermet/public\", writable = false))"));
+        assert!(text.contains("(name = \"public\", disk = (path = \"/site/.hermet/public\", writable = false, allowDotfiles = true))"));
         // The token and the admin's databases are not among the site's bindings
         let site = text.split("const site :Workerd.Worker").nth(1).unwrap();
         assert!(!site.contains("TOKEN") && !site.contains("D1_DB") && !site.contains("KV_SESSIONS") && !site.contains("FILES"));

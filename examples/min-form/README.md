@@ -10,6 +10,7 @@ Try it: **https://hermet-min-form.zushi323.workers.dev** (send the form and the 
 | `src/contact.rs` | The checks of the input (plain Rust, tested natively) and the handler: check, log that a message was accepted, 303 to `/thanks` |
 | `src/pages/` | The two views and their HTML |
 | `src/components/contact_form.html` | The form (`required`, `maxlength` 100 for the name and 2000 for the message), and a Client Island (`<x-contact-form>`) that adds a review step in the browser |
+| `public/` | Files served under their own names, with no code: `/favicon.svg` (the pages link it; the build adds `img-src 'self'` to the CSP by itself), `/robots.txt`, `/.well-known/security.txt` |
 | `src/global.css` | The site-wide styles, in Material Design 3 written as CSS: the baseline color scheme (light and dark), its type scale and shapes, a small top app bar, outlined text fields with a floating label, filled and outlined buttons, outlined cards. No Material library and no font files (Roboto where the device has it) |
 
 ## The review step (a Client Island)

@@ -69,6 +69,18 @@ pub fn svg_rule() -> String {
     format_rule(SVG_RULE_URL, &[("Content-Security-Policy".into(), SVG_CSP.into()), ("X-Content-Type-Options".into(), "nosniff".into())])
 }
 
+/// URL pattern of the rule for serving XML (`.xml` at any depth, in one rule).
+pub const XML_RULE_URL: &str = "/*.xml";
+/// The CSP added to XML. Opened directly by URL, XML is a document: elements in the XHTML namespace run script on the site's origin
+/// (`<script xmlns="http://www.w3.org/1999/xhtml">`), and a stylesheet instruction loads XSLT. `default-src 'none'` blocks both and
+/// `sandbox` isolates the document from the site's origin. Programs that read the file (crawlers, feed readers) do not apply a CSP.
+pub const XML_CSP: &str = "default-src 'none'; sandbox";
+
+/// The XML rule (in `_headers` syntax). Hermet adds it for XML in `public/` and for XML placed by static generation.
+pub fn xml_rule() -> String {
+    format_rule(XML_RULE_URL, &[("Content-Security-Policy".into(), XML_CSP.into()), ("X-Content-Type-Options".into(), "nosniff".into())])
+}
+
 /// Whether a `_headers` rule URL pattern matches the path (same rules as Cloudflare serving: `*` matches any number of characters,
 /// `:name` (starts with a letter, followed by alphanumerics and `_`) matches one segment without `/`). Patterns starting with `https://` (with a host) are treated as not matching here.
 pub fn rule_matches(pattern: &str, path: &str) -> bool {
@@ -370,14 +382,14 @@ fn served_headers_at(blocks: &[HeaderBlock], req: &str, scope: &HostScope) -> Ve
     headers
 }
 
-/// Whether the restrictions SVG needs take effect with the served headers: one of the CSPs is [`SVG_CSP`], and every `X-Content-Type-Options` value is `nosniff`.
+/// Whether the restrictions a directly opened document (SVG, XML) needs take effect with the served headers: one of the CSPs is `csp`, and every `X-Content-Type-Options` value is `nosniff`.
 /// Browsers only look at the first `X-Content-Type-Options` value. The order in which Cloudflare applies rules is not necessarily the order in `_headers`
 /// (2026-11-23, checked in production: when both /x/a/ and /x/* add it, production puts the wildcard's value first), so to work whichever value comes first,
 /// this passes only when all of them are `nosniff`.
-fn svg_headers_ok(headers: &[(String, String)]) -> bool {
+fn document_headers_ok(headers: &[(String, String)], csp: &str) -> bool {
     let values = |name: &str| headers.iter().filter(|(k, _)| k == name).flat_map(|(_, v)| v.split(',')).map(|v| v.split_whitespace().collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
     let nosniff = values("x-content-type-options");
-    values("content-security-policy").iter().any(|p| p.eq_ignore_ascii_case(SVG_CSP)) && !nosniff.is_empty() && nosniff.iter().all(|v| v.eq_ignore_ascii_case("nosniff"))
+    values("content-security-policy").iter().any(|p| p.eq_ignore_ascii_case(csp)) && !nosniff.is_empty() && nosniff.iter().all(|v| v.eq_ignore_ascii_case("nosniff"))
 }
 
 /// If any rule that may match the page (`url` is the unencoded served URL) removes its CSP (`! Content-Security-Policy`), the reason.
@@ -398,9 +410,28 @@ pub fn csp_detach_problem(url: &str, headers_text: &str) -> Option<String> {
 /// in every per-host case; [`host_scopes`]). Also, no rule that may match removes either of them (`! name`).
 /// Other rules may add a different CSP on top (browsers enforce every CSP, so it only gets stricter).
 pub fn svg_problem(path: &str, headers_text: &str) -> Option<String> {
-    // Rule URLs are case-sensitive, so the SVG rule (/*.svg) does not match .SVG
-    if !path.ends_with(".svg") {
-        return Some(format!("{path}: use a lowercase .svg extension (otherwise the SVG rule {SVG_RULE_URL} does not match)"));
+    document_problem(path, headers_text, &Restricted { what: "SVG", ext: ".svg", url: SVG_RULE_URL, csp: SVG_CSP, rule: svg_rule })
+}
+
+/// The same check as [`svg_problem`] for a published XML file: [`XML_CSP`] and `nosniff` take effect, and no rule removes them.
+pub fn xml_problem(path: &str, headers_text: &str) -> Option<String> {
+    document_problem(path, headers_text, &Restricted { what: "XML", ext: ".xml", url: XML_RULE_URL, csp: XML_CSP, rule: xml_rule })
+}
+
+/// A kind of file that is a document when opened directly, and the rule Hermet serves it with.
+struct Restricted {
+    what: &'static str,
+    ext: &'static str,
+    url: &'static str,
+    csp: &'static str,
+    rule: fn() -> String,
+}
+
+fn document_problem(path: &str, headers_text: &str, kind: &Restricted) -> Option<String> {
+    let Restricted { what, ext, url, csp, rule } = kind;
+    // Rule URLs are case-sensitive, so the rule (/*.svg) does not match .SVG
+    if !path.ends_with(ext) {
+        return Some(format!("{path}: use a lowercase {ext} extension (otherwise the {what} rule {url} does not match)"));
     }
     let blocks = header_blocks(headers_text);
     let req = served_pathname(path);
@@ -408,14 +439,14 @@ pub fn svg_problem(path: &str, headers_text: &str) -> Option<String> {
         let Some(key) = b.key.as_deref() else { continue };
         if let Some(name) = b.detach_any.iter().find(|n| *n == "content-security-policy" || *n == "x-content-type-options") {
             if rule_matches(host_rule_path(key).unwrap_or(key), &req) {
-                return Some(format!("{path}: the _headers rule {} removes {name} (an SVG opened directly is a document in which scripts can run, so it must not be removed)", b.url));
+                return Some(format!("{path}: the _headers rule {} removes {name} (an {what} opened directly is a document in which scripts can run, so it must not be removed)", b.url));
             }
         }
     }
-    if host_scopes(&blocks).iter().any(|scope| !svg_headers_ok(&served_headers(&blocks, path, scope))) {
+    if host_scopes(&blocks).iter().any(|scope| !document_headers_ok(&served_headers(&blocks, path, scope), csp)) {
         return Some(format!(
-            "{path}: the required restriction is not applied to this SVG (no rule, an invalid rule URL, replaced by a later rule with the same URL, another rule setting X-Content-Type-Options to a value other than nosniff, and so on). _headers needs the following rule (Hermet's build and static generation add it automatically):\n{}",
-            svg_rule()
+            "{path}: the required restriction is not applied to this {what} (no rule, an invalid rule URL, replaced by a later rule with the same URL, another rule setting X-Content-Type-Options to a value other than nosniff, and so on). _headers needs the following rule (Hermet's build and static generation add it automatically):\n{}",
+            rule()
         ));
     }
     None
@@ -1197,6 +1228,23 @@ mod tests {
         for r in ["/old/* /guide/p/:splat 301\n", "/old/:x/ /guide/p/:x/ 301\n", "https://old.example/* /guide/p/ 301\n", "/a/..%2f:x/ /b 301\n"] {
             assert_eq!(urls(&current, &staged, &files, r), ["/", "/guide/p/a/", "/guide/p/b/", "/guide/q/c/", "/sw.js"], "{r}");
         }
+    }
+
+    /// XML gets the same kind of rule and check as SVG, with its own CSP
+    #[test]
+    fn xml_rule_and_check() {
+        let ok = xml_rule();
+        assert_eq!(ok, format!("/*.xml\n  Content-Security-Policy: {XML_CSP}\n  X-Content-Type-Options: nosniff\n"));
+        assert_eq!(xml_problem("/sitemap.xml", &ok), None);
+        assert_eq!(xml_problem("/feeds/all.xml", &ok), None);
+        assert!(xml_problem("/sitemap.xml", "").unwrap().contains("/*.xml"));
+        assert!(xml_problem("/sitemap.XML", &ok).unwrap().contains("lowercase"));
+        // The SVG rule is not the XML rule, and the reverse
+        assert!(xml_problem("/sitemap.xml", &svg_rule()).is_some());
+        assert!(svg_problem("/favicon.svg", &ok).is_some());
+        assert!(xml_problem("/sitemap.xml", &format!("{ok}/sitemap.xml\n  ! Content-Security-Policy\n")).unwrap().contains("removes"));
+        assert!(xml_problem("/sitemap.xml", &format!("{ok}/sitemap.xml\n  X-Content-Type-Options: sniff\n")).is_some());
+        assert!(rule_matches(XML_RULE_URL, "/a/b.xml") && !rule_matches(XML_RULE_URL, "/a.xml.txt") && !rule_matches(XML_RULE_URL, "/a.svg"));
     }
 
     /// With two rules for the same URL, Cloudflare uses only the later one. Adding in the earlier one does not pass if the later one removes it

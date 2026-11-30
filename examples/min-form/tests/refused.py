@@ -7,6 +7,8 @@
 #  2. What was typed comes back as text: markup and quotes in the name and the message are escaped
 #  3. A message over the limit: 422, the reason under the message, every character kept
 #  4. An accepted input: 303 to /thanks. From another site: 403, whatever the input
+#  5. The files of public/ under their own names (answered by Static Assets, before the Worker): /favicon.svg with the
+#     SVG rule, /robots.txt and /.well-known/security.txt as text, all with nosniff and no long cache; the page's CSP allows the icon (img-src 'self')
 import html, re, subprocess, sys
 from urllib.parse import urlencode
 B = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8791").rstrip("/")
@@ -64,5 +66,22 @@ s, h, b = req("/", {"name": "Ada", "message": "Hello"})
 check("an accepted input: 303 to /thanks", s == 303 and h.get("location") == "/thanks", f"{s} {h.get('location')}")
 s, h, b = req("/", {"name": "", "message": ""}, origin="https://example.com")
 check("from another site: 403, before the input is looked at", s == 403 and "Not sent yet" not in b, f"{s}")
+
+# 5. The files of public/
+s, h, get = req("/")
+check("the page's CSP allows the icon from this site", "img-src 'self'" in h.get("content-security-policy", "") and '<link rel="icon" href="/favicon.svg"' in get, h.get("content-security-policy", ""))
+s, h, b = req("/favicon.svg")
+check("/favicon.svg: the file, as SVG, with the SVG rule (CSP with sandbox) and nosniff, no long cache",
+      s == 200 and b.startswith("<svg ") and h.get("content-type") == "image/svg+xml" and h.get("content-security-policy") == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+      and h.get("x-content-type-options") == "nosniff" and "immutable" not in h.get("cache-control", ""), f"{s} {h.get('content-type')} {h.get('content-security-policy')} {h.get('x-content-type-options')} {h.get('cache-control')}")
+s, h, b = req("/robots.txt")
+check("/robots.txt: the file, as text, with nosniff, no long cache",
+      s == 200 and b == "User-agent: *\nAllow: /\n" and h.get("content-type", "").startswith("text/plain") and h.get("x-content-type-options") == "nosniff" and "immutable" not in h.get("cache-control", ""),
+      f"{s} {h.get('content-type')} {h.get('x-content-type-options')} {h.get('cache-control')}")
+s, h, b = req("/.well-known/security.txt")
+check("/.well-known/security.txt: a file under the one folder whose name may start with a dot",
+      s == 200 and b.startswith("Contact: ") and h.get("content-type", "").startswith("text/plain") and h.get("x-content-type-options") == "nosniff", f"{s} {h.get('content-type')} {h.get('x-content-type-options')}")
+s, h, b = req("/robots.txt", {"x": "1"})
+check("a POST to a file's URL is not accepted", s in (403, 404, 405), f"{s}")
 print(f"{'FAILED' if ng else 'passed'}: {ng} NG")
 sys.exit(1 if ng else 0)
