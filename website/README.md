@@ -99,6 +99,10 @@ The domain is not part of a deploy. `hermet.build` was assigned to the Worker on
 record and the certificate. `hermet deploy` has no setting for a domain yet; a deploy leaves the assignment as it is.
 The Worker also answers at its `workers.dev` address, which the deploy prints.
 
+Cloudflare Web Analytics measures the visits: Cloudflare adds its script to the pages on `hermet.build`, and
+`cloudflare.rs` says `.web_analytics()`, which puts the script's one host in the pages' Content Security Policy. It is
+the only script on the site that is not the site's own.
+
 ## Fonts
 
 `static/fonts/` holds the latin subsets of Geist (variable) and IBM Plex Mono (400 and 500), taken from the

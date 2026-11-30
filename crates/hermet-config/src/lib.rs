@@ -476,6 +476,7 @@ pub struct Config {
     account_id: Option<String>,
     observability: Option<Json>,
     assets: Assets,
+    web_analytics: bool,
 }
 
 /// Settings of the public files (Static Assets). Whether a site has public files is not set here: Hermet knows it from the
@@ -517,6 +518,7 @@ impl Config {
             account_id: None,
             observability: None,
             assets: Assets::default(),
+            web_analytics: false,
         }
     }
     pub fn compatibility_date(mut self, date: &str) -> Self {
@@ -543,6 +545,20 @@ impl Config {
     /// Wrangler's `[observability]`, as a JSON object. It goes into the Worker upload as is.
     pub fn observability(mut self, settings: Json) -> Self {
         self.observability = Some(settings);
+        self
+    }
+    /// Lets Cloudflare Web Analytics run on the site's pages.
+    ///
+    /// On a domain Cloudflare proxies, Web Analytics adds its script to the HTML on the way to the browser. A Hermet
+    /// page's Content Security Policy allows only the site's own scripts, by hash, so the browser refuses that one and
+    /// nothing is measured. With this, the policy of every page also names the one host the script comes from
+    /// (`script-src https://static.cloudflareinsights.com`); what it reports goes to the page's own host, which the policy
+    /// already allows. Nothing else is opened: no other host, and no inline script.
+    ///
+    /// Off unless written: a site that does not ask for it loads no script from another host. It does not turn Web
+    /// Analytics on; that is a setting of the domain at Cloudflare.
+    pub fn web_analytics(mut self) -> Self {
+        self.web_analytics = true;
         self
     }
     /// Settings of the public files.
@@ -1020,7 +1036,9 @@ impl Resolved {
     /// The JSON is never stored and read on a later run: that would bring back a stale storage ID when only an environment
     /// variable changed. A build script does not go through a file either: it passes this text straight on.
     pub fn to_json(&self) -> String {
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        // "web_analytics" is written only when the site asked for it: the reader takes its absence as off
+        let web_analytics = if self.config.web_analytics { ",\"web_analytics\":true" } else { "" };
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -1452,6 +1470,13 @@ mod tests {
         );
         assert_eq!(r.assets_json(), r#"{"binding":"ASSETS","not_found_handling":"404-page"}"#);
         assert_eq!(r.to_json(), format!("{{\"mode\":\"default\",\"wrangler\":{},\"assets\":{}}}", r.wrangler_json(), r.assets_json()));
+        // Config::web_analytics(): one more key, beside Wrangler's settings and not among them; absent when not asked for
+        fn analytics(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(Config::new().compatibility_date("2026-11-13").web_analytics().worker(Worker::new("x")))
+        }
+        let a = evaluate(&Ctx::with_env("default", []), &Site::new(analytics)).unwrap();
+        assert_eq!(a.to_json(), format!("{{\"mode\":\"default\",\"wrangler\":{},\"assets\":{},\"web_analytics\":true}}", a.wrangler_json(), a.assets_json()));
+        assert!(!a.wrangler_json().contains("web_analytics") && !r.to_json().contains("web_analytics"));
         // The smallest: unset settings are left out (the reader applies Wrangler's defaults), the cron list is always there
         let small = check(Worker::new("w"), "2026-11-13").unwrap();
         assert_eq!(

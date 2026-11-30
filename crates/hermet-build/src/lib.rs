@@ -181,6 +181,9 @@ pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, t
     Ok(target)
 }
 
+/// Where Cloudflare Web Analytics' script is served from: the one host `Config::web_analytics()` adds to `script-src`.
+pub const WEB_ANALYTICS_SCRIPT_HOST: &str = "https://static.cloudflareinsights.com";
+
 /// The file in `$OUT_DIR` that `hermet::bindings!()` reads.
 const BINDINGS_RS: &str = "hermet_bindings.rs";
 
@@ -1025,6 +1028,8 @@ fn try_generate_parts(root: &Path, site: Site, config: ConfigSource) -> Result<(
 fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolved_out: &mut Option<target::Resolved>) -> Result<(String, Vec<(String, String)>), Vec<Diagnostic>> {
     let rel = |file: &Path| file.strip_prefix(root).unwrap_or(file).to_string_lossy().replace('\\', "/");
     let mut problems: Vec<Diagnostic> = Vec::new();
+    // Config::web_analytics() of the mode being built; off when there is no configuration to read
+    let mut web_analytics = false;
     // The font_css value is checked up front regardless of whether global.css exists (2026-11-20, fixed in review. Previously it was checked only when global.css
     // existed, so a typo passed on sites without one and stopped only once global.css was added)
     let font_css = match font_css_mode(root) {
@@ -1213,6 +1218,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                         let found = diagnose_wrangler(&toml).into_iter().chain(diagnose_wrangler_assets(&toml, !statics.is_empty() || !fixed.is_empty())).chain(diagnose_bindings(&toml));
                         // The checks name an internal file; the configuration is the Rust file
                         problems.extend(found.map(|d| rust_config_diagnostic(in_mode(d, &env))));
+                        web_analytics = env.web_analytics;
                         *resolved_out = Some(env);
                     }
                 }
@@ -1335,6 +1341,13 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         media.push_str("; manifest-src 'self'");
     }
     let form_action = std::iter::once("'self'").chain(form_redirects.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    // Cloudflare Web Analytics, when the mode asks for it (Config::web_analytics()): on a proxied domain Cloudflare adds
+    // <script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/…"> to the HTML on its way out, after
+    // this policy was written, so no hash can name it; the one host is named. The script reports to /cdn-cgi/rum on the
+    // page's own host, which connect-src 'self' already allows (seen on hermet.build, 2026-11-30)
+    if web_analytics {
+        script_src.push(WEB_ANALYTICS_SCRIPT_HOST.to_string());
+    }
     let csp = format!(
         // connect-src 'self': lets Client Islands call their own site's API with fetch() (plan chapter 12)
         // require-trusted-types-for 'script': the browser rejects assigning strings to innerHTML and similar sinks (D36)
@@ -2466,6 +2479,45 @@ type = "worker"
     }
 
     /// Audio and video (Houbun R3a): media-src is added only for sites that declare it. Disallowed values stop
+    /// Config::web_analytics(): the one host of Cloudflare Web Analytics' script joins script-src, and nothing else changes.
+    /// Without it the policy names no host at all.
+    #[test]
+    fn web_analytics_adds_its_one_host_to_script_src() {
+        fn config(on: bool) -> String {
+            fn off(_: &hermet_config::Ctx) -> Result<hermet_config::Config, hermet_config::ConfigError> {
+                Ok(hermet_config::Config::new().compatibility_date("2026-11-13").worker(hermet_config::Worker::new("x")))
+            }
+            fn with(_: &hermet_config::Ctx) -> Result<hermet_config::Config, hermet_config::ConfigError> {
+                Ok(hermet_config::Config::new().compatibility_date("2026-11-13").web_analytics().worker(hermet_config::Worker::new("x")))
+            }
+            let site = hermet_config::Site::new(if on { with } else { off });
+            hermet_config::evaluate(&hermet_config::Ctx::with_env("default", []), &site).unwrap().to_json()
+        }
+        let csp = |root: &Path, on: bool| {
+            let (code, _, resolved) = try_generate_parts(root, Site::Worker, ConfigSource::Resolved(&config(on))).unwrap_or_else(|p| panic!("{p:?}"));
+            assert_eq!(resolved.unwrap().web_analytics, on);
+            let from = code.find("default-src").unwrap();
+            code[from..from + code[from..].find("trusted-types 'none'").unwrap()].to_string()
+        };
+        let root = std::env::temp_dir().join(format!("hermet-web-analytics-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        // A site without any JS of its own: script-src is 'none', or the host alone
+        fs::write(root.join("src/pages/A.html"), "<!doctype html><html><head><title>a</title></head><body><p>x</p></body></html>").unwrap();
+        assert!(csp(&root, false).contains("script-src 'none';"), "{}", csp(&root, false));
+        assert!(csp(&root, true).contains(&format!("script-src {WEB_ANALYTICS_SCRIPT_HOST};")), "{}", csp(&root, true));
+        // A site with JS: the host comes after the hashes
+        fs::write(root.join("src/pages/A.html"), "<!doctype html><html><head><title>a</title>{hermet:head}</head><body><div data-island=\"cart\"></div></body></html>").unwrap();
+        let (off, on) = (csp(&root, false), csp(&root, true));
+        assert!(off.contains("script-src 'sha256-") && !off.contains("https://"), "{off}");
+        assert!(on.contains(&format!(" {WEB_ANALYTICS_SCRIPT_HOST}; style-src")), "{on}");
+        // Only script-src differs: what the script reports goes to the page's own host (connect-src 'self')
+        assert_eq!(on.replace(&format!(" {WEB_ANALYTICS_SCRIPT_HOST}"), ""), off);
+        assert!(on.contains("connect-src 'self'") && on.contains("require-trusted-types-for 'script'"), "{on}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn media_src_only_when_declared() {
         let root = std::env::temp_dir().join(format!("hermet-media-{}", std::process::id()));
