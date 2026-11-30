@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{title} · Hermet guide</title>
+<meta name="description" content="{description}">
+{hermet:head}
+</head>
+<body>
+{header}
+<div class="wrap frame">
+  <div class="main">
+    <main class="doc">
+      <h1>{title}</h1>
+      {body}
+    </main>
+    <nav class="pagers" aria-label="Chapters">{previous}{next}</nav>
+  </div>
+  <!-- After the chapter in the HTML, so the keyboard and a screen reader reach the chapter first at every width. A wide
+       screen draws it in the left column -->
+  <nav class="toc" aria-label="Getting started">
+    <a class="up" href="/guide">Getting started</a>
+    {toc}
+  </nav>
+</div>
+<footer class="wrap foot">Hermet: Getting started · The sources are the README and samples of <code>toshi-kuji/hermet</code> (version 0.2.0).</footer>
+</body>
+</html>
+<style>
+/* Two columns on a wide screen: the contents (second in the HTML) on the left, where they stay in view while the chapter
+   scrolls. On a narrow screen one column in the order of the HTML: the chapter, then the contents */
+.frame { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--space-64); padding-top: var(--space-32); padding-bottom: var(--space-96); border-top: 1px solid var(--divider); }
+.toc { grid-column: 1; grid-row: 1; position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--space-24)); align-self: start; max-height: calc(100vh - var(--space-48)); overflow-y: auto; display: grid; gap: var(--space-24); padding-right: var(--space-4); }
+.up { font: 600 17px/1.4 var(--font-sans); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
+.up:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
+.up:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.main { grid-column: 2; grid-row: 1; min-width: 0; }
+.pagers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-16); max-width: 46em; margin-top: var(--space-64); }
+.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font-size: 13px; }
+@media (max-width: 920px) {
+  .frame { grid-template-columns: minmax(0, 1fr); gap: var(--space-48); padding-bottom: var(--space-64); }
+  .main { grid-column: 1; }
+  .toc { grid-row: 2; position: static; max-height: none; padding: var(--space-16); border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); }
+}
+@media (max-width: 640px) {
+  .pagers { grid-template-columns: minmax(0, 1fr); }
+}
+</style>

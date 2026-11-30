@@ -1,5 +1,5 @@
 # Builds the Hermet website (website/) with the hermet of this repository and, when asked to, publishes it to GitHub Pages.
-#   1. build: the hermet CLI from crates/hermet-cli -> hermet check -> hermet build (the Worker, then the page,
+#   1. build: the hermet CLI from crates/hermet-cli -> hermet check -> hermet build (the Worker, then the pages,
 #      natively; no token, no API calls) -> tools/github-pages.sh (the built site, with addresses relative to the page;
 #      see website/README.md)
 #   2. deploy: GitHub Pages

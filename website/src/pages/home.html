@@ -8,20 +8,7 @@
 {hermet:head}
 </head>
 <body>
-<header class="top">
-  <div class="wrap top-row">
-    <a class="brand" href="/" aria-label="Hermet">
-      <img class="logo logo-dark" src="{logo_dark}" width="479" height="136" alt="hermet">
-      <img class="logo logo-light" src="{logo_light}" width="479" height="136" alt="hermet">
-      <span class="tagline">SSR. Islands. Rust.</span>
-    </a>
-    <nav class="nav" aria-label="Site">
-      {theme_toggle}
-      <a class="nav-link" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
-      <a class="nav-link" href="https://github.com/toshi-kuji/hermet">GitHub <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
-    </nav>
-  </div>
-</header>
+{header}
 
 <main>
   <section class="hero">
@@ -109,7 +96,7 @@
               <p class="hm-section-head__lede">One CLI takes a site from a new folder to a deployed Worker. The configuration is Rust too: <code>cloudflare.rs</code>.</p>
             </div>
           </div>
-          <p class="nolist"><span><span class="no">No</span> Node.js.</span><span><span class="no">No</span> npm.</span><span><span class="no">No</span> Wrangler.</span></p>
+          <p class="nolist"><span><span class="quiet">No</span> Node.js.</span><span><span class="quiet">No</span> npm.</span><span><span class="quiet">No</span> Wrangler.</span></p>
         </div>
         {terminal}
       </div>
@@ -158,20 +145,6 @@
 </body>
 </html>
 <style>
-/* Header */
-.top-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); padding-block: var(--space-24); }
-.brand { display: grid; gap: var(--space-4); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
-.brand:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
-.logo { height: 40px; width: auto; margin-left: -4px; }
-.logo-dark { display: var(--logo-dark); }
-.logo-light { display: var(--logo-light); }
-.tagline { font: 600 11px/1.4 var(--font-sans); letter-spacing: .22em; text-transform: uppercase; }
-.nav { display: flex; align-items: center; gap: var(--space-8); }
-.nav-link { display: inline-flex; align-items: center; gap: var(--space-4); height: var(--control-height); padding: 0 var(--space-16); color: var(--text); font-weight: 500; text-decoration: none; border-radius: var(--radius-control); }
-.nav-link:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
-.nav-link:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
-.out { width: 14px; height: 14px; }
-
 /* Hero: the headline runs the full width; under it the copy, and the page whose islands arrive */
 .hero-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-48); padding-block: var(--space-64) calc(var(--space-64) + var(--space-48)); }
 .stack { display: grid; }
@@ -192,7 +165,7 @@
 .split { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: var(--space-64); align-items: center; }
 .split-left { display: grid; gap: var(--space-64); }
 .nolist { display: grid; font: 700 clamp(28px, 3.6vw, 48px)/1.08 var(--font-sans); letter-spacing: -0.035em; }
-.no { color: var(--muted); }
+.quiet { color: var(--muted); }
 
 /* The closing band */
 .shut { scroll-margin-top: env(safe-area-inset-top, 0px); }
@@ -211,7 +184,6 @@
   .art { max-width: 440px; margin-top: 0; }
 }
 @media (max-width: 720px) {
-  .nav-link { padding: 0 var(--space-8); }
   .hero-grid { gap: var(--space-32); padding-block: var(--space-48) calc(var(--space-64) + var(--space-16)); }
   .band-inner { gap: var(--space-48); padding-block: var(--space-96); }
   .split { gap: var(--space-48); }

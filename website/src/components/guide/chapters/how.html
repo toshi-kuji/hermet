@@ -1,0 +1,76 @@
+<!-- Getting started: How it works (/guide/how). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>For example, take a page that shows the text of a statute together with the user's favorites. When the browser opens the page, this is what happens.</p><ol class="doc-steps">
+<li>For requests to images, JavaScript and other files in the public directory, Cloudflare's <strong>Static Assets</strong> returns the file directly. The Worker does not run for these responses.</li>
+<li>A request for a page goes to the Worker's entrypoint called the <strong>Gate</strong>. The Gate checks the login state and whether the user may view the page. When it needs the shared HTML, it uses the URL path (for example <code>/laws/kenpo</code>) to ask the <strong>Renderer</strong> for it.</li>
+<li>If Cloudflare's <strong>Workers Cache</strong> has a response that can be reused, that response goes back to the Gate (a cache hit). If the page is cached but no response is stored yet, the Renderer runs the page's code, and the HTML with the layout and the body together is stored in the cache.</li>
+<li>On a page with registered Server Islands, the Gate starts rendering the per-user parts while the shared HTML is being prepared.</li>
+<li>The Gate sends the shared HTML, and then the HTML of each finished Server Island, in the same response. In the browser, Hermet's JavaScript shows each part in its place.</li>
+</ol><p>This is the flow for a cached page that has a Server Island.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">The browser opens a page
+  ↓
+The Gate receives the request
+  ├─ Shared HTML → check Workers Cache
+  │                ├─ found: reuse it
+  │                └─ not found: the Renderer renders it
+  └─ At the same time, render the Server Island
+  ↓
+The Gate sends the shared HTML, then the Server Island,
+to the browser in the same response</code></pre></x-code><div class="doc-note"><b>The Gate and the Renderer are two entrypoints of one Worker. Only the Gate can be reached from outside.</b><p>The Gate is the Worker's public entrypoint, which receives requests from browsers. The Renderer is called only by the Gate. It renders the shared HTML when the cache has no response it can use. No public URL reaches it directly.</p><p>In the Worker's configuration, the cache is off for the Gate (<code>exports.default</code>), which receives public requests, and on for the Renderer (<code>exports.Renderer</code>), which returns the shared responses. Hermet generates this configuration. It also generates the location of the file the Worker starts from (<code>main</code>) and, when needed, the location of the public directory.</p></div><p>A Server Island that finishes early still waits until the shared HTML has been sent. If the Renderer returns anything other than 200, such as 404, the Gate sends no Server Island HTML and returns the Renderer's response as it is.</p><h2>Four roles</h2><p>Hermet's work is split into four roles, by when and where each one runs.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Role</th><th>Where and when it runs</th><th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Builder (<code>hermet build</code>)</td>
+<td data-label="Where and when it runs">At build time, before you deploy (locally or in CI)</td>
+<td data-label="What it does">Checks the HTML, CSS, JavaScript and configuration, collects the CSS, extracts the Client Island JavaScript, and builds the CSP. Static generation also happens here.</td>
+</tr>
+<tr>
+<td>Gate</td>
+<td data-label="Where and when it runs">In the Worker, on every request (cache off)</td>
+<td data-label="What it does">Checks login and who may view the page; handles redirects, forms, APIs and webhooks; calls the Renderer; renders and sends Server Islands.</td>
+</tr>
+<tr>
+<td>Renderer</td>
+<td data-label="Where and when it runs">In the Worker, behind Workers Cache. Does not run on a cache hit</td>
+<td data-label="What it does">Renders the shared HTML. Also checks that the Server Island placeholders match the registrations and that <code>&#123;hermet:head}</code> is present. If not, it returns 500 and stores nothing. Purges the cache when the Gate asks.</td>
+</tr>
+<tr>
+<td>Patcher (<code>hermet-patch</code>)</td>
+<td data-label="Where and when it runs">In the user's browser</td>
+<td data-label="What it does">Puts the Server Island HTML that arrives later into its placeholder on the page (<code>data-island</code>).</td>
+</tr>
+</tbody>
+</table></div><p>This table compares the Gate and the Renderer.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Aspect</th><th>Gate</th><th>Renderer</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>How it is called</td>
+<td data-label="Gate">Receives requests from browsers (except files that Static Assets returns directly)</td>
+<td data-label="Renderer">Called only by the Gate. No public URL reaches it directly.</td>
+</tr>
+<tr>
+<td>Cache</td>
+<td data-label="Gate">Not used (runs every time)</td>
+<td data-label="Renderer">Used (on a cache hit, its code does not run)</td>
+</tr>
+<tr>
+<td>What it receives</td>
+<td data-label="Gate">Cookies, the session, the URL query string, form and API input, and so on</td>
+<td data-label="Renderer">Only the URL path. When a page has separate HTML for each member type, it also receives the name of that member type.</td>
+</tr>
+</tbody>
+</table></div><p>The session and cookies never reach the Renderer. This makes it hard for personal data to get into the HTML in the shared cache.</p><div class="doc-note"><b>Why a small piece of JavaScript puts Server Islands in place</b><p>The Gate sends the shared HTML first, and the Server Island HTML after it. <code>hermet-patch</code>, about 1 KB of JavaScript, moves the HTML that arrives later into its placeholder. <code>&#123;hermet:head}</code> writes it directly into <code>&lt;head&gt;</code> (the CSP allows it by its hash).</p><p>There are ways without JavaScript, but each one has its own problem. If the Gate embeds each Island at its placeholder, in page order, before it sends the page, a slow Island makes the rest of the page after it wait too. If the Islands go in through <code>&lt;slot&gt;</code> elements of Shadow DOM, the whole page sits inside a Shadow DOM. Then site-wide CSS, links within the page (<code>#id</code>) and other features do not work as you expect.</p></div><p><code>hermet new</code> creates <code>src/lib.rs</code>, which defines both the Gate and the Renderer. <code>src/manifest.rs</code> declares what happens for each URL, and both entrypoints pass its <code>app()</code> to Hermet.</p><x-code class="doc-code" data-file><span class="doc-file">src/lib.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="cp">#[event(fetch)]</span>
+<span class="k">async</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">gate</span><span class="p">(</span><span class="n">req</span><span class="p">:</span><span class="w"> </span><span class="nc">Request</span><span class="p">,</span><span class="w"> </span><span class="n">env</span><span class="p">:</span><span class="w"> </span><span class="nc">Env</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">:</span><span class="w"> </span><span class="nc">Context</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Response</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">hermet</span><span class="p">::</span><span class="n">gate</span><span class="p">(</span><span class="n">manifest</span><span class="p">::</span><span class="n">app</span><span class="p">(),</span><span class="w"> </span><span class="n">req</span><span class="p">,</span><span class="w"> </span><span class="n">env</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">).</span><span class="k">await</span>
+<span class="p">}</span>
+
+<span class="cp">#[event(fetch, entrypoint = </span><span class="s">"Renderer"</span><span class="cp">)]</span>
+<span class="k">async</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">renderer</span><span class="p">(</span><span class="n">req</span><span class="p">:</span><span class="w"> </span><span class="nc">Request</span><span class="p">,</span><span class="w"> </span><span class="n">env</span><span class="p">:</span><span class="w"> </span><span class="nc">Env</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">:</span><span class="w"> </span><span class="nc">Context</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Response</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">hermet</span><span class="p">::</span><span class="n">renderer</span><span class="p">(</span><span class="n">manifest</span><span class="p">::</span><span class="n">app</span><span class="p">(),</span><span class="w"> </span><span class="n">req</span><span class="p">,</span><span class="w"> </span><span class="n">env</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">).</span><span class="k">await</span>
+<span class="p">}</span></code></pre></x-code>

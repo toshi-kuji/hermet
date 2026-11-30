@@ -1,0 +1,43 @@
+<!-- Getting started: What will change (/guide/changes). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>This is where things stand now.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Item</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Configuration file</td>
+<td data-label="Status">You write a Hermet site's configuration in <code>cloudflare.rs</code>. All the samples use <code>cloudflare.rs</code> too, and the deployed samples have been updated to the new version. A test Worker also confirmed that the result is the same configuration as a deploy with Wrangler.</td>
+</tr>
+<tr>
+<td>Where files go</td>
+<td data-label="Status">A file's folder (<code>src/pages/</code> or <code>src/components/</code>) decides its role. For files with the old names (<code>.page.html</code>, <code>.server.html</code>, <code>.client.html</code>, <code>src/islands/</code>), the build stops and shows where HTML files belong.</td>
+</tr>
+<tr>
+<td>Static generation</td>
+<td data-label="Status">Your Rust render program runs at build time. Node.js and Wrangler are not needed.</td>
+</tr>
+<tr>
+<td>The Worker's build tool</td>
+<td data-label="Status">For now, Hermet depends on changes to workers-rs that are not merged yet (pull requests #1078 and #1079). So it uses the <code>worker-build</code> of a specific commit. Hermet installs it itself the first time you run <code>hermet build</code> or a similar command, so you do not need to install it by hand.</td>
+</tr>
+<tr>
+<td>API</td>
+<td data-label="Status">Hermet is not released on crates.io yet (the crates with its names there are placeholders without code). Install Hermet from <code>toshi-kuji/hermet</code> on GitHub, with the tag of a released version. Names of functions and types, diagnostics and other details may change in future versions.</td>
+</tr>
+<tr>
+<td>Security review</td>
+<td data-label="Status">Hermet has had no independent security audit. What it enforces is described in the README and checked by Hermet's own tests. Review it yourself before you use it for a production site.</td>
+</tr>
+<tr>
+<td>Deploy settings not supported yet</td>
+<td data-label="Status"><code>hermet deploy</code> does not yet support routes for a custom domain (<code>routes</code>). It also cannot upload a new version without changing the version that is live.</td>
+</tr>
+<tr>
+<td>Experimental features</td>
+<td data-label="Status"><code>experimental-island-bundle</code> is a feature that bundles the JavaScript of Client Islands. How you use it may change in the future.</td>
+</tr>
+</tbody>
+</table></div>

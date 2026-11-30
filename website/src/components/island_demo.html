@@ -13,8 +13,8 @@
       <div class="hm-window frame">
         <div class="hm-window__bar">
           <span class="hm-window__lights" aria-hidden="true"><i></i><i></i><i></i></span>
-          <svg class="go" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
-          <svg class="go" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
+          <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>
+          <svg class="arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg>
           <span class="hm-window__address">/products/1</span>
           <span class="hit"><span class="wide">Shared HTML: </span>HIT</span>
         </div>
@@ -47,7 +47,7 @@
 .demo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-16); }
 .demo-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-24); align-items: stretch; }
 .frame { display: grid; grid-template-rows: auto 1fr; }
-.go { flex: none; width: 16px; height: 16px; }
+.arrow { flex: none; width: 16px; height: 16px; }
 .hit { flex: none; margin-left: var(--space-8); color: var(--text); }
 .shop { display: grid; gap: var(--space-24); align-content: start; padding: var(--space-24); }
 .shop-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-16); padding-bottom: var(--space-16); border-bottom: 1px solid var(--window-edge); }
@@ -70,7 +70,7 @@
 @media (max-width: 720px) {
   .shop { padding: var(--space-16); }
   .timeline { padding: var(--space-16); }
-  .go { display: none; }
+  .arrow { display: none; }
   .wide { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {

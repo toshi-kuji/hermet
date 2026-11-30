@@ -17,6 +17,7 @@
   --window-bar: #2B374B; --window-body: #1B2638; --window-edge: #4A5870;
   --light-red: rgba(255, 95, 87, 0.5); --light-yellow: rgba(254, 188, 46, 0.5); --light-green: rgba(40, 200, 64, 0.5);
   --highlight-strength: .8;
+  --hl-text: #E3E8F0; --hl-comment: #8C97AA; --hl-keyword: #F4F6FA; --hl-type: #C9D6EA; --hl-fn: #F4F6FA; --hl-string: #9DDCB8; --hl-literal: #FFB15C; --hl-punct: #A7B1C3; --hl-error: #EF6773;
   --logo-dark: block; --logo-light: none;
   --font-sans: Geist, system-ui, sans-serif; --font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --space-4: 4px; --space-8: 8px; --space-16: 16px; --space-24: 24px; --space-32: 32px; --space-48: 48px; --space-64: 64px;
@@ -35,6 +36,7 @@
     --error: #B41128; --error-surface: #FEF2F2;
     --window-bar: #E9E3DA; --window-body: #FFFFFF; --window-edge: #B9B0A4;
     --highlight-strength: .5;
+    --hl-text: #1E2430; --hl-comment: #5F6878; --hl-keyword: #161A22; --hl-type: #2E3A4E; --hl-fn: #161A22; --hl-string: #08794C; --hl-literal: #A84400; --hl-punct: #535D6D; --hl-error: #B41128;
     --logo-dark: none; --logo-light: block;
     color-scheme: light;
   }
@@ -48,6 +50,7 @@
   --error: #B41128; --error-surface: #FEF2F2;
   --window-bar: #E9E3DA; --window-body: #FFFFFF; --window-edge: #B9B0A4;
   --highlight-strength: .5;
+  --hl-text: #1E2430; --hl-comment: #5F6878; --hl-keyword: #161A22; --hl-type: #2E3A4E; --hl-fn: #161A22; --hl-string: #08794C; --hl-literal: #A84400; --hl-punct: #535D6D; --hl-error: #B41128;
   --logo-dark: none; --logo-light: block;
   color-scheme: light;
 }
@@ -263,4 +266,90 @@ code { font-family: var(--font-mono); }
   .hm-island-illustration__island { animation: none; }
   .hm-code-switch__editor > [data-reveal] .hm-code-switch__line { animation: none; }
   .hm-code-switch__pane[data-scan]::after { display: none; }
+}
+
+/* ---- Documentation pages (the guide) ----
+   .doc is the reading column: the chapter's <h1> and its text (components/guide/chapters/*.html). The classes below
+   are used by every chapter file, so they are here and not in one file's <style>. */
+.doc { min-width: 0; font-size: 16px; line-height: 1.65; }
+.doc h1 { margin: 0 0 var(--space-24); font: 700 clamp(32px, 5vw, 44px)/1.15 var(--font-sans); letter-spacing: -0.02em; text-wrap: balance; }
+.doc h2 { margin: 40px 0 12px; font: 600 22px/1.35 var(--font-sans); letter-spacing: 0; text-wrap: balance; scroll-margin-top: var(--space-16); }
+.doc h3 { margin: var(--space-32) 0 var(--space-8); font: 600 17px/1.4 var(--font-sans); text-wrap: balance; }
+.doc p, .doc ul, .doc ol { max-width: 44em; }
+.doc p { margin: 0 0 var(--space-16); }
+.doc ul, .doc ol { margin: 0 0 var(--space-16); padding-left: 1.3em; }
+.doc li { margin: var(--space-4) 0; }
+.doc li::marker { color: var(--muted); }
+.doc a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
+.doc a:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); border-radius: var(--space-4); }
+.doc strong { font-weight: 700; }
+.doc code { padding: .05em .4em; border: 1px solid var(--divider); border-radius: var(--space-4); background: var(--raised); font: 400 .875em/1.6 var(--font-mono); overflow-wrap: anywhere; }
+
+/* A note: a panel with a hairline. data-kind="warn" and data-kind="example" mark the two special kinds */
+.doc-note { max-width: 46em; margin: var(--space-16) 0 var(--space-24); padding: var(--space-16) var(--space-24); border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); scroll-margin-top: var(--space-16); }
+.doc-note > b { display: block; margin-bottom: var(--space-8); font: 600 16px/1.5 var(--font-sans); }
+.doc-note p { max-width: none; }
+.doc-note > :last-child { margin-bottom: 0; }
+.doc-note[data-kind="warn"] { border-color: var(--window-edge); }
+.doc-note[data-kind="warn"] > b::before { content: "!"; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: var(--space-8); border-radius: 50%; background: var(--accent); color: var(--on-accent); font: 700 13px/1 var(--font-mono); vertical-align: 2px; }
+.doc-note[data-kind="example"] { background: var(--raised); }
+.doc-note[data-kind="example"] > b::before { content: "Example"; display: inline-block; margin-right: var(--space-8); padding: 0 var(--space-8); border: 1px solid var(--window-edge); border-radius: var(--space-4); font: 500 12px/1.7 var(--font-sans); color: var(--muted); vertical-align: 2px; }
+
+/* A code sample: <x-code class="doc-code"> (components/code_copy.html adds the Copy button). data-file marks one with a
+   file name above it: the button is then beside the name. Without a name the sample keeps a row free above its first
+   line, so the button never covers code */
+.doc-code { display: block; position: relative; max-width: 100%; margin: var(--space-16) 0 var(--space-24); border: 1px solid var(--divider); border-radius: 12px; background: var(--raised); color: var(--hl-text); }
+.doc-file { display: block; padding: 12px 88px 10px var(--space-16); border-bottom: 1px solid var(--divider); font: 500 12px/1.4 var(--font-mono); letter-spacing: .02em; color: var(--muted); overflow-wrap: anywhere; }
+.doc-code pre { margin: 0; padding: 44px var(--space-16) var(--space-16); overflow-x: auto; font: 400 14px/1.7 var(--font-mono); tab-size: 4; font-variant-ligatures: none; }
+.doc-code[data-file] pre { padding-top: 14px; }
+.doc-code pre code { padding: 0; border: 0; border-radius: 0; background: none; font: inherit; overflow-wrap: normal; }
+.doc-code > button { position: absolute; top: var(--space-8); right: var(--space-8); min-height: 28px; padding: 2px 10px; border: 1px solid var(--divider); border-radius: var(--radius-control); background: var(--surface); color: var(--muted); font: 600 12px var(--font-sans); cursor: pointer; }
+.doc-code[data-file] > button { top: 5px; min-height: 26px; }
+.doc-code > button:hover { color: var(--text); border-color: var(--window-edge); }
+.doc-code > button:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+
+/* The colors of code (the classes are the ones fhl writes) */
+.doc-code .err, .doc-code .gr, .doc-code .gt, .doc-code .gd { color: var(--hl-error); }
+.doc-code .k, .doc-code .kd, .doc-code .kn, .doc-code .kp, .doc-code .kr, .doc-code .ow { color: var(--hl-keyword); font-weight: 600; }
+.doc-code .kt, .doc-code .nc, .doc-code .ne, .doc-code .nn { color: var(--hl-type); }
+.doc-code .nf, .doc-code .fm, .doc-code .nb, .doc-code .bp { color: var(--hl-fn); font-weight: 500; }
+.doc-code .s, .doc-code .sa, .doc-code .sb, .doc-code .sc, .doc-code .dl, .doc-code .sd, .doc-code .s2, .doc-code .sh, .doc-code .sx, .doc-code .s1, .doc-code .cpf, .doc-code .gi { color: var(--hl-string); }
+.doc-code .se, .doc-code .si, .doc-code .kc, .doc-code .no, .doc-code .ni, .doc-code .nl, .doc-code .l, .doc-code .ld, .doc-code .ss, .doc-code .m, .doc-code .mb, .doc-code .mf, .doc-code .mh, .doc-code .mi, .doc-code .il, .doc-code .mo, .doc-code .cp { color: var(--hl-literal); }
+.doc-code .c, .doc-code .ch, .doc-code .cm, .doc-code .c1, .doc-code .cs, .doc-code .go, .doc-code .gp { color: var(--hl-comment); }
+.doc-code .o, .doc-code .or, .doc-code .p { color: var(--hl-punct); }
+.doc-code .na, .doc-code .py, .doc-code .nv, .doc-code .vc, .doc-code .vg, .doc-code .vi, .doc-code .vm, .doc-code .nd, .doc-code .nt { color: var(--hl-text); }
+
+/* A table. On a narrow screen each row becomes a card and each cell is labelled with its column (data-label). The
+   header row is then taken out of sight, not out of the page: a screen reader still has the column headers, and the
+   labels drawn from data-label are for the eye only (the empty text after "/") */
+.doc-table { margin: var(--space-16) 0 var(--space-24); overflow-x: auto; border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); }
+.doc-table table { width: 100%; border-collapse: collapse; font-size: 15px; line-height: 1.7; }
+.doc-table th, .doc-table td { padding: 12px var(--space-16); border-bottom: 1px solid var(--divider); text-align: left; vertical-align: top; }
+.doc-table tr:last-child td { border-bottom: 0; }
+.doc-table th { background: var(--raised); color: var(--muted); font: 600 13px/1.5 var(--font-sans); white-space: nowrap; }
+.doc-table td { min-width: 0; overflow-wrap: anywhere; }
+.doc-table td:first-child { font-weight: 600; }
+
+/* Numbered steps */
+.doc ol.doc-steps { display: grid; gap: var(--space-8); max-width: 46em; margin: var(--space-16) 0 var(--space-24); padding: 0; list-style: none; counter-reset: doc-step; }
+.doc-steps > li { position: relative; min-width: 0; margin: 0; padding: 14px var(--space-24) 14px var(--space-64); border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); counter-increment: doc-step; }
+.doc-steps > li::before { content: counter(doc-step, decimal-leading-zero); position: absolute; left: 22px; top: 15px; font: 500 14px/1.7 var(--font-mono); color: var(--accent-ink); }
+.doc-steps > li > p { max-width: none; margin: 0 0 var(--space-8); }
+.doc-steps > li > ul { margin: var(--space-4) 0 var(--space-8); }
+.doc-steps > li > .doc-code { margin: var(--space-8) 0 12px; }
+.doc-steps > li > :last-child { margin-bottom: 0; }
+
+@media (max-width: 640px) {
+  .doc { font-size: 15.5px; }
+  .doc-note { padding: var(--space-16); }
+  .doc-steps > li { padding: 14px var(--space-16) 14px 52px; }
+  .doc-steps > li::before { left: var(--space-16); }
+  .doc-table { overflow-x: visible; }
+  .doc-table table, .doc-table tbody, .doc-table tr, .doc-table td { display: block; width: auto; min-width: 0; }
+  .doc-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .doc-table tr { padding: var(--space-16); border-bottom: 1px solid var(--divider); }
+  .doc-table tr:last-child { border-bottom: 0; }
+  .doc-table td { padding: 0; border: 0; }
+  .doc-table td:nth-child(n+2) { margin-top: var(--space-8); }
+  .doc-table td[data-label]::before { content: attr(data-label); content: attr(data-label) / ""; display: block; color: var(--muted); font: 600 12px/1.5 var(--font-sans); }
 }

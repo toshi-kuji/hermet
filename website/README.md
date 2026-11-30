@@ -1,11 +1,17 @@
 # The Hermet website
 
-The landing page of Hermet, built with Hermet: the crates of this repository at the same commit (`Cargo.toml` names
+The website of Hermet, built with Hermet: the crates of this repository at the same commit (`Cargo.toml` names
 them by path), so the site always uses the Hermet it describes.
 
-The page is the same for every visitor, so all of it is shared HTML, generated at build time (static generation,
-with the render program in the site's own package). What moves on it is done by Client Islands in the browser.
-The manifest (`src/manifest.rs`) says which page is generated, and the render program is one line
+| URL | Page |
+|---|---|
+| `/` | The landing page |
+| `/guide` | Getting started: what the guide is, and its contents |
+| `/guide/{chapter}` | One chapter of the guide per page (17 chapters) |
+
+Every page is the same for every visitor, so all of it is shared HTML, generated at build time (static generation,
+with the render program in the site's own package). What moves is done by Client Islands in the browser.
+The manifest (`src/manifest.rs`) says which pages are generated, and the render program is one line
 (`src/bin/render.rs`: `hermet::render_main!`).
 
 ## Build and look at it
@@ -15,8 +21,8 @@ rustup target add wasm32-unknown-unknown
 cargo install --path crates/hermet-cli --locked   # the hermet command of this checkout (run at the repository root)
 cd website
 hermet check                 # configuration, templates, CSS, Client Island JS
-hermet build                 # the Worker, then the page, natively: .hermet/public
-hermet dev --no-build        # serves it at http://127.0.0.1:8787, with the page's headers (its CSP included)
+hermet build                 # the Worker, then the pages, natively: .hermet/public
+hermet dev --no-build        # serves it at http://127.0.0.1:8787, with the pages' headers (their CSP included)
 ```
 
 A site outside this repository depends on a released Hermet instead (`hermet new` writes that): install the CLI with
@@ -27,10 +33,13 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | Path | Contents |
 |---|---|
 | `cloudflare.rs` | The configuration: a static generation site, no storage |
-| `src/pages/home.rs`, `home.html` | The page: its view, its HTML and the CSS of its layout |
-| `src/components/` | The components. `mod.rs` lists them |
-| `src/global.css` | Fonts, the design tokens, and the classes of the Hermet design system (`hm-*`) |
-| `src/bin/render.rs` | The render program `hermet build` runs to write the page |
+| `src/pages/home.rs`, `home.html` | The landing page: its view, its HTML and the CSS of its layout |
+| `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
+| `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header of every page |
+| `src/components/guide/chapters/` | The text of the guide, one HTML file per chapter |
+| `src/components/guide/`, `guide.rs` | The guide's contents list and the links between chapters |
+| `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
+| `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
 | `static/` | The logo (two rasters, one per theme) and the fonts |
 | `tools/github-pages.sh` | Prepares the built site for GitHub Pages (below) |
 
@@ -45,13 +54,38 @@ The Client Islands:
 | `<x-terminal>` | `terminal.html` | 02: the commands from a new site to a deploy, typed |
 | `<x-code-check>` | `code_check.html` | 03: code written, stopped by the check, and written again |
 | `<x-copy-code>` | `start_commands.html` | Copies the commands to start with |
+| `<x-code>` | `code_copy.html` (a script alone) | Adds the Copy button to a code sample of the guide |
 
 State is in `data-*` attributes, which the CSS selects on; no class is toggled from JS.
 
 What the demos show is real: the terminal's lines are output of the `hermet` CLI, and the code and the compiler error
 of 03 come from a site made with `hermet new`, with the mistake made and then fixed in it. Lines are shortened, and a
-shortened place is marked "…". The island demo is a reproduction (the page has no Server Island: it is generated at
+shortened place is marked "…". The island demo is a reproduction (the landing page has no Server Island: it is generated at
 build time); the shop sample streams real ones.
+
+## The guide
+
+A chapter is two things: a row of `CHAPTERS` in `src/pages/guide.rs` (its URL, its name in the contents, its title,
+its group) and a file in `src/components/guide/chapters/`. The URLs to generate, the contents on every page and the
+links to the previous and the next chapter all come from that list.
+
+In a chapter's file:
+
+- headings start at `<h2>` (the title is the page's `<h1>`);
+- a link to another chapter is `/guide/<chapter>`, with `#<id>` for a place in it;
+- a code sample is `<x-code class="doc-code">` around a `<pre>` whose code is already highlighted (the classes are
+  the ones `fhl` writes; their colors are in `global.css`). With a file name above it: `data-file` on the element and
+  a `<span class="doc-file">` before the `<pre>`;
+- a placeholder shown as text is written with a character reference, `&#123;name}`: left as `{name}`, the template
+  reads it as a field;
+- an attribute with an address from the root, shown as text outside a highlighted sample (`href="/cart"`,
+  `action="/cart/add"`), is written with `&quot;` for its quotes: `tools/github-pages.sh` rewrites what looks like
+  such an attribute anywhere in a page, text included, and stops at one it does not rewrite;
+- a note is `<div class="doc-note">` (`data-kind="warn"` or `data-kind="example"` for the two special kinds), a table
+  is inside `<div class="doc-table">` with `data-label` on the cells after the first (a narrow screen shows each row
+  as a card), numbered steps are `<ol class="doc-steps">`.
+
+The guide names the version of Hermet it is written for; `AGENTS.md` lists the places.
 
 ## GitHub Pages
 
@@ -59,8 +93,8 @@ build time); the shop sample streams real ones.
 
 GitHub Pages serves a repository's site from `https://<owner>.github.io/<repository>/`, not from the root of a host,
 and reads no `_headers`. So the workflow runs `tools/github-pages.sh` on the build: it copies `.hermet/public`, turns
-the addresses Hermet writes from the root (`/assets/…`, `/static/…`) into relative ones, and leaves `_headers` out.
-On GitHub Pages the page's Content Security Policy is therefore not applied.
+the addresses Hermet writes from the root (`/assets/…`, `/static/…`, `/guide/…`) into ones relative to each page, and leaves `_headers` out.
+On GitHub Pages the pages' Content Security Policy is therefore not applied.
 
 This is a first home. On its own host (`hermet.app`) the site is served from the root by Cloudflare, with `_headers`
 applied, and the script is not needed.
