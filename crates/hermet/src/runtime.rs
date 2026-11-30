@@ -1546,7 +1546,12 @@ pub struct Page {
     tags: fn(&RouteParams) -> Vec<String>,
     only_for: Option<Vec<Member>>,
     redirect: Option<RedirectFn>,
-    /// `Page::prerender`: the list of URLs turned into HTML at build time. If present, the production Gate returns 404 without calling Load
+    /// `Page::prerender`: the list of URLs turned into HTML at build time. If present, the production Gate returns 404 without calling Load.
+    ///
+    /// **In the Worker (wasm32) only `is_some()` means anything.** `.prerender(…)` stores a stand-in there that returns an
+    /// empty list, and a stand-in `load` in `body` that returns an error, so that the Worker does not carry the pages
+    /// ([`PageContents::into_unused_body`]). The real list and the real `load` exist natively, in the render program
+    /// ([`App::write_prerendered`]). Code that needs the generated URLs in the Worker cannot take them from here.
     prerender: Option<PrerenderFn>,
 }
 
@@ -1561,11 +1566,50 @@ pub type RedirectFn = fn(Option<&Session>, &RouteParams) -> Go;
 /// `V` is the page's view. A page from a `PageBody` is already rendered and closed, and `V` is [`Closed`]. A page from a
 /// `load` function passed to `Page::at` keeps the type of the view its `load` returns; choosing the cache (`.cache()`,
 /// `.until_deploy()`, `.prerender()`) needs that view to be a whole HTML document ([`DocumentTemplate`]).
-pub struct PageAt<D = Live, V = Closed> {
+///
+/// `L` is what the page is made of, as it was given to `Page::at`: a `PageBody`, or a `load` function that is still the
+/// function itself ([`DirectLoad`]). The function is put behind a pointer only when the cache is chosen, because one
+/// choice, `.prerender()`, does not keep it in the Worker (see [`PageContents`]).
+pub struct PageAt<D = Live, V = Closed, L = PageBody<Closed, Placed, Placed>> {
     pattern: Pattern,
-    body: PageBody<Closed, Placed, Placed>,
+    body: L,
     only_for: Option<Vec<Member>>,
     _data: std::marker::PhantomData<(D, V)>,
+}
+
+/// What a [`PageAt`] holds until its cache is chosen.
+#[doc(hidden)]
+pub trait PageContents: Sized {
+    /// The contents as the Renderer calls them.
+    fn into_body(self) -> PageBody<Closed, Placed, Placed>;
+
+    /// The contents of a page generated at build time, as the Worker holds them. The Worker never renders such a page:
+    /// Static Assets answers with the finished HTML, and for a URL that was not generated the Gate answers 404 without
+    /// calling `load`. So a `load` function is dropped here and not referred to, and the linker leaves it, and every
+    /// template only it uses, out of the Wasm (2026-11-30: 17 chapters of the website's guide were 200 KB of a Worker
+    /// that could not serve them). The Server Islands of the view are kept: a page that has any is refused at startup,
+    /// and that check counts them.
+    ///
+    /// What keeps the pages out, all three needed: this function does not touch the `load` function; `prerender` is
+    /// inlined and does not use its `paths` on wasm32; nothing else in the Worker refers to either. No size is asserted;
+    /// CI looks for a generated page's text in the Wasm of `examples/prerender-worker` (`ci.yml`).
+    fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
+        self.into_body()
+    }
+}
+
+impl PageContents for PageBody<Closed, Placed, Placed> {
+    fn into_body(self) -> PageBody<Closed, Placed, Placed> {
+        self
+    }
+}
+
+/// A `load` function given to `Page::at`, not yet behind a pointer. `M` is the shape of its arguments and of what it
+/// returns, as in [`IntoPageAt`].
+#[doc(hidden)]
+pub struct DirectLoad<F, M> {
+    load: F,
+    _shape: std::marker::PhantomData<M>,
 }
 
 /// A page with a Renderer per member type, at the stage where `only_for` has not been written. It has only `.only_for()`.
@@ -1732,12 +1776,29 @@ macro_rules! direct_load {
             Fut: Future<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
-            type At = PageAt<$data, <O as LoadOutput<R>>::View>;
+            type At = PageAt<$data, <O as LoadOutput<R>>::View, DirectLoad<F, (($($arg,)*), R)>>;
             fn into_page_at(self, pattern: Pattern) -> Self::At {
-                let $load = self;
+                PageAt { pattern, body: DirectLoad { load: self, _shape: std::marker::PhantomData }, only_for: None, _data: std::marker::PhantomData }
+            }
+        }
+        impl<F, Fut, O, R> PageContents for DirectLoad<F, (($($arg,)*), R)>
+        where
+            F: Fn($($arg),*) -> Fut + 'static,
+            Fut: Future<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            fn into_body(self) -> PageBody<Closed, Placed, Placed> {
+                let $load = self.load;
                 let load: LoadFn<Closed> = Box::new(move |$shared, $params, _member| rendered($call));
-                let body = PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>();
-                PageAt { pattern, body, only_for: None, _data: std::marker::PhantomData }
+                PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
+            }
+            fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
+                // Never called: the Gate answers 404 for such a page before the Renderer. An error, not a 404 of its
+                // own, so that a later change that does call it is seen
+                let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
+                    Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
+                });
+                PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
             }
         }
     };
@@ -1770,9 +1831,9 @@ direct_load!(per_member, Bundled, (RouteParams, Member), |load, _shared, params,
 direct_load!(per_member, Live, (Shared, Member), |load, shared, _params, member| load(shared, member));
 direct_load!(per_member, Live, (Shared, RouteParams, Member), |load, shared, params, member| load(shared, params, member));
 
-impl<D, V> PageAt<D, V> {
+impl<D, V, L: PageContents> PageAt<D, V, L> {
     fn with(self, cache: CachePolicy) -> Page {
-        Page { pattern: self.pattern, body: self.body, cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None }
+        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None }
     }
 
     /// Chooses how long to keep the page in Workers Cache (Q4 of the tree in plan chapter 4).
@@ -1784,7 +1845,7 @@ impl<D, V> PageAt<D, V> {
     }
 }
 
-impl<V> PageAt<Bundled, V> {
+impl<V, L: PageContents> PageAt<Bundled, V, L> {
     /// Declares that the page is turned into HTML at build time and served from Static Assets (plan 5.8, 6.1). `paths` returns
     /// the list of URLs to generate, each of which must match the page's path.
     ///
@@ -1802,16 +1863,28 @@ impl<V> PageAt<Bundled, V> {
     ///
     /// In production, Static Assets returns the finished HTML. When a request matching this page's path reaches the Gate (a
     /// URL that was not generated, etc.), it returns 404 without calling Load. There is no fallback to dynamic rendering.
+    /// The Worker therefore does not carry the page: a `load` function given to `Page::at` is compiled into the render
+    /// program only, with the templates only it uses ([`PageContents::into_unused_body`]).
     ///
     /// A page with Server Islands, `only_for`, or `redirect_with` stops at startup when passed to the manifest
     /// (in production neither the Gate nor the Renderer runs, so nothing that runs per request can be attached).
+    // Inlined, so that in the Worker the caller's `paths` is an unused value there and not an argument of a call
+    #[inline(always)]
     pub fn prerender(self, paths: PrerenderFn) -> Page
     where
         V: DocumentTemplate,
     {
-        let mut page = self.with(CachePolicy::Chosen(Cache::None));
-        page.prerender = Some(paths);
-        page
+        // The render program runs natively: it calls `paths`, and `load` for each URL. The Worker (wasm32) calls
+        // neither, and keeps neither: a list of URLs often names what the pages are made of (the website's list of
+        // chapters holds each chapter's template), so a Worker that kept the list would carry the pages with it
+        #[cfg(not(target_arch = "wasm32"))]
+        let body = self.body.into_body();
+        #[cfg(target_arch = "wasm32")]
+        let (body, paths): (_, PrerenderFn) = {
+            let _ = paths;
+            (self.body.into_unused_body(), Vec::new)
+        };
+        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(paths) }
     }
 
     /// Shared until the next deploy (Q3 of the tree in plan chapter 4, chapter 6). Only pages whose Load does not receive `Shared` can choose this.
