@@ -1,0 +1,39 @@
+[package]
+name = "hermet-website"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "The Hermet website, built with Hermet: the landing page, generated at build time (static generation) with its Client Islands"
+
+[lib]
+# cdylib: the Worker (worker-build). rlib: the render program below uses the same pages natively
+crate-type = ["cdylib", "rlib"]
+
+# The render program static generation runs natively (`cargo run --locked -p hermet-website -- <dir>`)
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+
+# Static generation (cloudflare.rs chooses it with Build::prerender()): the pages are rendered by this package's render program
+[package.metadata.hermet.prerender]
+native = "hermet-website"
+
+[dependencies]
+hermet = { git = "https://github.com/toshi-kuji/hermet", tag = "v0.1.0" }
+
+# Only the Worker build uses worker (the render program does not)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0" }
+
+[build-dependencies]
+hermet-build = { git = "https://github.com/toshi-kuji/hermet", tag = "v0.1.0" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { git = "https://github.com/toshi-kuji/hermet", tag = "v0.1.0" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+
+# A workspace of its own: the site builds against the released Hermet (the tag above), not against the crates beside it
+[workspace]

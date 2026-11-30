@@ -1,0 +1,7 @@
+target/
+build/
+.hermet/
+.dev.vars
+.wrangler/
+node_modules/
+_site/

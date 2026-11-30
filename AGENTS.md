@@ -18,3 +18,6 @@ crate under `crates/` has that version. Before releasing a new version: set `ver
 update the two `Cargo.lock` files (the root one and `crates/hermet-cli/Cargo.lock`), and change the tag in the README's
 install line. `hermet new` writes a new site's dependency on Hermet at the tag of the CLI's own version, so the tag and
 the crates' version must be the same.
+
+The website (`website/`) builds against a released tag, so it does not move with a release by itself. After the
+release, move it in a change of its own: `website/README.md` lists the places that name the version.
