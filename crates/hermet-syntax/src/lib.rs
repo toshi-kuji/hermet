@@ -1457,6 +1457,20 @@ mod tests {
 
     use super::*;
 
+    /// What counts as a placeholder (the rule the README gives): a lowercase name between braces and nothing else
+    #[test]
+    fn a_placeholder_is_a_lowercase_name_between_braces() {
+        for (text, inner) in [("{title}", "title"), ("{item_count}", "item_count"), ("{_x}", "_x"), ("{a1}", "a1"), ("{hermet:head}", "hermet:head")] {
+            assert_eq!(placeholder(text, 0), Some((inner, text.len())), "{text}");
+        }
+        // Left as text: empty, spaces, an uppercase letter, a leading digit, other characters, no closing brace, a brace escaped as a character reference
+        for text in ["{}", "{ message }", "{message }", "{Load}", "{loadPage}", "{1st}", "{a-b}", "{a.b}", "{a:b}", "{load", "App {", "&#123;load}"] {
+            assert!(!has_placeholder(text), "{text}");
+        }
+        // The closing brace needs no escape, and a placeholder later in the same text is still one
+        assert!(has_placeholder("&#123;load} and {title}"));
+    }
+
     #[test]
     fn fixed_files_kinds_and_names() {
         for (rel, kind) in [("favicon.ico", FixedKind::Image), ("icons/app-192.png", FixedKind::Image), ("og.jpg", FixedKind::Image), ("favicon.svg", FixedKind::Image), ("app.webmanifest", FixedKind::Manifest), ("robots.txt", FixedKind::Text), (".well-known/security.txt", FixedKind::Text), ("sitemap.xml", FixedKind::Xml)] {
