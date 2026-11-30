@@ -1,5 +1,10 @@
 # For agents working on this repository
 
+## Changing the code
+
+Do not push to `main`: it is protected, and a push to it is refused. Make a branch, push it, and open a pull request
+against `main`. The owner reviews and merges it. This holds for every change, documentation included.
+
 ## Releasing
 
 Do not push a tag. To release, run the Release workflow by hand on `main` with the version:
