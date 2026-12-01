@@ -752,11 +752,24 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from)? {
         let e = e?;
+        let path = e.path();
+        let ft = fs::symlink_metadata(&path)?.file_type();
+        if ft.is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is a symbolic link (not allowed)", path.display()),
+            ));
+        }
         let target = to.join(e.file_name());
-        if e.file_type()?.is_dir() {
-            copy_dir(&e.path(), &target)?;
+        if ft.is_dir() {
+            copy_dir(&path, &target)?;
+        } else if ft.is_file() {
+            fs::copy(&path, &target)?;
         } else {
-            fs::copy(e.path(), &target)?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not a regular file or directory", path.display()),
+            ));
         }
     }
     Ok(())
@@ -1404,6 +1417,34 @@ mod tests {
         let missing = assets_problems("name = \"x\"\n");
         assert!(missing.len() == 1 && missing[0].contains("does not serve .hermet/public"), "{missing:?}");
         assert_eq!(assets_problems("name = \"x\"\n[assets]\ndirectory = \"dist\"\n").len(), 1);
+    }
+
+    /// Backing up `.hermet/public` must refuse symbolic links rather than dereferencing them with `fs::copy`,
+    /// leaving the original public directory and the symlink untouched after failure.
+    #[cfg(unix)]
+    #[test]
+    fn keep_previous_refuses_symlinks_without_changing_public() {
+        let root = tmp("copy-dir-symlink");
+        let hermet = root.join(".hermet");
+        let public = hermet.join("public");
+        let outside = root.join("outside.txt");
+        write(&outside, "secret-outside-public");
+        write(&public.join("index.html"), "<!doctype html><title>a</title>");
+        let link = public.join("linked.txt");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        let err = keep_previous(&hermet, &public).unwrap_err();
+        assert!(err.contains("symbolic link"), "{err}");
+        assert!(!hermet.join(PREVIOUS).exists(), "failed backup must not leave .hermet/previous");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink must remain a symlink");
+        assert_eq!(fs::read_link(&link).unwrap(), outside, "symlink target must be unchanged");
+        assert_eq!(fs::read_to_string(public.join("index.html")).unwrap(), "<!doctype html><title>a</title>");
+
+        // Restoring when backup failed also refuses without touching .hermet/public
+        assert!(restore_previous(&hermet, &public).is_err());
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink must still remain a symlink");
+        assert_eq!(fs::read_link(&link).unwrap(), outside);
+        assert_eq!(fs::read_to_string(public.join("index.html")).unwrap(), "<!doctype html><title>a</title>");
     }
 }
 
