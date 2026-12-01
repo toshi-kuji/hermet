@@ -11,5 +11,5 @@ pub fn site() -> Site {
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     // web_analytics(): the pages' CSP lets the script of Cloudflare Web Analytics load (Cloudflare adds it on hermet.build)
-    Ok(Config::new().compatibility_date("2026-11-13").build(Build::prerender()).web_analytics().worker(Worker::new("hermet-website")))
+    Ok(Config::new().build(Build::prerender()).web_analytics().worker(Worker::new("hermet-website").compatibility_date("2026-11-13")))
 }

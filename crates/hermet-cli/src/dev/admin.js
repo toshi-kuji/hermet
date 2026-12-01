@@ -19,7 +19,7 @@ export default {
       const crons = env.CRONS;
       const asked = (await request.text()).trim();
       const refuse = (why) => new Response(why + "\n", { status: 400 });
-      if (crons.length === 0) return refuse("this mode has no cron triggers (Worker::crons in cloudflare.rs)");
+      if (crons.length === 0) return refuse("this mode has no cron triggers (Worker::triggers in cloudflare.rs)");
       if (asked && !crons.includes(asked)) return refuse(`${JSON.stringify(asked)} is not a cron trigger of this mode (${crons.map((c) => JSON.stringify(c)).join(", ")})`);
       if (!asked && crons.length > 1) return refuse(`this mode has ${crons.length} cron triggers (${crons.map((c) => JSON.stringify(c)).join(", ")}): name one with --cron`);
       const cron = asked || crons[0];
