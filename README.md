@@ -6,7 +6,7 @@ Hermet is an SSR/Islands framework for Cloudflare Workers, written in Rust.
 
 A page's HTML is the same for every visitor and is cached at the edge. The parts that differ per user (Server Islands) and the parts that run only in the browser (Client Islands) are kept separate. Which data may be shared with whom is enforced by types, the manifest, and the delivery architecture, not by developer discipline.
 
-> **Early prototype.** Hermet depends directly on commits from two unmerged workers-rs pull requests ([#1078](https://github.com/cloudflare/workers-rs/pull/1078), [#1079](https://github.com/cloudflare/workers-rs/pull/1079)). The API will change. Hermet is not released on crates.io: the crates named `hermet`, `hermet-cli`, `hermet-build`, `hermet-config`, `hermet-macros` and `hermet-syntax` there are placeholders (0.0.1) that hold the names and have no code, so depend on this repository at a tag, as `hermet new` writes. Hermet has had no independent security audit: what it enforces is described in this README and checked by its own tests, and that is all. Review it yourself before you rely on it for a production site. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+> **Early prototype.** Hermet depends directly on commits from two unmerged workers-rs pull requests ([#1078](https://github.com/cloudflare/workers-rs/pull/1078), [#1079](https://github.com/cloudflare/workers-rs/pull/1079)). The API will change. Only the `hermet` command is released on crates.io (`hermet-cli`, with `hermet-build`, `hermet-config` and `hermet-syntax`, from 0.2.1). The runtime is not: the crates named `hermet` and `hermet-macros` there are placeholders (0.0.1) that hold the names and have no code, so a site depends on this repository at a tag, as `hermet new` writes. Hermet has had no independent security audit: what it enforces is described in this README and checked by its own tests, and that is all. Review it yourself before you rely on it for a production site. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Contents
 
@@ -85,7 +85,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install --git https://github.com/toshi-kuji/hermet --tag v0.2.1 hermet-cli --locked   # installs hermet
+cargo install hermet-cli --version 0.2.1 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
@@ -1726,7 +1726,7 @@ hermet --version                            # which hermet this is (also -V)
 - `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>]` serves a mode's build on this machine with workerd alone: see workflow B under [Development workflow](#development-workflow-with-or-without-wrangler).
 - With `--deploy` (or `--mode <name>`), it also checks that `hermet deploy` can create a Worker that matches the configuration of that mode (`default` without `--mode`). It stops on any of: an unusable Worker name; a placeholder value left as is (`<…>`); an unsupported setting. The `worker-build` version (0.9.0) and where it was installed from are checked in this mode, and by `hermet build` and `hermet deploy` (when it builds); plain `hermet check` does not need `worker-build`.
 - Before anything else, `check` (and `build`, `deploy`, `secret put`) stops when the site has no `cloudflare.rs` (`config.missing`) or has `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` next to it (`config.wrangler_file`, with that file's name). `.hermet/wrangler/<mode>.json`, which the build writes for `wrangler dev`, is not at the site root and is fine.
-- Hermet is not released on crates.io (the crates with its names there are placeholders, 0.0.1, without code). `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`). With `--hermet-path <checkout>`, it writes paths into that checkout instead, for working on Hermet itself, where the tag of the checkout's version may not exist yet.
+- Hermet's runtime is not released on crates.io (the crates named `hermet` and `hermet-macros` there are placeholders, 0.0.1, without code; only the `hermet` command and the three crates it is made of are released there). `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`). With `--hermet-path <checkout>`, it writes paths into that checkout instead, for working on Hermet itself, where the tag of the checkout's version may not exist yet.
 
 ### hermet deploy
 

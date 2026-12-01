@@ -5,7 +5,7 @@ name: Release
 # pushes a tag: an agent working on this repository releases by running this workflow, not with `git push origin vX.Y.Z`.
 #
 # The version must be the one in the crates (crates/hermet-cli/Cargo.toml): `hermet new` writes a new site's dependency
-# on Hermet at the tag of the CLI's own version, and the README's install line names the same tag. A tag that does not
+# on Hermet at the tag of the CLI's own version, and the README's install line names the same version. A tag that does not
 # match would point new sites at the wrong crates.
 # Notes (Markdown) can be given: they go above the generated list of changes (the merged pull requests) on the release
 # page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
@@ -66,17 +66,18 @@ jobs:
               echo "$manifest names another Hermet crate at a version that is not ${VERSION#v}: set it there first." >&2; exit 1
             fi
           done
-          # The install lines name the tag being made (the README's, the website's README, and the one the website shows)
+          # The install lines name the version being released (the README's, the website's README, and the one the
+          # website shows). They install from crates.io: publish the four crates there after this workflow (AGENTS.md)
           for file in README.md website/README.md website/src/components/start_commands.html; do
-            if ! grep -q -- "--tag $VERSION hermet-cli" "$file"; then
-              echo "$file does not have the install line with --tag $VERSION: change the tag there first." >&2; exit 1
+            if ! grep -q -- "cargo install hermet-cli --version ${VERSION#v} --locked" "$file"; then
+              echo "$file does not have the install line with --version ${VERSION#v}: change the version there first." >&2; exit 1
             fi
           done
           # The guide on the website names the version too: in its install line (the code is highlighted there, so the
-          # tag stands between two tags), in the output of hermet --version, and where it says what it was written for
+          # version stands between two tags), in the output of hermet --version, and where it says what it was written for
           guide=website/src/components/guide/chapters
-          if ! grep -q -F -- ">$VERSION<" "$guide/setup.html" || ! grep -q -F "<code>hermet ${VERSION#v}</code>" "$guide/setup.html"; then
-            echo "$guide/setup.html does not name $VERSION in its install line and in the output of hermet --version: change them first." >&2; exit 1
+          if ! grep -q -F -- ">${VERSION#v}<" "$guide/setup.html" || ! grep -q -F "<code>hermet ${VERSION#v}</code>" "$guide/setup.html"; then
+            echo "$guide/setup.html does not name ${VERSION#v} in its install line and in the output of hermet --version: change them first." >&2; exit 1
           fi
           for file in "$guide/about.html" website/src/pages/guide/index.html website/src/pages/guide/chapter.html; do
             if ! grep -q -F "(version ${VERSION#v})" "$file"; then
