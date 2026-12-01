@@ -33,8 +33,8 @@ fn role_link(session: &Session) -> Markup {
 
 pub async fn render(deps: GetDeps, session: Option<Session>, _params: RouteParams) -> Result<Markup> {
     Ok(match session {
-        // The user ID is random; the name to show is a session value
-        Some(s) => Markup::of(&SignedIn { role_link: role_link(&s), name: s.value(crate::session::NAME).unwrap_or(&s.user.id).to_string() }),
+        // The user ID is random; the name to show comes from session::display_name (the editor always shows a fixed label)
+        Some(s) => Markup::of(&SignedIn { role_link: role_link(&s), name: crate::session::display_name(&s).to_string() }),
         None => Markup::of(&Guest { login: deps.login_url().cloned().unwrap_or_else(|| Url::local("/login").expect("a same-site path")) }),
     })
 }

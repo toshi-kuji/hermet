@@ -16,16 +16,17 @@ pub fn site() -> Site {
 /// within minutes; removed 2026-11-27)
 fn worker() -> Worker {
     Worker::new("hermet-status")
-        .d1(STATUS_DB, D1Db::id("c69ee500-800e-41dd-ad0c-00bb662d0f83").name("hermet-status"))
-        .kv(NOTICES, KvNs::id("176f8ccf640a42139054eab27a5281e9"))
+        .compatibility_date("2026-11-13")
+        .env(STATUS_DB, bindings::d1().id("c69ee500-800e-41dd-ad0c-00bb662d0f83").name("hermet-status"))
+        .env(NOTICES, bindings::kv().id("176f8ccf640a42139054eab27a5281e9"))
 }
 
 fn base() -> Config {
     // Build::prerender(): the help pages become HTML at build time; the status pages are rendered by the Worker on request
-    Config::new().compatibility_date("2026-11-13").build(Build::prerender())
+    Config::new().build(Build::prerender())
 }
 
 /// Production: the job runs once a week (Mondays 04:23 UTC). It is a demo, so a week-old snapshot is fine.
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(base().worker(worker().crons(["23 4 * * 1"])))
+    Ok(base().worker(worker().triggers([triggers::scheduled("23 4 * * 1")])))
 }

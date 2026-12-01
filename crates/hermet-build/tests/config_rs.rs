@@ -22,7 +22,7 @@ mod sample_min_form;
 mod sample_knowledge_base;
 
 use hermet_build::target::{AssetsUpload, Resolved};
-use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
+use hermet_config::{bindings, check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
 
 /// The path the CLI and the build take: evaluate the mode, write it in Wrangler's shape, and read that as one resolved environment.
 /// Everything compared below comes out of this, so a value the writer dropped (a KV ID, say) fails the comparison.
@@ -73,7 +73,7 @@ fn integers_in_vars_are_not_rounded() {
     use hermet_config::{Config, ConfigError, Json, Worker};
     fn big(_: &Ctx) -> Result<Config, ConfigError> {
         let limits = Json::obj([("big", Json::Int(9007199254740993)), ("min", Json::Int(i64::MIN)), ("max", Json::Int(i64::MAX)), ("list", Json::arr([-9007199254740993_i64, 3]))]);
-        Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").var_json("LIMITS", limits)))
+        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env("LIMITS", bindings::json(limits))))
     }
     let metadata = through_the_config(&Site::new(big), &Ctx::with_env("default", []), false).upload_metadata("index.js", None);
     assert!(
@@ -87,7 +87,7 @@ fn integers_in_vars_are_not_rounded() {
 fn the_public_directory_is_added_only_when_the_site_has_public_files() {
     use hermet_config::{Assets, Config, ConfigError, Worker};
     fn with_settings(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().compatibility_date("2026-11-13").assets(Assets::new().binding("ASSETS").not_found_handling("404-page")).worker(Worker::new("w")))
+        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").assets(Assets::new().not_found_handling("404-page")).env("ASSETS", bindings::assets())))
     }
     let site = Site::new(with_settings);
     let ctx = Ctx::with_env("default", []);
@@ -105,13 +105,13 @@ fn the_public_directory_is_added_only_when_the_site_has_public_files() {
 /// An R2 jurisdiction reaches the upload metadata when set, and is left out otherwise.
 #[test]
 fn an_r2_jurisdiction_reaches_the_upload_metadata() {
-    use hermet_config::{Config, ConfigError, R2Bucket, Worker, R2};
+    use hermet_config::{Config, ConfigError, Worker, R2};
     const BUCKET: R2 = R2::binding("BUCKET");
     fn eu(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").r2(BUCKET, R2Bucket::name("data").jurisdiction("eu"))))
+        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(BUCKET, bindings::r2().name("data").jurisdiction("eu"))))
     }
     fn plain(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").r2(BUCKET, R2Bucket::name("data"))))
+        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(BUCKET, bindings::r2().name("data"))))
     }
     let ctx = Ctx::with_env("default", []);
     let metadata = through_the_config(&Site::new(eu), &ctx, false).upload_metadata("index.js", None);

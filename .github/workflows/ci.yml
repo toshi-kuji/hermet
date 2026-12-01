@@ -264,7 +264,9 @@ jobs:
       # The read and write boundary of a shared-data KV (App::shared_kv; 2026-11-27), in the test site
       # examples/shared-kv-checks, on hermet dev (workerd alone; 2026-11-29): tests/shared-kv.cjs starts and stops hermet dev
       # itself, seeds local KV with hermet dev kv and runs the scheduled job with hermet dev cron (three
-      # times: the site, and the two orders of declaring the session KV as shared data, which must stop at startup)
+      # times: the site, and the two orders of declaring the session KV as shared data, which must stop at startup).
+      # The same run holds one check that is not about the KV, since it needs a Gate, a form and a Server Island in a
+      # running Worker: the login page with App::login("/login/") gets no login link, from the page and from its form's 422
       - name: Shared KV - read-only from Shared, refused in the Gate, written by the scheduled job (tests/shared-kv.cjs)
         working-directory: examples/shared-kv-checks
         run: node tests/shared-kv.cjs

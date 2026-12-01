@@ -12,6 +12,13 @@
 //      KV is immediate. In production KV is eventually consistent: a render right after the purge may still read the old
 //      value and cache it again, which this test cannot show)
 //
+//   7. Not about the KV (it needs a running Gate, a form and a Server Island, which this site has): the login page
+//      whatever way App::login writes its path. The manifest says App::login("/login/"); the page and its form are at
+//      /login. On the login page a Server Island gets no login link (GetDeps::login_url is None), from the page (GET)
+//      and from the page its form shows again for input that is not accepted (422). On another page it gets the link
+//      to /login. (Before 2026-12-01 the path was kept as written and never equalled a request's: both showed
+//      /login/?next=/login, a link to the page it is on)
+//
 // Usage (in examples/shared-kv-checks, with hermet on PATH): node tests/shared-kv.cjs
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
@@ -112,6 +119,18 @@ const value = (text) => (text.match(/value=\[([^\]]*)\]/) || [])[1];
     const island = await get("/island");
     const fragment = (island.text.match(/island direct=\[([^\]]*)\] shared=\[([^\]]*)\]/) || []).slice(1);
     check("a Server Island: Bindings::kv gives the shared-data KV, and GetDeps::shared() reads it", island.status === 200 && fragment[0] === allowed && fragment[1] === seed.text, { status: island.status, fragment });
+
+    // 7. The login page, written as /login/ in the manifest: no login link on it, from the page and from its form's 422
+    const loginLink = (text) => (text.match(/login_url=\[([^\]]*)\]/) || [])[1];
+    const loginPage = await get("/login");
+    check("the login page (App::login(\"/login/\"), asked for as /login): its Server Island gets no login link", loginPage.status === 200 && loginLink(loginPage.text) === "NONE", { status: loginPage.status, link: loginLink(loginPage.text) });
+    const refused = await post("/login", "name=", "application/x-www-form-urlencoded");
+    check("the login form's 422 page: its Server Island gets no login link either", refused.status === 422 && loginLink(refused.text) === "NONE", { status: refused.status, link: loginLink(refused.text) });
+    const accepted = await post("/login", "name=ada", "application/x-www-form-urlencoded");
+    check("the login form accepts a name (so the 422 above is the answer to its input, not to the path)", accepted.status === 303 && accepted.location === "/form-done", { status: accepted.status, location: accepted.location });
+    check("another page: its Server Island gets the link to the login page, in the Gate's form, with the page to come back to", loginLink(island.text) === "/login?next=/island", { link: loginLink(island.text) });
+    const written = await fetch(base + "/login/", { redirect: "manual" });
+    check("the path as the manifest writes it (/login/) is redirected to the page (308 to /login)", written.status === 308 && new URL(written.headers.get("location"), base).pathname === "/login", { status: written.status, location: written.headers.get("location") });
 
     // 6. The scheduled job writes, a purge, and the page shows the new value
     const before = value((await get("/kv/text/text")).text);

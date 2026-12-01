@@ -216,9 +216,9 @@ fn site(case: &str) -> (PathBuf, PathBuf) {
             r#"use hermet_config::*;
 pub const APP_DB: D1 = D1::binding("APP_DB");
 pub fn site() -> Site {{ Site::new(default).mode("local", local) }}
-fn base() -> Config {{ Config::new().compatibility_date("2026-11-13") }}
-fn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("migrate-site").d1(APP_DB, D1Db::id("{DB}").name("migrate-site-db")))) }}
-fn local(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("migrate-site-local").d1(APP_DB, D1Db::id("local-app-db").name("migrate-site-db")))) }}
+fn base() -> Config {{ Config::new() }}
+fn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("migrate-site").compatibility_date("2026-11-13").env(APP_DB, bindings::d1().id("{DB}").name("migrate-site-db")))) }}
+fn local(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("migrate-site-local").compatibility_date("2026-11-13").env(APP_DB, bindings::d1().id("local-app-db").name("migrate-site-db")))) }}
 "#
         ),
     )

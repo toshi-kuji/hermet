@@ -6,5 +6,5 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("hermet-prerender-refusals")))
+    Ok(Config::new().worker(Worker::new("hermet-prerender-refusals").compatibility_date("2026-11-13")))
 }

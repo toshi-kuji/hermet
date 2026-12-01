@@ -6,6 +6,11 @@
 //! - The scheduled job writes it with `CronDeps::shared_kv`
 //! - SHARED_KV_ORDER (shared_first or sessions_first), at build time, declares the session KV as shared data too, in that
 //!   order: the manifest must stop at startup in both
+//!
+//! It also holds one check that is not about the KV, because it needs a running Gate, a form and a Server Island, which
+//! are here (2026-12-01): the login page whatever way `App::login` writes its path. The manifest says `/login/`; the
+//! page and its form are at `/login`. A Server Island shows the login link it is given (`GetDeps::login_url`): none on
+//! the login page, from the page and from the page its form shows again (422).
 
 pub mod components;
 pub mod pages;
@@ -31,7 +36,11 @@ mod manifest {
             Some("sessions_first") => app.sessions(Sessions::kv(SESSIONS)).shared_kv(SESSIONS),
             _ => app.sessions(Sessions::kv(SESSIONS)).shared_kv(NOTICES),
         };
-        app.page(Page::at("/kv/{kind}/{key}", pages::kv::load).cache(Cache::Ttl(300)))
+        // The login page, written with a trailing / on purpose: the page and its form are at /login (tests/shared-kv.cjs, part 7)
+        app.login("/login/")
+            .page(Page::at("/login", pages::login::load).until_deploy())
+            .form(Form::at("/login", gate::login))
+            .page(Page::at("/kv/{kind}/{key}", pages::kv::load).cache(Cache::Ttl(300)))
             .page(Page::at("/html/{key}", pages::kv::load_html).cache(Cache::Ttl(300)))
             .page(Page::at("/undeclared", pages::kv::load_undeclared).cache(Cache::Ttl(300)))
             .page(Page::at("/island", pages::kv::island_page()).until_deploy())

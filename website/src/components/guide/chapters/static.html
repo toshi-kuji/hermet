@@ -64,9 +64,8 @@
 </tbody>
 </table></div><p>If the render program is in a package of its own (<code>examples/guide</code>), Client Islands run on the generated pages, but the render package cannot emit their JavaScript. Images and fonts in <code>static/</code> are not supported in the render package yet either.</p><h2>Render at build time (static generation)</h2><p><code>hermet build</code> first builds the Worker. Then it makes the HTML files with a Rust program that the site provides. The word <strong>native</strong> means that this program runs directly on the build machine. Hermet checks the generated HTML and applies it to the public directory.</p><p>Below is an example setup with the render program inside <code>my-site</code>. You write in the manifest which pages to generate. For working examples, see <code>examples/prerender-worker</code> and <code>examples/status</code>.</p><p>Choose static generation in the <code>cloudflare.rs</code> configuration.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre><code>fn default(_: &amp;Ctx) -&gt; Result&lt;Config, ConfigError&gt; {
     Ok(Config::new()
-        .compatibility_date("2026-11-13")
         .build(Build::prerender())
-        .worker(Worker::new("my-site")))
+        .worker(Worker::new("my-site").compatibility_date("2026-11-13")))
 }</code></pre></x-code><p>In <code>Cargo.toml</code>, use <code>native</code> to name the package that holds the program that makes the HTML. If the program is in your site's own package, use the same value as the <code>[package]</code> section's <code>name</code>. The <code>[lib]</code> below updates your existing one. Do not write the same section heading twice.</p><x-code class="doc-code" data-file><span class="doc-file">Cargo.toml</span><pre><code>[lib]
 crate-type = ["cdylib", "rlib"]   # rlib: the render program uses the site's manifest
 
