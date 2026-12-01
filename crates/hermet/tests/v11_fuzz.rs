@@ -31,6 +31,7 @@ const FRAGMENTS: &[&str] = &[
     "<a href=\"{F}\">", "<a href='{F}'>", "<a href=\"x{F}\">", "<a href=\" {F}\">", "<img src=\"{F}\" alt=\"{F}\">", "<form action=\"{F}\">",
     "<base href=\"{F}\">", "<meta content=\"{F}\">", "<input value=\"{F}\">", "<option label=\"{F}\">",
     "<p onclick=\"{F}\">", "<p style=\"{F}\">", "<p {F}>", "<{F}>", "</{F}>", "<p title=\"x\" {F}=\"y\">", "<p data-x=\"{F}\">",
+    "<p =\"{F} \">", "<p a=\"1\"=\"{F} \">", "<p/=\"{F} \">", "<p.=\"a {F} \">", "<p:a=\"x {F} \">",
     "<title>{F}</title>", "<textarea>{F}</textarea>", "<xmp>{F}</xmp>", "<noscript>{F}</noscript>", "<iframe>{F}</iframe>",
     "<noembed>{F}</noembed>", "<noframes>{F}</noframes>", "<plaintext>",
     // RCDATA elements that only open or only close (mixed with other fragments, they produce shapes where comments and attributes are read differently. Added 2026-11-18)
