@@ -424,13 +424,14 @@ pub struct Worker {
     vars: Vec<(String, Var)>,
     storage: Vec<(&'static str, Storage)>,
     crons: Vec<String>,
+    domains: Vec<String>,
     workers_dev: Option<bool>,
     preview_urls: Option<bool>,
 }
 
 impl Worker {
     pub fn new(name: impl Into<String>) -> Self {
-        Worker { name: name.into(), vars: Vec::new(), storage: Vec::new(), crons: Vec::new(), workers_dev: None, preview_urls: None }
+        Worker { name: name.into(), vars: Vec::new(), storage: Vec::new(), crons: Vec::new(), domains: Vec::new(), workers_dev: None, preview_urls: None }
     }
     pub fn var(mut self, name: &str, text: impl Into<String>) -> Self {
         self.vars.push((name.to_string(), Var::Text(text.into())));
@@ -454,6 +455,17 @@ impl Worker {
     }
     pub fn crons<S: Into<String>>(mut self, crons: impl IntoIterator<Item = S>) -> Self {
         self.crons = crons.into_iter().map(Into::into).collect();
+        self
+    }
+    /// The custom domains this Worker is published to: host names (`shop.example.com`) of zones in the same Cloudflare
+    /// account. The name and the rules are those of `domains` in Cloudflare's `cloudflare.config.ts`:
+    ///
+    /// - `hermet deploy` makes the Worker's custom domains this list: a domain in the list is attached (Cloudflare makes
+    ///   its DNS record and certificate), and a domain attached before and no longer in the list is removed.
+    /// - An empty list (or no call) changes nothing: domains attached in the dashboard stay.
+    /// - With a domain in the list, `workers.dev` is off unless [`Worker::workers_dev`] says `true`.
+    pub fn domains<S: Into<String>>(mut self, domains: impl IntoIterator<Item = S>) -> Self {
+        self.domains = domains.into_iter().map(Into::into).collect();
         self
     }
     pub fn workers_dev(mut self, on: bool) -> Self {
@@ -725,6 +737,20 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             return Err(ConfigError::Invalid(format!("{what} ({value:?}) starts or ends with whitespace")));
         }
     }
+    // Custom domains: host names only. A scheme, a path, a port or a `*` would be a route, which is another setting at Cloudflare
+    for (i, domain) in worker.domains.iter().enumerate() {
+        if is_placeholder(domain) {
+            return Err(ConfigError::Placeholder(format!("the domain \"{domain}\" is still a placeholder (<…>)")));
+        }
+        if !host_name_ok(domain) {
+            return Err(ConfigError::Invalid(format!(
+                "the domain {domain:?} is not a host name. Write the name alone, in lower case (\"shop.example.com\"): no https://, no path, no port and no *"
+            )));
+        }
+        if worker.domains[..i].contains(domain) {
+            return Err(ConfigError::Invalid(format!("the domain {domain:?} is listed twice")));
+        }
+    }
     // The account ID goes into the API path: the same rule as today's deploy.account_id_invalid (alphanumeric only)
     if let Some(account) = config.account_id.as_deref().filter(|a| !a.trim().is_empty() && !is_placeholder(a)) {
         if !account.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -782,6 +808,15 @@ fn worker_name_ok(name: &str) -> bool {
         && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !name.starts_with('-')
         && !name.ends_with('-')
+}
+
+/// A host name as a custom domain takes it: two or more labels of lower-case ASCII letters, digits and `-` (not at a
+/// label's ends), 253 characters at most, and a last label that is not all digits (so not an IPv4 address). A name in
+/// another script is written in its `xn--` form.
+fn host_name_ok(name: &str) -> bool {
+    let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let last_is_number = name.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
+    name.len() <= 253 && name.split('.').count() >= 2 && name.split('.').all(label_ok) && !last_is_number
 }
 
 /// Still the sample placeholder (a spot to replace, such as `<your-name>`). The same test as today's `deploy.placeholder`.
@@ -940,9 +975,15 @@ impl Resolved {
         &self.worker.crons
     }
 
-    /// `workers.dev` on unless the site turns it off (no routes yet, so Wrangler's default is on).
+    /// The custom domains, as written in [`Worker::domains`].
+    pub fn domains(&self) -> &[String] {
+        &self.worker.domains
+    }
+
+    /// `workers.dev` is on unless the site turns it off or the Worker has a custom domain (Wrangler's rule: on when
+    /// there are no routes, and a custom domain is a route).
     pub fn workers_dev(&self) -> bool {
-        self.worker.workers_dev.unwrap_or(true)
+        self.worker.workers_dev.unwrap_or(self.worker.domains.is_empty())
     }
 
     /// Preview URLs follow `workers_dev` unless set (Wrangler's rule).
@@ -978,6 +1019,10 @@ impl Resolved {
         }
         if let Some(on) = self.worker.preview_urls {
             top.push(("preview_urls", Json::Bool(on)));
+        }
+        // Custom domains in Wrangler's shape, as Cloudflare's own conversion of `domains` writes them
+        if !self.worker.domains.is_empty() {
+            top.push(("routes", Json::Arr(self.worker.domains.iter().map(|d| obj(vec![("pattern", text(d)), ("custom_domain", Json::Bool(true))])).collect())));
         }
         top.push(("build", obj(vec![("command", text(&self.build_command()))])));
         top.push(("cache", cache(true)));
@@ -1719,6 +1764,46 @@ mod tests {
         assert_eq!(check_same_bindings(&all).unwrap_err().to_string(), "the binding ASSETS (the assets binding) is in mode dev and not in mode default. Every mode must have the same bindings (the site's code uses one constant for each)");
         let same: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, [("DEV_DB_ID", "x")]), &site()).unwrap()).collect();
         assert_eq!(check_same_bindings(&same), Ok(()));
+    }
+
+    #[test]
+    fn custom_domains() {
+        thread_local! { static CASE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) }; }
+        fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(base().worker(Worker::new("w").domains(CASE.with(|c| c.borrow().clone()))))
+        }
+        let eval = |domains: &[&'static str]| {
+            CASE.with(|c| *c.borrow_mut() = domains.to_vec());
+            evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
+        };
+        // In Wrangler's shape a custom domain is a route, as Cloudflare's own conversion of `domains` writes it
+        let r = eval(&["example.com", "www.example.com", "xn--r8jz45g.example.co.jp"]).unwrap();
+        assert!(eval(&["1.example.com", "123.example.co"]).is_ok());
+        assert_eq!(r.domains(), ["example.com", "www.example.com", "xn--r8jz45g.example.co.jp"]);
+        assert!(
+            r.wrangler_json().contains(r#""routes":[{"pattern":"example.com","custom_domain":true},{"pattern":"www.example.com","custom_domain":true},{"pattern":"xn--r8jz45g.example.co.jp","custom_domain":true}]"#),
+            "{}",
+            r.wrangler_json()
+        );
+        // With a domain, workers.dev and the preview URLs are off unless the site says otherwise (Wrangler's rule)
+        assert_eq!((r.workers_dev(), r.preview_urls()), (false, false));
+        fn kept(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(base().worker(Worker::new("w").domains(["example.com"]).workers_dev(true)))
+        }
+        let r = evaluate(&Ctx::with_env("default", []), &Site::new(kept)).unwrap();
+        assert_eq!((r.workers_dev(), r.preview_urls()), (true, true));
+        // No domain: nothing about routes is written
+        let r = eval(&[]).unwrap();
+        assert!(!r.wrangler_json().contains("routes") && r.workers_dev(), "{}", r.wrangler_json());
+
+        for bad in ["", " ", "example", "https://example.com", "example.com/", "example.com/shop", "example.com:443", "*.example.com", "Example.com", "example..com", ".example.com", "example.com.", "-a.example.com", "a-.example.com", "ex ample.com", "例え.com", "127.0.0.1", "1.2", "example.123"] {
+            let e = eval(&[bad]).unwrap_err();
+            assert_eq!(e.code(), "config.invalid", "{bad:?}");
+            assert!(e.to_string().contains(&format!("the domain {bad:?} is not a host name")), "{e}");
+        }
+        let e = eval(&["<your-domain>"]).unwrap_err();
+        assert_eq!((e.code(), e.to_string().as_str()), ("deploy.placeholder", "the domain \"<your-domain>\" is still a placeholder (<…>)"));
+        assert_eq!(eval(&["a.example.com", "b.example.com", "a.example.com"]).unwrap_err().to_string(), "the domain \"a.example.com\" is listed twice");
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //! Both commands pass the same checks as `hermet check --deploy` before calling the API.
 //!
 //! Deploy steps: build -> (with [assets]) public directory check -> public file upload -> Worker upload ->
-//! cron settings -> workers.dev settings.
+//! cron settings -> custom domains (only when the mode lists any) -> workers.dev settings.
 //!
 //! How the build runs depends on the site's setup (2026-11-22):
 //! - No public files: worker-build only
@@ -493,17 +493,90 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     }
     done.push("cron triggers");
 
-    // Step 3: workers.dev and preview URLs
+    // Step 3: custom domains (only when the mode lists any, as in Wrangler: a mode without them leaves the Worker's domains as they are).
+    // Before workers.dev: a first domain turns workers.dev off by default, and a domain that cannot be attached must not
+    // leave the site without an address
+    let domains = me.domains();
+    let removed = if domains.is_empty() {
+        Vec::new()
+    } else {
+        match set_domains(&api, &script, &name, &me.domains_json()) {
+            Ok(removed) => removed,
+            Err(why) => return fail("custom domains (workers.dev and the preview URLs were not changed)", why, &done),
+        }
+    };
+    if !domains.is_empty() {
+        done.push("custom domains");
+    }
+
+    // Step 4: workers.dev and preview URLs
     if let Err(why) = step(api.call("POST", &format!("{script}/subdomain"), &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"], Body::Json(&me.subdomain_json()))) {
         return fail("workers.dev settings", why, &done);
     }
 
-    report(&api, &me, &name, &script, &words);
+    report(&api, &me, &name, &script, &words, &domains, &removed);
     Ok(ExitCode::SUCCESS)
 }
 
-/// Output on success. A failure to fetch anything here does not fail the deploy (the three steps are already applied).
-fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words) {
+/// Makes the Worker's custom domains the list in `origins` (`[{"hostname":"…"}]`), with the calls Wrangler makes: the
+/// change is asked for first (a call that writes nothing), then sent. Returns the domains the Worker had and loses.
+///
+/// Where Wrangler asks before it goes on, this stops: a domain that another Worker has, and a host name that has a DNS
+/// record of its own, are never taken over (Wrangler takes both over without asking when no one is at the terminal).
+/// The list is sent without either override, so Cloudflare itself refuses a name that was taken between the two calls:
+/// the answer to the first call is not what permits the write.
+fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec<String>, String> {
+    let sent = |r: Result<Reply, String>| match r {
+        Ok(reply) if reply.ok() => Ok(reply),
+        Ok(reply) => Err(reply.describe()),
+        Err(e) => Err(e),
+    };
+    let plan = sent(api.call("POST", &format!("{script}/domains/changeset?replace_state=true"), &[], Body::Json(origins)))?;
+    // An answer that is not the plan (no result, or a list missing from it) stops here: read as "nothing to change", it
+    // would let the list be sent with no check made
+    let Some(result) = plan.result().filter(|r| ["added", "updated", "removed", "conflicting"].iter().all(|key| matches!(r.get(key), Some(Json::Arr(_))))) else {
+        return Err("Cloudflare's answer about the domains was not in the expected form (added, updated, removed, conflicting). No domain was changed".to_string());
+    };
+    let listed = |key: &str| result.get(key).map(Json::list).unwrap_or_default();
+    let host = |d: &Json| d.get("hostname").and_then(Json::str).unwrap_or("(a domain Cloudflare did not name)").to_string();
+    let mut taken: Vec<String> = Vec::new();
+    let mut own_changed: Vec<String> = Vec::new();
+    // Only an entry that says it is unchanged is passed over: one without the mark is looked up like a changed one
+    for d in listed("updated").into_iter().filter(|d| d.get("modified") != Some(&Json::Bool(false))) {
+        // The plan names this Worker, the owner to be. The record names the Worker that has the domain now
+        let id = d.get("id").and_then(Json::str).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        let owner = match id {
+            Some(id) => sent(api.call("GET", &format!("/workers/domains/records/{id}"), &[], Body::None))?.result().and_then(|r| r.get("service")).and_then(Json::str).map(str::to_string),
+            None => None,
+        };
+        match owner {
+            Some(owner) if owner == name => own_changed.push(host(d)),
+            Some(owner) => taken.push(format!("{} is a custom domain of the Worker {owner}", host(d))),
+            None => taken.push(format!("{} is a custom domain already, and Cloudflare did not say of which Worker", host(d))),
+        }
+    }
+    taken.extend(listed("conflicting").into_iter().map(|d| format!("{} has a DNS record of its own", host(d))));
+    if !taken.is_empty() {
+        return Err(format!(
+            "{}. No domain was changed. Free the name in the Cloudflare dashboard (remove it from that Worker, or delete the DNS record), or take it out of Worker::domains",
+            taken.join("; ")
+        ));
+    }
+    let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
+    sent(api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))).map_err(|why| {
+        // A domain of this Worker with settings other than the ones sent (set in the dashboard: preview traffic, for
+        // example) may need an override, which is never sent
+        if own_changed.is_empty() {
+            why
+        } else {
+            format!("{why}. {} is this Worker's already, with settings other than a domain's defaults; hermet deploy does not write over an attached domain. Remove it from the Worker in the Cloudflare dashboard and deploy again", own_changed.join(", "))
+        }
+    })?;
+    Ok(listed("removed").into_iter().map(host).collect())
+}
+
+/// Output on success. A failure to fetch anything here does not fail the deploy (the steps are already applied).
+fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String]) {
     let crons = me.crons().unwrap_or_default();
     println!("Deployed: {name}");
     // Fetch the account's subdomain only when a URL is shown
@@ -518,6 +591,13 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words) {
     };
     println!("  workers.dev URL: {url}");
     println!("  preview URLs: {}", if me.preview_urls() { "enabled" } else { "disabled" });
+    // Shown only when the mode lists domains: without them the deploy neither reads nor changes the Worker's domains
+    if !domains.is_empty() {
+        println!("  domains: {}", domains.iter().map(|d| format!("https://{d}")).collect::<Vec<_>>().join(", "));
+    }
+    if !removed.is_empty() {
+        println!("  domains removed (not in Worker::domains): {}", removed.join(", "));
+    }
     println!("  cron: {}", if crons.is_empty() { "none".to_string() } else { crons.join(", ") });
     let names = api.call("GET", &format!("{script}/secrets"), &[], Body::None).ok().filter(Reply::ok).and_then(|r| r.result().and_then(secret_names));
     match names {
