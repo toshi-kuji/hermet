@@ -142,13 +142,16 @@ jobs:
       contents: read
     env:
       VERSION: ${{ inputs.version }}
-      # The token is given to this job only
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Publish the crates in order
+        env:
+          # Given to this step only. All four packages (including hermet-cli with local path patches) were already
+          # compiled and verified without this token in the `release` job; publish-crates.sh passes --no-verify so
+          # dependency build scripts do not run with CARGO_REGISTRY_TOKEN in the environment.
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: bash .github/scripts/publish-crates.sh
 
   # The website of the released commit (see the top of this file)

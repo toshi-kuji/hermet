@@ -66,6 +66,11 @@ reset
 run "none known to the index (404): four are published, in order" ok 0 4 "hermet-cli 9.9.9 is listed"
 order=$(sed 's/.*\(hermet-[a-z]*\).*/\1/' "$work/calls" | tr '\n' ' ')
 [ "$order" = "hermet-syntax hermet-config hermet-build hermet-cli " ] && echo "ok    the order of the four" || { echo "FAIL  order: $order"; failed=1; }
+if [ "$(grep -c -F -- ' --no-verify ' "$work/calls")" -eq 4 ]; then
+  echo "ok    every publish passes --no-verify"
+else
+  echo "FAIL  expected --no-verify on all 4 calls:"; sed 's/^/        /' "$work/calls"; failed=1
+fi
 
 reset; for c in $all; do line "$c" 0.0.1 false; done
 run "another version listed only: four are published" ok 0 4

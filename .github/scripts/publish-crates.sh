@@ -70,7 +70,9 @@ publish() {
   esac
   log=$(mktemp)
   rc=0
-  cargo publish --locked "$@" 2>&1 | tee "$log" || rc=$?
+  # Packages were already compiled and verified without CARGO_REGISTRY_TOKEN in the `release` job
+  # (including hermet-cli with local path patches). --no-verify keeps dependency build scripts from running with the token.
+  cargo publish --locked --no-verify "$@" 2>&1 | tee "$log" || rc=$?
   if [ "$rc" -ne 0 ]; then
     if grep -q -E 'already exists|already uploaded' "$log"; then
       echo "$crate $version is already on crates.io (the index read before was behind): passed over."
