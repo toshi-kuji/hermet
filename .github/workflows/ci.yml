@@ -53,20 +53,24 @@ on:
 permissions:
   contents: read
 
-# A new push to main cancels the run of the push before it (the latest commit comes first). Only pushes cancel each
-# other: manual runs and pull request runs each get their own group and run to the end.
+# A newer commit cancels the run of the commit before it (the latest comes first): a push to main cancels the run of the
+# push before it, and a push to a pull request's branch cancels that pull request's run before it (for a pull request,
+# github.ref is refs/pull/<n>/merge, so the group is one per pull request). Before 2026-12-01 a pull request's runs
+# were never cancelled: every push to its branch ran test, guide and shop to the end.
+# Manual runs each get their own group and run to the end.
 # If you need the result for a cancelled commit, rerun that run by hand.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'push' && format('-{0}', github.run_id) || '' }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
   CARGO_TERM_COLOR: always
   PLAYWRIGHT_VERSION: 1.63.0
 
 # Which jobs run on a push to main: only `test`. `shop` and `guide` ran on the pull request that was merged, and run
-# on manual runs (workflow_dispatch). `test` runs again on main because a branch that was behind main is merged
-# without having been checked together with what main got since.
+# on manual runs (workflow_dispatch). `test` runs again on main because a pull request was checked against main as it
+# was at its last run (a pull request run checks the merge of the branch into main, refs/pull/<n>/merge): what main got
+# after that has not been checked together with it.
 # (The split dates from 2026-11-26, when the repository was private and the jobs counted against a monthly allowance.
 # The repository is public now and that reason is gone; the split stays because the pull request has run the rest.)
 jobs:
