@@ -58,9 +58,11 @@ permissions:
 # github.ref is refs/pull/<n>/merge, so the group is one per pull request). Before 2026-12-01 a pull request's runs
 # were never cancelled: every push to its branch ran test, guide and shop to the end.
 # Manual runs each get their own group and run to the end.
-# If you need the result for a cancelled commit, rerun that run by hand.
+# If you need the result for a cancelled commit, rerun that run by hand. A run that is run again (run_attempt above 1)
+# gets a group of its own too: it keeps the event and the ref it first had, so in the shared group it would cancel
+# the run of the latest commit, and the next push would cancel it (2026-12-01). On its own it does neither.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}${{ github.event_name == 'workflow_dispatch' && format('-{0}', github.run_id) || '' }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
