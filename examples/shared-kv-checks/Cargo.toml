@@ -3,7 +3,7 @@ name = "hermet-shared-kv-checks"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Test site for tests/shared-kv.cjs: the read and write boundary of a shared-data KV (App::shared_kv, Shared::kv_*, CronDeps::shared_kv). Not a sample; never deployed"
+description = "Test site for tests/shared-kv.cjs: the read and write boundary of a shared-data KV (App::shared_kv, Shared::kv_*, CronDeps::shared_kv), and the login page however App::login writes its path. Not a sample; never deployed"
 
 [lib]
 crate-type = ["cdylib"]

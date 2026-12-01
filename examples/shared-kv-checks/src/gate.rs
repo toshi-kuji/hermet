@@ -1,6 +1,6 @@
-//! What runs outside the Renderer: a form, two APIs, the Server Island's probe, and the scheduled job.
+//! What runs outside the Renderer: two forms, two APIs, the Server Island's probe, and the scheduled job.
 
-use hermet::{ApiBody, Bindings, CronDeps, Deps, FormData, Json, LocalUrl, Purge, Redirect, Reject, Session, Shared, Url};
+use hermet::{ApiBody, Bindings, CronDeps, Deps, FormData, InvalidPage, Json, LocalUrl, Purge, Redirect, Reject, Session, Shared, Url};
 use serde::Serialize;
 
 use crate::bindings::{NOTICES, OTHER};
@@ -38,6 +38,15 @@ pub async fn form(deps: Deps, _session: Option<Session>, _form: FormData) -> Res
     let plain = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>();
     let direct = if p.direct.starts_with("refused: ") { "refused" } else { "allowed" };
     Ok(Redirect::to(LocalUrl::new(&format!("/form-done?direct={direct}&shared={}", plain(&p.shared))).ok_or(Reject::BadRequest)?))
+}
+
+/// `POST /login` → without a name the input is not accepted: the login page is shown again (422), with its Server Island.
+/// With one, a redirect to /form-done. No session is started: the check is about the page shown again.
+pub async fn login(_deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+    if form.get("name").unwrap_or_default().trim().is_empty() {
+        return Err(Reject::Invalid(InvalidPage::of(&crate::pages::login::Login)));
+    }
+    Ok(Redirect::to(LocalUrl::new("/form-done").ok_or(Reject::BadRequest)?))
 }
 
 #[derive(Serialize)]

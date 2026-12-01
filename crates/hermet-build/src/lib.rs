@@ -2478,7 +2478,6 @@ type = "worker"
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Audio and video (Houbun R3a): media-src is added only for sites that declare it. Disallowed values stop
     /// Config::web_analytics(): the one host of Cloudflare Web Analytics' script joins script-src, and nothing else changes.
     /// Without it the policy names no host at all.
     #[test]
@@ -2518,6 +2517,8 @@ type = "worker"
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Audio and video (Houbun R3a): media-src is added only for sites that declare it. A value that is not allowed
+    /// (any host, `data`, a string in place of the list) stops the build.
     #[test]
     fn media_src_only_when_declared() {
         let root = std::env::temp_dir().join(format!("hermet-media-{}", std::process::id()));

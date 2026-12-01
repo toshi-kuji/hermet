@@ -22,7 +22,7 @@ hermet::template!(Html, "pages/html.html");
 /// The page with the Server Island.
 pub struct Island;
 #[cfg(target_arch = "wasm32")]
-hermet::template!(Island, "pages/island.html", islands { "gate-probe": crate::components::gate_probe });
+hermet::template!(Island, "pages/island.html", islands { "gate-probe": crate::components::gate_probe, "login-link": crate::components::login_link });
 
 #[cfg(target_arch = "wasm32")]
 #[derive(serde::Deserialize)]
