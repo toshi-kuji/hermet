@@ -142,6 +142,9 @@ impl Mock {
                 } else if let Some(id) = route.strip_prefix("GET /workers/domains/records/") {
                     let service = if id == "rec-taken" { "other-worker" } else { "with-domains" };
                     (200, format!("{{\"success\":true,\"errors\":[],\"result\":{{\"id\":\"{id}\",\"service\":\"{service}\"}}}}"))
+                } else if req.method == "PUT" && route.ends_with("/domains/records") && req.text().contains("refused.example.com") {
+                    // What Cloudflare answers when the list needs an override that was not sent
+                    (409, "{\"success\":false,\"errors\":[{\"code\":100117,\"message\":\"mock: the origin exists\"}],\"result\":null}".to_string())
                 } else if route == "GET /workers/subdomain" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
                 } else if route.ends_with("/secrets") {
@@ -580,54 +583,66 @@ fn custom_domains_against_a_mock_api() {
     assert_eq!(template.matches("Worker::new(\"with-domains\")").count(), 1);
     let with = |calls: &str| fs::write(site.join("cloudflare.rs"), template.replace("Worker::new(\"with-domains\")", &format!("Worker::new(\"with-domains\"){calls}"))).unwrap();
     let script = "/workers/scripts/with-domains";
-    let after_upload = |mock: &Mock| -> Vec<String> { mock.routes().into_iter().skip_while(|r| r != &format!("POST {script}/subdomain")).collect() };
+    let after_cron = |mock: &Mock| -> Vec<String> { mock.routes().into_iter().skip_while(|r| r != &format!("PUT {script}/schedules")).skip(1).collect() };
+    let records = |origins: &str| format!(r#"{{"override_scope":true,"override_existing_origin":false,"override_existing_dns_record":false,"origins":{origins}}}"#);
 
-    // 1. New names only: the plan is asked for, then the list is sent. workers.dev goes off, as a domain is a route
+    // 1. New names only: the plan is asked for, then the list is sent, and workers.dev is set after the domains.
+    // workers.dev goes off, as a domain is a route
     with(".domains([\"shop.example.com\", \"www.shop.example.com\"])");
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
-    assert_eq!(after_upload(&mock)[..3], [format!("POST {script}/subdomain"), format!("POST {script}/domains/changeset?replace_state=true"), format!("PUT {script}/domains/records")], "{:?}", mock.routes());
+    assert_eq!(after_cron(&mock)[..3], [format!("POST {script}/domains/changeset?replace_state=true"), format!("PUT {script}/domains/records"), format!("POST {script}/subdomain")], "{:?}", mock.routes());
     assert_eq!(mock.find(&format!("POST {script}/subdomain"))[0].text(), r#"{"enabled":false,"previews_enabled":false}"#);
     let origins = r#"[{"hostname":"shop.example.com"},{"hostname":"www.shop.example.com"}]"#;
     assert_eq!(mock.find(&format!("POST {script}/domains/changeset"))[0].text(), origins);
-    assert_eq!(
-        mock.find(&format!("PUT {script}/domains/records"))[0].text(),
-        format!(r#"{{"override_scope":true,"override_existing_origin":false,"override_existing_dns_record":false,"origins":{origins}}}"#)
-    );
+    assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(origins));
     assert!(out.contains("  workers.dev URL: disabled\n  preview URLs: disabled\n  domains: https://shop.example.com, https://www.shop.example.com\n"), "{out}");
     // What the Worker had and the list does not is removed by Cloudflare, and said
     assert!(out.contains("  domains removed (not in Worker::domains): old.example.com\n"), "{out}");
 
     // 2. Names the Worker has already: an unchanged one needs nothing, a changed one is looked up and is this Worker's own.
-    // workers.dev stays on when the site says so
+    // The list is sent without an override all the same. workers.dev stays on when the site says so
     with(".domains([\"same.example.com\", \"mine.example.com\", \"old.example.com\"]).workers_dev(true)");
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     assert_eq!(
-        after_upload(&mock)[..4],
-        [format!("POST {script}/subdomain"), format!("POST {script}/domains/changeset?replace_state=true"), "GET /workers/domains/records/rec-mine".to_string(), format!("PUT {script}/domains/records")],
+        after_cron(&mock)[..4],
+        [format!("POST {script}/domains/changeset?replace_state=true"), "GET /workers/domains/records/rec-mine".to_string(), format!("PUT {script}/domains/records"), format!("POST {script}/subdomain")],
         "{:?}",
         mock.routes()
     );
-    assert!(mock.find(&format!("PUT {script}/domains/records"))[0].text().starts_with(r#"{"override_scope":true,"override_existing_origin":true,"override_existing_dns_record":false,"#));
+    assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"same.example.com"},{"hostname":"mine.example.com"},{"hostname":"old.example.com"}]"#));
     assert!(out.contains("  workers.dev URL: https://with-domains.mock.workers.dev\n") && out.contains("  domains: https://same.example.com, https://mine.example.com, https://old.example.com\n"), "{out}");
     assert!(!out.contains("domains removed"), "{out}");
 
-    // 3. Another Worker's domain and a name with a DNS record: the deploy stops, and the list is not sent
+    // 3. Another Worker's domain and a name with a DNS record: the deploy stops, the list is not sent, and workers.dev is
+    // not touched (this mode would turn it off: the site keeps the address it had)
     with(".domains([\"shop.example.com\", \"taken.example.com\", \"dns.example.com\"])");
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
     assert!(
-        out.contains("Failed: custom domains (taken.example.com is a custom domain of the Worker other-worker; dns.example.com has a DNS record of its own. No domain was changed."),
+        out.contains("Failed: custom domains (workers.dev and the preview URLs were not changed) (taken.example.com is a custom domain of the Worker other-worker; dns.example.com has a DNS record of its own. No domain was changed."),
         "{out}"
     );
-    assert!(out.contains("  steps already applied: Worker upload, cron triggers, workers.dev settings\n"), "{out}");
+    assert!(out.contains("  steps already applied: Worker upload, cron triggers\n"), "{out}");
     assert!(!out.contains("Deployed:"), "{out}");
     let routes = mock.routes();
     assert!(routes.contains(&"GET /workers/domains/records/rec-taken".to_string()) && !routes.iter().any(|r| r.ends_with("/domains/records")), "{routes:?}");
+    assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "a domain that is refused leaves workers.dev as it was: {routes:?}");
+
+    // 3b. Cloudflare refuses the list (a name taken after the plan was read, or a domain of this Worker that needs an
+    // override): the deploy stops the same way, and says which of the Worker's own domains has other settings
+    with(".domains([\"mine.example.com\", \"refused.example.com\"])");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("Failed: custom domains (workers.dev and the preview URLs were not changed) (HTTP 409: mock: the origin exists (100117). mine.example.com is this Worker's already, with settings other than a domain's defaults"), "{out}");
+    let routes = mock.routes();
+    assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"mine.example.com"},{"hostname":"refused.example.com"}]"#));
+    assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "{routes:?}");
 
     // 4. A name that is not a host name stops at the checks: nothing is built and no API is called
     with(".domains([\"https://shop.example.com/\"])");

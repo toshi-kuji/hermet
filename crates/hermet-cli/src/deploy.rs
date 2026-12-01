@@ -10,7 +10,7 @@
 //! Both commands pass the same checks as `hermet check --deploy` before calling the API.
 //!
 //! Deploy steps: build -> (with [assets]) public directory check -> public file upload -> Worker upload ->
-//! cron settings -> workers.dev settings -> custom domains (only when the mode lists any).
+//! cron settings -> custom domains (only when the mode lists any) -> workers.dev settings.
 //!
 //! How the build runs depends on the site's setup (2026-11-22):
 //! - No public files: worker-build only
@@ -493,23 +493,26 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     }
     done.push("cron triggers");
 
-    // Step 3: workers.dev and preview URLs
-    if let Err(why) = step(api.call("POST", &format!("{script}/subdomain"), &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"], Body::Json(&me.subdomain_json()))) {
-        return fail("workers.dev settings", why, &done);
-    }
-
-    done.push("workers.dev settings");
-
-    // Step 4: custom domains (only when the mode lists any, as in Wrangler: a mode without them leaves the Worker's domains as they are)
+    // Step 3: custom domains (only when the mode lists any, as in Wrangler: a mode without them leaves the Worker's domains as they are).
+    // Before workers.dev: a first domain turns workers.dev off by default, and a domain that cannot be attached must not
+    // leave the site without an address
     let domains = me.domains();
     let removed = if domains.is_empty() {
         Vec::new()
     } else {
         match set_domains(&api, &script, &name, &me.domains_json()) {
             Ok(removed) => removed,
-            Err(why) => return fail("custom domains", why, &done),
+            Err(why) => return fail("custom domains (workers.dev and the preview URLs were not changed)", why, &done),
         }
     };
+    if !domains.is_empty() {
+        done.push("custom domains");
+    }
+
+    // Step 4: workers.dev and preview URLs
+    if let Err(why) = step(api.call("POST", &format!("{script}/subdomain"), &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"], Body::Json(&me.subdomain_json()))) {
+        return fail("workers.dev settings", why, &done);
+    }
 
     report(&api, &me, &name, &script, &words, &domains, &removed);
     Ok(ExitCode::SUCCESS)
@@ -520,6 +523,8 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 ///
 /// Where Wrangler asks before it goes on, this stops: a domain that another Worker has, and a host name that has a DNS
 /// record of its own, are never taken over (Wrangler takes both over without asking when no one is at the terminal).
+/// The list is sent without either override, so Cloudflare itself refuses a name that was taken between the two calls:
+/// the answer to the first call is not what permits the write.
 fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec<String>, String> {
     let sent = |r: Result<Reply, String>| match r {
         Ok(reply) if reply.ok() => Ok(reply),
@@ -530,7 +535,7 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
     let listed = |key: &str| plan.result().and_then(|r| r.get(key)).map(Json::list).unwrap_or_default();
     let host = |d: &Json| d.get("hostname").and_then(Json::str).unwrap_or("(a domain Cloudflare did not name)").to_string();
     let mut taken: Vec<String> = Vec::new();
-    let mut changes_own = false;
+    let mut own_changed: Vec<String> = Vec::new();
     for d in listed("updated").into_iter().filter(|d| d.get("modified") == Some(&Json::Bool(true))) {
         // The plan names this Worker, the owner to be. The record names the Worker that has the domain now
         let id = d.get("id").and_then(Json::str).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
@@ -539,7 +544,7 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
             None => None,
         };
         match owner {
-            Some(owner) if owner == name => changes_own = true,
+            Some(owner) if owner == name => own_changed.push(host(d)),
             Some(owner) => taken.push(format!("{} is a custom domain of the Worker {owner}", host(d))),
             None => taken.push(format!("{} is a custom domain already, and Cloudflare did not say of which Worker", host(d))),
         }
@@ -551,8 +556,16 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
             taken.join("; ")
         ));
     }
-    let body = format!("{{\"override_scope\":true,\"override_existing_origin\":{changes_own},\"override_existing_dns_record\":false,\"origins\":{origins}}}");
-    sent(api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body)))?;
+    let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
+    sent(api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))).map_err(|why| {
+        // A domain of this Worker with settings other than the ones sent (set in the dashboard: preview traffic, for
+        // example) may need an override, which is never sent
+        if own_changed.is_empty() {
+            why
+        } else {
+            format!("{why}. {} is this Worker's already, with settings other than a domain's defaults; hermet deploy does not write over an attached domain. Remove it from the Worker in the Cloudflare dashboard and deploy again", own_changed.join(", "))
+        }
+    })?;
     Ok(listed("removed").into_iter().map(host).collect())
 }
 
