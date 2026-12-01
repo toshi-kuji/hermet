@@ -74,7 +74,11 @@ impl Text {
 
 /// Per-user file types (allow list; plan 12.1, stage 3 of D32). No HTML, CSS, SVG, JS, or XML
 /// (they could run as same-site documents, styles, or scripts).
+///
+/// Kinds may be added later, so a `match` on it in a site needs a `_ =>` arm (`#[non_exhaustive]`). With that arm, a
+/// kind added to the list does not stop the site from compiling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FileKind {
     Mpeg,
     Ogg,
@@ -86,11 +90,15 @@ pub enum FileKind {
     Csv,
     Json,
     Zip,
+    /// An Excel workbook (`.xlsx`). A zip inside; the macro-enabled form (`.xlsm`) is not on the list.
+    Xlsx,
+    /// A Word document (`.docx`). A zip inside; the macro-enabled form (`.docm`) is not on the list.
+    Docx,
     OctetStream,
 }
 
-const FILE_KINDS: [FileKind; 11] = [
-    FileKind::Mpeg, FileKind::Ogg, FileKind::Wav, FileKind::Png, FileKind::Jpeg, FileKind::Webp, FileKind::Pdf, FileKind::Csv, FileKind::Json, FileKind::Zip, FileKind::OctetStream,
+const FILE_KINDS: [FileKind; 13] = [
+    FileKind::Mpeg, FileKind::Ogg, FileKind::Wav, FileKind::Png, FileKind::Jpeg, FileKind::Webp, FileKind::Pdf, FileKind::Csv, FileKind::Json, FileKind::Zip, FileKind::Xlsx, FileKind::Docx, FileKind::OctetStream,
 ];
 
 /// How long the browser may keep a file that is the same for everyone (`Download::public_file`) (seconds). The shorter of the Renderer cache TTL and 1 hour.
@@ -147,6 +155,8 @@ impl FileKind {
             FileKind::Csv => "text/csv; charset=utf-8",
             FileKind::Json => "application/json",
             FileKind::Zip => "application/zip",
+            FileKind::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            FileKind::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             FileKind::OctetStream => "application/octet-stream",
         }
     }
@@ -380,9 +390,18 @@ mod tests {
         assert!(jp.starts_with("attachment; filename=\"") && !jp.contains('\r') && !jp.contains('\n') && jp.matches('"').count() == 2, "{jp}");
         assert!(jp.contains("filename*=UTF-8''%E6%86%B2%E6%B3%95%22x%0D%0A.csv"), "{jp}");
         assert!(FileKind::Mpeg.inline_by_default() && !FileKind::Pdf.inline_by_default() && !FileKind::Csv.inline_by_default());
-        for k in [FileKind::Mpeg, FileKind::Pdf, FileKind::Csv, FileKind::Zip] {
+        // No kind of the list has a type a browser could run as a document, a style or a script. The check runs over
+        // the whole list, so a kind added later is seen by it
+        for k in FILE_KINDS {
             let ct = k.content_type();
-            assert!(!ct.contains("html") && !ct.contains("xml") && !ct.contains("javascript") && !ct.contains("css") && !ct.contains("svg"), "{ct}");
+            // "openxmlformats" has "xml" in its name and is not XML: the body is a zip, which a browser does not open as a document
+            let office = matches!(k, FileKind::Xlsx | FileKind::Docx);
+            assert!(office || !ct.contains("xml"), "{ct}");
+            assert!(!ct.contains("html") && !ct.contains("javascript") && !ct.contains("css") && !ct.contains("svg"), "{ct}");
         }
+        // Office files: their own types, and files to save
+        assert_eq!(FileKind::Xlsx.content_type(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        assert_eq!(FileKind::Docx.content_type(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert!(!FileKind::Xlsx.inline_by_default() && !FileKind::Docx.inline_by_default());
     }
 }
