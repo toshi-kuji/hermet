@@ -8,5 +8,5 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").build(Build::prerender()).worker(Worker::new("hermet-prerender-worker")))
+    Ok(Config::new().build(Build::prerender()).worker(Worker::new("hermet-prerender-worker").compatibility_date("2026-11-13")))
 }

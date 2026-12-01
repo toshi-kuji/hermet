@@ -10,5 +10,5 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("hermet-new-project")))
+    Ok(Config::new().worker(Worker::new("hermet-new-project").compatibility_date("2026-11-13")))
 }

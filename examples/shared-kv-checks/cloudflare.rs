@@ -14,12 +14,12 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").worker(
-        Worker::new("hermet-shared-kv-checks")
-            .kv(NOTICES, KvNs::id("shared-kv-checks-notices"))
-            .kv(SESSIONS, KvNs::id("shared-kv-checks-sessions"))
-            .kv(OTHER, KvNs::id("shared-kv-checks-other"))
+    Ok(Config::new().worker(
+        Worker::new("hermet-shared-kv-checks").compatibility_date("2026-11-13")
+            .env(NOTICES, bindings::kv().id("shared-kv-checks-notices"))
+            .env(SESSIONS, bindings::kv().id("shared-kv-checks-sessions"))
+            .env(OTHER, bindings::kv().id("shared-kv-checks-other"))
             // The test runs the scheduled job by hand (hermet dev cron)
-            .crons(["0 0 1 1 *"]),
+            .triggers([triggers::scheduled("0 0 1 1 *")]),
     ))
 }

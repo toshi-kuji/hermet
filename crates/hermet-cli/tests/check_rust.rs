@@ -41,11 +41,11 @@ fn path_with_worker_build() -> std::ffi::OsString {
 /// `dev` fails. `dev` needs nothing.
 const CLOUDFLARE_RS: &str = r#"use hermet_config::*;
 pub fn site() -> Site { Site::new(default).mode("dev", dev) }
-fn base() -> Config { Config::new().compatibility_date("2026-11-13") }
+fn base() -> Config { Config::new() }
 fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
-    Ok(base().worker(Worker::new(format!("check-site-{}", ctx.require_env("HERMET_CHECK_TEST_NEVER_SET")?))))
+    Ok(base().worker(Worker::new(format!("check-site-{}", ctx.require_env("HERMET_CHECK_TEST_NEVER_SET")?)).compatibility_date("2026-11-13")))
 }
-fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new("check-site-dev"))) }
+fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new("check-site-dev").compatibility_date("2026-11-13"))) }
 "#;
 
 impl Site {
@@ -166,7 +166,7 @@ fn a_mistake_in_another_modes_configuration_is_found_without_naming_the_mode() {
     let only_dev = CLOUDFLARE_RS
         // default can be evaluated here, so the site-wide checks have something to run on
         .replace("ctx.require_env(\"HERMET_CHECK_TEST_NEVER_SET\")?", "\"x\"")
-        .replace("Ok(base().worker(Worker::new(\"check-site-dev\")))", "Ok(base().compatibility_flags([\"disable_ctx_exports\"]).worker(Worker::new(\"check-site-dev\")))");
+        .replace("Ok(base().worker(Worker::new(\"check-site-dev\").compatibility_date(\"2026-11-13\")))", "Ok(base().worker(Worker::new(\"check-site-dev\").compatibility_date(\"2026-11-13\").compatibility_flags([\"disable_ctx_exports\"])))");
     let site = Site::new("other-mode", &only_dev);
     let (code, errors, _, json) = site.check(&[]);
     assert_eq!((code, errors.len()), (1, 1), "{json}");
@@ -191,7 +191,7 @@ fn a_registration_problem_with_tabs_and_line_breaks_is_one_diagnostic() {
         assert!(json.contains("\"code\":\"config.modes_invalid\",\"file\":\"cloudflare.rs\",\"line\":null,\"env\":null"), "{args:?}: {json}");
         assert!(json.contains("the mode \\\"dev\\\" is registered twice"), "{args:?}: {json}");
     }
-    let multiline = CLOUDFLARE_RS.replace("Ok(base().worker(Worker::new(\"check-site-dev\")))", "Err(ConfigError::Invalid(\"first\\tsecond\\nthird\".to_string()))");
+    let multiline = CLOUDFLARE_RS.replace("Ok(base().worker(Worker::new(\"check-site-dev\").compatibility_date(\"2026-11-13\")))", "Err(ConfigError::Invalid(\"first\\tsecond\\nthird\".to_string()))");
     let site = Site::new("multiline", &multiline);
     for args in [&[][..], &["--mode", "dev"][..]] {
         let (code, errors, _, json) = site.check(args);
@@ -206,7 +206,7 @@ fn a_registration_problem_with_tabs_and_line_breaks_is_one_diagnostic() {
 /// A problem text with a tab in it stays one text.
 #[test]
 fn a_tab_in_a_problem_text_does_not_break_the_line() {
-    let tabbed = CLOUDFLARE_RS.replace("Ok(base().worker(Worker::new(\"check-site-dev\")))", "Err(ConfigError::Invalid(\"left\\tright\".to_string()))");
+    let tabbed = CLOUDFLARE_RS.replace("Ok(base().worker(Worker::new(\"check-site-dev\").compatibility_date(\"2026-11-13\")))", "Err(ConfigError::Invalid(\"left\\tright\".to_string()))");
     let site = Site::new("tab", &tabbed);
     for args in [&["--mode", "dev"][..], &[][..]] {
         let (code, errors, _, json) = site.check(args);
@@ -219,7 +219,7 @@ fn a_tab_in_a_problem_text_does_not_break_the_line() {
 #[test]
 fn problems_in_the_configuration_name_cloudflare_rs_and_stop_the_deploy_checks() {
     // A flag Hermet does not allow: found by the site-wide checks on the resolved environment
-    let site = Site::new("problem", &CLOUDFLARE_RS.replace("Config::new().compatibility_date(\"2026-11-13\")", "Config::new().compatibility_date(\"2026-11-13\").compatibility_flags([\"disable_ctx_exports\"])"));
+    let site = Site::new("problem", &CLOUDFLARE_RS.replace("Worker::new(\"check-site-dev\").compatibility_date(\"2026-11-13\")", "Worker::new(\"check-site-dev\").compatibility_date(\"2026-11-13\").compatibility_flags([\"disable_ctx_exports\"])"));
     let (code, errors, _, json) = site.check(&["--mode", "dev"]);
     assert_eq!((code, errors.len()), (1, 1), "{json}");
     assert!(json.contains("\"file\":\"cloudflare.rs\"") && !json.contains("wrangler.toml"), "{json}");
@@ -291,11 +291,11 @@ const A: Kv = Kv::binding("A");
 const B: Kv = Kv::binding("B");
 // default has the same two bindings (a name is one kind in every mode), each on its own namespace
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("terms-site").kv(A, KvNs::id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).kv(B, KvNs::id("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))))
+    Ok(Config::new().worker(Worker::new("terms-site").compatibility_date("2026-11-13").env(A, bindings::kv().id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).env(B, bindings::kv().id("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))))
 }
 fn dev(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").worker(
-        Worker::new("terms-site-dev").kv(A, KvNs::id("0123456789abcdef0123456789abcdef")).kv(B, KvNs::id("0123456789abcdef0123456789abcdef")),
+    Ok(Config::new().worker(
+        Worker::new("terms-site-dev").compatibility_date("2026-11-13").env(A, bindings::kv().id("0123456789abcdef0123456789abcdef")).env(B, bindings::kv().id("0123456789abcdef0123456789abcdef")),
     ))
 }
 "#,
@@ -334,16 +334,16 @@ fn dev(_: &Ctx) -> Result<Config, ConfigError> {
     // Mistakes hermet-config finds when the mode is evaluated (it stops at the first): (what dev's configuration is, the code)
     let config_of = |dev: &str| {
         format!(
-            "use hermet_config::*;\npub fn site() -> Site {{ Site::new(default).mode(\"dev\", dev) }}\nconst A: Kv = Kv::binding(\"A\");\nconst B: Kv = Kv::binding(\"B\");\nfn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(Config::new().compatibility_date(\"2026-11-13\").worker(Worker::new(\"terms-site\"))) }}\nfn dev(ctx: &Ctx) -> Result<Config, ConfigError> {{ let _ = (A, B, ctx); {dev} }}\n"
+            "use hermet_config::*;\npub fn site() -> Site {{ Site::new(default).mode(\"dev\", dev) }}\nconst A: Kv = Kv::binding(\"A\");\nconst B: Kv = Kv::binding(\"B\");\nfn default(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(Config::new().worker(Worker::new(\"terms-site\").compatibility_date(\"2026-11-13\"))) }}\nfn dev(ctx: &Ctx) -> Result<Config, ConfigError> {{ let _ = (A, B, ctx); {dev} }}\n"
         )
     };
     for (dev, rust_code) in [
         // An old date: a later one is needed
-        (r#"Ok(Config::new().compatibility_date("2025-01-01").worker(Worker::new("terms-site-dev")))"#, "config.compatibility_date_old"),
+        (r#"Ok(Config::new().worker(Worker::new("terms-site-dev").compatibility_date("2025-01-01")))"#, "config.compatibility_date_old"),
         // A placeholder left in: the real ID is to be filled in
-        (r#"Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("terms-site-dev").kv(A, KvNs::id("<kv-id>"))))"#, "deploy.placeholder"),
+        (r#"Ok(Config::new().worker(Worker::new("terms-site-dev").compatibility_date("2026-11-13").env(A, bindings::kv().id("<kv-id>"))))"#, "deploy.placeholder"),
         // A date that is not a date (the value is to be corrected, not moved later)
-        (r#"Ok(Config::new().compatibility_date("2026-13-40").worker(Worker::new("terms-site-dev")))"#, "config.compatibility_date_invalid"),
+        (r#"Ok(Config::new().worker(Worker::new("terms-site-dev").compatibility_date("2026-13-40")))"#, "config.compatibility_date_invalid"),
         // A site's own rule in a mode's function, which is the general config.invalid
         (r#"Err(ConfigError::Invalid(format!("mode {} needs a region", ctx.mode())))"#, "config.invalid"),
     ] {
@@ -355,7 +355,7 @@ fn dev(_: &Ctx) -> Result<Config, ConfigError> {
 
     // A message quotes the site's own values as they are, whatever they contain: here a namespace ID made of TOML words
     let odd = "x the top level [env.dev] [[kv_namespaces]] in [vars] wrangler.toml x";
-    rust.write("cloudflare.rs", &config_of(&format!(r#"Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("terms-site-dev").kv(A, KvNs::id("{odd}")).kv(B, KvNs::id("{odd}"))))"#)));
+    rust.write("cloudflare.rs", &config_of(&format!(r#"Ok(Config::new().worker(Worker::new("terms-site-dev").compatibility_date("2026-11-13").env(A, bindings::kv().id("{odd}")).env(B, bindings::kv().id("{odd}"))))"#)));
     let (code, errors, _, json) = rust.check(&["--mode", "dev"]);
     assert_eq!((code, errors.as_slice()), (1, &["config.binding_same_target".to_string()][..]), "{json}");
     assert!(json.contains(&format!("the kv_namespaces bindings A and B point to the same storage in production (id = {odd})")), "{json}");
@@ -368,9 +368,9 @@ fn two_stores(default_store: &str, dev_store: &str) -> String {
 pub fn site() -> Site {{ Site::new(default).mode("dev", dev) }}
 const STORE_KV: Kv = Kv::binding("STORE");
 const STORE_D1: D1 = D1::binding("STORE");
-fn base() -> Config {{ Config::new().compatibility_date("2026-11-13") }}
-fn default(_: &Ctx) -> Result<Config, ConfigError> {{ let _ = (STORE_KV, STORE_D1); Ok(base().worker(Worker::new("stores-site"){default_store})) }}
-fn dev(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("stores-site-dev"){dev_store})) }}
+fn base() -> Config {{ Config::new() }}
+fn default(_: &Ctx) -> Result<Config, ConfigError> {{ let _ = (STORE_KV, STORE_D1); Ok(base().worker(Worker::new("stores-site").compatibility_date("2026-11-13"){default_store})) }}
+fn dev(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("stores-site-dev").compatibility_date("2026-11-13"){dev_store})) }}
 "#
     )
 }
@@ -379,9 +379,9 @@ fn dev(_: &Ctx) -> Result<Config, ConfigError> {{ Ok(base().worker(Worker::new("
 /// What it connects to is each mode's own: the check on kinds must not ask for the same storage.
 #[test]
 fn a_binding_name_must_be_one_kind_in_every_mode_and_may_connect_to_different_storage() {
-    let kv = |id: &str| format!(r#".kv(STORE_KV, KvNs::id("{id}"))"#);
+    let kv = |id: &str| format!(r#".env(STORE_KV, bindings::kv().id("{id}"))"#);
     // STORE is a KV namespace in default and a D1 database in dev
-    let site = Site::new("stores-kinds", &two_stores(&kv("0123456789abcdef0123456789abcdef"), r#".d1(STORE_D1, D1Db::id("11111111-2222-3333-4444-555555555555"))"#));
+    let site = Site::new("stores-kinds", &two_stores(&kv("0123456789abcdef0123456789abcdef"), r#".env(STORE_D1, bindings::d1().id("11111111-2222-3333-4444-555555555555"))"#));
     let (code, errors, _, json) = site.check(&[]);
     assert_eq!((code, errors.as_slice()), (1, &["config.bindings_differ".to_string()][..]), "{json}");
     assert!(json.contains("the binding STORE is a KV namespace in mode default and a D1 database in mode dev"), "{json}");
@@ -418,9 +418,9 @@ fn common_mistakes_name_the_mode_and_what_to_change() {
 pub fn site() -> Site { Site::new(default).mode("dev", dev) }
 const STORE_KV: Kv = Kv::binding("STORE");
 const STORE_D1: D1 = D1::binding("STORE");
-fn base() -> Config { Config::new().compatibility_date("2026-11-13") }
-fn default(_: &Ctx) -> Result<Config, ConfigError> { let _ = STORE_D1; Ok(base().worker(Worker::new("misuse-site").kv(STORE_KV, KvNs::id("0123456789abcdef0123456789abcdef")))) }
-fn dev(ctx: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new(format!("misuse-site-{}", ctx.require_env("HERMET_CHECK_TEST_DEV_SUFFIX")?)).d1(STORE_D1, D1Db::id("11111111-2222-3333-4444-555555555555")))) }
+fn base() -> Config { Config::new() }
+fn default(_: &Ctx) -> Result<Config, ConfigError> { let _ = STORE_D1; Ok(base().worker(Worker::new("misuse-site").compatibility_date("2026-11-13").env(STORE_KV, bindings::kv().id("0123456789abcdef0123456789abcdef")))) }
+fn dev(ctx: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new(format!("misuse-site-{}", ctx.require_env("HERMET_CHECK_TEST_DEV_SUFFIX")?)).compatibility_date("2026-11-13").env(STORE_D1, bindings::d1().id("11111111-2222-3333-4444-555555555555")))) }
 "#,
     );
     let text = |args: &[&str], suffix: Option<&str>| {
@@ -509,16 +509,17 @@ pub const FILES: R2 = R2::binding("FILES");
 pub const UNDERSCORE: Kv = Kv::binding("_");
 pub const KEYWORD: Kv = Kv::binding("type");
 pub const LOWER: Kv = Kv::binding("my_cache");
-fn base() -> Config { Config::new().compatibility_date("2026-11-13").build(Build::prerender()) }
+fn base() -> Config { Config::new().build(Build::prerender()) }
 fn worker(name: &str, n: char) -> Worker {
     let id = |k: char| format!("{}", [k, n].iter().collect::<String>().repeat(16));
     Worker::new(name)
-        .d1(CATALOG, D1Db::id(format!("{n}1111111-2222-3333-4444-555555555555")))
-        .kv(SESSIONS, KvNs::id(id('a')))
-        .kv(UNDERSCORE, KvNs::id(id('b')))
-        .kv(KEYWORD, KvNs::id(id('c')))
-        .kv(LOWER, KvNs::id(id('d')))
-        .r2(FILES, R2Bucket::name(format!("files-{n}")))
+        .compatibility_date("2026-11-13")
+        .env(CATALOG, bindings::d1().id(format!("{n}1111111-2222-3333-4444-555555555555")))
+        .env(SESSIONS, bindings::kv().id(id('a')))
+        .env(UNDERSCORE, bindings::kv().id(id('b')))
+        .env(KEYWORD, bindings::kv().id(id('c')))
+        .env(LOWER, bindings::kv().id(id('d')))
+        .env(FILES, bindings::r2().name(format!("files-{n}")))
 }
 fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(worker("constants-site", '1'))) }
 fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(worker("constants-site-dev", '9'))) }

@@ -299,9 +299,9 @@ mod tests {
 
     const TWO_MODES: &str = r#"use hermet_config::*;
 pub fn site() -> Site { Site::new(default).mode("dev", dev) }
-fn base() -> Config { Config::new().compatibility_date("2026-11-13") }
-fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new("runner-site"))) }
-fn dev(ctx: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new(format!("runner-site-{}", ctx.require_env("HERMET_RUNNER_TEST_WHO")?)))) }
+fn base() -> Config { Config::new() }
+fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new("runner-site").compatibility_date("2026-11-13"))) }
+fn dev(ctx: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new(format!("runner-site-{}", ctx.require_env("HERMET_RUNNER_TEST_WHO")?)).compatibility_date("2026-11-13"))) }
 "#;
 
     #[test]
@@ -382,7 +382,7 @@ fn default(ctx: &Ctx) -> Result<Config, ConfigError> {
     // Through ctx, and directly
     let direct = std::env::var("CLOUDFLARE_API_TOKEN").is_ok() || std::env::var("CF_API_TOKEN").is_ok();
     let through_ctx = ctx.require_env("CLOUDFLARE_API_TOKEN").is_ok();
-    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new(format!("seen-{direct}-{through_ctx}"))))
+    Ok(Config::new().worker(Worker::new(format!("seen-{direct}-{through_ctx}")).compatibility_date("2026-11-13")))
 }
 "#;
         let root = site("credentials", reads_token);

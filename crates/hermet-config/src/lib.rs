@@ -3,6 +3,12 @@
 //! The site writes one file, `cloudflare.rs`, with binding name constants and `pub fn site() -> Site`, which registers one
 //! function per mode: `Site::new(default).mode("dev", dev)`. Each is `fn(&Ctx) -> Result<Config, ConfigError>`.
 //! It is ordinary Rust: shared parts are variables and functions.
+//!
+//! The settings follow Cloudflare's own programmatic configuration (`cloudflare.config.ts`) as far as Rust allows: a
+//! [`Worker`] holds its name and compatibility date, what its code reaches ([`Worker::env`] with [`bindings`]), what
+//! starts it ([`Worker::triggers`] with [`triggers`]) and where it is published ([`Worker::domains`]); the account is
+//! beside it, on [`Config`]. Hermet's own are the modes, the typed binding names ([`D1`], [`Kv`], [`R2`]) and the build.
+//!
 //! Hermet evaluates it natively (never in the Worker's Wasm) and writes the result as one environment's configuration in
 //! Wrangler's shape ([`Resolved::wrangler_json`]). `hermet-build` and the CLI take that as "one resolved environment":
 //! their checks and the upload metadata are built from it, and it is what `wrangler dev` is given as `wrangler.json`.
@@ -148,7 +154,7 @@ impl fmt::Display for ConfigError {
     }
 }
 
-/// A D1 binding name. The same constant goes to `Worker::d1` here and, once generated, to the App manifest.
+/// A D1 binding name. The same constant goes to `Worker::env` here and, once generated, to the App manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct D1(&'static str);
 /// A KV binding name.
@@ -183,51 +189,164 @@ impl R2 {
     }
 }
 
-/// Which D1 database a binding connects to.
+/// Which D1 database a binding connects to (the resolved form of [`bindings::D1Binding`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct D1Db {
+struct D1Db {
     id: String,
     name: Option<String>,
-}
-impl D1Db {
-    pub fn id(id: impl Into<String>) -> Self {
-        D1Db { id: id.into(), name: None }
-    }
-    /// The database's name (used by Wrangler's local tools; the upload sends only the ID).
-    pub fn name(mut self, name: impl Into<String>) -> Self {
-        self.name = Some(name.into());
-        self
-    }
 }
 
 /// Which KV namespace a binding connects to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KvNs {
+struct KvNs {
     id: String,
-}
-impl KvNs {
-    pub fn id(id: impl Into<String>) -> Self {
-        KvNs { id: id.into() }
-    }
 }
 
 /// Which R2 bucket a binding connects to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct R2Bucket {
+struct R2Bucket {
     name: String,
     jurisdiction: Option<String>,
 }
-impl R2Bucket {
-    pub fn name(name: impl Into<String>) -> Self {
-        R2Bucket { name: name.into(), jurisdiction: None }
+
+/// What a Worker's `env` holds: the values given to [`Worker::env`]. The names and the options are those of `bindings`
+/// in Cloudflare's `cloudflare.config.ts` (`bindings.d1({ id, name })` is `bindings::d1().id(…).name(…)` here).
+pub mod bindings {
+    use super::Json;
+
+    /// A D1 database. `id` is required: `hermet deploy` identifies the database by it.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct D1Binding {
+        pub(crate) id: Option<String>,
+        pub(crate) name: Option<String>,
     }
-    pub fn jurisdiction(mut self, jurisdiction: impl Into<String>) -> Self {
-        self.jurisdiction = Some(jurisdiction.into());
-        self
+    /// A KV namespace. `id` is required.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct KvBinding {
+        pub(crate) id: Option<String>,
+    }
+    /// An R2 bucket. `name` is required.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct R2Binding {
+        pub(crate) name: Option<String>,
+        pub(crate) jurisdiction: Option<String>,
+    }
+    /// A string the Worker reads as `env.NAME`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TextBinding(pub(crate) String);
+    /// A JSON value the Worker reads as `env.NAME`.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct JsonBinding(pub(crate) Json);
+    /// The public files (Static Assets), read by the Worker through this name.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AssetsBinding;
+
+    pub fn d1() -> D1Binding {
+        D1Binding::default()
+    }
+    pub fn kv() -> KvBinding {
+        KvBinding::default()
+    }
+    pub fn r2() -> R2Binding {
+        R2Binding::default()
+    }
+    pub fn text(value: impl Into<String>) -> TextBinding {
+        TextBinding(value.into())
+    }
+    pub fn json(value: Json) -> JsonBinding {
+        JsonBinding(value)
+    }
+    pub fn assets() -> AssetsBinding {
+        AssetsBinding
+    }
+
+    impl D1Binding {
+        pub fn id(mut self, id: impl Into<String>) -> Self {
+            self.id = Some(id.into());
+            self
+        }
+        /// The database's name (used by Wrangler's local tools; the upload sends only the ID).
+        pub fn name(mut self, name: impl Into<String>) -> Self {
+            self.name = Some(name.into());
+            self
+        }
+    }
+    impl KvBinding {
+        pub fn id(mut self, id: impl Into<String>) -> Self {
+            self.id = Some(id.into());
+            self
+        }
+    }
+    impl R2Binding {
+        pub fn name(mut self, name: impl Into<String>) -> Self {
+            self.name = Some(name.into());
+            self
+        }
+        pub fn jurisdiction(mut self, jurisdiction: impl Into<String>) -> Self {
+            self.jurisdiction = Some(jurisdiction.into());
+            self
+        }
     }
 }
 
-/// A JSON value for `Worker::var_json` and `Config::observability`. There is no null: the resolved configuration is checked
+/// What starts a Worker other than a request: the values given to [`Worker::triggers`]. As `triggers` in Cloudflare's
+/// `cloudflare.config.ts`; of its kinds, Hermet has the schedule.
+pub mod triggers {
+    /// One trigger of a Worker.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Trigger(pub(crate) Kind);
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) enum Kind {
+        Scheduled(String),
+    }
+    /// A cron schedule (`"0 * * * *"`) on which the Worker's scheduled job runs. `triggers.scheduled({ schedule })` at Cloudflare.
+    pub fn scheduled(schedule: impl Into<String>) -> Trigger {
+        Trigger(Kind::Scheduled(schedule.into()))
+    }
+}
+
+/// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`])
+/// takes its own kind of storage, and a plain name (`"GREETING"`) takes a text, a JSON value or the assets.
+#[diagnostic::on_unimplemented(
+    message = "this binding cannot be given to `Worker::env` under a name of type `{N}`",
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`; a `&str` name takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
+)]
+pub trait BindingFor<N>: Sized {
+    #[doc(hidden)]
+    fn add(self, name: N, worker: &mut Worker);
+}
+impl BindingFor<D1> for bindings::D1Binding {
+    fn add(self, name: D1, worker: &mut Worker) {
+        worker.storage.push((name.0, Storage::D1(D1Db { id: self.id.unwrap_or_default(), name: self.name })));
+    }
+}
+impl BindingFor<Kv> for bindings::KvBinding {
+    fn add(self, name: Kv, worker: &mut Worker) {
+        worker.storage.push((name.0, Storage::Kv(KvNs { id: self.id.unwrap_or_default() })));
+    }
+}
+impl BindingFor<R2> for bindings::R2Binding {
+    fn add(self, name: R2, worker: &mut Worker) {
+        worker.storage.push((name.0, Storage::R2(R2Bucket { name: self.name.unwrap_or_default(), jurisdiction: self.jurisdiction })));
+    }
+}
+impl BindingFor<&str> for bindings::TextBinding {
+    fn add(self, name: &str, worker: &mut Worker) {
+        worker.vars.push((name.to_string(), Var::Text(self.0)));
+    }
+}
+impl BindingFor<&str> for bindings::JsonBinding {
+    fn add(self, name: &str, worker: &mut Worker) {
+        worker.vars.push((name.to_string(), Var::Json(self.0)));
+    }
+}
+impl BindingFor<&str> for bindings::AssetsBinding {
+    fn add(self, name: &str, worker: &mut Worker) {
+        worker.assets_bindings.push(name.to_string());
+    }
+}
+
+/// A JSON value for `bindings::json` and `Worker::observability`. There is no null: the resolved configuration is checked
 /// and sent through the same structures that read `wrangler.toml`, which has no null either, so a null could only be dropped.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
@@ -417,10 +536,16 @@ enum Storage {
     R2(R2Bucket),
 }
 
-/// One Worker: its name, what it connects to, its vars and cron.
+/// One Worker: its name, its compatibility date, what its code reaches (`env`), what starts it (`triggers`) and where it
+/// is published (`domains`). The settings and their names are those of `worker` in Cloudflare's `cloudflare.config.ts`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Worker {
     name: String,
+    compatibility_date: Option<String>,
+    compatibility_flags: Vec<String>,
+    observability: Option<Json>,
+    assets: Assets,
+    assets_bindings: Vec<String>,
     vars: Vec<(String, Var)>,
     storage: Vec<(&'static str, Storage)>,
     crons: Vec<String>,
@@ -431,30 +556,56 @@ pub struct Worker {
 
 impl Worker {
     pub fn new(name: impl Into<String>) -> Self {
-        Worker { name: name.into(), vars: Vec::new(), storage: Vec::new(), crons: Vec::new(), domains: Vec::new(), workers_dev: None, preview_urls: None }
+        Worker {
+            name: name.into(),
+            compatibility_date: None,
+            compatibility_flags: Vec::new(),
+            observability: None,
+            assets: Assets::default(),
+            assets_bindings: Vec::new(),
+            vars: Vec::new(),
+            storage: Vec::new(),
+            crons: Vec::new(),
+            domains: Vec::new(),
+            workers_dev: None,
+            preview_urls: None,
+        }
     }
-    pub fn var(mut self, name: &str, text: impl Into<String>) -> Self {
-        self.vars.push((name.to_string(), Var::Text(text.into())));
+    /// Required: a date `YYYY-MM-DD`, [`MIN_COMPATIBILITY_DATE`] or later.
+    pub fn compatibility_date(mut self, date: &str) -> Self {
+        self.compatibility_date = Some(date.to_string());
         self
     }
-    pub fn var_json(mut self, name: &str, value: Json) -> Self {
-        self.vars.push((name.to_string(), Var::Json(value)));
+    pub fn compatibility_flags<S: Into<String>>(mut self, flags: impl IntoIterator<Item = S>) -> Self {
+        self.compatibility_flags = flags.into_iter().map(Into::into).collect();
         self
     }
-    pub fn d1(mut self, binding: D1, db: D1Db) -> Self {
-        self.storage.push((binding.0, Storage::D1(db)));
+    /// One entry of the Worker's `env`: what its code reaches under `name`.
+    ///
+    /// - Storage, under a typed constant: `.env(DB, bindings::d1().id("…"))`, `.env(SESSIONS, bindings::kv().id("…"))`,
+    ///   `.env(FILES, bindings::r2().name("…"))`. The constant's type decides which binding fits.
+    /// - A value, under a plain name: `.env("GREETING", bindings::text("hi"))`, `.env("LIMITS", bindings::json(…))`.
+    /// - The public files: `.env("ASSETS", bindings::assets())`.
+    pub fn env<N, B: BindingFor<N>>(mut self, name: N, binding: B) -> Self {
+        binding.add(name, &mut self);
         self
     }
-    pub fn kv(mut self, binding: Kv, ns: KvNs) -> Self {
-        self.storage.push((binding.0, Storage::Kv(ns)));
+    /// What starts the Worker other than a request: `.triggers([triggers::scheduled("0 * * * *")])`. The list replaces
+    /// the one set before, and a deploy makes the Worker's cron triggers this list (none, when it is empty or not set).
+    pub fn triggers(mut self, triggers: impl IntoIterator<Item = triggers::Trigger>) -> Self {
+        self.crons = triggers.into_iter().map(|t| match t.0 {
+            triggers::Kind::Scheduled(schedule) => schedule,
+        }).collect();
         self
     }
-    pub fn r2(mut self, binding: R2, bucket: R2Bucket) -> Self {
-        self.storage.push((binding.0, Storage::R2(bucket)));
+    /// Observability settings, as a JSON object in the shape of Wrangler's `[observability]`. It goes into the Worker upload as is.
+    pub fn observability(mut self, settings: Json) -> Self {
+        self.observability = Some(settings);
         self
     }
-    pub fn crons<S: Into<String>>(mut self, crons: impl IntoIterator<Item = S>) -> Self {
-        self.crons = crons.into_iter().map(Into::into).collect();
+    /// Settings of the public files.
+    pub fn assets(mut self, assets: Assets) -> Self {
+        self.assets = assets;
         self
     }
     /// The custom domains this Worker is published to: host names (`shop.example.com`) of zones in the same Cloudflare
@@ -491,7 +642,8 @@ pub struct Config {
     web_analytics: bool,
 }
 
-/// Settings of the public files (Static Assets). Whether a site has public files is not set here: Hermet knows it from the
+/// Settings of the public files (Static Assets): how a request for one is answered. The name the Worker reads them by is
+/// an `env` entry (`.env("ASSETS", bindings::assets())`). Whether a site has public files is not set here: Hermet knows it from the
 /// site (static/, Client Island JS, static generation) and always serves them from `.hermet/public`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Assets {
@@ -502,11 +654,6 @@ pub struct Assets {
 impl Assets {
     pub fn new() -> Self {
         Assets::default()
-    }
-    /// A binding name through which the Worker reads the public files.
-    pub fn binding(mut self, name: &str) -> Self {
-        self.binding = Some(name.to_string());
-        self
     }
     /// Wrangler's `html_handling` (`auto-trailing-slash`, `force-trailing-slash`, `drop-trailing-slash`, `none`).
     pub fn html_handling(mut self, value: &str) -> Self {
@@ -533,14 +680,6 @@ impl Config {
             web_analytics: false,
         }
     }
-    pub fn compatibility_date(mut self, date: &str) -> Self {
-        self.compatibility_date = Some(date.to_string());
-        self
-    }
-    pub fn compatibility_flags<S: Into<String>>(mut self, flags: impl IntoIterator<Item = S>) -> Self {
-        self.compatibility_flags = flags.into_iter().map(Into::into).collect();
-        self
-    }
     pub fn build(mut self, build: impl Into<Build>) -> Self {
         self.build = build.into();
         self
@@ -552,11 +691,6 @@ impl Config {
     /// The Cloudflare account to deploy to. As in Wrangler, it takes precedence over `CLOUDFLARE_ACCOUNT_ID`.
     pub fn account_id(mut self, id: &str) -> Self {
         self.account_id = Some(id.to_string());
-        self
-    }
-    /// Wrangler's `[observability]`, as a JSON object. It goes into the Worker upload as is.
-    pub fn observability(mut self, settings: Json) -> Self {
-        self.observability = Some(settings);
         self
     }
     /// Lets Cloudflare Web Analytics run on the site's pages.
@@ -571,11 +705,6 @@ impl Config {
     /// Analytics on; that is a setting of the domain at Cloudflare.
     pub fn web_analytics(mut self) -> Self {
         self.web_analytics = true;
-        self
-    }
-    /// Settings of the public files.
-    pub fn assets(mut self, assets: Assets) -> Self {
-        self.assets = assets;
         self
     }
 }
@@ -662,8 +791,17 @@ pub struct Resolved {
 /// Evaluates one mode: the registration and the mode name are checked, then that mode's function runs (and no other),
 /// then the result is checked.
 pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
-    let config = site.function(ctx.mode())?(ctx)?;
+    let mut config = site.function(ctx.mode())?(ctx)?;
     let worker = config.worker.clone().ok_or_else(|| ConfigError::Invalid("the configuration has no Worker (call .worker(Worker::new(...)))".into()))?;
+    // The settings written on the Worker, in the one place the checks and the output read them from
+    config.compatibility_date = worker.compatibility_date.clone();
+    config.compatibility_flags = worker.compatibility_flags.clone();
+    config.observability = worker.observability.clone();
+    config.assets = worker.assets.clone();
+    if worker.assets_bindings.len() > 1 {
+        return Err(ConfigError::Invalid(format!("the assets binding is given twice ({}). A Worker has one", worker.assets_bindings.join(", "))));
+    }
+    config.assets.binding = worker.assets_bindings.first().cloned();
     // A value still holding the sample placeholder (`<your-name>`) is named as such, before the checks of its form
     if is_placeholder(&worker.name) {
         return Err(ConfigError::Placeholder(format!("the Worker name \"{}\" is still a placeholder (<…>)", worker.name)));
@@ -1237,13 +1375,13 @@ mod tests {
     const DB: D1 = D1::binding("DB");
 
     fn base() -> Config {
-        Config::new().compatibility_date("2026-11-13")
+        Config::new()
     }
     fn default(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(base().worker(Worker::new("shop").d1(DB, D1Db::id("prod-id")).crons(["* * * * *"])))
+        Ok(base().worker(Worker::new("shop").compatibility_date("2026-11-13").env(DB, bindings::d1().id("prod-id")).triggers([triggers::scheduled("* * * * *")])))
     }
     fn dev(ctx: &Ctx) -> Result<Config, ConfigError> {
-        Ok(base().worker(Worker::new("shop-dev").d1(DB, D1Db::id(ctx.require_env("DEV_DB_ID")?))))
+        Ok(base().worker(Worker::new("shop-dev").compatibility_date("2026-11-13").env(DB, bindings::d1().id(ctx.require_env("DEV_DB_ID")?))))
     }
     fn site() -> Site {
         Site::new(default).mode("dev", dev)
@@ -1294,7 +1432,7 @@ mod tests {
     fn modes_with_the_same_worker_name_are_reported_among_those_evaluated() {
         fn staging(_: &Ctx) -> Result<Config, ConfigError> {
             // Copied from default; the name was not changed
-            Ok(base().worker(Worker::new("shop").d1(DB, D1Db::id("staging-id"))))
+            Ok(base().worker(Worker::new("shop").compatibility_date("2026-11-13").env(DB, bindings::d1().id("staging-id"))))
         }
         let site = Site::new(default).mode("dev", dev).mode("staging", staging);
         // dev cannot be evaluated (its variable is not set); default and staging still are, and their clash is reported
@@ -1312,16 +1450,16 @@ mod tests {
     #[test]
     fn the_same_worker_name_is_an_error_only_in_the_same_account() {
         fn a(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().account_id("acca").worker(Worker::new("shop")))
+            Ok(base().account_id("acca").worker(Worker::new("shop").compatibility_date("2026-11-13")))
         }
         fn a2(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().account_id("acca").worker(Worker::new("shop")))
+            Ok(base().account_id("acca").worker(Worker::new("shop").compatibility_date("2026-11-13")))
         }
         fn b(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().account_id("accb").worker(Worker::new("shop")))
+            Ok(base().account_id("accb").worker(Worker::new("shop").compatibility_date("2026-11-13")))
         }
         fn unset(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("shop")))
+            Ok(base().worker(Worker::new("shop").compatibility_date("2026-11-13")))
         }
         let shared = |site: Site| {
             let all: Vec<Resolved> = site.mode_names().unwrap().iter().map(|m| evaluate(&Ctx::with_env(m, []), &site).unwrap()).collect();
@@ -1432,7 +1570,7 @@ mod tests {
             let _ = ctx.require_env("A_MISSING");
             let _ = ctx.require_env("B_SET");
             let _ = ctx.require_env("C_EMPTY");
-            Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w")))
+            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13")))
         }
         let ctx = Ctx::with_env("default", [("B_SET", "x"), ("C_EMPTY", ""), ("NEVER_ASKED", "y")]);
         evaluate(&ctx, &Site::new(reads)).unwrap();
@@ -1453,7 +1591,7 @@ mod tests {
         std::env::set_var("HERMET_CONFIG_TEST_UNRELATED", bad());
         std::env::set_var("HERMET_CONFIG_TEST_ID", "from-process");
         fn one(ctx: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").d1(DB, D1Db::id(ctx.require_env("HERMET_CONFIG_TEST_ID")?))))
+            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(DB, bindings::d1().id(ctx.require_env("HERMET_CONFIG_TEST_ID")?))))
         }
         let r = evaluate(&Ctx::from_process("default"), &Site::new(one)).unwrap();
         assert!(r.wrangler_json().contains("\"database_id\":\"from-process\""));
@@ -1483,20 +1621,16 @@ mod tests {
         const BUCKET: R2 = R2::binding("BUCKET");
         fn full(_: &Ctx) -> Result<Config, ConfigError> {
             Ok(Config::new()
-                .compatibility_date("2026-11-13")
-                .compatibility_flags(["global_fetch_strictly_public"])
                 .account_id("acc")
-                .observability(Json::obj([("enabled", Json::Bool(true))]))
-                .assets(Assets::new().binding("ASSETS").not_found_handling("404-page"))
                 .build(Build::worker_build().release().features(["x"]))
                 .worker(
-                    Worker::new("w")
-                        .var("GREETING", "hi \"there\"")
-                        .var_json("LIMITS", Json::obj([("max", Json::Int(3))]))
-                        .d1(DB, D1Db::id("d").name("dn"))
-                        .kv(KV, KvNs::id("k"))
-                        .r2(BUCKET, R2Bucket::name("b").jurisdiction("eu"))
-                        .crons(["0 * * * *"])
+                    Worker::new("w").compatibility_date("2026-11-13").compatibility_flags(["global_fetch_strictly_public"]).observability(Json::obj([("enabled", Json::Bool(true))])).assets(Assets::new().not_found_handling("404-page")).env("ASSETS", bindings::assets())
+                        .env("GREETING", bindings::text("hi \"there\""))
+                        .env("LIMITS", bindings::json(Json::obj([("max", Json::Int(3))])))
+                        .env(DB, bindings::d1().id("d").name("dn"))
+                        .env(KV, bindings::kv().id("k"))
+                        .env(BUCKET, bindings::r2().name("b").jurisdiction("eu"))
+                        .triggers([triggers::scheduled("0 * * * *")])
                         .workers_dev(true)
                         .preview_urls(false),
                 ))
@@ -1517,7 +1651,7 @@ mod tests {
         assert_eq!(r.to_json(), format!("{{\"mode\":\"default\",\"wrangler\":{},\"assets\":{}}}", r.wrangler_json(), r.assets_json()));
         // Config::web_analytics(): one more key, beside Wrangler's settings and not among them; absent when not asked for
         fn analytics(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().compatibility_date("2026-11-13").web_analytics().worker(Worker::new("x")))
+            Ok(Config::new().web_analytics().worker(Worker::new("x").compatibility_date("2026-11-13")))
         }
         let a = evaluate(&Ctx::with_env("default", []), &Site::new(analytics)).unwrap();
         assert_eq!(a.to_json(), format!("{{\"mode\":\"default\",\"wrangler\":{},\"assets\":{},\"web_analytics\":true}}", a.wrangler_json(), a.assets_json()));
@@ -1537,16 +1671,16 @@ mod tests {
     #[test]
     fn invalid_configurations_stop() {
         fn no_worker(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().compatibility_date("2026-11-13"))
+            Ok(Config::new())
         }
         fn old_date(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().compatibility_date("2025-11-16").worker(Worker::new("w")))
+            Ok(Config::new().worker(Worker::new("w").compatibility_date("2025-11-16")))
         }
         fn twice(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").d1(DB, D1Db::id("a")).var("DB", "x")))
+            Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(DB, bindings::d1().id("a")).env("DB", bindings::text("x"))))
         }
         fn bad_name(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("Shop_1")))
+            Ok(Config::new().worker(Worker::new("Shop_1").compatibility_date("2026-11-13")))
         }
         fn own_rule(ctx: &Ctx) -> Result<Config, ConfigError> {
             // A site's own validation in a mode's function
@@ -1570,23 +1704,23 @@ mod tests {
             let e = evaluate(&Ctx::with_env("default", []), &Site::new(from_case)).unwrap_err();
             (e.code(), e.to_string())
         };
-        let ok = || Config::new().compatibility_date("2026-11-13");
+        let w = |name: &str| Worker::new(name).compatibility_date("2026-11-13");
         let cases = [
             // The date: none, not a date (correct the value), a date that is too early (use a later one; the text says which)
             (Config::new().worker(Worker::new("w")), "config.compatibility_date_missing", "is not set"),
-            (Config::new().compatibility_date("2026-13-40").worker(Worker::new("w")), "config.compatibility_date_invalid", "is not a date"),
-            (Config::new().compatibility_date("13 Nov 2026").worker(Worker::new("w")), "config.compatibility_date_invalid", "is not a date"),
-            (Config::new().compatibility_date("2025-11-16").worker(Worker::new("w")), "config.compatibility_date_old", "Use 2025-11-17 or later"),
+            (Config::new().worker(Worker::new("w").compatibility_date("2026-13-40")), "config.compatibility_date_invalid", "is not a date"),
+            (Config::new().worker(Worker::new("w").compatibility_date("13 Nov 2026")), "config.compatibility_date_invalid", "is not a date"),
+            (Config::new().worker(Worker::new("w").compatibility_date("2025-11-16")), "config.compatibility_date_old", "Use 2025-11-17 or later"),
             // A placeholder left in: the Worker name, a storage ID, the account
-            (ok().worker(Worker::new("<your-name>")), "deploy.placeholder", "the Worker name"),
-            (ok().worker(Worker::new("w").d1(DB, D1Db::id("<database-id>"))), "deploy.placeholder", "<database-id>"),
-            (ok().account_id("<account-id>").worker(Worker::new("w")), "deploy.placeholder", "<account-id>"),
+            (Config::new().worker(w("<your-name>")), "deploy.placeholder", "the Worker name"),
+            (Config::new().worker(w("w").env(DB, bindings::d1().id("<database-id>"))), "deploy.placeholder", "<database-id>"),
+            (Config::new().account_id("<account-id>").worker(w("w")), "deploy.placeholder", "<account-id>"),
             // The same tests as the deploy checks of a wrangler.toml site
-            (ok().worker(Worker::new("Shop_1")), "deploy.name_invalid", "is not usable"),
-            (ok().account_id("a/b").worker(Worker::new("w")), "deploy.account_id_invalid", "alphanumeric"),
+            (Config::new().worker(w("Shop_1")), "deploy.name_invalid", "is not usable"),
+            (Config::new().account_id("a/b").worker(w("w")), "deploy.account_id_invalid", "alphanumeric"),
             // No code of its own
-            (ok().worker(Worker::new("w").d1(DB, D1Db::id(""))), "config.invalid", "is empty"),
-            (ok(), "config.invalid", "has no Worker"),
+            (Config::new().worker(w("w").env(DB, bindings::d1().id(""))), "config.invalid", "is empty"),
+            (Config::new(), "config.invalid", "has no Worker"),
         ];
         for (config, expected, text) in cases {
             let (got, message) = code(config);
@@ -1601,7 +1735,7 @@ mod tests {
         fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
             Ok(CASE.with(|c| c.borrow().clone().unwrap()))
         }
-        CASE.with(|c| *c.borrow_mut() = Some(Config::new().compatibility_date(date).worker(worker)));
+        CASE.with(|c| *c.borrow_mut() = Some(Config::new().worker(worker.compatibility_date(date))));
         evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
     }
     fn why(r: Result<Resolved, ConfigError>) -> String {
@@ -1626,21 +1760,25 @@ mod tests {
         const BUCKET: R2 = R2::binding("BUCKET");
         let w = || Worker::new("w");
         let cases: Vec<(Worker, &str)> = vec![
-            (w().d1(DB, D1Db::id("")), "the database ID of DB is empty"),
-            (w().d1(DB, D1Db::id("   ")), "the database ID of DB is empty"),
-            (w().d1(DB, D1Db::id("<database-id>")), "the database ID of DB (\"<database-id>\") is still a placeholder (<…>)"),
-            (w().d1(DB, D1Db::id("abc ")), "the database ID of DB (\"abc \") starts or ends with whitespace"),
-            (w().d1(DB, D1Db::id("abc").name("<your-db>")), "the database name of DB (\"<your-db>\") is still a placeholder (<…>)"),
-            (w().kv(KV, KvNs::id("")), "the namespace ID of KV is empty"),
-            (w().kv(KV, KvNs::id("<kv-id>")), "the namespace ID of KV (\"<kv-id>\") is still a placeholder (<…>)"),
-            (w().r2(BUCKET, R2Bucket::name("")), "the bucket name of BUCKET is empty"),
-            (w().r2(BUCKET, R2Bucket::name("data").jurisdiction("")), "the jurisdiction of BUCKET is empty"),
-            (w().r2(BUCKET, R2Bucket::name("<bucket>")), "the bucket name of BUCKET (\"<bucket>\") is still a placeholder (<…>)"),
+            (w().env(DB, bindings::d1().id("")), "the database ID of DB is empty"),
+            // Not given at all reads the same
+            (w().env(DB, bindings::d1()), "the database ID of DB is empty"),
+            (w().env(Kv::binding("K"), bindings::kv()), "the namespace ID of K is empty"),
+            (w().env(R2::binding("B"), bindings::r2()), "the bucket name of B is empty"),
+            (w().env(DB, bindings::d1().id("   ")), "the database ID of DB is empty"),
+            (w().env(DB, bindings::d1().id("<database-id>")), "the database ID of DB (\"<database-id>\") is still a placeholder (<…>)"),
+            (w().env(DB, bindings::d1().id("abc ")), "the database ID of DB (\"abc \") starts or ends with whitespace"),
+            (w().env(DB, bindings::d1().id("abc").name("<your-db>")), "the database name of DB (\"<your-db>\") is still a placeholder (<…>)"),
+            (w().env(KV, bindings::kv().id("")), "the namespace ID of KV is empty"),
+            (w().env(KV, bindings::kv().id("<kv-id>")), "the namespace ID of KV (\"<kv-id>\") is still a placeholder (<…>)"),
+            (w().env(BUCKET, bindings::r2().name("")), "the bucket name of BUCKET is empty"),
+            (w().env(BUCKET, bindings::r2().name("data").jurisdiction("")), "the jurisdiction of BUCKET is empty"),
+            (w().env(BUCKET, bindings::r2().name("<bucket>")), "the bucket name of BUCKET (\"<bucket>\") is still a placeholder (<…>)"),
         ];
         for (worker, text) in cases {
             assert_eq!(why(check(worker, "2026-11-13")), text);
         }
-        assert!(check(w().d1(DB, D1Db::id("abc").name("shop")).kv(KV, KvNs::id("k")).r2(BUCKET, R2Bucket::name("data").jurisdiction("eu")), "2026-11-13").is_ok());
+        assert!(check(w().env(DB, bindings::d1().id("abc").name("shop")).env(KV, bindings::kv().id("k")).env(BUCKET, bindings::r2().name("data").jurisdiction("eu")), "2026-11-13").is_ok());
     }
 
     #[test]
@@ -1653,7 +1791,8 @@ mod tests {
             CASE.with(|c| *c.borrow_mut() = Some(config));
             evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
         };
-        let ok = || base().worker(Worker::new("w").d1(DB, D1Db::id("d")).var("GREETING", "hi"));
+        let okw = || Worker::new("w").compatibility_date("2026-11-13").env(DB, bindings::d1().id("d")).env("GREETING", bindings::text("hi"));
+        let ok = || base().worker(okw());
         let cases: Vec<(Config, &str)> = vec![
             (ok().account_id(""), "account_id is empty"),
             (ok().account_id("  "), "account_id is empty"),
@@ -1662,43 +1801,45 @@ mod tests {
             // It goes into the API path
             (ok().account_id("../evil"), "account_id (\"../evil\") must be a string of alphanumeric characters (the Cloudflare account ID)"),
             (ok().account_id("abc/def"), "account_id (\"abc/def\") must be a string of alphanumeric characters (the Cloudflare account ID)"),
-            (ok().compatibility_flags([""]), "a compatibility flag is empty"),
-            (ok().compatibility_flags([" x"]), "a compatibility flag (\" x\") starts or ends with whitespace"),
-            (base().worker(Worker::new("w").var("", "x")), "the binding name \"\" is not usable: a letter or _ first, then letters, digits and _"),
-            (base().worker(Worker::new("w").var_json(" A", Json::Int(1))), "the binding name \" A\" is not usable: a letter or _ first, then letters, digits and _"),
-            (base().worker(Worker::new("w").crons([""])), "a cron expression is empty"),
+            (base().worker(okw().compatibility_flags([""])), "a compatibility flag is empty"),
+            (base().worker(okw().compatibility_flags([" x"])), "a compatibility flag (\" x\") starts or ends with whitespace"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("", bindings::text("x"))), "the binding name \"\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env(" A", bindings::json(Json::Int(1)))), "the binding name \" A\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").triggers([triggers::scheduled("")])), "a cron expression is empty"),
             (ok().build(Build::worker_build().features(["a b"])), "the build feature \"a b\" is not usable: letters, digits, _, - and / only, not starting with -"),
             (ok().build(Build::worker_build().features([""])), "the build feature \"\" is not usable: letters, digits, _, - and / only, not starting with -"),
             (ok().build(Build::worker_build().features(["--release"])), "the build feature \"--release\" is not usable: letters, digits, _, - and / only, not starting with -"),
             (ok().build(Build::worker_build().features(["-x"])), "the build feature \"-x\" is not usable: letters, digits, _, - and / only, not starting with -"),
             (ok().build(Build::worker_build().features(["x;rm"])), "the build feature \"x;rm\" is not usable: letters, digits, _, - and / only, not starting with -"),
-            (ok().observability(Json::Bool(true)), "observability must be a JSON object (Json::obj([...]))"),
-            (ok().observability(Json::Str("on".into())), "observability must be a JSON object (Json::obj([...]))"),
-            (ok().assets(Assets::new().binding("")), "the binding name \"\" is not usable: a letter or _ first, then letters, digits and _"),
-            (ok().assets(Assets::new().binding("<name>")), "the binding name \"<name>\" is still a placeholder (<…>)"),
-            (ok().assets(Assets::new().binding("a b")), "the binding name \"a b\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(okw().observability(Json::Bool(true))), "observability must be a JSON object (Json::obj([...]))"),
+            (base().worker(okw().observability(Json::Str("on".into()))), "observability must be a JSON object (Json::obj([...]))"),
+            (base().worker(okw().env("", bindings::assets())), "the binding name \"\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(okw().env("<name>", bindings::assets())), "the binding name \"<name>\" is still a placeholder (<…>)"),
+            (base().worker(okw().env("a b", bindings::assets())), "the binding name \"a b\" is not usable: a letter or _ first, then letters, digits and _"),
             // Storage binding names and var names: the same rule
-            (base().worker(Worker::new("w").d1(D1::binding(""), D1Db::id("d"))), "the binding name \"\" is not usable: a letter or _ first, then letters, digits and _"),
-            (base().worker(Worker::new("w").d1(D1::binding("my db"), D1Db::id("d"))), "the binding name \"my db\" is not usable: a letter or _ first, then letters, digits and _"),
-            (base().worker(Worker::new("w").kv(Kv::binding("1ST"), KvNs::id("k"))), "the binding name \"1ST\" is not usable: a letter or _ first, then letters, digits and _"),
-            (base().worker(Worker::new("w").r2(R2::binding("A-B"), R2Bucket::name("b"))), "the binding name \"A-B\" is not usable: a letter or _ first, then letters, digits and _"),
-            (base().worker(Worker::new("w").var("a\tb", "x")), "the binding name \"a\\tb\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env(D1::binding(""), bindings::d1().id("d"))), "the binding name \"\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env(D1::binding("my db"), bindings::d1().id("d"))), "the binding name \"my db\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env(Kv::binding("1ST"), bindings::kv().id("k"))), "the binding name \"1ST\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env(R2::binding("A-B"), bindings::r2().name("b"))), "the binding name \"A-B\" is not usable: a letter or _ first, then letters, digits and _"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("a\tb", bindings::text("x"))), "the binding name \"a\\tb\" is not usable: a letter or _ first, then letters, digits and _"),
             // A key twice in one JSON object, at any depth
-            (base().worker(Worker::new("w").var_json("X", Json::obj([("a", Json::Int(1)), ("a", Json::Int(2))]))), "the var X has the key \"a\" twice in one JSON object"),
-            (base().worker(Worker::new("w").var_json("X", Json::arr([Json::obj([("in", Json::obj([("k", Json::Int(1)), ("k", Json::Int(2))]))])]))), "the var X has the key \"k\" twice in one JSON object"),
-            (ok().observability(Json::obj([("enabled", Json::Bool(true)), ("enabled", Json::Bool(false))])), "observability has the key \"enabled\" twice in one JSON object"),
-            (ok().observability(Json::obj([("head_sampling_rate", Json::Float(f64::NAN))])), "observability contains a number that is not finite (NaN or an infinity), which JSON cannot represent"),
-            (base().worker(Worker::new("w").var_json("X", Json::arr([Json::obj([("r", Json::Float(f64::INFINITY))])]))), "the var X contains a number that is not finite (NaN or an infinity), which JSON cannot represent"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::obj([("a", Json::Int(1)), ("a", Json::Int(2))])))), "the var X has the key \"a\" twice in one JSON object"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::arr([Json::obj([("in", Json::obj([("k", Json::Int(1)), ("k", Json::Int(2))]))])])))), "the var X has the key \"k\" twice in one JSON object"),
+            (base().worker(okw().observability(Json::obj([("enabled", Json::Bool(true)), ("enabled", Json::Bool(false))]))), "observability has the key \"enabled\" twice in one JSON object"),
+            (base().worker(okw().observability(Json::obj([("head_sampling_rate", Json::Float(f64::NAN))]))), "observability contains a number that is not finite (NaN or an infinity), which JSON cannot represent"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::arr([Json::obj([("r", Json::Float(f64::INFINITY))])])))), "the var X contains a number that is not finite (NaN or an infinity), which JSON cannot represent"),
             // The assets binding shares the namespace of vars and storage
-            (ok().assets(Assets::new().binding("DB")), "the binding name DB is used twice"),
-            (ok().assets(Assets::new().binding("GREETING")), "the binding name GREETING is used twice"),
-            (ok().assets(Assets::new().html_handling("sometimes")), "assets html_handling is \"sometimes\". It must be one of: auto-trailing-slash, force-trailing-slash, drop-trailing-slash, none"),
-            (ok().assets(Assets::new().not_found_handling("spa")), "assets not_found_handling is \"spa\". It must be one of: single-page-application, 404-page, none"),
+            (base().worker(okw().env("DB", bindings::assets())), "the binding name DB is used twice"),
+            (base().worker(okw().env("GREETING", bindings::assets())), "the binding name GREETING is used twice"),
+            (base().worker(okw().assets(Assets::new().html_handling("sometimes"))), "assets html_handling is \"sometimes\". It must be one of: auto-trailing-slash, force-trailing-slash, drop-trailing-slash, none"),
+            (base().worker(okw().assets(Assets::new().not_found_handling("spa"))), "assets not_found_handling is \"spa\". It must be one of: single-page-application, 404-page, none"),
         ];
         for (config, text) in cases {
             assert_eq!(why(eval(config)), text);
         }
-        assert!(eval(ok().account_id("acc").observability(Json::obj([("enabled", Json::Bool(true))])).assets(Assets::new().binding("ASSETS").html_handling("none").not_found_handling("404-page"))).is_ok());
+        assert!(eval(base().account_id("acc").worker(okw().observability(Json::obj([("enabled", Json::Bool(true))])).env("ASSETS", bindings::assets()).assets(Assets::new().html_handling("none").not_found_handling("404-page")))).is_ok());
+        // One Worker has one assets binding
+        assert_eq!(why(eval(base().worker(okw().env("ASSETS", bindings::assets()).env("FILES", bindings::assets())))), "the assets binding is given twice (ASSETS, FILES). A Worker has one");
     }
 
     #[test]
@@ -1718,7 +1859,7 @@ mod tests {
     fn floats_are_written_as_floats() {
         fn rates(_: &Ctx) -> Result<Config, ConfigError> {
             let observability = Json::obj([("enabled", Json::Bool(true)), ("head_sampling_rate", Json::Float(0.25))]);
-            Ok(base().observability(observability).worker(Worker::new("w").var_json("R", Json::arr([Json::Float(1.0), Json::from(-0.5), Json::Float(1e100), Json::Int(1)]))))
+            Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").observability(observability).env("R", bindings::json(Json::arr([Json::Float(1.0), Json::from(-0.5), Json::Float(1e100), Json::Int(1)])))))
         }
         let json = evaluate(&Ctx::with_env("default", []), &Site::new(rates)).unwrap().wrangler_json();
         assert!(json.contains(r#""observability":{"enabled":true,"head_sampling_rate":0.25}"#), "{json}");
@@ -1729,9 +1870,9 @@ mod tests {
     #[test]
     fn an_r2_jurisdiction_is_written_when_set_and_left_out_otherwise() {
         const BUCKET: R2 = R2::binding("BUCKET");
-        let set = check(Worker::new("w").r2(BUCKET, R2Bucket::name("data").jurisdiction("eu")), "2026-11-13").unwrap().wrangler_json();
+        let set = check(Worker::new("w").env(BUCKET, bindings::r2().name("data").jurisdiction("eu")), "2026-11-13").unwrap().wrangler_json();
         assert!(set.contains(r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"data","jurisdiction":"eu"}]"#), "{set}");
-        let unset = check(Worker::new("w").r2(BUCKET, R2Bucket::name("data")), "2026-11-13").unwrap().wrangler_json();
+        let unset = check(Worker::new("w").env(BUCKET, bindings::r2().name("data")), "2026-11-13").unwrap().wrangler_json();
         assert!(unset.contains(r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"data"}]"#), "{unset}");
         assert!(!unset.contains("jurisdiction"), "{unset}");
     }
@@ -1740,7 +1881,7 @@ mod tests {
     fn modes_must_share_binding_names_and_kinds() {
         const CACHE: Kv = Kv::binding("DB");
         fn dev_with_kv(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w-dev").kv(CACHE, KvNs::id("k"))))
+            Ok(base().worker(Worker::new("w-dev").compatibility_date("2026-11-13").env(CACHE, bindings::kv().id("k"))))
         }
         let differs = Site::new(default).mode("dev", dev_with_kv);
         let all: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), &differs).unwrap()).collect();
@@ -1749,7 +1890,7 @@ mod tests {
         assert!(e.to_string().starts_with("the binding DB is a D1 database in mode default and a KV namespace in mode dev."), "{e}");
         // The same name and kind connected to another database is what a mode is for: not a difference
         fn dev_other_db(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w-dev").d1(DB, D1Db::id("another-database").name("dev-copy"))))
+            Ok(base().worker(Worker::new("w-dev").compatibility_date("2026-11-13").env(DB, bindings::d1().id("another-database").name("dev-copy"))))
         }
         let other_target = Site::new(default).mode("dev", dev_other_db);
         let all: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), &other_target).unwrap()).collect();
@@ -1757,7 +1898,7 @@ mod tests {
         assert_eq!(check_same_bindings(&all), Ok(()));
         // The assets binding is a name the site's code uses too
         fn dev_with_assets(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().assets(Assets::new().binding("ASSETS")).worker(Worker::new("w-dev").d1(DB, D1Db::id("a"))))
+            Ok(base().worker(Worker::new("w-dev").compatibility_date("2026-11-13").env("ASSETS", bindings::assets()).env(DB, bindings::d1().id("a"))))
         }
         let differs = Site::new(default).mode("dev", dev_with_assets);
         let all: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), &differs).unwrap()).collect();
@@ -1770,7 +1911,7 @@ mod tests {
     fn custom_domains() {
         thread_local! { static CASE: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) }; }
         fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w").domains(CASE.with(|c| c.borrow().clone()))))
+            Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").domains(CASE.with(|c| c.borrow().clone()))))
         }
         let eval = |domains: &[&'static str]| {
             CASE.with(|c| *c.borrow_mut() = domains.to_vec());
@@ -1788,7 +1929,7 @@ mod tests {
         // With a domain, workers.dev and the preview URLs are off unless the site says otherwise (Wrangler's rule)
         assert_eq!((r.workers_dev(), r.preview_urls()), (false, false));
         fn kept(_: &Ctx) -> Result<Config, ConfigError> {
-            Ok(base().worker(Worker::new("w").domains(["example.com"]).workers_dev(true)))
+            Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13").domains(["example.com"]).workers_dev(true)))
         }
         let r = evaluate(&Ctx::with_env("default", []), &Site::new(kept)).unwrap();
         assert_eq!((r.workers_dev(), r.preview_urls()), (true, true));

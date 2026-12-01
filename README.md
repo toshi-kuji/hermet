@@ -126,11 +126,65 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("my-site")))
+    Ok(Config::new().worker(Worker::new("my-site").compatibility_date("2026-11-13")))
 }
 ```
 
 Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from nothing else: it does not read `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, and every `hermet` command stops before anything else when one of them is next to `cloudflare.rs` (`config.wrangler_file`) or when there is no `cloudflare.rs` (`config.missing`). The cache settings for the Gate and the Renderer entrypoint, `main`, and the public directory (once you add a Client Island or files under `static/`) are not written in `cloudflare.rs`: Hermet adds them. For `wrangler dev`, the build writes a configuration Wrangler reads (`.hermet/wrangler/<mode>.json`; see [Development workflow](#development-workflow-with-or-without-wrangler)).
+
+#### The settings, and how they follow Cloudflare's `cloudflare.config.ts`
+
+`cloudflare.rs` is written in the shape of Cloudflare's own programmatic configuration (`cloudflare.config.ts` of the Cloudflare CLI), as far as Rust allows: the same settings, in the same places, under the same names in Rust's spelling. Someone who has read Cloudflare's documentation finds each setting where it says, and a setting Hermet adds later has its place already. What is sent to Cloudflare is the same either way.
+
+| | `cloudflare.config.ts` | `cloudflare.rs` |
+| --- | --- | --- |
+| The Worker | `worker: { name, compatibilityDate, compatibilityFlags }` | `Worker::new(name).compatibility_date(…).compatibility_flags([…])` |
+| What the code reaches (`env.NAME`) | `env: { DB: bindings.d1({ id, name }) }` | `.env(DB, bindings::d1().id(…).name(…))` |
+| | `bindings.kv({ id })`, `bindings.r2({ name, jurisdiction })` | `bindings::kv().id(…)`, `bindings::r2().name(…).jurisdiction(…)` |
+| | `bindings.text("…")`, `bindings.json(…)`, `bindings.assets()` | `bindings::text("…")`, `bindings::json(…)`, `bindings::assets()` |
+| What starts it | `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]` | `.triggers([triggers::scheduled("0 * * * *")])` |
+| Where it is published | `domains: ["example.com"]`, `workersDev`, `previewUrls` | `.domains(["example.com"])`, `.workers_dev(…)`, `.preview_urls(…)` |
+| Public files | `assets: { htmlHandling, notFoundHandling }` | `.assets(Assets::new().html_handling(…).not_found_handling(…))` |
+| Observability | `observability: { … }` | `.observability(Json::obj([…]))`, in Wrangler's key names |
+| The account | `accountId` beside `worker` | `Config::account_id(…)` beside `.worker(…)` |
+
+```rust
+pub const DB: D1 = D1::binding("DB");
+pub const SESSIONS: Kv = Kv::binding("SESSIONS");
+
+fn default(_: &Ctx) -> Result<Config, ConfigError> {
+    Ok(Config::new().worker(
+        Worker::new("my-site")
+            .compatibility_date("2026-11-13")
+            .env(DB, bindings::d1().id("…").name("my-site-db"))
+            .env(SESSIONS, bindings::kv().id("…"))
+            .env("GREETING", bindings::text("hi"))
+            .triggers([triggers::scheduled("0 * * * *")])
+            .domains(["example.com"]),
+    ))
+}
+```
+
+Where it differs, and why:
+
+- **Storage is named by a typed constant** (`DB`, `SESSIONS`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
+- **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
+- **The build is in the same file** (`Config::build`); Cloudflare keeps it in `wrangler.config.ts`. **`Config::web_analytics`** is Hermet's own.
+- An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage.
+- Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, email and the rest) are not in Hermet.
+
+Until 0.2.1 the settings had Wrangler's names. To move a `cloudflare.rs`:
+
+| 0.2.1 and before | Now |
+| --- | --- |
+| `Config::new().compatibility_date(d)`, `.compatibility_flags(f)` | `Worker::new(name).compatibility_date(d)`, `.compatibility_flags(f)` |
+| `Config::observability(j)`, `Config::assets(a)` | `Worker::observability(j)`, `Worker::assets(a)` |
+| `.d1(DB, D1Db::id(i).name(n))` | `.env(DB, bindings::d1().id(i).name(n))` |
+| `.kv(KV, KvNs::id(i))` | `.env(KV, bindings::kv().id(i))` |
+| `.r2(R2, R2Bucket::name(n).jurisdiction(j))` | `.env(R2, bindings::r2().name(n).jurisdiction(j))` |
+| `.var("NAME", text)`, `.var_json("NAME", json)` | `.env("NAME", bindings::text(text))`, `.env("NAME", bindings::json(json))` |
+| `Assets::new().binding("ASSETS")` | `.env("ASSETS", bindings::assets())` |
+| `.crons(["0 * * * *"])` | `.triggers([triggers::scheduled("0 * * * *")])` |
 
 - `hermet new` writes the site's dependencies on Hermet as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`), so the site builds with the same version of Hermet as the command. Working in a clone of this repository instead, pass it with `--hermet-path <path to the clone>`: the dependencies are then written as paths into that checkout. A clone can be ahead of the last release, and the tag of its version may not exist yet; without the flag the new site would name that tag and fail to resolve its dependencies.
 - To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
@@ -195,7 +249,7 @@ pub fn site() -> Site {
 }
 
 fn dev(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("my-site-dev")))
+    Ok(Config::new().worker(Worker::new("my-site-dev").compatibility_date("2026-11-13")))
 }
 ```
 
@@ -231,7 +285,7 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - **The Renderer's cache and purge**: kept in memory between the Gate and the Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-renderer-cache`), per member type where the page is, and `deps.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
 - Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV or R2 binding stops the start.
 - Until the migration files are applied, every request is answered 503: no page is rendered from a half-made database (or kept by the cache stand-in). `Ready:` is printed once requests reach the site.
-- What it does not serve stops it before anything is built: public-file options beyond the folder (`Assets::binding`, `html_handling`, `not_found_handling`).
+- What it does not serve stops it before anything is built: public-file options beyond the folder (the assets binding, `html_handling`, `not_found_handling`).
 - These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV or R2: the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, and a path prefix purge matches by plain text prefix. Verify those after deploying.
 - **A change in the site folder is built and served.** While `hermet dev` runs it looks at the site folder (every 0.4 seconds; no file-watching library): every file except what a build writes directly under it (`.hermet`, `build`, `target`; a folder of that name deeper down, `src/pages/build` say, is looked at), and at any depth `node_modules`, names that start with a dot other than `.dev.vars`, and the files editors leave while saving. A link to a folder is followed. `--watch <path>` adds a folder or a file outside the site folder (repeatable), for example a crate the site depends on by path; a path that is not there stops the start. When something changed, it says which files and builds as at start:
   - While the build runs, the version from before keeps answering. (The public files are the folder `.hermet/public` itself, so a build that rewrites them shows through before the Worker is exchanged.)
@@ -733,7 +787,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
 
   ```rust
   // cloudflare.rs: static generation for the mode (`hermet build` and `hermet deploy` run it)
-  Config::new().compatibility_date("2026-11-13").build(Build::prerender()).worker(Worker::new("my-site"))
+  Config::new().build(Build::prerender()).worker(Worker::new("my-site").compatibility_date("2026-11-13"))
   ```
 
   - `.prerender(…)` replaces `.cache(…)` and `.until_deploy()`; you do not choose a cache duration.
@@ -1528,7 +1582,7 @@ The job writes a shared-data KV the same way: `deps.shared_kv("NOTICES")?` is th
 INSERT INTO hermet_purge_queue (kind, value) VALUES ('page', '/products/1');   -- kind is page, tag, prefix, or everything (value empty)
 ```
 
-Add the cron to the mode's Worker in `cloudflare.rs`: `Worker::new("my-site").crons(["* * * * *"])`.
+Add the cron to the mode's Worker in `cloudflare.rs`: `Worker::new("my-site").triggers([triggers::scheduled("* * * * *")])`.
 
 ### Mistakes the build catches
 
@@ -1760,14 +1814,14 @@ hermet deploy --mode dev --no-build
 - **To build and deploy in separate jobs, use `hermet build` and then `hermet deploy --no-build`.** `--no-build` neither builds nor runs static generation. It takes the artifacts `hermet build` left (the folder of `main` (`build/`), `.hermet/public`, and the build record `.hermet/build-record.json`), checks that they are what the record describes for that mode and its configuration, runs the same checks (configuration, public directory, presence of the Worker files), and deploys them. If something is missing or does not match, it stops before calling the API. In the deploy job, none of the site's build code (`build.rs` and so on) runs, and neither worker-build nor Node.js is needed.
   - Hermet cannot know which commit the artifacts were built from. Hand over the `build/`, `.hermet/public` and `.hermet/build-record.json` of one `hermet build` together.
   - By default, GitHub Actions `upload-artifact` excludes folders whose names start with `.` (`.hermet/public`). Set `include-hidden-files: true` or pack both folders into a tar file.
-- Observability settings (`Config::observability`) are included as is in the Worker upload settings, the same as Wrangler 4.162.0.
+- Observability settings (`Worker::observability`) are included as is in the Worker upload settings, the same as Wrangler 4.162.0.
 - How the build runs depends on the site's configuration.
   - No public files: `worker-build` is started directly, with its arguments passed as a list (no command interpreter in between).
   - Public files without static generation (sites like `examples/shop` that serve Client Island JS from Static Assets): `worker-build` writes to `.hermet/public`, and its contents go through the same checks as static generation (the same as `hermet-check-public`).
   - Static generation (`Build::prerender()`): the generation function (`hermet_build::prerender::generate_resolved`) is called (the build happens inside it, then the render program runs). The whole of `.hermet/public` after applying goes through the same checks.
   - If the build, generation, or a check fails, nothing is written to Cloudflare. (Only when the account is looked up from the token is a GET that lists accounts sent before the build.)
 - Static files are uploaded with the same procedure as the pinned Wrangler (4.162.0): send the file manifest (each name is the first 32 hex digits of the BLAKE3 of the base64 content plus the extension), then upload only the files Cloudflare does not have yet, in the buckets it returns (authenticated with the JWT received when the manifest was sent). The completion token received at the end, and the contents of `_headers` and `_redirects` from `.hermet/public`, go into the Worker upload settings (files such as `_headers` are not uploaded themselves). If the upload fails, the Worker is not uploaded (no new version is published). Failed buckets are not retried (running the same command again uploads only the files still missing).
-- The public directory is always `.hermet/public`; of its settings, `binding`, `html_handling` and `not_found_handling` can be set (`Config::assets`). `.assetsignore` is not supported yet.
+- The public directory is always `.hermet/public`; of its settings, `html_handling` and `not_found_handling` can be set (`Worker::assets`), and the name the Worker reads the files by is an `env` entry (`.env("ASSETS", bindings::assets())`). `.assetsignore` is not supported yet.
 - Content types are determined with the same table as the pinned Wrangler (1,239 mappings generated from the mime table bundled with Wrangler; `crates/hermet-cli/tools/gen-mime.cjs`). An extension not in the table is sent without a type, as Wrangler does.
 - If `.hermet/public` contains a Pages `_worker.js` at its top level (file or folder), it stops before starting the upload (so that server-side code is not served as a static file; Wrangler stops in the same case). If `_headers` or `_redirects` cannot be read (not UTF-8, for example), it also stops before writing to Cloudflare. If only a later step fails, it prints which steps were applied and which failed and exits with code 1. Running the same command again completes the deploy.
 - `workers_dev` and `preview_urls` are resolved by Wrangler's rules: `workers_dev`, if unset, is `true` when the Worker has no custom domain; `preview_urls`, if unset, equals the resolved `workers_dev`.
@@ -1790,7 +1844,7 @@ To let it run, say so in the mode's configuration:
 
 ```rust
 // cloudflare.rs
-Config::new().compatibility_date("2026-11-13").web_analytics().worker(Worker::new("my-site"))
+Config::new().web_analytics().worker(Worker::new("my-site").compatibility_date("2026-11-13"))
 ```
 
 - The policy of every page then names the one host the script is served from: `script-src … https://static.cloudflareinsights.com`. Cloudflare adds the script after the page is written, so there is no hash to name it by.

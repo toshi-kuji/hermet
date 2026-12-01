@@ -7,10 +7,10 @@
 
 use std::{fs, path::Path};
 
-use hermet_config::{Config, ConfigError, Ctx, Site, Worker};
+use hermet_config::{bindings, Config, ConfigError, Ctx, Site, Worker};
 
 fn config(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("build-site-test")))
+    Ok(Config::new().worker(Worker::new("build-site-test").compatibility_date("2026-11-13")))
 }
 
 /// The smallest site: no pages, no Client Islands, no static files.
@@ -123,7 +123,7 @@ fn a_native_build_resolves_the_same_but_does_not_write_public_files() {
 #[test]
 fn a_configuration_problem_points_at_the_rust_file() {
     fn forbidden_flag(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().compatibility_date("2026-11-13").compatibility_flags(["disable_ctx_exports"]).worker(Worker::new("w")))
+        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").compatibility_flags(["disable_ctx_exports"])))
     }
     let root = new_site("problem");
     let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(forbidden_flag)).unwrap();
@@ -141,14 +141,12 @@ fn awkward_values_reach_the_upload_metadata_unchanged() {
     use hermet_config::Json;
     fn tricky(_: &Ctx) -> Result<Config, ConfigError> {
         Ok(Config::new()
-            .compatibility_date("2026-11-13")
-            .observability(Json::obj([("logs", Json::obj([("enabled", Json::Bool(true))])), ("enabled", Json::Bool(true))]))
             .worker(
-                Worker::new("w")
-                    .var_json("MIXED", Json::arr([Json::Int(1), Json::Str("a".into()), Json::obj([("k", Json::Int(2))])]))
-                    .var_json("NEST", Json::obj([("nested", Json::obj([("x", Json::Int(1))])), ("plain", Json::Int(2)), ("env", Json::obj([("p", Json::Int(1))]))]))
-                    .var("env", "x")
-                    .var_json("EMPTY", Json::arr(Vec::<Json>::new())),
+                Worker::new("w").compatibility_date("2026-11-13").observability(Json::obj([("logs", Json::obj([("enabled", Json::Bool(true))])), ("enabled", Json::Bool(true))]))
+                    .env("MIXED", bindings::json(Json::arr([Json::Int(1), Json::Str("a".into()), Json::obj([("k", Json::Int(2))])])))
+                    .env("NEST", bindings::json(Json::obj([("nested", Json::obj([("x", Json::Int(1))])), ("plain", Json::Int(2)), ("env", Json::obj([("p", Json::Int(1))]))])))
+                    .env("env", bindings::text("x"))
+                    .env("EMPTY", bindings::json(Json::arr(Vec::<Json>::new()))),
             ))
     }
     let root = new_site("awkward");
@@ -168,12 +166,12 @@ fn awkward_values_reach_the_upload_metadata_unchanged() {
 /// The site-wide configuration checks run on the resolved environment.
 #[test]
 fn the_site_wide_checks_run_on_the_resolved_environment() {
-    use hermet_config::{D1Db, D1};
+    use hermet_config::D1;
     const A: D1 = D1::binding("A");
     const B: D1 = D1::binding("B");
     // Two bindings on the same storage: an alias would bypass protections keyed by binding name
     fn alias(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("w").d1(A, D1Db::id("same")).d1(B, D1Db::id("same"))))
+        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").env(A, bindings::d1().id("same")).env(B, bindings::d1().id("same"))))
     }
     let root = new_site("alias");
     let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(alias)).unwrap();
@@ -188,7 +186,7 @@ fn the_site_wide_checks_run_on_the_resolved_environment() {
 fn static_generation_needs_the_render_package_named() {
     use hermet_config::Build;
     fn prerender(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().compatibility_date("2026-11-13").build(Build::prerender()).worker(Worker::new("w")))
+        Ok(Config::new().build(Build::prerender()).worker(Worker::new("w").compatibility_date("2026-11-13")))
     }
     let root = new_site("native-missing");
     let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(prerender)).unwrap();
@@ -225,7 +223,7 @@ fn client_island_js_alone_counts_as_public_files() {
 #[test]
 fn a_worker_build_writes_the_wrangler_configuration_of_its_mode() {
     fn dev(_: &Ctx) -> Result<Config, ConfigError> {
-        Ok(Config::new().compatibility_date("2026-11-13").worker(Worker::new("build-site-test-dev")))
+        Ok(Config::new().worker(Worker::new("build-site-test-dev").compatibility_date("2026-11-13")))
     }
     let site = Site::new(config).mode("dev", dev);
     let root = new_site("copy");
@@ -267,7 +265,7 @@ fn a_float_reaches_the_upload_metadata() {
     use hermet_config::Json;
     fn sampled(_: &Ctx) -> Result<Config, ConfigError> {
         let observability = Json::obj([("enabled", Json::Bool(true)), ("head_sampling_rate", Json::Float(0.25))]);
-        Ok(Config::new().compatibility_date("2026-11-13").observability(observability).worker(Worker::new("w").var_json("RATES", Json::arr([Json::Float(0.5), Json::Int(2)]))))
+        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").observability(observability).env("RATES", bindings::json(Json::arr([Json::Float(0.5), Json::Int(2)])))))
     }
     let root = new_site("float");
     let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(sampled)).unwrap();
@@ -285,7 +283,7 @@ fn floats_read_back_as_the_same_floats() {
     use hermet_config::Json;
     fn floats(_: &Ctx) -> Result<Config, ConfigError> {
         let observability = Json::obj([("enabled", Json::Bool(true)), ("head_sampling_rate", Json::Float(1.0))]);
-        Ok(Config::new().compatibility_date("2026-11-13").observability(observability).worker(Worker::new("w").var_json("R", Json::arr([Json::Float(1.0), Json::Float(1e100), Json::Float(0.25), Json::Int(1)]))))
+        Ok(Config::new().worker(Worker::new("w").compatibility_date("2026-11-13").observability(observability).env("R", bindings::json(Json::arr([Json::Float(1.0), Json::Float(1e100), Json::Float(0.25), Json::Int(1)])))))
     }
     let root = new_site("floats-back");
     let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(floats)).unwrap();

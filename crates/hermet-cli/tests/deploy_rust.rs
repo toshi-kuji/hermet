@@ -153,11 +153,11 @@ fn path_with_worker_build() -> std::ffi::OsString {
 /// Two modes with different Workers in different accounts. `EXTRA` is replaced by code that runs when dev is evaluated.
 const CLOUDFLARE_RS: &str = r#"use hermet_config::*;
 pub fn site() -> Site { Site::new(default).mode("dev", dev) }
-fn base() -> Config { Config::new().compatibility_date("2026-11-13") }
-fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdefault").worker(Worker::new("deploy-site"))) }
+fn base() -> Config { Config::new() }
+fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdefault").worker(Worker::new("deploy-site").compatibility_date("2026-11-13"))) }
 fn dev(_: &Ctx) -> Result<Config, ConfigError> {
     EXTRA
-    Ok(base().account_id("accountdev").worker(Worker::new("deploy-site-dev")))
+    Ok(base().account_id("accountdev").worker(Worker::new("deploy-site-dev").compatibility_date("2026-11-13")))
 }
 "#;
 
@@ -570,9 +570,9 @@ fn prerender_site(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
         dir.join("cloudflare.rs"),
         r#"use hermet_config::*;
 pub fn site() -> Site { Site::new(default).mode("dev", dev) }
-fn base() -> Config { Config::new().compatibility_date("2026-11-13").build(Build::prerender()) }
-fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdefault").worker(Worker::new("prerender-site"))) }
-fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdev").worker(Worker::new("prerender-site-dev"))) }
+fn base() -> Config { Config::new().build(Build::prerender()) }
+fn default(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdefault").worker(Worker::new("prerender-site").compatibility_date("2026-11-13"))) }
+fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountdev").worker(Worker::new("prerender-site-dev").compatibility_date("2026-11-13"))) }
 "#,
     )
     .unwrap();
@@ -976,7 +976,7 @@ fn a_var_changed_in_cloudflare_rs_reaches_the_running_worker() {
     let config = site.join("cloudflare.rs");
     let text = fs::read_to_string(&config).unwrap();
     assert!(text.contains("Worker::new(\"watch\")"));
-    fs::write(&config, text.replace("Worker::new(\"watch\")", "Worker::new(\"watch\").var(\"GREETING\", \"one\")")).unwrap();
+    fs::write(&config, text.replace("Worker::new(\"watch\")", "Worker::new(\"watch\").env(\"GREETING\", bindings::text(\"one\"))")).unwrap();
     let lib = site.join("src/lib.rs");
     let text = fs::read_to_string(&lib).unwrap();
     let gate = "    hermet::gate(manifest::app(), req, env, ctx).await";

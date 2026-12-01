@@ -1798,7 +1798,7 @@ mod tests {
     /// as a build evaluates it
     fn test_config() -> String {
         fn default(_: &hermet_config::Ctx) -> Result<hermet_config::Config, hermet_config::ConfigError> {
-            Ok(hermet_config::Config::new().compatibility_date("2026-11-13").worker(hermet_config::Worker::new("x")))
+            Ok(hermet_config::Config::new().worker(hermet_config::Worker::new("x").compatibility_date("2026-11-13")))
         }
         hermet_config::evaluate(&hermet_config::Ctx::with_env("default", []), &hermet_config::Site::new(default)).unwrap().to_json()
     }
@@ -2485,10 +2485,10 @@ type = "worker"
     fn web_analytics_adds_its_one_host_to_script_src() {
         fn config(on: bool) -> String {
             fn off(_: &hermet_config::Ctx) -> Result<hermet_config::Config, hermet_config::ConfigError> {
-                Ok(hermet_config::Config::new().compatibility_date("2026-11-13").worker(hermet_config::Worker::new("x")))
+                Ok(hermet_config::Config::new().worker(hermet_config::Worker::new("x").compatibility_date("2026-11-13")))
             }
             fn with(_: &hermet_config::Ctx) -> Result<hermet_config::Config, hermet_config::ConfigError> {
-                Ok(hermet_config::Config::new().compatibility_date("2026-11-13").web_analytics().worker(hermet_config::Worker::new("x")))
+                Ok(hermet_config::Config::new().web_analytics().worker(hermet_config::Worker::new("x").compatibility_date("2026-11-13")))
             }
             let site = hermet_config::Site::new(if on { with } else { off });
             hermet_config::evaluate(&hermet_config::Ctx::with_env("default", []), &site).unwrap().to_json()

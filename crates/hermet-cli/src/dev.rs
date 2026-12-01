@@ -32,7 +32,7 @@
 //! written once the site is ready (after the migrations), removed when the run ends.
 //!
 //! Not in this version (the command stops and says so, before anything is built): public-file
-//! options beyond the folder (`Assets::binding`, `html_handling`, `not_found_handling`). A `.dev.vars` name that is
+//! options beyond the folder (the assets binding, `html_handling`, `not_found_handling`). A `.dev.vars` name that is
 //! also a D1, KV or R2 binding stops it there too. Cron triggers are not fired on their schedule: `hermet dev cron`
 //! runs the scheduled job once, through an entrypoint of `entry.js` that only the admin door is bound to. Pages are not rebuilt when a file
 //! changes: stop, and start again.
