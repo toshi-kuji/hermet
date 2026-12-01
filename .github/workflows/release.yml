@@ -10,10 +10,18 @@ name: Release
 # Notes (Markdown) can be given: they go above the generated list of changes (the merged pull requests) on the release
 # page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
 #
-# The website goes out with the release: after the release is made, the Website workflow (website.yml) builds website/
+# The hermet command goes to crates.io with the release: after the release is made, the job `crates` publishes
+# hermet-syntax, hermet-config, hermet-build and hermet-cli of the released commit, in that order (each needs the ones
+# before it). It uses the secret CARGO_REGISTRY_TOKEN, a crates.io token that may publish these four crates; the run
+# stops before the tag is made when the secret is not set. A published version cannot be removed. A crate whose
+# version is already on crates.io is passed over, so a run that stopped half way is finished by running the job again
+# (Actions → the run → Re-run failed jobs). `hermet` and `hermet-macros` are not published: the runtime depends on a
+# workers-rs that is not released.
+#
+# The website goes out with the release, after the crates (its install line names the version on crates.io): after the release is made, the Website workflow (website.yml) builds website/
 # at the released commit and publishes it (the Worker hermet-website on Cloudflare, https://hermet.build). The site is built with the crates of the same commit, so the framework and
-# what its website says about it are one release. If that part fails, the release stands; run the Website workflow by
-# hand on main to publish the site. The site alone, without a release, is published the same way.
+# what its website says about it are one release. If that part fails, or the crates before it, the release stands; run
+# the Website workflow by hand on main to publish the site (after the crates are on crates.io). The site alone, without a release, is published the same way.
 on:
   workflow_dispatch:
     inputs:
@@ -67,7 +75,7 @@ jobs:
             fi
           done
           # The install lines name the version being released (the README's, the website's README, and the one the
-          # website shows). They install from crates.io: publish the four crates there after this workflow (AGENTS.md)
+          # website shows). They install from crates.io, where the job `crates` below publishes this version
           for file in README.md website/README.md website/src/components/start_commands.html; do
             if ! grep -q -- "cargo install hermet-cli --version ${VERSION#v} --locked" "$file"; then
               echo "$file does not have the install line with --version ${VERSION#v}: change the version there first." >&2; exit 1
@@ -89,6 +97,22 @@ jobs:
           cargo metadata --locked --format-version 1 > /dev/null
           cargo metadata --locked --format-version 1 --manifest-path crates/hermet-cli/Cargo.toml > /dev/null
           cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null
+      # Before the tag is made: what would stop the crates from being published is found here, where nothing is out yet
+      - name: The crates.io token is set
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "The secret CARGO_REGISTRY_TOKEN is not set: the crates could not be published after the release. Set it (Settings → Secrets and variables → Actions) and run again." >&2; exit 1
+          fi
+      - name: The crates can be packaged
+        run: |
+          # The three of the workspace, built from their packages as crates.io would hold them (the two that
+          # hermet-build needs come from this same run, not from crates.io, where this version is not yet)
+          cargo package --locked -p hermet-syntax -p hermet-config -p hermet-build
+          # hermet-cli has its own lock file and needs the three on crates.io to be packaged, so it is built from
+          # the paths here and packaged when it is published
+          cargo build --locked --manifest-path crates/hermet-cli/Cargo.toml
       - name: Make the release and its tag
         run: |
           notes=()
@@ -98,9 +122,46 @@ jobs:
           # Makes the tag on the commit this run checked out
           gh release create "$VERSION" --title "Hermet ${VERSION#v}" --generate-notes "${notes[@]}" --target "$GITHUB_SHA"
 
+  # The four crates behind the hermet command, to crates.io (see the top of this file)
+  crates:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+      # The token is given to this job only
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publish the crates in order
+        run: |
+          # Whether crates.io has this version of a crate (its index: one line per version). A failure to read
+          # the index stops the job; it is not taken for "not there"
+          published() {
+            local index
+            index=$(curl -sf --retry 3 "https://index.crates.io/he/rm/$1") || { echo "Could not read the crates.io index for $1." >&2; exit 1; }
+            grep -q -F "\"vers\":\"${VERSION#v}\"" <<< "$index"
+          }
+          for crate in hermet-syntax hermet-config hermet-build; do
+            if published "$crate"; then
+              echo "$crate ${VERSION#v} is already on crates.io: passed over."
+            else
+              # cargo waits until the version can be downloaded, so the next crate finds it
+              cargo publish --locked -p "$crate"
+            fi
+          done
+          if published hermet-cli; then
+            echo "hermet-cli ${VERSION#v} is already on crates.io: passed over."
+          else
+            cargo publish --locked --manifest-path crates/hermet-cli/Cargo.toml
+          fi
+
   # The website of the released commit (see the top of this file)
   website:
-    needs: release
+    needs: [release, crates]
     permissions:
       contents: read
     uses: ./.github/workflows/website.yml

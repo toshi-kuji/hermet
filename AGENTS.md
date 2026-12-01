@@ -34,12 +34,13 @@ Before releasing a new version, in one pull request:
 `hermet new` writes a new site's dependency on Hermet at the tag of the CLI's own version, so the tag and the crates'
 version must be the same.
 
-After the Release workflow has made the tag, publish the four crates behind the `hermet` command on crates.io from
-that commit, in this order: `hermet-syntax` and `hermet-config`, then `hermet-build`, then `hermet-cli`
-(`cargo publish -p <crate> --locked` from the root for the first three; `cargo publish --locked` in
-`crates/hermet-cli`, which has its own lock file). A published version cannot be removed, so ask the owner first. The
-install lines name that version: until it is published, they do not work. `hermet` and `hermet-macros` are not
-published (the runtime depends on a workers-rs that is not released).
+The Release workflow also publishes the four crates behind the `hermet` command on crates.io, from the released
+commit, after it has made the tag: `hermet-syntax`, `hermet-config`, `hermet-build`, then `hermet-cli` (the job
+`crates`, with the secret `CARGO_REGISTRY_TOKEN`). The website is published after them, because its install line names
+that version. A published version cannot be removed: running the Release workflow is what publishes, so ask the owner
+before running it. If the job stops half way, run it again (Actions → the run → Re-run failed jobs): a crate whose
+version is already on crates.io is passed over. Do not publish by hand unless that fails too. `hermet` and
+`hermet-macros` are not published (the runtime depends on a workers-rs that is not released).
 
 ## The website
 
