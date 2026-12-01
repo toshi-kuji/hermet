@@ -2547,10 +2547,24 @@ impl App {
     /// If omitted, 401 is returned (fail closed).
     ///
     /// Only a path without a query or `#` is allowed (Hermet appends `?next=` later). The same checks as `LocalUrl` apply.
+    ///
+    /// The path is kept in the form the Gate gives every page's path (`page_path`: no trailing `/`, one spelling of
+    /// `%xx`), whatever form it is written in here. A request reaches the login page under that form only (the Gate
+    /// redirects the others to it), so "is this the login page" is a comparison with it. Kept as written, `/login/`
+    /// never equalled the `/login` of a request: on the login page itself an Island's `deps.login_url()` was a link
+    /// to that same page, `/login/?next=/login` (2026-12-01).
     pub fn login(mut self, path: &str) -> Self {
         assert!(crate::access::login_path_ok(path), "the login page must be a same-site path (starting with /, without a query or #): {path:?}");
-        self.login = Some(Url::local(path).expect("a path that passed the LocalUrl check"));
+        self.login = Some(Url::local(&crate::page_path(path)).expect("a path that passed the LocalUrl check"));
         self
+    }
+
+    /// The login link an Island may show on the page at `path` (`GetDeps::login_url`): the login page, with `next`
+    /// (that page's path and query) to come back to. `None` without a login page, and on the login page itself, where
+    /// the link would lead to the page it is on. `path` is a request's path that matched a route, so it is in the
+    /// form [`App::login`] keeps.
+    fn login_link(&self, path: &str, next: &str) -> Option<Url> {
+        self.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, next)))
     }
 
     /// Picks the one page or public text that answers GET for `path`. The one whose fixed segment comes first wins,
@@ -2913,7 +2927,7 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
         Some(q) => format!("{path}?{q}"),
         None => path.clone(),
     };
-    let login_url = app.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, &next)));
+    let login_url = app.login_link(&path, &next);
     if let Some(mistake) = only_for_mistake_response(&app, &path, page.only_for.as_deref())? {
         return Ok(mistake);
     }
@@ -3208,7 +3222,7 @@ async fn invalid_response(app: &App, env: &Env, url: &worker::Url, path: &str, p
         Some(q) => format!("{path}?{q}"),
         None => path.to_string(),
     };
-    let login_url = app.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, &next)));
+    let login_url = app.login_link(&path, &next);
     let t0 = now_ms();
     let timeout = app.island_timeout;
     let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
@@ -3929,4 +3943,33 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
     let promise: Promise = purge.call1(&cache, &options)?.dyn_into().map_err(|_| Error::RustError("cache.purge did not return a Promise".into()))?;
     let result = wasm_bindgen_futures::JsFuture::from(promise).await?;
     json(JSON::stringify(&result)?.as_string().unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[] };
+
+    /// The login page is the same page however `App::login` writes its path: on it, an Island gets no login link
+    /// (`GetDeps::login_url`), from the page (GET) and from the page shown again for input that was not accepted
+    /// (the form's 422), which both ask `login_link` with the path of a request. A request's path that reached a
+    /// route is in the Gate's form, so the path is kept in that form.
+    #[test]
+    fn the_login_page_gets_no_login_link_however_its_path_is_written() {
+        for written in ["/login", "/login/", "/%6Cogin", "/lo%67in/"] {
+            let app = App::new(&GENERATED).login(written);
+            assert_eq!(app.login.as_ref().map(Url::as_str), Some("/login"), "{written}");
+            // On the login page itself: no link (it was /login/?next=/login for "/login/")
+            assert_eq!(app.login_link("/login", "/login"), None, "{written}");
+            assert_eq!(app.login_link("/login", "/login?next=/members"), None, "{written}");
+            // On another page: the login page, in the Gate's form, with the page to come back to
+            assert_eq!(app.login_link("/products", "/products?sort=price").as_ref().map(Url::as_str), Some("/login?next=/products%3Fsort%3Dprice"), "{written}");
+        }
+        // A longer path keeps its own trailing-/ rule, and the root stays the root
+        assert_eq!(App::new(&GENERATED).login("/members/login/").login.as_ref().map(Url::as_str), Some("/members/login"));
+        assert_eq!(App::new(&GENERATED).login("/").login.as_ref().map(Url::as_str), Some("/"));
+        // Without a login page there is no link
+        assert_eq!(App::new(&GENERATED).login_link("/products", "/products"), None);
+    }
 }

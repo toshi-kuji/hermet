@@ -10,7 +10,14 @@ customElements.define("x-code", class extends HTMLElement {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = "Copy";
-    const say = (text) => { button.textContent = text; setTimeout(() => { button.textContent = "Copy"; }, 1500); };
+    // The word stays 1.5 seconds from the last click: a click before that takes the earlier timer away, which
+    // would otherwise put "Copy" back early (a second click after 1 second showed "Copied" for half a second)
+    let timer;
+    const say = (text) => {
+      button.textContent = text;
+      clearTimeout(timer);
+      timer = setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    };
     const select = () => {
       const range = document.createRange();
       range.selectNodeContents(pre);

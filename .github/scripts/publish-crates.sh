@@ -18,6 +18,12 @@ index=${CRATES_INDEX:-https://index.crates.io}
 tries=${INDEX_WAIT_TRIES:-60}      # times the index is read while waiting for a version
 pause=${INDEX_WAIT_SECONDS:-10}    # seconds between two reads
 
+# What is read from the index and what cargo prints are kept in one folder, removed when the script ends, however
+# it ends. The folder is made here and not where a file is needed: `state` runs inside $(…), a shell of its own,
+# and a file made there could not be remembered for removal here
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
 # The address of a crate's file in the index (names of four characters or more: ab/cd/abcdef)
 index_url() {
   [ "${#1}" -ge 4 ] || { echo "The index address of a name shorter than four characters ($1) is not written here." >&2; return 1; }
@@ -29,7 +35,7 @@ index_url() {
 state() {
   local url body code line
   url=$(index_url "$1") || return 1
-  body=$(mktemp)
+  body=$tmp/index-$1
   if ! code=$(curl -s --retry 3 -o "$body" -w '%{http_code}' "$url"); then
     echo "Could not reach the crates.io index for $1." >&2; return 1
   fi
@@ -68,7 +74,7 @@ publish() {
     listed) echo "$crate $version is already on crates.io: passed over."; return 0 ;;
     yanked) echo "$crate $version is on crates.io and yanked: it cannot be published again or installed. Release a new version." >&2; return 1 ;;
   esac
-  log=$(mktemp)
+  log=$tmp/publish-$crate.log
   rc=0
   cargo publish --locked "$@" 2>&1 | tee "$log" || rc=$?
   if [ "$rc" -ne 0 ]; then

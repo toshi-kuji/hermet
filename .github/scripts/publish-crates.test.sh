@@ -42,12 +42,18 @@ failed=0
 run() {
   local name=$1 mode=$2 want_exit=$3 want_calls=$4 want_text=${5:-}
   : > "$work/calls"
-  local out rc calls
-  out=$(PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=$mode \
+  # The script's temporary files go under a folder of this test, which must be empty again when the script has ended
+  mkdir -p "$work/tmp"
+  local out rc calls left
+  out=$(TMPDIR="$work/tmp" PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=$mode \
         VERSION=v9.9.9 CRATES_INDEX="${INDEX_URL:-http://127.0.0.1:$port}" INDEX_WAIT_TRIES=4 INDEX_WAIT_SECONDS=1 \
         bash "$here/publish-crates.sh" 2>&1)
   rc=$?
   calls=$(wc -l < "$work/calls" | tr -d ' ')
+  left=$(ls -A "$work/tmp")
+  if [ -n "$left" ]; then
+    echo "FAIL  $name: temporary files are left: $left"; rm -rf "$work/tmp"; failed=1
+  fi
   if [ "$rc" = "$want_exit" ] && [ "$calls" = "$want_calls" ] && { [ -z "$want_text" ] || grep -q -F "$want_text" <<< "$out"; }; then
     echo "ok    $name"
   else
