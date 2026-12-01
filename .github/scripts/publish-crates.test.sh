@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Tests publish-crates.sh without crates.io: the index is a folder served by a local web server, and `cargo` is a
 # stand-in that records how it was called and behaves as the case says. Nothing is published. Needs bash, curl, python3.
+# The steps are run as the job `crates` of the Release workflow runs them: for each crate in order, `verify` without
+# the token, then `publish` with it, stopping at the first that fails. The last check reads that order from the workflow.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -11,12 +13,19 @@ server=$!
 trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
 for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
 
-# The stand-in for cargo. CARGO_MODE: ok (lists the version at once), late (lists it after 2 seconds, as an index
-# that is behind), never (uploads and never lists), exists (fails with cargo's "already exists" and lists it),
-# refused (fails with another error)
+# The stand-in for cargo. `cargo package` (the build of verify) succeeds, except in the mode unbuildable, and fails
+# if it is given the token. `cargo publish` follows CARGO_MODE: ok and unbuildable (lists the version at once), late
+# (lists it after 2 seconds, as an index that is behind), never (uploads and never lists), exists (fails with cargo's
+# "already exists" and lists it), refused (fails with another error)
 cat > "$work/bin/cargo" <<'STUB'
 #!/usr/bin/env bash
 echo "cargo $*" >> "$CALLS"
+if [ "$1" = package ]; then
+  [ -z "${CARGO_REGISTRY_TOKEN:-}" ] || { echo "error: the build ran with the token" >&2; exit 99; }
+  [ "$CARGO_MODE" != unbuildable ] || { echo "error: could not compile" >&2; exit 101; }
+  exit 0
+fi
+[ -n "${CARGO_REGISTRY_TOKEN:-}" ] || { echo "error: no token" >&2; exit 98; }
 name=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -28,7 +37,7 @@ done
 file="$INDEX_DIR/${name:0:2}/${name:2:2}/$name"
 list() { mkdir -p "$(dirname "$file")"; echo "{\"name\":\"$name\",\"vers\":\"$V\",\"yanked\":false}" >> "$file"; }
 case "$CARGO_MODE" in
-  ok) list ;;
+  ok|unbuildable) list ;;
   late) (sleep 2; list) >/dev/null 2>&1 & ;;
   never) ;;
   exists) list; echo "error: crate $name@$V already exists on crates.io index" >&2; exit 101 ;;
@@ -38,14 +47,22 @@ STUB
 chmod +x "$work/bin/cargo"
 
 failed=0
+# The steps of the job, in its order
+steps() {
+  local c
+  for c in $all; do
+    env -u CARGO_REGISTRY_TOKEN bash "$here/publish-crates.sh" verify "$c" || return $?
+    CARGO_REGISTRY_TOKEN=stand-in bash "$here/publish-crates.sh" publish "$c" || return $?
+  done
+}
 # run <name> <cargo mode> <expected exit> <expected number of cargo calls> [text the output must have]
 run() {
   local name=$1 mode=$2 want_exit=$3 want_calls=$4 want_text=${5:-}
   : > "$work/calls"
   local out rc calls
-  out=$(PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=$mode \
-        VERSION=v9.9.9 CRATES_INDEX="${INDEX_URL:-http://127.0.0.1:$port}" INDEX_WAIT_TRIES=4 INDEX_WAIT_SECONDS=1 \
-        bash "$here/publish-crates.sh" 2>&1)
+  out=$(export PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=$mode \
+        VERSION=v9.9.9 CRATES_INDEX="${INDEX_URL:-http://127.0.0.1:$port}" INDEX_WAIT_TRIES=4 INDEX_WAIT_SECONDS=1
+        steps 2>&1)
   rc=$?
   calls=$(wc -l < "$work/calls" | tr -d ' ')
   if [ "$rc" = "$want_exit" ] && [ "$calls" = "$want_calls" ] && { [ -z "$want_text" ] || grep -q -F "$want_text" <<< "$out"; }; then
@@ -60,42 +77,73 @@ line() { mkdir -p "$work/index/he/rm"; echo "{\"name\":\"$1\",\"vers\":\"$2\",\"
 all="hermet-syntax hermet-config hermet-build hermet-cli"
 
 reset; for c in $all; do line "$c" 9.9.9 false; done
-run "all four listed: nothing is published" ok 0 0 "hermet-cli 9.9.9 is already on crates.io: passed over."
+run "all four listed: nothing is built or published" ok 0 0 "hermet-cli 9.9.9 is already on crates.io: passed over."
 
 reset
-run "none known to the index (404): four are published, in order" ok 0 4 "hermet-cli 9.9.9 is listed"
-order=$(sed 's/.*\(hermet-[a-z]*\).*/\1/' "$work/calls" | tr '\n' ' ')
-[ "$order" = "hermet-syntax hermet-config hermet-build hermet-cli " ] && echo "ok    the order of the four" || { echo "FAIL  order: $order"; failed=1; }
-if [ "$(grep -c -F -- ' --no-verify ' "$work/calls")" -eq 4 ]; then
-  echo "ok    every publish passes --no-verify"
+run "none known to the index (404): four are built and published, in order" ok 0 8 "hermet-cli 9.9.9 is listed"
+order=$(sed 's/^cargo \([a-z]*\) .*\(hermet-[a-z]*\).*/\1:\2/' "$work/calls" | tr '\n' ' ')
+want="package:hermet-syntax publish:hermet-syntax package:hermet-config publish:hermet-config package:hermet-build publish:hermet-build package:hermet-cli publish:hermet-cli "
+[ "$order" = "$want" ] && echo "ok    each crate is built, then published, in the order of the four" || { echo "FAIL  order: $order"; failed=1; }
+if [ "$(grep -c -F -- 'cargo publish --locked --no-verify ' "$work/calls")" -eq 4 ] && [ "$(grep -c -F -- 'cargo package --locked ' "$work/calls")" -eq 4 ]; then
+  echo "ok    every upload passes --no-verify, and every build is cargo package --locked"
 else
-  echo "FAIL  expected --no-verify on all 4 calls:"; sed 's/^/        /' "$work/calls"; failed=1
+  echo "FAIL  expected 4 x cargo package --locked and 4 x cargo publish --locked --no-verify:"; sed 's/^/        /' "$work/calls"; failed=1
 fi
 
 reset; for c in $all; do line "$c" 0.0.1 false; done
-run "another version listed only: four are published" ok 0 4
+run "another version listed only: four are published" ok 0 8
 
 reset; line hermet-syntax 9.9.9 false; line hermet-config 9.9.9 false
-run "stopped half way before: the two left are published" ok 0 2 "hermet-config 9.9.9 is already on crates.io: passed over."
+run "stopped half way before: the two left are built and published" ok 0 4 "hermet-config 9.9.9 is already on crates.io: passed over."
+
+# The three it needs are on crates.io from another commit, and it does not build against them: it is not uploaded
+reset; line hermet-syntax 9.9.9 false; line hermet-config 9.9.9 false; line hermet-build 9.9.9 false
+run "a crate that does not build against the published ones: stops, it is not uploaded" unbuildable 101 1
+grep -q -F 'cargo publish' "$work/calls" && { echo "FAIL  an upload was made after a failed build:"; sed 's/^/        /' "$work/calls"; failed=1; } || echo "ok    no upload after the failed build"
 
 reset
-run "the index lists a version late: the script waits for it" late 0 4 "hermet-cli 9.9.9 is listed"
+run "the index lists a version late: the script waits for it" late 0 8 "hermet-cli 9.9.9 is listed"
 
 reset
-run "uploaded and never listed: stops after the bounded wait, the next crate is not published" never 1 1 "did not list it after 4 reads"
+run "uploaded and never listed: stops after the bounded wait, the next crate is not published" never 1 2 "did not list it after 4 reads"
 
 reset
-run "cargo says the version already exists: taken for published" exists 0 4 "the index read before was behind"
+run "cargo says the version already exists: taken for published" exists 0 8 "the index read before was behind"
 
 reset
-run "cargo is refused: stops, the next crate is not published" refused 101 1
+run "cargo is refused: stops, the next crate is not published" refused 101 2
 
 reset; line hermet-syntax 9.9.9 true
-run "a yanked version: stops, nothing is published" ok 1 0 "yanked"
+run "a yanked version: stops, nothing is built or published" ok 1 0 "yanked"
 
 reset; line hermet-syntax 9.9.10 false
-run "9.9.10 is not taken for 9.9.9" ok 0 4
+run "9.9.10 is not taken for 9.9.9" ok 0 8
 
 INDEX_URL="http://127.0.0.1:1" run "the index cannot be reached: stops, nothing is published" ok 1 0 "Could not reach the crates.io index"
+
+# verify does not build while the token is in the environment, whatever the workflow gives it
+reset; : > "$work/calls"
+out=$(PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=ok VERSION=v9.9.9 CRATES_INDEX="http://127.0.0.1:$port" \
+      CARGO_REGISTRY_TOKEN=stand-in bash "$here/publish-crates.sh" verify hermet-syntax 2>&1); rc=$?
+if [ "$rc" = 1 ] && [ ! -s "$work/calls" ] && grep -q -F "does not run with CARGO_REGISTRY_TOKEN set" <<< "$out"; then
+  echo "ok    verify refuses to build with the token set"
+else
+  echo "FAIL  verify with the token set: exit $rc"; echo "$out" | sed 's/^/        /'; failed=1
+fi
+out=$(VERSION=v9.9.9 bash "$here/publish-crates.sh" publish hermet 2>&1); rc=$?
+[ "$rc" != 0 ] && grep -q -F "Not one of the four crates: hermet" <<< "$out" && echo "ok    a crate that is not one of the four is refused" || { echo "FAIL  another crate: exit $rc: $out"; failed=1; }
+
+# The workflow runs these steps in this order, and gives the token to the publish steps only
+workflow="$here/../workflows/release.yml"
+got=$(sed -n 's/^ *run: bash \.github\/scripts\/publish-crates\.sh \(.*\)$/\1/p' "$workflow" | tr '\n' ';')
+want="verify hermet-syntax;publish hermet-syntax;verify hermet-config;publish hermet-config;verify hermet-build;publish hermet-build;verify hermet-cli;publish hermet-cli;"
+[ "$got" = "$want" ] && echo "ok    the Release workflow runs the eight steps in this order" || { echo "FAIL  steps in release.yml: $got"; failed=1; }
+# In the job `crates`, each line that gives the token is followed by a publish step, and there are four
+tokens=$(awk '/^  crates:/{on=1} /^  website:/{on=0} on && /CARGO_REGISTRY_TOKEN: \$\{\{ secrets/{getline next_line; print next_line}' "$workflow")
+if [ "$(grep -c -F 'publish-crates.sh publish ' <<< "$tokens")" = 4 ] && [ "$(wc -l <<< "$tokens" | tr -d ' ')" = 4 ]; then
+  echo "ok    the token is given to the four publish steps and to nothing else in the job"
+else
+  echo "FAIL  where the job crates gives the token:"; echo "$tokens" | sed 's/^/        /'; failed=1
+fi
 
 exit $failed
