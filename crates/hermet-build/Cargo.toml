@@ -1,6 +1,6 @@
 [package]
 name = "hermet-build"
-version = "0.2.0"
+version = "0.2.1"
 license = "MIT"
 edition = "2021"
 repository = "https://github.com/toshi-kuji/hermet"
@@ -8,11 +8,11 @@ homepage = "https://hermet.build"
 description = "Build-time checks and code generation of the Hermet web framework, called from a site's build.rs: templates, CSS, Client Island JS, the Content Security Policy, static generation"
 
 [dependencies]
-hermet-syntax = { version = "=0.2.0", path = "../hermet-syntax" }
+hermet-syntax = { version = "=0.2.1", path = "../hermet-syntax" }
 # Read wrangler.toml and Cargo.toml structurally, as TOML (comparing line by line as strings let dotted keys and quoted keys
 # slip past the checks. 2026-11-20). Runs only at build time and does not end up in the site's Wasm
 # The site's configuration as Rust (cloudflare.rs): run_site takes it, evaluated, as one resolved environment. No external dependencies
-hermet-config = { version = "=0.2.0", path = "../hermet-config" }
+hermet-config = { version = "=0.2.1", path = "../hermet-config" }
 toml = "1.2"
 # Normalize form_redirects origins with the same URL parser as at runtime (hermet's url) (2026-11-20). Runs only at build time
 url = "2"

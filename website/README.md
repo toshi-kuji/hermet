@@ -26,7 +26,7 @@ hermet dev --no-build        # serves it at http://127.0.0.1:8787, with the page
 ```
 
 A site outside this repository depends on a released Hermet instead (`hermet new` writes that): install the CLI with
-`cargo install --git https://github.com/toshi-kuji/hermet --tag v0.2.0 hermet-cli --locked`.
+`cargo install --git https://github.com/toshi-kuji/hermet --tag v0.2.1 hermet-cli --locked`.
 
 ## What is where
 
