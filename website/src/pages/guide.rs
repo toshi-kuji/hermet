@@ -75,6 +75,8 @@ pub async fn index(_params: RouteParams) -> Result<Option<Index>> {
 pub struct ChapterPage {
     header: Markup,
     title: &'static str,
+    /// The last part of the page's own URL, for `og:url`
+    slug: &'static str,
     description: String,
     toc: Markup,
     body: Markup,
@@ -100,6 +102,7 @@ pub async fn chapter(params: RouteParams) -> Result<Option<ChapterPage>> {
     Ok(Some(ChapterPage {
         header: SiteHeader::markup(),
         title: here.title,
+        slug: here.slug,
         description: format!("Getting started with Hermet: {}.", here.title),
         toc: toc(Some(here.slug)),
         body: (here.body)(),
