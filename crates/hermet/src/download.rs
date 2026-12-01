@@ -399,7 +399,7 @@ mod tests {
             assert!(office || !ct.contains("xml"), "{ct}");
             assert!(!ct.contains("html") && !ct.contains("javascript") && !ct.contains("css") && !ct.contains("svg"), "{ct}");
         }
-        // Office files: their own types (so a phone offers the right app), and files to save
+        // Office files: their own types, and files to save
         assert_eq!(FileKind::Xlsx.content_type(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         assert_eq!(FileKind::Docx.content_type(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
         assert!(!FileKind::Xlsx.inline_by_default() && !FileKind::Docx.inline_by_default());
