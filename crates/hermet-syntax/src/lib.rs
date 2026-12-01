@@ -189,6 +189,8 @@ pub fn data_islands(html: &str) -> Vec<&str> {
                 break;
             }
             let name_start = i;
+            // A leading = is part of the attribute name (HTML tokenization; same as html::start_tag)
+            i += 1;
             while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
                 i += 1;
             }
@@ -574,6 +576,8 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
                 continue;
             }
             let attr_start = j;
+            // A leading = is part of the attribute name (HTML tokenization; same as html::start_tag)
+            j += 1;
             while j < b.len() && !b[j].is_ascii_whitespace() && !matches!(b[j], b'=' | b'>' | b'/') {
                 j += 1;
             }
@@ -955,6 +959,9 @@ fn parse_tag(
         }
         if closing {
             return err(src, i, "attributes are not allowed on end tags (browsers discard them)");
+        }
+        if b[i] == b'=' {
+            return err(src, i, "an attribute name cannot start with =");
         }
         let attr_start = i;
         while i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'=' | b'>' | b'/') {
@@ -1748,6 +1755,25 @@ mod tests {
             parse_template("<style>a{}</style-x>{x}</style>").unwrap(),
             vec![Part::Lit("<style>a{}</style-x>{x}</style>".into())]
         );
+    }
+
+    #[test]
+    fn leading_equals_attribute_is_rejected_and_tokenized_like_html() {
+        for bad in [
+            "<p =\"x {y} \">a</p>",
+            "<div =\" onclick=alert(1) \">a</div>",
+            "<div =\" style=color:red \">a</div>",
+            "<div =\" data-island=x \">a</div>",
+            "<p =x>a</p>",
+            "<p a=\"1\" =\"2\">a</p>",
+        ] {
+            assert!(parse_template(bad).is_err(), "{bad:?}");
+        }
+        // In HTML tokenization, a leading '=' starts an attribute name and '"' is ordinary inside it,
+        // so data-island="x" after whitespace is a separate attribute rather than part of a quoted value.
+        assert_eq!(data_islands("<div =\" data-island=\"x\" \"></div>"), vec!["x"]);
+        let nesting = placeholder_nesting(&[Part::Lit("<div data-island=\"outer\"><span =\" data-island=\"inner\" \"></span></div>".into())]);
+        assert_eq!(nesting.nested, Some(("outer".into(), "inner".into(), 1)));
     }
 
     #[test]
