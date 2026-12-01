@@ -39,7 +39,10 @@ commit, after it has made the tag: `hermet-syntax`, `hermet-config`, `hermet-bui
 `crates`, with the secret `CARGO_REGISTRY_TOKEN`). The website is published after them, because its install line names
 that version. A published version cannot be removed: running the Release workflow is what publishes, so ask the owner
 before running it. If the job stops half way, run it again (Actions → the run → Re-run failed jobs): a crate whose
-version is already on crates.io is passed over. Do not publish by hand unless that fails too. `hermet` and
+version is already on crates.io is passed over. If crates.io refuses the token (expired, revoked, or not allowed to
+publish one of the four: the workflow does not test this before the tag), the release stands and the website is not published:
+have the owner replace the secret, then re-run the failed jobs. Do not publish by hand unless that fails too. The
+steps are in `.github/scripts/publish-crates.sh`; `publish-crates.test.sh` tests them without crates.io, and CI runs it. `hermet` and
 `hermet-macros` are not published (the runtime depends on a workers-rs that is not released).
 
 ## The website

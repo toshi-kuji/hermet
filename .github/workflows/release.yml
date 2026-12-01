@@ -12,11 +12,15 @@ name: Release
 #
 # The hermet command goes to crates.io with the release: after the release is made, the job `crates` publishes
 # hermet-syntax, hermet-config, hermet-build and hermet-cli of the released commit, in that order (each needs the ones
-# before it). It uses the secret CARGO_REGISTRY_TOKEN, a crates.io token that may publish these four crates; the run
-# stops before the tag is made when the secret is not set. A published version cannot be removed. A crate whose
-# version is already on crates.io is passed over, so a run that stopped half way is finished by running the job again
-# (Actions → the run → Re-run failed jobs). `hermet` and `hermet-macros` are not published: the runtime depends on a
-# workers-rs that is not released.
+# before it), with .github/scripts/publish-crates.sh. It uses the secret CARGO_REGISTRY_TOKEN, a crates.io token that
+# may publish these four crates. A published version cannot be removed. A crate whose version is already on crates.io
+# is passed over, so a run that stopped half way is finished by running the job again (Actions → the run → Re-run
+# failed jobs). After each upload the job waits until crates.io lists the version, and stops if it does not in time.
+# Before the tag is made, the run stops when the secret is not set or a crate cannot be packaged. That the secret
+# works (not expired, allowed to publish each of the four) is NOT tested before the tag: the first request made with
+# it is the first upload. If the job is refused, the release stands and the website is not published:
+# replace the secret and re-run the failed jobs. `hermet` and `hermet-macros` are not published: the runtime depends
+# on a workers-rs that is not released.
 #
 # The website goes out with the release, after the crates (its install line names the version on crates.io): after the release is made, the Website workflow (website.yml) builds website/
 # at the released commit and publishes it (the Worker hermet-website on Cloudflare, https://hermet.build). The site is built with the crates of the same commit, so the framework and
@@ -45,7 +49,6 @@ jobs:
       # The version and the notes are passed through the environment, never pasted into a script
       VERSION: ${{ inputs.version }}
       NOTES: ${{ inputs.notes }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,7 +100,8 @@ jobs:
           cargo metadata --locked --format-version 1 > /dev/null
           cargo metadata --locked --format-version 1 --manifest-path crates/hermet-cli/Cargo.toml > /dev/null
           cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null
-      # Before the tag is made: what would stop the crates from being published is found here, where nothing is out yet
+      # Before the tag is made, where nothing is out yet: two of the things that would stop the crates from being
+      # published. This step sees that the secret is there, not that crates.io accepts it (see the top of this file)
       - name: The crates.io token is set
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
@@ -105,15 +109,23 @@ jobs:
           if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
             echo "The secret CARGO_REGISTRY_TOKEN is not set: the crates could not be published after the release. Set it (Settings → Secrets and variables → Actions) and run again." >&2; exit 1
           fi
+      # No token of this job is in the environment of these builds (build scripts of dependencies run in them)
       - name: The crates can be packaged
         run: |
           # The three of the workspace, built from their packages as crates.io would hold them (the two that
           # hermet-build needs come from this same run, not from crates.io, where this version is not yet)
           cargo package --locked -p hermet-syntax -p hermet-config -p hermet-build
-          # hermet-cli has its own lock file and needs the three on crates.io to be packaged, so it is built from
-          # the paths here and packaged when it is published
-          cargo build --locked --manifest-path crates/hermet-cli/Cargo.toml
+          # hermet-cli has its own lock file, and its three Hermet crates are not on crates.io at this version yet:
+          # they are taken from this checkout in their place, so that its package is made and built here too
+          # (what is only in the package shows: a file the code includes that is left out, a manifest crates.io refuses)
+          cargo package --locked --manifest-path crates/hermet-cli/Cargo.toml \
+            --config "patch.crates-io.hermet-syntax.path=\"$GITHUB_WORKSPACE/crates/hermet-syntax\"" \
+            --config "patch.crates-io.hermet-config.path=\"$GITHUB_WORKSPACE/crates/hermet-config\"" \
+            --config "patch.crates-io.hermet-build.path=\"$GITHUB_WORKSPACE/crates/hermet-build\""
       - name: Make the release and its tag
+        env:
+          # Given to this step only
+          GH_TOKEN: ${{ github.token }}
         run: |
           notes=()
           if [ -n "$NOTES" ]; then
@@ -137,27 +149,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Publish the crates in order
-        run: |
-          # Whether crates.io has this version of a crate (its index: one line per version). A failure to read
-          # the index stops the job; it is not taken for "not there"
-          published() {
-            local index
-            index=$(curl -sf --retry 3 "https://index.crates.io/he/rm/$1") || { echo "Could not read the crates.io index for $1." >&2; exit 1; }
-            grep -q -F "\"vers\":\"${VERSION#v}\"" <<< "$index"
-          }
-          for crate in hermet-syntax hermet-config hermet-build; do
-            if published "$crate"; then
-              echo "$crate ${VERSION#v} is already on crates.io: passed over."
-            else
-              # cargo waits until the version can be downloaded, so the next crate finds it
-              cargo publish --locked -p "$crate"
-            fi
-          done
-          if published hermet-cli; then
-            echo "hermet-cli ${VERSION#v} is already on crates.io: passed over."
-          else
-            cargo publish --locked --manifest-path crates/hermet-cli/Cargo.toml
-          fi
+        run: bash .github/scripts/publish-crates.sh
 
   # The website of the released commit (see the top of this file)
   website:
