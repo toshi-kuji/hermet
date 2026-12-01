@@ -11,16 +11,27 @@ pub const SAMPLE_AUTHORS: [&str; 3] = ["alice", "bob", "carol"];
 pub const NAME: &str = "name";
 
 /// Fixed display label for the editor session (the `EDITOR_NAME` secret is never stored or rendered).
-pub const EDITOR_LABEL: &str = "Editor";
+/// Parentheses are not accepted by [`valid_name`], so no writer can sign in under this label.
+pub const EDITOR_LABEL: &str = "(editor)";
+
+/// Session values written when the editor signs in.
+pub const EDITOR_SESSION_VALUES: &[(&str, &str)] = &[(NAME, EDITOR_LABEL)];
 
 /// Accepted form of a demo user name (letters, digits, - and _, up to 32 characters).
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 32 && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
-/// Checks a login name against the configured `EDITOR_NAME` secret in constant time.
+/// Checks a login name against the configured `EDITOR_NAME` secret in constant time (fixed-length digests, so
+/// differing lengths do not short-circuit).
 pub fn matches_editor(configured: &str, input: &str) -> bool {
-    !configured.is_empty() && hermet::constant_time_eq(configured.as_bytes(), input.as_bytes())
+    if configured.is_empty() {
+        return false;
+    }
+    const KEY: &[u8] = b"hermet-knowledge-base-editor";
+    let want = hermet::hmac_sha256(KEY, configured.as_bytes());
+    let got = hermet::hmac_sha256(KEY, input.as_bytes());
+    hermet::constant_time_eq(&want, &got)
 }
 
 /// The name shown in the header for a signed-in session.
@@ -40,6 +51,12 @@ mod tests {
 
     use super::*;
     use crate::members::{DEMO, EDITOR, WRITER};
+
+    #[test]
+    fn editor_label_cannot_be_chosen_by_a_writer() {
+        assert!(!valid_name(EDITOR_LABEL));
+        assert_eq!(EDITOR_SESSION_VALUES, &[(NAME, EDITOR_LABEL)]);
+    }
 
     #[test]
     fn editor_display_name_never_shows_stored_secret() {

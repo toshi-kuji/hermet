@@ -102,7 +102,19 @@ found = re.search(r'data-post="(\d+)">\s*<p class="row-title">' + re.escape(titl
 check("the editor's review page: the post is in the Island's fragment, with its approval form, and not in the shared HTML",
       s == 200 and found is not None and 'action="/review/approve"' in fragment and mark not in shared, f"{s} in fragment={mark in fragment} in shared={mark in shared}")
 check("the header gives the editor the Review link, and no New post", 'href="/review"' in patches.get("header", "") and "/posts/new" not in patches.get("header", ""), "")
-check("the header shows the fixed Editor label and never the EDITOR_NAME secret", "Editor" in patches.get("header", "") and EDITOR not in patches.get("header", ""), "")
+check("the header shows the fixed (editor) display field", "<strong>(editor)</strong>" in patches.get("header", ""), patches.get("header", ""))
+admin_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".hermet", "dev", "default", "admin.json")
+if B.startswith("http://127.0.0.1:") and os.path.isfile(admin_file):
+    import json, urllib.request
+    with open(admin_file) as f:
+        admin = json.load(f)
+    with open(editor) as f:
+        cookie_val = next((line.strip().split("\t")[-1] for line in f if "__Host-hermet-session" in line), "")
+    sid = cookie_val.split(".", 1)[1] if "." in cookie_val else ""
+    kv_req = urllib.request.Request(f"http://127.0.0.1:{admin['port']}/kv/SESSIONS/session:{sid}", headers={"x-hermet-dev-token": admin["token"]})
+    stored = json.loads(urllib.request.urlopen(kv_req, timeout=5).read().decode())
+    stored_values = dict(stored.get("values", []))
+    check("the editor session stored in KV holds (editor) and never EDITOR_NAME", stored_values.get("name") == "(editor)" and EDITOR not in json.dumps(stored), str(stored))
 post_id = found.group(1) if found else "0"
 check("the editor cannot send a post (the posting form is for writers)", post(editor, "By the editor", "x")[0] == 403, "")
 
