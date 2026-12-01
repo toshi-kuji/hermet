@@ -52,7 +52,9 @@ run() {
   calls=$(wc -l < "$work/calls" | tr -d ' ')
   left=$(ls -A "$work/tmp")
   if [ -n "$left" ]; then
+    # One line for the case: not "ok" below as well when the rest is as expected
     echo "FAIL  $name: temporary files are left: $left"; rm -rf "$work/tmp"; failed=1
+    return
   fi
   if [ "$rc" = "$want_exit" ] && [ "$calls" = "$want_calls" ] && { [ -z "$want_text" ] || grep -q -F "$want_text" <<< "$out"; }; then
     echo "ok    $name"
