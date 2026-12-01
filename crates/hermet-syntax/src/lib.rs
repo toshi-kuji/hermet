@@ -930,6 +930,9 @@ fn parse_tag(
     while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'-') {
         i += 1;
     }
+    if i < b.len() && !b[i].is_ascii_whitespace() && !matches!(b[i], b'/' | b'>') {
+        return err(src, i, "a tag name may contain only ASCII letters, digits, and -");
+    }
     let name = src[name_start..i].to_ascii_lowercase();
     // For <meta> with http-equiv, content controls page behavior (refresh target, CSP, cookies, etc.), so no attribute can take an interpolated value.
     // The content of a <meta> with name (description, etc.) can still be interpolated as before (2026-11-21, added after review)
@@ -1766,6 +1769,12 @@ mod tests {
             "<div =\" data-island=x \">a</div>",
             "<p =x>a</p>",
             "<p a=\"1\" =\"2\">a</p>",
+            "<p a=\"1\"=\"{y} \">a</p>",
+            "<p/=\"{y} \">a</p>",
+            "<p:a=\"x {y} \">a</p>",
+            "<p.=\"x {y} \">a</p>",
+            "<p_x=\"a {y} \">a</p>",
+            "<p\"=\"x {y} \">a</p>",
         ] {
             assert!(parse_template(bad).is_err(), "{bad:?}");
         }
