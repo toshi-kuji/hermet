@@ -1,11 +1,14 @@
 <!-- Getting started: How it works (/guide/how). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>For example, take a page that shows the text of a statute together with the user's favorites. When the browser opens the page, this is what happens.</p><ol class="doc-steps">
-<li>For requests to images, JavaScript and other files in the public directory, Cloudflare's <strong>Static Assets</strong> returns the file directly. The Worker does not run for these responses.</li>
-<li>A request for a page goes to the Worker's entrypoint called the <strong>Gate</strong>. The Gate checks the login state and whether the user may view the page. When it needs the shared HTML, it uses the URL path (for example <code>/laws/kenpo</code>) to ask the <strong>Renderer</strong> for it.</li>
-<li>If Cloudflare's <strong>Workers Cache</strong> has a response that can be reused, that response goes back to the Gate (a cache hit). If the page is cached but no response is stored yet, the Renderer runs the page's code, and the HTML with the layout and the body together is stored in the cache.</li>
-<li>On a page with registered Server Islands, the Gate starts rendering the per-user parts while the shared HTML is being prepared.</li>
+<p>Take the product page from <a href="/guide/what">What Hermet is</a>. It shows the product name and price, and the number of items in your cart. When your browser opens it, three things happen.</p><ol>
+<li>The browser asks for the page.</li>
+<li>The part that is the same for everyone (the product name and price) is prepared. If it was saved earlier, the saved copy is reused.</li>
+<li>Your cart count is added to it.</li>
+</ol><p>The steps below are the same flow in more detail, with the name of each part that does the work.</p><ol class="doc-steps">
+<li>The request for the page goes to the Worker's entrypoint called the <strong>Gate</strong>. The Gate checks the login state and whether the user may view the page. When it needs the shared HTML, it uses the URL path (for example <code>/products/mug</code>) to ask the <strong>Renderer</strong> for it.</li>
+<li>If Cloudflare's <strong>Workers Cache</strong> has a response that can be reused, that response goes back to the Gate (a cache hit). If caching is enabled for the page but there is no saved response yet, the Renderer runs the page's code, and the HTML with the layout and the body together is stored in the cache.</li>
+<li>On a page with registered Server Islands, the Gate starts rendering the per-user parts (here, the cart count) while the shared HTML is being prepared.</li>
 <li>The Gate sends the shared HTML, and then the HTML of each finished Server Island, in the same response. In the browser, Hermet's JavaScript shows each part in its place.</li>
-</ol><p>This is the flow for a cached page that has a Server Island.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">The browser opens a page
+</ol><p>Requests for images, JavaScript and other files in the public directory do not go through this flow. Cloudflare's <strong>Static Assets</strong> returns the file directly, and the Worker does not run.</p><p>This is the flow for a page that has caching enabled and a Server Island.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">The browser opens a page
   ↓
 The Gate receives the request
   ├─ Shared HTML → check Workers Cache
