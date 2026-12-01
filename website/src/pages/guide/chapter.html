@@ -28,8 +28,9 @@
 </body>
 </html>
 <style>
-/* Two columns on a wide screen: the contents (second in the HTML) on the left, where they stay in view while the chapter
-   scrolls. On a narrow screen one column in the order of the HTML: the chapter, then the contents */
+/* Two columns from an unfolded phone or a tablet up: the contents (second in the HTML) in a narrow column on the left,
+   where they stay in view while the chapter scrolls, and the chapter in the rest. On a phone one column, in the order of
+   the HTML: the chapter, then the contents */
 .frame { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--space-64); padding-top: var(--space-32); padding-bottom: var(--space-96); border-top: 1px solid var(--divider); }
 .toc { grid-column: 1; grid-row: 1; position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--space-24)); align-self: start; max-height: calc(100vh - var(--space-48)); overflow-y: auto; display: grid; gap: var(--space-24); padding-right: var(--space-4); }
 .up { font: 600 17px/1.4 var(--font-sans); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
@@ -38,8 +39,12 @@
 .main { grid-column: 2; grid-row: 1; min-width: 0; }
 .pagers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-16); max-width: 46em; margin-top: var(--space-64); }
 .foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font-size: 13px; }
+/* Between a phone and a desktop (an unfolded phone, a tablet): still two columns, the left one narrower */
 @media (max-width: 920px) {
-  .frame { grid-template-columns: minmax(0, 1fr); gap: var(--space-48); padding-bottom: var(--space-64); }
+  .frame { grid-template-columns: 184px minmax(0, 1fr); gap: var(--space-32); padding-bottom: var(--space-64); }
+}
+@media (max-width: 640px) {
+  .frame { grid-template-columns: minmax(0, 1fr); gap: var(--space-48); }
   .main { grid-column: 1; }
   .toc { grid-row: 2; position: static; max-height: none; padding: var(--space-16); border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); }
 }
