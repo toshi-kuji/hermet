@@ -1,4 +1,4 @@
-# Checks run on every push (plan chapter 17, step 3 item 4; V11).
+# Checks run on every pull request and on main (plan chapter 17, step 3 item 4; V11).
 # - cargo test: templates, escaping, Origin, session IDs, V11's fixed tests and 20,000 fuzzing cases, and more
 # - Differential tests against a browser: templates that passed fuzzing and trusted HTML are fed to Chromium's DOMParser and compared with how Hermet parses them
 # - Build of the shop sample: do the templates pass the macro and build checks (with Client Island JS bundled into one file, as in production)
@@ -19,8 +19,13 @@ name: CI
 # and other workflows (ci.yml itself and .github/actions count).
 # The website (website/) is a site of its own, built by website.yml (with the crates of the same commit): a change there alone runs none of these.
 # Manual runs (workflow_dispatch) always run everything.
+#
+# A push starts it on main only (2026-12-01). A branch is checked by its pull request: every change goes through one
+# (AGENTS.md), and with both events a push to a pull request's branch ran the `test` job twice on the same commit.
+# A branch without a pull request is checked by a manual run.
 on:
   push:
+    branches: [main]
     paths:
       - "**"
       - "!**/*.md"
@@ -48,9 +53,8 @@ on:
 permissions:
   contents: read
 
-# When a new push arrives on the same branch, cancel in-progress push runs on that branch (checks of the latest commit come first.
-# 2026-11-23. With pushes every few minutes, up to 4 runs for older commits were running side by side). Only pushes cancel each other:
-# manual runs and PR runs each get their own group and run to the end.
+# A new push to main cancels the run of the push before it (the latest commit comes first). Only pushes cancel each
+# other: manual runs and pull request runs each get their own group and run to the end.
 # If you need the result for a cancelled commit, rerun that run by hand.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}${{ github.event_name != 'push' && format('-{0}', github.run_id) || '' }}
@@ -60,9 +64,11 @@ env:
   CARGO_TERM_COLOR: always
   PLAYWRIGHT_VERSION: 1.63.0
 
-# Which jobs run on push (2026-11-26, to fit the monthly Actions allowance): only `test` (about 3 billed minutes).
-# `shop` and `guide` (about 8 and 2 billed minutes; 13 in all per push before) run on manual runs (workflow_dispatch) and
-# pull requests. Before pushing, run the same checks locally; run CI by hand before merging or deploying.
+# Which jobs run on a push to main: only `test`. `shop` and `guide` ran on the pull request that was merged, and run
+# on manual runs (workflow_dispatch). `test` runs again on main because a branch that was behind main is merged
+# without having been checked together with what main got since.
+# (The split dates from 2026-11-26, when the repository was private and the jobs counted against a monthly allowance.
+# The repository is public now and that reason is gone; the split stays because the pull request has run the rest.)
 jobs:
   test:
     name: cargo test and differential tests against a browser (V11)
@@ -112,7 +118,7 @@ jobs:
 
   guide:
     name: Static generation sample (examples/guide) - generation and checks (Rust, fhl, and Hermet only)
-    # Not on push (see "Which jobs run on push" above): manual runs and pull requests only
+    # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -147,7 +153,7 @@ jobs:
 
   shop:
     name: Build the shop sample and the static generation sample with its render program in the site's package (macro and build checks; Server Islands of the shop and law samples and the shared KV checks in hermet dev)
-    # Not on push (see "Which jobs run on push" above): manual runs and pull requests only
+    # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
