@@ -24,7 +24,7 @@ Before releasing a new version, in one pull request:
   `crates/hermet-build/Cargo.toml` and `crates/hermet-cli/Cargo.toml`): the crates published on crates.io depend on
   each other at exactly the version they were released with;
 - update the three `Cargo.lock` files (the root one, `crates/hermet-cli/Cargo.lock` and `website/Cargo.lock`);
-- change the tag in the install lines: the README's, `website/README.md`'s, and the one the website shows
+- change the version in the install lines (`cargo install hermet-cli --version X.Y.Z --locked`): the README's, `website/README.md`'s, and the one the website shows
   (`website/src/components/start_commands.html`);
 - change the version in the guide on the website: the install line and the output of `hermet --version` in
   `website/src/components/guide/chapters/setup.html`, and "(version X.Y.Z)" in `chapters/about.html` and in the footers
@@ -33,6 +33,13 @@ Before releasing a new version, in one pull request:
 
 `hermet new` writes a new site's dependency on Hermet at the tag of the CLI's own version, so the tag and the crates'
 version must be the same.
+
+After the Release workflow has made the tag, publish the four crates behind the `hermet` command on crates.io from
+that commit, in this order: `hermet-syntax` and `hermet-config`, then `hermet-build`, then `hermet-cli`
+(`cargo publish -p <crate> --locked` from the root for the first three; `cargo publish --locked` in
+`crates/hermet-cli`, which has its own lock file). A published version cannot be removed, so ask the owner first. The
+install lines name that version: until it is published, they do not work. `hermet` and `hermet-macros` are not
+published (the runtime depends on a workers-rs that is not released).
 
 ## The website
 
