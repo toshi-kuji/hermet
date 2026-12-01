@@ -17,8 +17,10 @@
 //! editor approves it. The sample authors' posts are sample data from the migrations (`db/migrations/`).
 
 pub mod csv;
+pub mod members;
 pub mod post;
 pub mod search;
+pub mod session;
 pub mod tags;
 
 // The Worker's modules (they use Hermet's runtime, which exists only in the wasm32 build)
@@ -36,11 +38,7 @@ mod components;
 #[cfg(target_arch = "wasm32")]
 mod manifest;
 #[cfg(target_arch = "wasm32")]
-mod members;
-#[cfg(target_arch = "wasm32")]
 mod pages;
-#[cfg(target_arch = "wasm32")]
-mod session;
 
 #[cfg(target_arch = "wasm32")]
 mod worker_entry {

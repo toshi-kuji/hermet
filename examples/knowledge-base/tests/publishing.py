@@ -102,6 +102,7 @@ found = re.search(r'data-post="(\d+)">\s*<p class="row-title">' + re.escape(titl
 check("the editor's review page: the post is in the Island's fragment, with its approval form, and not in the shared HTML",
       s == 200 and found is not None and 'action="/review/approve"' in fragment and mark not in shared, f"{s} in fragment={mark in fragment} in shared={mark in shared}")
 check("the header gives the editor the Review link, and no New post", 'href="/review"' in patches.get("header", "") and "/posts/new" not in patches.get("header", ""), "")
+check("the header shows the fixed Editor label and never the EDITOR_NAME secret", "Editor" in patches.get("header", "") and EDITOR not in patches.get("header", ""), "")
 post_id = found.group(1) if found else "0"
 check("the editor cannot send a post (the posting form is for writers)", post(editor, "By the editor", "x")[0] == 403, "")
 
