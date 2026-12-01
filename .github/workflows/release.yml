@@ -16,6 +16,9 @@ name: Release
 # may publish these four crates. A published version cannot be removed. A crate whose version is already on crates.io
 # is passed over, so a run that stopped half way is finished by running the job again (Actions → the run → Re-run
 # failed jobs). After each upload the job waits until crates.io lists the version, and stops if it does not in time.
+# Each crate is first built from its package against what is on crates.io, in a step without the token, and uploaded
+# without building in a step with it: the token is never in the environment while code of a dependency runs, and a
+# crate that does not build against the published ones before it is not uploaded.
 # Before the tag is made, the run stops when the secret is not set or a crate cannot be packaged. That the secret
 # works (not expired, allowed to publish each of the four) is NOT tested before the tag: the first request made with
 # it is the first upload. If the job is refused, the release stands and the website is not published:
@@ -142,14 +145,37 @@ jobs:
       contents: read
     env:
       VERSION: ${{ inputs.version }}
-      # The token is given to this job only
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Publish the crates in order
-        run: bash .github/scripts/publish-crates.sh
+      # One crate at a time, in the order they need each other. For each: its package is built against what is on
+      # crates.io in a step that has no token (code of dependencies runs there), then uploaded without building in a
+      # step that has it. The script refuses to verify while the token is set
+      - name: hermet-syntax, built from its package (no token)
+        run: bash .github/scripts/publish-crates.sh verify hermet-syntax
+      - name: hermet-syntax, to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: bash .github/scripts/publish-crates.sh publish hermet-syntax
+      - name: hermet-config, built from its package (no token)
+        run: bash .github/scripts/publish-crates.sh verify hermet-config
+      - name: hermet-config, to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: bash .github/scripts/publish-crates.sh publish hermet-config
+      - name: hermet-build, built from its package (no token)
+        run: bash .github/scripts/publish-crates.sh verify hermet-build
+      - name: hermet-build, to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: bash .github/scripts/publish-crates.sh publish hermet-build
+      - name: hermet-cli, built from its package (no token)
+        run: bash .github/scripts/publish-crates.sh verify hermet-cli
+      - name: hermet-cli, to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: bash .github/scripts/publish-crates.sh publish hermet-cli
 
   # The website of the released commit (see the top of this file)
   website:

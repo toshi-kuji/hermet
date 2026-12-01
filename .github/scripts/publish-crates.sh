@@ -1,16 +1,29 @@
 #!/usr/bin/env bash
-# Publishes the four crates behind the hermet command on crates.io, in the order they need each other. Run by the
-# Release workflow (job `crates`) at the released commit, from the root of the repository, with VERSION (vX.Y.Z) and
-# CARGO_REGISTRY_TOKEN set. `publish-crates.test.sh` runs it against a local stand-in for the index and for cargo.
+# Publishes the four crates behind the hermet command on crates.io. Run by the Release workflow (job `crates`) at the
+# released commit, from the root of the repository, with VERSION (vX.Y.Z) set, one crate and one step at a time, in the
+# order the crates need each other (hermet-syntax, hermet-config, hermet-build, hermet-cli):
+#
+#   publish-crates.sh verify <crate>    without CARGO_REGISTRY_TOKEN
+#   publish-crates.sh publish <crate>   with CARGO_REGISTRY_TOKEN
+#
+# `verify` makes the crate's package and builds it against what is on crates.io (`cargo package`): the Hermet crates
+# it needs are the published ones, which is the combination `cargo install` will meet. That build runs the build
+# scripts and proc-macros of dependencies, so it refuses to run while the token is in the environment. The token is
+# given to the `publish` steps only, and `publish` uploads without building (`cargo publish --no-verify`): no process
+# that holds the token is alive while code of a dependency runs.
 #
 # For each crate:
-#   - its version is already listed on crates.io: passed over (a run that stopped half way is finished by running again);
+#   - its version is already listed on crates.io: passed over by both (a run that stopped half way is finished by
+#     running again). It is not built again, but a crate that needs it is verified against it as it is there;
 #   - it is listed and yanked: the script stops. A yanked version cannot be published again and does not install;
-#   - it is not listed: `cargo publish`. If cargo says the version already exists (the index read here was behind),
-#     that is taken for published.
-# Then, in every case, the script waits until the index lists the exact version, not yanked, and stops after a
-# bounded time if it does not. `cargo publish` itself can come back successful while it is still waiting for the
-# index, so its exit status alone does not say that the next crate, or `cargo install`, will find the version.
+#   - it is not listed: `verify` builds its package, and `publish` uploads it. If cargo says the version already
+#     exists (the index read here was behind), that is taken for published.
+# After an upload, `publish` waits until the index lists the exact version, not yanked, and stops after a bounded
+# time if it does not. `cargo publish` itself can come back successful while it is
+# still waiting for the index, so its exit status alone does not say that the next crate, or `cargo install`, will
+# find the version.
+#
+# `publish-crates.test.sh` runs the steps against a local stand-in for the index and for cargo.
 set -euo pipefail
 
 version=${VERSION#v}
@@ -65,10 +78,35 @@ wait_until_listed() {
   return 1
 }
 
-# publish <crate> <arguments of cargo publish that name it>
+# The arguments of cargo that name a crate. hermet-cli is a package of its own, with its own lock file
+cargo_args() {
+  case "$1" in
+    hermet-syntax|hermet-config|hermet-build) echo "-p $1" ;;
+    hermet-cli) echo "--manifest-path crates/hermet-cli/Cargo.toml" ;;
+    *) echo "Not one of the four crates: $1" >&2; return 1 ;;
+  esac
+}
+
+verify() {
+  local crate=$1 s args
+  args=$(cargo_args "$crate")
+  if [ -n "${CARGO_REGISTRY_TOKEN:-}" ]; then
+    echo "verify builds the crate, which runs code of its dependencies: it does not run with CARGO_REGISTRY_TOKEN set. Give the token to the publish steps only." >&2
+    return 1
+  fi
+  s=$(state "$crate")
+  case "$s" in
+    listed) echo "$crate $version is already on crates.io: nothing to verify."; return 0 ;;
+    yanked) echo "$crate $version is on crates.io and yanked: it cannot be published again or installed. Release a new version." >&2; return 1 ;;
+  esac
+  # shellcheck disable=SC2086
+  cargo package --locked $args
+  echo "$crate $version builds from its package, against the crates on crates.io."
+}
+
 publish() {
-  local crate=$1 s log rc
-  shift
+  local crate=$1 s args log rc
+  args=$(cargo_args "$crate")
   s=$(state "$crate")
   case "$s" in
     listed) echo "$crate $version is already on crates.io: passed over."; return 0 ;;
@@ -76,7 +114,9 @@ publish() {
   esac
   log=$tmp/publish-$crate.log
   rc=0
-  cargo publish --locked "$@" 2>&1 | tee "$log" || rc=$?
+  # --no-verify: the package was built by `verify`, in a step that had no token. Nothing is built here
+  # shellcheck disable=SC2086
+  cargo publish --locked --no-verify $args 2>&1 | tee "$log" || rc=$?
   if [ "$rc" -ne 0 ]; then
     if grep -q -E 'already exists|already uploaded' "$log"; then
       echo "$crate $version is already on crates.io (the index read before was behind): passed over."
@@ -87,8 +127,7 @@ publish() {
   wait_until_listed "$crate"
 }
 
-publish hermet-syntax -p hermet-syntax
-publish hermet-config -p hermet-config
-publish hermet-build -p hermet-build
-# hermet-cli is a package of its own, with its own lock file
-publish hermet-cli --manifest-path crates/hermet-cli/Cargo.toml
+case "${1:-}" in
+  verify|publish) [ $# -eq 2 ] || { echo "usage: publish-crates.sh verify|publish <crate>" >&2; exit 2; }; "$1" "$2" ;;
+  *) echo "usage: publish-crates.sh verify|publish <crate>" >&2; exit 2 ;;
+esac
