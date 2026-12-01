@@ -16,8 +16,8 @@ use crate::{
 };
 
 /// Keys `hermet deploy` handles ("supported" in the design doc's "Supported settings"). `account_id` since 2026-11-22 (as in Wrangler,
-/// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `route` and `routes` pass only when empty (route settings are
-/// not supported yet). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
+/// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
+/// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
 const SUPPORTED: [&str; 19] = [
     "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "vars",
@@ -142,6 +142,21 @@ impl Resolved {
     }
 }
 
+/// The custom domains in `routes`: `Some` when every entry is `{ pattern = "<host>", custom_domain = true }` and nothing
+/// else (the shape `Worker::domains` is written in). Empty when `routes` is unset or empty.
+fn domains_of(table: &toml::Table) -> Option<Vec<String>> {
+    let Some(routes) = table.get("routes") else { return Some(Vec::new()) };
+    routes
+        .as_array()?
+        .iter()
+        .map(|r| {
+            let r = r.as_table()?;
+            let only = r.len() == 2 && r.get("custom_domain").and_then(|v| v.as_bool()) == Some(true);
+            r.get("pattern").and_then(|p| p.as_str()).filter(|_| only).map(str::to_string)
+        })
+        .collect()
+}
+
 /// Whether there is an active route (an empty array and an empty string count as none).
 fn has_routes(table: &toml::Table) -> bool {
     let non_empty = |v: &toml::Value| match v {
@@ -264,14 +279,15 @@ fn diagnose(me: &Resolved) -> Vec<Diagnostic> {
         out.push(mine(w("deploy.cron_invalid", "triggers.crons", problem)));
     }
 
-    // Routes: route and custom domain settings are not supported yet. Stop if any are active
+    // Routes: only custom domains (`Worker::domains`, written as { pattern, custom_domain = true }). A route with a path
+    // is another setting at Cloudflare, which hermet deploy does not send, so it stops
     for key in ["routes", "route"] {
         let Some(value) = me.table.get(key) else { continue };
         let empty = matches!(value, toml::Value::Array(a) if a.is_empty()) || matches!(value, toml::Value::String(s) if s.is_empty());
-        if empty {
+        if empty || (key == "routes" && domains_of(&me.table).is_some()) {
             continue;
         }
-        out.push(mine(w("deploy.routes_unsupported", key, format!("{key} is set. hermet deploy does not support routes and custom domains yet")).fix("Deploy with Wrangler until routes are supported")));
+        out.push(mine(w("deploy.routes_unsupported", key, format!("{key} holds a route. hermet deploy sends custom domains only (Worker::domains)")).fix("Give the Worker a custom domain with Worker::domains, or deploy with Wrangler")));
     }
 
     // Unsupported keys
@@ -410,6 +426,16 @@ impl Resolved {
     /// Body sent to the cron settings API: `[{"cron":"…"}]`.
     pub fn schedules_json(&self) -> Result<String, String> {
         Ok(format!("[{}]", self.crons()?.iter().map(|c| format!("{{\"cron\":{}}}", json_string(c))).collect::<Vec<_>>().join(",")))
+    }
+
+    /// The custom domains (`Worker::domains`). Empty if there are none.
+    pub fn domains(&self) -> Vec<String> {
+        domains_of(&self.table).unwrap_or_default()
+    }
+
+    /// The custom domains as the domains API takes them: `[{"hostname":"…"}]`.
+    pub fn domains_json(&self) -> String {
+        format!("[{}]", self.domains().iter().map(|d| format!("{{\"hostname\":{}}}", json_string(d))).collect::<Vec<_>>().join(","))
     }
 
     /// Body sent to the `workers.dev` settings API.
@@ -617,10 +643,31 @@ id = "kv-alice"
     }
 
     #[test]
-    fn routes_are_not_supported_yet() {
+    fn routes_pass_only_as_custom_domains() {
         assert_eq!(codes(&with("routes = [{ pattern = \"example.com/*\", zone_name = \"example.com\" }]")), ["deploy.routes_unsupported"]);
+        assert_eq!(codes(&with("routes = [\"example.com/*\"]")), ["deploy.routes_unsupported"]);
         assert_eq!(codes(&with("route = \"example.com/*\"")), ["deploy.routes_unsupported"]);
         assert_eq!(codes(&with("routes = []\nroute = \"\"")), [] as [&str; 0]);
+        // A custom domain beside a route, or with a setting Hermet does not send, stops too
+        for bad in [
+            "routes = [{ pattern = \"example.com\", custom_domain = true }, \"example.com/*\"]",
+            "routes = [{ pattern = \"example.com\", custom_domain = false }]",
+            "routes = [{ pattern = \"example.com\", custom_domain = true, zone_name = \"example.com\" }]",
+            "routes = [{ pattern = \"example.com\", custom_domain = true, previews_enabled = true }]",
+            "routes = \"example.com\"",
+        ] {
+            assert_eq!(codes(&with(bad)), ["deploy.routes_unsupported"], "{bad}");
+            assert!(resolved(&with(bad)).domains().is_empty(), "{bad}");
+        }
+        let w = with("routes = [{ pattern = \"example.com\", custom_domain = true }, { pattern = \"www.example.com\", custom_domain = true }]");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let r = resolved(&w);
+        assert_eq!(r.domains(), ["example.com", "www.example.com"]);
+        assert_eq!(r.domains_json(), r#"[{"hostname":"example.com"},{"hostname":"www.example.com"}]"#);
+        // A custom domain is a route: workers.dev and the preview URLs are off unless set (as in Wrangler)
+        assert_eq!((r.workers_dev(), r.preview_urls()), (false, false));
+        assert_eq!(resolved(&w.replace("routes =", "workers_dev = true\nroutes =")).subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
+        assert_eq!((resolved(BASE).domains(), resolved(BASE).domains_json().as_str()), (Vec::new(), "[]"));
     }
 
     #[test]

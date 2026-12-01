@@ -98,7 +98,8 @@ variable `CLOUDFLARE_ACCOUNT_ID`.
 
 The domain is not part of a deploy. `hermet.build` was assigned to the Worker once, in the Cloudflare dashboard
 (Workers & Pages → `hermet-website` → Domains → Add Domain, with the subdomain left empty and "Production" chosen), which also makes the DNS
-record and the certificate. `hermet deploy` has no setting for a domain yet; a deploy leaves the assignment as it is.
+record and the certificate. `cloudflare.rs` here does not list the domain (`Worker::domains`), so a deploy leaves the
+assignment as it is.
 The Worker also answers at its `workers.dev` address, which the deploy prints.
 
 Cloudflare Web Analytics measures the visits: Cloudflare adds its script to the pages on `hermet.build`, and
