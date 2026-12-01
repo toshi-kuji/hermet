@@ -130,17 +130,24 @@ impl Mock {
                     let label = |h: &str| h.split('.').next().unwrap().to_string();
                     let item = |h: &str, extra: &str| format!("{{\"id\":\"rec-{}\",\"hostname\":\"{h}\",\"service\":\"with-domains\"{extra}}}", label(h));
                     let of = |pick: &dyn Fn(&str) -> Option<&'static str>| hosts.iter().filter_map(|h| pick(&label(h)).map(|extra| item(h, extra))).collect::<Vec<_>>().join(",");
-                    let added = of(&|l| (!["taken", "mine", "same", "dns"].contains(&l)).then_some(""));
+                    let added = of(&|l| (!["taken", "mine", "same", "dns", "unmarked"].contains(&l)).then_some(""));
                     let updated = of(&|l| match l {
                         "taken" | "mine" => Some(",\"modified\":true"),
+                        // An entry that does not say whether it changed (not a form Cloudflare is known to send)
+                        "unmarked" => Some(""),
                         "same" => Some(",\"modified\":false"),
                         _ => None,
                     });
                     let conflicting = of(&|l| (l == "dns").then_some(""));
                     let removed = if hosts.contains(&"old.example.com") { String::new() } else { item("old.example.com", "") };
-                    (200, format!("{{\"success\":true,\"errors\":[],\"result\":{{\"added\":[{added}],\"updated\":[{updated}],\"removed\":[{removed}],\"conflicting\":[{conflicting}]}}}}"))
+                    if hosts.contains(&"odd.example.com") {
+                        // An answer that succeeds and is not a plan
+                        (200, "{\"success\":true,\"errors\":[],\"result\":{\"added\":[]}}".to_string())
+                    } else {
+                        (200, format!("{{\"success\":true,\"errors\":[],\"result\":{{\"added\":[{added}],\"updated\":[{updated}],\"removed\":[{removed}],\"conflicting\":[{conflicting}]}}}}"))
+                    }
                 } else if let Some(id) = route.strip_prefix("GET /workers/domains/records/") {
-                    let service = if id == "rec-taken" { "other-worker" } else { "with-domains" };
+                    let service = if id == "rec-taken" || id == "rec-unmarked" { "other-worker" } else { "with-domains" };
                     (200, format!("{{\"success\":true,\"errors\":[],\"result\":{{\"id\":\"{id}\",\"service\":\"{service}\"}}}}"))
                 } else if req.method == "PUT" && route.ends_with("/domains/records") && req.text().contains("refused.example.com") {
                     // What Cloudflare answers when the list needs an override that was not sent
@@ -643,6 +650,17 @@ fn custom_domains_against_a_mock_api() {
     let routes = mock.routes();
     assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"mine.example.com"},{"hostname":"refused.example.com"}]"#));
     assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "{routes:?}");
+
+    // 3c. Answers that are not what the plan is known to look like are not read as "nothing to change": a plan without
+    // its lists stops, and an updated entry that does not say whether it changed is looked up (here it is another Worker's)
+    for (domain, said) in [("odd.example.com", "Cloudflare's answer about the domains was not in the expected form"), ("unmarked.example.com", "unmarked.example.com is a custom domain of the Worker other-worker")] {
+        with(&format!(".domains([\"{domain}\"])"));
+        let mock = Mock::start(false);
+        let (ok, out) = deploy(&site, None, &mock);
+        assert!(!ok && out.contains(said), "{domain}: {out}");
+        let routes = mock.routes();
+        assert!(!routes.iter().any(|r| r.ends_with("/domains/records") || r.ends_with("/subdomain")), "{domain}: {routes:?}");
+    }
 
     // 4. A name that is not a host name stops at the checks: nothing is built and no API is called
     with(".domains([\"https://shop.example.com/\"])");

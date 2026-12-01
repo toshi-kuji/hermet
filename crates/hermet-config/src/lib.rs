@@ -810,14 +810,16 @@ fn worker_name_ok(name: &str) -> bool {
         && !name.ends_with('-')
 }
 
-/// Still the sample placeholder (a spot to replace, such as `<your-name>`). The same test as today's `deploy.placeholder`.
 /// A host name as a custom domain takes it: two or more labels of lower-case ASCII letters, digits and `-` (not at a
-/// label's ends), 253 characters at most. A name in another script is written in its `xn--` form.
+/// label's ends), 253 characters at most, and a last label that is not all digits (so not an IPv4 address). A name in
+/// another script is written in its `xn--` form.
 fn host_name_ok(name: &str) -> bool {
     let label_ok = |l: &str| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-    name.len() <= 253 && name.split('.').count() >= 2 && name.split('.').all(label_ok)
+    let last_is_number = name.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
+    name.len() <= 253 && name.split('.').count() >= 2 && name.split('.').all(label_ok) && !last_is_number
 }
 
+/// Still the sample placeholder (a spot to replace, such as `<your-name>`). The same test as today's `deploy.placeholder`.
 fn is_placeholder(value: &str) -> bool {
     value.contains('<') && value.contains('>')
 }
@@ -1776,6 +1778,7 @@ mod tests {
         };
         // In Wrangler's shape a custom domain is a route, as Cloudflare's own conversion of `domains` writes it
         let r = eval(&["example.com", "www.example.com", "xn--r8jz45g.example.co.jp"]).unwrap();
+        assert!(eval(&["1.example.com", "123.example.co"]).is_ok());
         assert_eq!(r.domains(), ["example.com", "www.example.com", "xn--r8jz45g.example.co.jp"]);
         assert!(
             r.wrangler_json().contains(r#""routes":[{"pattern":"example.com","custom_domain":true},{"pattern":"www.example.com","custom_domain":true},{"pattern":"xn--r8jz45g.example.co.jp","custom_domain":true}]"#),
@@ -1793,7 +1796,7 @@ mod tests {
         let r = eval(&[]).unwrap();
         assert!(!r.wrangler_json().contains("routes") && r.workers_dev(), "{}", r.wrangler_json());
 
-        for bad in ["", " ", "example", "https://example.com", "example.com/", "example.com/shop", "example.com:443", "*.example.com", "Example.com", "example..com", ".example.com", "example.com.", "-a.example.com", "a-.example.com", "ex ample.com", "例え.com"] {
+        for bad in ["", " ", "example", "https://example.com", "example.com/", "example.com/shop", "example.com:443", "*.example.com", "Example.com", "example..com", ".example.com", "example.com.", "-a.example.com", "a-.example.com", "ex ample.com", "例え.com", "127.0.0.1", "1.2", "example.123"] {
             let e = eval(&[bad]).unwrap_err();
             assert_eq!(e.code(), "config.invalid", "{bad:?}");
             assert!(e.to_string().contains(&format!("the domain {bad:?} is not a host name")), "{e}");

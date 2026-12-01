@@ -532,11 +532,17 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
         Err(e) => Err(e),
     };
     let plan = sent(api.call("POST", &format!("{script}/domains/changeset?replace_state=true"), &[], Body::Json(origins)))?;
-    let listed = |key: &str| plan.result().and_then(|r| r.get(key)).map(Json::list).unwrap_or_default();
+    // An answer that is not the plan (no result, or a list missing from it) stops here: read as "nothing to change", it
+    // would let the list be sent with no check made
+    let Some(result) = plan.result().filter(|r| ["added", "updated", "removed", "conflicting"].iter().all(|key| matches!(r.get(key), Some(Json::Arr(_))))) else {
+        return Err("Cloudflare's answer about the domains was not in the expected form (added, updated, removed, conflicting). No domain was changed".to_string());
+    };
+    let listed = |key: &str| result.get(key).map(Json::list).unwrap_or_default();
     let host = |d: &Json| d.get("hostname").and_then(Json::str).unwrap_or("(a domain Cloudflare did not name)").to_string();
     let mut taken: Vec<String> = Vec::new();
     let mut own_changed: Vec<String> = Vec::new();
-    for d in listed("updated").into_iter().filter(|d| d.get("modified") == Some(&Json::Bool(true))) {
+    // Only an entry that says it is unchanged is passed over: one without the mark is looked up like a changed one
+    for d in listed("updated").into_iter().filter(|d| d.get("modified") != Some(&Json::Bool(false))) {
         // The plan names this Worker, the owner to be. The record names the Worker that has the domain now
         let id = d.get("id").and_then(Json::str).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
         let owner = match id {
