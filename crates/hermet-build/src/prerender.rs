@@ -339,20 +339,33 @@ fn inherit_lock(_: &mut Command, _: &fs::File) {}
 
 /// Copies `.hermet/public` and the record, as they are before the run, to `.hermet/previous`. It is built in `previous.tmp` and then renamed, so
 /// if `previous` exists, it is complete (if copying stops midway, a partial copy is never used as `previous`).
+/// A symbolic link at or in `.hermet/public` stops the run here, before anything is built or changed ([`copy_dir`]).
 fn keep_previous(hermet: &Path, public: &Path) -> Result<(), String> {
     let dir = hermet.join(PREVIOUS);
     let tmp = hermet.join("previous.tmp");
     let _ = fs::remove_dir_all(&tmp);
     let _ = fs::remove_dir_all(hermet.join("previous.discard"));
     let e = |e: std::io::Error| format!("cannot copy .hermet/public to {} before starting: {e}", dir.display());
-    fs::create_dir_all(&tmp).map_err(e)?;
-    if public.is_dir() {
-        copy_dir(public, &tmp.join("public")).map_err(e)?;
-    }
-    if hermet.join(MANIFEST).is_file() {
-        fs::copy(hermet.join(MANIFEST), tmp.join(MANIFEST)).map_err(e)?;
-    }
-    fs::rename(&tmp, &dir).map_err(e)
+    let copied = (|| {
+        fs::create_dir_all(&tmp)?;
+        // Whatever is at `.hermet/public` is copied or refused: only "nothing there" is passed over. A link (to a folder,
+        // to a file, or to nothing) or a file in its place would otherwise be left out of the copy, and restoring
+        // the copy after a failed run would remove it
+        match fs::symlink_metadata(public) {
+            Ok(_) => copy_dir(public, &tmp.join("public"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        if hermet.join(MANIFEST).is_file() {
+            fs::copy(hermet.join(MANIFEST), tmp.join(MANIFEST))?;
+        }
+        fs::rename(&tmp, &dir)
+    })();
+    // A copy that stopped part way is removed, not left for the next run to find
+    copied.map_err(|err| {
+        let _ = fs::remove_dir_all(&tmp);
+        e(err)
+    })
 }
 
 /// Restores the state in `.hermet/previous` and discards the copy. The copy is copied back rather than moved, so if restoring stops midway the copy stays complete
@@ -748,31 +761,41 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies the folder `from` to `to`. Only regular files and folders are copied: a symbolic link (`from` itself, or
+/// anything in it) and any other kind of entry stop the copy with an error that names it. A link is never followed:
+/// following one would write the contents of a file outside the folder into the copy, and restoring the copy would
+/// put that file in the link's place.
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    // `from` is looked at as it is (not through a link): `read_dir` below would follow one
+    let ft = fs::symlink_metadata(from)?.file_type();
+    if !ft.is_dir() {
+        return Err(not_copied(from, ft));
+    }
+    copy_entries(from, to)
+}
+
+/// The entries of a folder already known to be one. The type of each comes from the folder's listing, which does
+/// not follow links (no second look at the file is needed).
+fn copy_entries(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from)? {
         let e = e?;
-        let path = e.path();
-        let ft = fs::symlink_metadata(&path)?.file_type();
-        if ft.is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{} is a symbolic link (not allowed)", path.display()),
-            ));
-        }
-        let target = to.join(e.file_name());
+        let (path, ft, target) = (e.path(), e.file_type()?, to.join(e.file_name()));
         if ft.is_dir() {
-            copy_dir(&path, &target)?;
+            copy_entries(&path, &target)?;
         } else if ft.is_file() {
             fs::copy(&path, &target)?;
         } else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{} is not a regular file or directory", path.display()),
-            ));
+            return Err(not_copied(&path, ft));
         }
     }
     Ok(())
+}
+
+/// The error for something [`copy_dir`] does not copy, with what to do about it.
+fn not_copied(path: &Path, ft: fs::FileType) -> std::io::Error {
+    let what = if ft.is_symlink() { "a symbolic link, and links are not followed" } else { "neither a regular file nor a folder" };
+    std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is {what}. Remove it and run again", path.display()))
 }
 
 /// `Command` for a child process (Cloudflare credentials removed; the filtering is in [`crate::credentials`]).
@@ -1419,8 +1442,8 @@ mod tests {
         assert_eq!(assets_problems("name = \"x\"\n[assets]\ndirectory = \"dist\"\n").len(), 1);
     }
 
-    /// Backing up `.hermet/public` must refuse symbolic links rather than dereferencing them with `fs::copy`,
-    /// leaving the original public directory and the symlink untouched after failure.
+    /// Backing up `.hermet/public` refuses a symbolic link in it rather than following it with `fs::copy`, and leaves
+    /// the public folder, the link and what it points to as they were. Nothing of the refused copy stays on disk.
     #[cfg(unix)]
     #[test]
     fn keep_previous_refuses_symlinks_without_changing_public() {
@@ -1430,21 +1453,82 @@ mod tests {
         let outside = root.join("outside.txt");
         write(&outside, "secret-outside-public");
         write(&public.join("index.html"), "<!doctype html><title>a</title>");
-        let link = public.join("linked.txt");
+        write(&public.join("assets/app.js"), "1");
+        // In a folder below, so that the files beside it are copied first whatever the order of the listing
+        let link = public.join("assets/deep/linked.txt");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let untouched = || {
+            assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link is still a link");
+            assert_eq!(fs::read_link(&link).unwrap(), outside, "and points where it did");
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "secret-outside-public");
+            assert_eq!(fs::read_to_string(public.join("index.html")).unwrap(), "<!doctype html><title>a</title>");
+        };
 
         let err = keep_previous(&hermet, &public).unwrap_err();
-        assert!(err.contains("symbolic link"), "{err}");
-        assert!(!hermet.join(PREVIOUS).exists(), "failed backup must not leave .hermet/previous");
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink must remain a symlink");
-        assert_eq!(fs::read_link(&link).unwrap(), outside, "symlink target must be unchanged");
-        assert_eq!(fs::read_to_string(public.join("index.html")).unwrap(), "<!doctype html><title>a</title>");
+        assert!(err.contains("linked.txt is a symbolic link, and links are not followed. Remove it and run again"), "{err}");
+        assert!(!hermet.join(PREVIOUS).exists(), "a refused copy is not .hermet/previous");
+        assert!(!hermet.join("previous.tmp").exists(), "and its part is not left in .hermet/previous.tmp");
+        untouched();
 
-        // Restoring when backup failed also refuses without touching .hermet/public
+        // With no copy, restoring refuses too and touches nothing
         assert!(restore_previous(&hermet, &public).is_err());
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink must still remain a symlink");
-        assert_eq!(fs::read_link(&link).unwrap(), outside);
-        assert_eq!(fs::read_to_string(public.join("index.html")).unwrap(), "<!doctype html><title>a</title>");
+        untouched();
+
+        // Once the link is removed, the same folder is copied
+        fs::remove_file(&link).unwrap();
+        keep_previous(&hermet, &public).unwrap();
+        assert_eq!(fs::read_to_string(hermet.join(PREVIOUS).join("public/assets/app.js")).unwrap(), "1");
+    }
+
+    /// `.hermet/public` itself as a symbolic link (to a folder, to a file, to nothing) or as a file: refused in the
+    /// same way. It is neither followed (the copy would hold the target's files, and restoring would put a real folder
+    /// in the link's place) nor passed over (restoring a copy without it would remove it).
+    #[cfg(unix)]
+    #[test]
+    fn keep_previous_refuses_a_public_folder_that_is_a_link_or_a_file() {
+        use std::os::unix::fs::symlink;
+        let cases: [(&str, &str); 4] = [("to-folder", "a symbolic link"), ("to-file", "a symbolic link"), ("to-nothing", "a symbolic link"), ("a-file", "neither a regular file nor a folder")];
+        for (case, said) in cases {
+            let root = tmp(&format!("public-is-{case}"));
+            let hermet = root.join(".hermet");
+            let public = hermet.join("public");
+            fs::create_dir_all(&hermet).unwrap();
+            write(&root.join("real-public/index.html"), "kept");
+            write(&root.join("a-file.txt"), "kept");
+            match case {
+                "to-folder" => symlink(root.join("real-public"), &public).unwrap(),
+                "to-file" => symlink(root.join("a-file.txt"), &public).unwrap(),
+                "to-nothing" => symlink(root.join("gone"), &public).unwrap(),
+                _ => write(&public, "not a folder"),
+            }
+            let before = fs::symlink_metadata(&public).unwrap().file_type();
+
+            let err = keep_previous(&hermet, &public).unwrap_err();
+            assert!(err.contains(said) && err.contains("Remove it and run again"), "{case}: {err}");
+            assert!(!hermet.join(PREVIOUS).exists() && !hermet.join("previous.tmp").exists(), "{case}: nothing of the copy is left");
+            // A failed run restores from the copy: there is none, so `.hermet/public` is what it was
+            assert!(restore_previous(&hermet, &public).is_err(), "{case}");
+            assert_eq!(fs::symlink_metadata(&public).unwrap().file_type(), before, "{case}: .hermet/public is the same kind of thing");
+            if case != "a-file" {
+                assert!(fs::read_link(&public).is_ok(), "{case}: still the link");
+            }
+            assert_eq!(fs::read_to_string(root.join("real-public/index.html")).unwrap(), "kept", "{case}");
+            assert_eq!(fs::read_to_string(root.join("a-file.txt")).unwrap(), "kept", "{case}");
+            // The copy made when generation succeeds refuses it as well
+            assert!(copy_dir(&public, &hermet.join("public.next")).is_err(), "{case}");
+            assert!(!hermet.join("public.next").exists(), "{case}: nothing is written for a source that is refused");
+        }
+    }
+
+    /// No `.hermet/public` at all is not an error: the copy holds no public folder.
+    #[test]
+    fn keep_previous_without_a_public_folder() {
+        let root = tmp("no-public");
+        let hermet = root.join(".hermet");
+        fs::create_dir_all(&hermet).unwrap();
+        keep_previous(&hermet, &hermet.join("public")).unwrap();
+        assert!(hermet.join(PREVIOUS).is_dir() && !hermet.join(PREVIOUS).join("public").exists());
     }
 }
 
