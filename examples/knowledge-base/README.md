@@ -52,7 +52,7 @@ back; a guest and a writer) were byte for byte the same before and after, apart 
   rows are chosen by the session's user only. RFC 4180 (CRLF, quotes where needed), UTF-8 without a BOM; a field that a
   spreadsheet would read as a formula (`=`, `+`, `-`, `@`, a tab or a carriage return first) gets a leading `'`. Saved as
   `my-posts.csv`.
-- `src/components/header.rs`: the header (a Server Island in the layout): signed in, the name, "My posts (CSV)" and
+- `src/components/header.rs`: the header (a Server Island in the layout): signed in, the name (the editor is shown as `(editor)`), "My posts (CSV)" and
   "Log out"; a guest, "Log in".
 - `src/api/auth.rs`, `src/session.rs`: the demo login (a name, no password). The sample posts belong to `alice`, `bob` and
   `carol`; any other name has no posts, and its CSV has only the header line.
@@ -78,7 +78,8 @@ author's text and the reasons; the editor approves a post, and it is an article 
   review page and the approval form: both the pages and the forms are `only_for([…])`. A guest is sent to log in by
   both; another member type gets 403 from both, and the handler is not called. The editor is
   whoever signs in with the name the Worker's Secret `EDITOR_NAME` holds (`hermet secret put EDITOR_NAME`;
-  the name is not in the repository). The login takes only a name, so whoever knows it is the editor: enough for a
+  the name is not in the repository). `EDITOR_NAME` is not stored in the session or shown in the header: the editor is
+  shown as `(editor)`, a label `valid_name` does not accept for writers. The login takes only a name, so whoever knows it is the editor: enough for a
   demo, not for a real site. An editor is not a writer.
 
 - **Who an author is** (`src/api/auth.rs`). The login still takes only a name, so the name cannot be the owner: a

@@ -22,9 +22,10 @@ async fn start(deps: &Deps, name: &str) -> Result<hermet::Cookie, Reject> {
         return deps.sessions().start(User { id: name.to_string() }, DEMO, &[(NAME, name)]).await;
     }
     // The editor: the name the Secret EDITOR_NAME holds (not in the code or the README). The demo login takes only a
-    // name, so whoever knows it is the editor: good enough for a demo, not for a real site
-    if deps.bindings().secret("EDITOR_NAME").ok().is_some_and(|editor| !editor.is_empty() && editor == name) {
-        return deps.sessions().start(User { id: "editor".to_string() }, crate::members::EDITOR, &[(NAME, name)]).await;
+    // name, so whoever knows it is the editor: good enough for a demo, not for a real site.
+    // Store the fixed label rather than the secret itself so it is never written to KV or shown in the header.
+    if deps.bindings().secret("EDITOR_NAME").ok().is_some_and(|editor| crate::session::matches_editor(&editor, name)) {
+        return deps.sessions().start(User { id: "editor".to_string() }, crate::members::EDITOR, crate::session::EDITOR_SESSION_VALUES).await;
     }
     deps.sessions().start(User { id: author_id()? }, WRITER, &[(NAME, name)]).await
 }
