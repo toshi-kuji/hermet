@@ -306,10 +306,10 @@ pub mod triggers {
 }
 
 /// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`])
-/// takes its own kind of storage, and a plain name (`"GREETING"`) takes a text, a JSON value or the assets.
+/// takes its own kind of storage, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
 #[diagnostic::on_unimplemented(
     message = "this binding cannot be given to `Worker::env` under a name of type `{N}`",
-    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`; a `&str` name takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
 )]
 pub trait BindingFor<N>: Sized {
     #[doc(hidden)]
@@ -317,32 +317,41 @@ pub trait BindingFor<N>: Sized {
 }
 impl BindingFor<D1> for bindings::D1Binding {
     fn add(self, name: D1, worker: &mut Worker) {
+        if self.id.is_none() {
+            worker.not_given.push(format!("the database ID of {} is not given: add .id(…) to bindings::d1()", name.0));
+        }
         worker.storage.push((name.0, Storage::D1(D1Db { id: self.id.unwrap_or_default(), name: self.name })));
     }
 }
 impl BindingFor<Kv> for bindings::KvBinding {
     fn add(self, name: Kv, worker: &mut Worker) {
+        if self.id.is_none() {
+            worker.not_given.push(format!("the namespace ID of {} is not given: add .id(…) to bindings::kv()", name.0));
+        }
         worker.storage.push((name.0, Storage::Kv(KvNs { id: self.id.unwrap_or_default() })));
     }
 }
 impl BindingFor<R2> for bindings::R2Binding {
     fn add(self, name: R2, worker: &mut Worker) {
+        if self.name.is_none() {
+            worker.not_given.push(format!("the bucket name of {} is not given: add .name(…) to bindings::r2()", name.0));
+        }
         worker.storage.push((name.0, Storage::R2(R2Bucket { name: self.name.unwrap_or_default(), jurisdiction: self.jurisdiction })));
     }
 }
-impl BindingFor<&str> for bindings::TextBinding {
-    fn add(self, name: &str, worker: &mut Worker) {
-        worker.vars.push((name.to_string(), Var::Text(self.0)));
+impl<N: AsRef<str>> BindingFor<N> for bindings::TextBinding {
+    fn add(self, name: N, worker: &mut Worker) {
+        worker.vars.push((name.as_ref().to_string(), Var::Text(self.0)));
     }
 }
-impl BindingFor<&str> for bindings::JsonBinding {
-    fn add(self, name: &str, worker: &mut Worker) {
-        worker.vars.push((name.to_string(), Var::Json(self.0)));
+impl<N: AsRef<str>> BindingFor<N> for bindings::JsonBinding {
+    fn add(self, name: N, worker: &mut Worker) {
+        worker.vars.push((name.as_ref().to_string(), Var::Json(self.0)));
     }
 }
-impl BindingFor<&str> for bindings::AssetsBinding {
-    fn add(self, name: &str, worker: &mut Worker) {
-        worker.assets_bindings.push(name.to_string());
+impl<N: AsRef<str>> BindingFor<N> for bindings::AssetsBinding {
+    fn add(self, name: N, worker: &mut Worker) {
+        worker.assets_bindings.push(name.as_ref().to_string());
     }
 }
 
@@ -546,6 +555,8 @@ pub struct Worker {
     observability: Option<Json>,
     assets: Assets,
     assets_bindings: Vec<String>,
+    /// What a storage binding needs and was not given (its ID or name), in words
+    not_given: Vec<String>,
     vars: Vec<(String, Var)>,
     storage: Vec<(&'static str, Storage)>,
     crons: Vec<String>,
@@ -563,6 +574,7 @@ impl Worker {
             observability: None,
             assets: Assets::default(),
             assets_bindings: Vec::new(),
+            not_given: Vec::new(),
             vars: Vec::new(),
             storage: Vec::new(),
             crons: Vec::new(),
@@ -819,6 +831,10 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         Some(d) if d.as_str() < MIN_COMPATIBILITY_DATE => return Err(ConfigError::CompatibilityDateOld(format!("compatibility_date is too old ({d}). Use {MIN_COMPATIBILITY_DATE} or later"))),
         Some(_) => {}
     }
+    // A storage binding written without its ID or name: said as what is missing, not as an empty value
+    if let Some(missing) = worker.not_given.first() {
+        return Err(ConfigError::Invalid(missing.clone()));
+    }
     // What each binding connects to. Left empty or as the placeholder, the mistake would only show as an API error after the build
     for (binding, storage) in &worker.storage {
         let values: Vec<(&str, &str)> = match storage {
@@ -857,7 +873,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         }
     }
     // A JSON object with a key twice would lose one of the two values on the way to the Worker
-    for (what, json) in worker.vars.iter().filter_map(|(n, v)| match v { Var::Json(j) => Some((format!("the var {n}"), j)), Var::Text(_) => None }).chain(config.observability.iter().map(|j| ("observability".to_string(), j))) {
+    for (what, json) in worker.vars.iter().filter_map(|(n, v)| match v { Var::Json(j) => Some((format!("the env entry {n}"), j)), Var::Text(_) => None }).chain(config.observability.iter().map(|j| ("observability".to_string(), j))) {
         if let Some(key) = json.repeated_key() {
             return Err(ConfigError::Invalid(format!("{what} has the key {key:?} twice in one JSON object")));
         }
@@ -1761,10 +1777,11 @@ mod tests {
         let w = || Worker::new("w");
         let cases: Vec<(Worker, &str)> = vec![
             (w().env(DB, bindings::d1().id("")), "the database ID of DB is empty"),
-            // Not given at all reads the same
-            (w().env(DB, bindings::d1()), "the database ID of DB is empty"),
-            (w().env(Kv::binding("K"), bindings::kv()), "the namespace ID of K is empty"),
-            (w().env(R2::binding("B"), bindings::r2()), "the bucket name of B is empty"),
+            // Not given at all: the message says which call to add
+            (w().env(DB, bindings::d1()), "the database ID of DB is not given: add .id(…) to bindings::d1()"),
+            (w().env(DB, bindings::d1().name("my-db")), "the database ID of DB is not given: add .id(…) to bindings::d1()"),
+            (w().env(Kv::binding("K"), bindings::kv()), "the namespace ID of K is not given: add .id(…) to bindings::kv()"),
+            (w().env(R2::binding("B"), bindings::r2().jurisdiction("eu")), "the bucket name of B is not given: add .name(…) to bindings::r2()"),
             (w().env(DB, bindings::d1().id("   ")), "the database ID of DB is empty"),
             (w().env(DB, bindings::d1().id("<database-id>")), "the database ID of DB (\"<database-id>\") is still a placeholder (<…>)"),
             (w().env(DB, bindings::d1().id("abc ")), "the database ID of DB (\"abc \") starts or ends with whitespace"),
@@ -1823,11 +1840,11 @@ mod tests {
             (base().worker(Worker::new("w").compatibility_date("2026-11-13").env(R2::binding("A-B"), bindings::r2().name("b"))), "the binding name \"A-B\" is not usable: a letter or _ first, then letters, digits and _"),
             (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("a\tb", bindings::text("x"))), "the binding name \"a\\tb\" is not usable: a letter or _ first, then letters, digits and _"),
             // A key twice in one JSON object, at any depth
-            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::obj([("a", Json::Int(1)), ("a", Json::Int(2))])))), "the var X has the key \"a\" twice in one JSON object"),
-            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::arr([Json::obj([("in", Json::obj([("k", Json::Int(1)), ("k", Json::Int(2))]))])])))), "the var X has the key \"k\" twice in one JSON object"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::obj([("a", Json::Int(1)), ("a", Json::Int(2))])))), "the env entry X has the key \"a\" twice in one JSON object"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::arr([Json::obj([("in", Json::obj([("k", Json::Int(1)), ("k", Json::Int(2))]))])])))), "the env entry X has the key \"k\" twice in one JSON object"),
             (base().worker(okw().observability(Json::obj([("enabled", Json::Bool(true)), ("enabled", Json::Bool(false))]))), "observability has the key \"enabled\" twice in one JSON object"),
             (base().worker(okw().observability(Json::obj([("head_sampling_rate", Json::Float(f64::NAN))]))), "observability contains a number that is not finite (NaN or an infinity), which JSON cannot represent"),
-            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::arr([Json::obj([("r", Json::Float(f64::INFINITY))])])))), "the var X contains a number that is not finite (NaN or an infinity), which JSON cannot represent"),
+            (base().worker(Worker::new("w").compatibility_date("2026-11-13").env("X", bindings::json(Json::arr([Json::obj([("r", Json::Float(f64::INFINITY))])])))), "the env entry X contains a number that is not finite (NaN or an infinity), which JSON cannot represent"),
             // The assets binding shares the namespace of vars and storage
             (base().worker(okw().env("DB", bindings::assets())), "the binding name DB is used twice"),
             (base().worker(okw().env("GREETING", bindings::assets())), "the binding name GREETING is used twice"),
@@ -1838,6 +1855,11 @@ mod tests {
             assert_eq!(why(eval(config)), text);
         }
         assert!(eval(base().account_id("acc").worker(okw().observability(Json::obj([("enabled", Json::Bool(true))])).env("ASSETS", bindings::assets()).assets(Assets::new().html_handling("none").not_found_handling("404-page")))).is_ok());
+        // A plain name can be a String, owned or borrowed (a name built at evaluation time)
+        let name = String::from("FLAG_alice");
+        let r = eval(base().worker(okw().env(&name, bindings::text("on")).env(name.clone(), bindings::json(Json::Int(1))).env(String::from("FILES"), bindings::assets()))).unwrap_err();
+        assert_eq!(r.to_string(), "the binding name FLAG_alice is used twice");
+        assert!(eval(base().worker(okw().env(&name, bindings::text("on")).env(String::from("FILES"), bindings::assets()))).unwrap().wrangler_json().contains(r#""FLAG_alice":"on""#));
         // One Worker has one assets binding
         assert_eq!(why(eval(base().worker(okw().env("ASSETS", bindings::assets()).env("FILES", bindings::assets())))), "the assets binding is given twice (ASSETS, FILES). A Worker has one");
     }

@@ -307,7 +307,8 @@ fn bound(me: &target::Resolved, kind: &str) -> Vec<String> {
 pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str]) -> Result<Option<String>, String> {
     // Public-file settings beyond the folder itself change which URLs the files answer; the front does not follow them
     if let Some(assets) = me.table.get("assets").and_then(|v| v.as_table()) {
-        let extra: Vec<&str> = assets.keys().map(String::as_str).filter(|k| *k != "directory").collect();
+        // Named as the site writes them: the binding is an env entry, the others are options of Worker::assets
+        let extra: Vec<&str> = assets.keys().map(String::as_str).filter(|k| *k != "directory").map(|k| if k == "binding" { "the assets binding, bindings::assets()" } else { k }).collect();
         if !extra.is_empty() {
             return Ok(Some(format!("mode {mode} sets public-file options ({}) that hermet dev does not follow yet", extra.join(", "))));
         }

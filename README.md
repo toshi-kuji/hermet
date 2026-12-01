@@ -132,6 +132,10 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 
 Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from nothing else: it does not read `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, and every `hermet` command stops before anything else when one of them is next to `cloudflare.rs` (`config.wrangler_file`) or when there is no `cloudflare.rs` (`config.missing`). The cache settings for the Gate and the Renderer entrypoint, `main`, and the public directory (once you add a Client Island or files under `static/`) are not written in `cloudflare.rs`: Hermet adds them. For `wrangler dev`, the build writes a configuration Wrangler reads (`.hermet/wrangler/<mode>.json`; see [Development workflow](#development-workflow-with-or-without-wrangler)).
 
+- `hermet new` writes the site's dependencies on Hermet as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`), so the site builds with the same version of Hermet as the command. Working in a clone of this repository instead, pass it with `--hermet-path <path to the clone>`: the dependencies are then written as paths into that checkout. A clone can be ahead of the last release: the tag of its version may not exist yet, or may be an earlier Hermet than the files the command writes (between a change to the settings and the release that carries it, the `cloudflare.rs` it writes does not compile against that tag). Without the flag the new site would name that tag.
+- To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
+- To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
+
 #### The settings, and how they follow Cloudflare's `cloudflare.config.ts`
 
 `cloudflare.rs` is written in the shape of Cloudflare's own programmatic configuration (`cloudflare.config.ts` of the Cloudflare CLI), as far as Rust allows: the same settings, in the same places, under the same names in Rust's spelling. Someone who has read Cloudflare's documentation finds each setting where it says, and a setting Hermet adds later has its place already. What is sent to Cloudflare is the same either way.
@@ -173,6 +177,8 @@ Where it differs, and why:
 - An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage.
 - Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, email and the rest) are not in Hermet.
 
+`bindings` here is the module of `hermet-config` that `cloudflare.rs` gets from `use hermet_config::*;` (`bindings::d1()` and the others). It is not the `bindings` module of the site's own library, which holds the typed constants that `hermet::bindings!()` generates from this file. A `cloudflare.rs` that declares a `bindings` module of its own writes `hermet_config::bindings::d1()`.
+
 Until 0.2.1 the settings had Wrangler's names. To move a `cloudflare.rs`:
 
 | 0.2.1 and before | Now |
@@ -185,10 +191,6 @@ Until 0.2.1 the settings had Wrangler's names. To move a `cloudflare.rs`:
 | `.var("NAME", text)`, `.var_json("NAME", json)` | `.env("NAME", bindings::text(text))`, `.env("NAME", bindings::json(json))` |
 | `Assets::new().binding("ASSETS")` | `.env("ASSETS", bindings::assets())` |
 | `.crons(["0 * * * *"])` | `.triggers([triggers::scheduled("0 * * * *")])` |
-
-- `hermet new` writes the site's dependencies on Hermet as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`), so the site builds with the same version of Hermet as the command. Working in a clone of this repository instead, pass it with `--hermet-path <path to the clone>`: the dependencies are then written as paths into that checkout. A clone can be ahead of the last release, and the tag of its version may not exist yet; without the flag the new site would name that tag and fail to resolve its dependencies.
-- To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
-- To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
 
 ### Choose where HTML is rendered
 
