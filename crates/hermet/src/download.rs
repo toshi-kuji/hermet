@@ -86,11 +86,15 @@ pub enum FileKind {
     Csv,
     Json,
     Zip,
+    /// An Excel workbook (`.xlsx`). A zip inside; the macro-enabled form (`.xlsm`) is not on the list.
+    Xlsx,
+    /// A Word document (`.docx`). A zip inside; the macro-enabled form (`.docm`) is not on the list.
+    Docx,
     OctetStream,
 }
 
-const FILE_KINDS: [FileKind; 11] = [
-    FileKind::Mpeg, FileKind::Ogg, FileKind::Wav, FileKind::Png, FileKind::Jpeg, FileKind::Webp, FileKind::Pdf, FileKind::Csv, FileKind::Json, FileKind::Zip, FileKind::OctetStream,
+const FILE_KINDS: [FileKind; 13] = [
+    FileKind::Mpeg, FileKind::Ogg, FileKind::Wav, FileKind::Png, FileKind::Jpeg, FileKind::Webp, FileKind::Pdf, FileKind::Csv, FileKind::Json, FileKind::Zip, FileKind::Xlsx, FileKind::Docx, FileKind::OctetStream,
 ];
 
 /// How long the browser may keep a file that is the same for everyone (`Download::public_file`) (seconds). The shorter of the Renderer cache TTL and 1 hour.
@@ -147,6 +151,8 @@ impl FileKind {
             FileKind::Csv => "text/csv; charset=utf-8",
             FileKind::Json => "application/json",
             FileKind::Zip => "application/zip",
+            FileKind::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            FileKind::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             FileKind::OctetStream => "application/octet-stream",
         }
     }
@@ -383,6 +389,18 @@ mod tests {
         for k in [FileKind::Mpeg, FileKind::Pdf, FileKind::Csv, FileKind::Zip] {
             let ct = k.content_type();
             assert!(!ct.contains("html") && !ct.contains("xml") && !ct.contains("javascript") && !ct.contains("css") && !ct.contains("svg"), "{ct}");
+        }
+        // Office files: their own types (so a phone offers the right app), files to save, and found again from the type the Renderer set.
+        // "openxmlformats" has "xml" in its name and is not XML: the body is a zip, which a browser does not open as a document
+        assert_eq!(FileKind::Xlsx.content_type(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        assert_eq!(FileKind::Docx.content_type(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        for k in [FileKind::Xlsx, FileKind::Docx] {
+            assert!(!k.inline_by_default());
+            assert_eq!(FileKind::from_content_type(k.content_type()), Some(k));
+        }
+        // Every kind has a type of its own: from_content_type finds exactly the kind that was set
+        for k in FILE_KINDS {
+            assert_eq!(FileKind::from_content_type(k.content_type()), Some(k));
         }
     }
 }
