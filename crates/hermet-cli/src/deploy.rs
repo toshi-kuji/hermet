@@ -588,8 +588,9 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
     match api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))? {
         reply if reply.ok() => {}
         reply if reply.status == 409 && reply.codes().contains(&100116) && !own_unmarked.is_empty() => {
+            let (are, their) = if own_unmarked.len() == 1 { ("is", "its") } else { ("are", "their") };
             return Err(format!(
-                "{}. {} is this Worker's own, and Cloudflare did not say whether its settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up",
+                "{}. {} {are} this Worker's own, and Cloudflare did not say whether {their} settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up",
                 reply.describe(),
                 own_unmarked.join(", ")
             ));

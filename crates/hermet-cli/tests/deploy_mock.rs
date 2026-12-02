@@ -687,6 +687,11 @@ fn custom_domains_against_a_mock_api() {
     );
     assert!(!out.contains("with settings other than"), "what is not known is not said as the cause: {out}");
     assert!(!mock.routes().iter().any(|r| r.ends_with("/subdomain")), "{:?}", mock.routes());
+    // With two such domains the sentence is in the plural
+    with(".domains([\"unsaid.example.com\", \"unsaid.shop.example.com\", \"refused.example.com\"])");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok && out.contains("(100116). unsaid.example.com, unsaid.shop.example.com are this Worker's own, and Cloudflare did not say whether their settings differ from"), "{out}");
 
     // 3c. Answers that are not what the plan is known to look like are not read as "nothing to change": a plan without
     // its lists stops, and an updated entry that does not say whether it changed is looked up (here it is another Worker's)
