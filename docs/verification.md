@@ -68,17 +68,29 @@ If generation or a check fails, `.hermet/public` (including the HTML and `_heade
 
 ## Custom domains, against the real API
 
-`Worker::domains` was run against Cloudflare's API on 2026-12-02 (the command built from `a261b83`; two throwaway Workers and two throwaway host names of a real zone, all removed afterwards). After each deploy the account's custom domains and the Worker's `workers.dev` setting were read back.
+`Worker::domains` was run against Cloudflare's API on 2026-12-02, with throwaway Workers and throwaway host names of a real zone, all removed afterwards. After each deploy the account's custom domains and the Worker's `workers.dev` setting were read back. There were two runs.
 
-| Case | Result |
+**The command built from `a261b83`**
+
+| Case | What was seen |
 |---|---|
 | First deploy with one domain | Attached. `workers.dev` and the preview URLs off |
 | A second domain added to the list | Both attached |
 | The first taken out of the list | Removed; the result names it |
 | A deploy without `Worker::domains` | The attached domain stays |
 | Another Worker lists the first Worker's domain and a new name | Stops and names the Worker that has it. Neither name changes |
-| The list sent without an override for another Worker's domain | Cloudflare refuses it: 409, code 100116 |
-| The Worker's own domain with preview traffic turned on, then a deploy | Cloudflare refuses the list the same way (409, 100116). The deploy stops and says to set the domain back |
+| The list sent without an override for another Worker's domain (the API called directly) | Cloudflare refuses it: 409, code 100116 |
+| The Worker's own domain with preview traffic turned on, then a deploy | The list was sent, and Cloudflare refused it the same way (409, 100116, "already in use by other custom domain"). The domain was unchanged. The message of that build said to remove the domain from the Worker |
+
+**The command built from `4c301e1`** (it stops before the list is sent for the Worker's own changed domain, and says to set it back)
+
+| Case | What was seen |
+|---|---|
+| The Worker's own domain with preview traffic turned on, then a deploy | The plan marks the domain `modified: true`. The deploy stops before the list is sent and says to set the domain back to production traffic only. The domain and `workers.dev` are unchanged |
+| The same with production traffic off and preview traffic on | The same |
+| The domain set back to production traffic only, then a deploy | The plan marks it `modified: false`, and the deploy passes |
+
+In both runs the domain's settings were changed through the API, not in the dashboard: what was seen is how a deploy meets a domain in that state, however it got there.
 
 Not run: a host name that has a DNS record of its own (the token of the check could not make a DNS record).
 
