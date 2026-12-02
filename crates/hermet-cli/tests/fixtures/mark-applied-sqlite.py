@@ -139,6 +139,11 @@ CASES = {
         "ALTER TABLE notes RENAME TO pages;",
         "DROP TABLE pages;",
     ],
+    "unquoted names that end in the letters on, or in references": [
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, 項目on TEXT, price$on INT);\nCREATE TABLE kept (x TEXT);\nCREATE TRIGGER notes_changed AFTER UPDATE OF 項目on, price$on ON notes BEGIN SELECT 1; END;\nCREATE TABLE 親 (id INTEGER PRIMARY KEY);\nCREATE TABLE 子 (x INT, 親references INT REFERENCES 親(id));",
+        "ALTER TABLE 親 RENAME TO 親2;",
+        "DROP TABLE notes;",
+    ],
     "names in single quotes": [
         "CREATE TABLE 'q t' (x TEXT);\nCREATE INDEX 'q i' ON 'q t' (x);\nCREATE VIEW 'summary' AS SELECT 1;\nCREATE TRIGGER 'q added' AFTER INSERT ON 'q t' BEGIN SELECT 1; END;",
         "DROP VIEW 'summary';\nALTER TABLE 'q t' RENAME TO 'r t';",

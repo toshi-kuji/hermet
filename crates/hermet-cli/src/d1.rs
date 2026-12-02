@@ -34,7 +34,7 @@
 //! - `--mark-applied` compares every file, the recorded ones too, with the database as it is now, which is what all the files leave. What a later
 //!   statement drops must be gone. A table a later statement alters must be in the database (under its last name, with
 //!   the columns later statements add or rename to, without the ones they drop); only its definition is not compared
-//!   ([`compare`]). Checked against what a real SQLite holds after every prefix of 41 sets of files, the samples' own
+//!   ([`compare`]). Checked against what a real SQLite holds after every prefix of 42 sets of files, the samples' own
 //!   among them (tests/fixtures/mark-applied-sqlite.json).
 //!   What is inside quotes is compared exactly (a default `'a, b'` is not `'a,b'`).
 //! - SQLite rewrites a table's `REFERENCES` when the table it names is renamed, or a column it names is: the file's
@@ -314,9 +314,16 @@ pub(crate) fn definition(statement: &str) -> Option<(String, String)> {
     Some((name.clone(), format!("{}{name}{tail}", head.to_ascii_uppercase())))
 }
 
+/// Whether a byte can be part of an unquoted SQLite name: a letter, a digit, `_`, `$`, or any byte of a character
+/// outside ASCII (`項目on` is one name, and so is `price$on`). What comes before a keyword must not be one.
+fn name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || !b.is_ascii()
+}
+
 /// Where the text after the first word `ON` outside quotes begins: the word that comes before the table in an index's
 /// and a trigger's definition. A quoted name may hold it (`UPDATE OF "posted on date" ON notes`), and that one is not
-/// it (until 2026-12-03 the first ` ON ` anywhere was taken, so that trigger was put on a table called `date`).
+/// it (until 2026-12-03 the first ` ON ` anywhere was taken, so that trigger was put on a table called `date`). Nor is
+/// the end of an unquoted name (`UPDATE OF 項目on ON notes`).
 fn after_on(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -339,7 +346,7 @@ fn after_on(text: &str) -> Option<usize> {
             b'[' => i = text[i..].find(']').map_or(bytes.len(), |end| i + end + 1),
             b'O' | b'o'
                 if matches!(bytes.get(i + 1), Some(b'N' | b'n'))
-                    && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+                    && (i == 0 || !name_byte(bytes[i - 1]))
                     && matches!(bytes.get(i + 2), Some(b' ' | b'"' | b'`' | b'[' | b'\'')) =>
             {
                 return Some(i + 2);
@@ -451,7 +458,7 @@ pub(crate) fn references(definition: &str) -> Vec<Reference> {
             b'[' => i = definition[i..].find(']').map_or(bytes.len(), |end| i + end + 1),
             _ if definition.is_char_boundary(i)
                 && definition.get(i..i + WORD.len()).is_some_and(|w| w.eq_ignore_ascii_case(WORD))
-                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+                && (i == 0 || !name_byte(bytes[i - 1]))
                 && matches!(bytes.get(i + WORD.len()), Some(b' ' | b'"' | b'`' | b'[' | b'\'')) =>
             {
                 let start = i + WORD.len() + usize::from(bytes[i + WORD.len()] == b' ');
@@ -920,13 +927,13 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
 /// with the statements of all the files after it as its `following`.
 ///
 /// A `DROP` of something no statement before it makes (a table made by hand, which a file then drops) has no statement
-/// to be followed from: it is checked here, the name must be gone unless a later statement makes it again. An `ALTER`
+/// to be followed from: it is checked here, the name must be gone unless the later statements leave something under it. An `ALTER`
 /// of such a table, and statements that change rows, are not checked (they are counted in `not_checked`).
 pub(crate) fn compare_all(files: &[Migration], live: &[(String, String)]) -> Vec<(String, Compared)> {
     let all: Vec<(usize, String)> = files.iter().enumerate().flat_map(|(i, file)| statements(&file.sql).into_iter().map(move |s| (i, s))).collect();
-    // Whether a statement makes what a `DROP` of `what` named `name` drops. Tables, indexes and views share their
-    // names; a trigger's name is its own, so a trigger called as a table is does not make the table
-    // (until 2026-12-03 it counted, and the `DROP TABLE` of a table made by hand was then not checked)
+    // Whether a statement makes something under `name`, among the names a `DROP` of `what` is about. Tables, indexes
+    // and views share their names; a trigger's name is its own, so a trigger called what a table is called does not
+    // make the table (until 2026-12-03 it counted, and the `DROP TABLE` of a table made by hand was then not checked)
     let makes = |statement: &str, name: &str, what: &str| match other_object(statement) {
         Some((Kind::Trigger, n, _)) => what == "trigger" && n.eq_ignore_ascii_case(name),
         Some((_, n, _)) => what != "trigger" && n.eq_ignore_ascii_case(name),
@@ -934,6 +941,13 @@ pub(crate) fn compare_all(files: &[Migration], live: &[(String, String)]) -> Vec
             what != "trigger"
                 && (definition(statement).is_some_and(|(n, _)| n.eq_ignore_ascii_case(name)) || matches!(changes(statement), Some(Change::RenameTable { to, .. }) if to.eq_ignore_ascii_case(name)))
         }
+    };
+    // Whether a statement takes the name away again, among the same names
+    let unmakes = |statement: &str, name: &str, what: &str| match changes(statement) {
+        Some(Change::DropTrigger(n)) => what == "trigger" && n.eq_ignore_ascii_case(name),
+        Some(Change::DropTable(n) | Change::DropIndex(n) | Change::DropView(n)) => what != "trigger" && n.eq_ignore_ascii_case(name),
+        Some(Change::RenameTable { from, .. }) => what != "trigger" && from.eq_ignore_ascii_case(name),
+        _ => false,
     };
     let mut out: Vec<(String, Compared)> = files
         .iter()
@@ -951,18 +965,27 @@ pub(crate) fn compare_all(files: &[Migration], live: &[(String, String)]) -> Vec
             Some(Change::DropTrigger(n)) => (n, "trigger"),
             _ => continue,
         };
-        if all[..at].iter().any(|(_, s)| makes(s, &name, what)) || all[at + 1..].iter().any(|(_, s)| makes(s, &name, what)) {
+        // Made by a statement before: followed from that statement
+        if all[..at].iter().any(|(_, s)| makes(s, &name, what)) {
             continue;
         }
-        // In the database as what the statement drops (a trigger may share a table's name)
-        let found = live.iter().filter(|(n, _)| n.eq_ignore_ascii_case(&name)).filter_map(|(_, sql)| statements(sql).into_iter().next()).any(|s| match what {
-            "table" => definition(&s).is_some_and(|(_, d)| d.starts_with("CREATE TABLE ")) || matches!(other_object(&s), Some((Kind::VirtualTable, ..))),
-            "index" => definition(&s).is_some_and(|(_, d)| !d.starts_with("CREATE TABLE ")),
-            "view" => matches!(other_object(&s), Some((Kind::View, ..))),
-            _ => matches!(other_object(&s), Some((Kind::Trigger, ..))),
+        // What the statements after it leave under the name. A name made again and left there is checked from the
+        // statement that makes it. One made again and taken away again (a view of the name, then dropped) is not there
+        // at the end, as when nothing makes it: whatever holds the name now is what this DROP was to remove
+        // (until 2026-12-03 any later statement that made the name ended the check)
+        let left = all[at + 1..].iter().fold(false, |there, (_, s)| if makes(s, &name, what) { true } else { there && !unmakes(s, &name, what) });
+        if left {
+            continue;
+        }
+        let found = live.iter().filter(|(n, _)| n.eq_ignore_ascii_case(&name)).filter_map(|(_, sql)| statements(sql).into_iter().next()).find_map(|s| match (other_object(&s), definition(&s)) {
+            (Some((Kind::Trigger, ..)), _) => (what == "trigger").then_some("trigger"),
+            _ if what == "trigger" => None,
+            (Some((kind, ..)), _) => Some(kind.word()),
+            (None, Some((_, d))) => Some(if d.starts_with("CREATE TABLE ") { "table" } else { "index" }),
+            (None, None) => None,
         });
-        if found {
-            out[*file].1.problems.push(format!("the {what} {name} is still in the database, though a statement of this file drops it (no file makes it): that statement was not run"));
+        if let Some(kind) = found {
+            out[*file].1.problems.push(format!("the {kind} {name} is still in the database, though a statement of this file drops it and no statement leaves that name: that statement was not run"));
         }
     }
     out
@@ -1393,7 +1416,7 @@ mod tests {
         let mut wrong = Vec::new();
         let cases = json.get("cases").unwrap().list();
         // The samples' own files are among the cases
-        assert!(cases.len() >= 41 && cases.iter().filter(|c| c.get("name").and_then(|n| n.str()).is_some_and(|n| n.starts_with("examples/"))).count() == 3);
+        assert!(cases.len() >= 42 && cases.iter().filter(|c| c.get("name").and_then(|n| n.str()).is_some_and(|n| n.starts_with("examples/"))).count() == 3);
         for case in cases {
             let name = case.get("name").unwrap().str().unwrap();
             let files: Vec<String> = case.get("files").unwrap().list().iter().map(|f| f.str().unwrap().to_string()).collect();
@@ -1598,7 +1621,7 @@ mod tests {
         assert!(problems(&files, &[kept, ("legacy", "CREATE TRIGGER legacy AFTER INSERT ON kept BEGIN SELECT 1; END")]).is_empty());
         let p = problems(&files, &[kept, ("legacy", "CREATE TABLE legacy (x)"), ("old_view", "CREATE VIEW old_view AS SELECT 1"), ("old_index", "CREATE INDEX old_index ON kept (id)"), ("old_trigger", "CREATE TRIGGER old_trigger AFTER INSERT ON kept BEGIN SELECT 1; END")]);
         assert_eq!(p.len(), 4, "{p:?}");
-        assert!(p[0].starts_with("the table legacy is still in the database, though a statement of this file drops it (no file makes it)") && p[1].starts_with("the view old_view") && p[2].starts_with("the index old_index") && p[3].starts_with("the trigger old_trigger"), "{p:?}");
+        assert!(p[0].starts_with("the table legacy is still in the database, though a statement of this file drops it and no statement leaves that name") && p[1].starts_with("the view old_view") && p[2].starts_with("the index old_index") && p[3].starts_with("the trigger old_trigger"), "{p:?}");
         // One that a file makes is told once, from the statement that made it; one made again later is not told
         let p = problems(&["CREATE TABLE t (x);", "DROP TABLE t;"], &[("t", "CREATE TABLE t (x)")]);
         assert_eq!(p.len(), 1, "{p:?}");
@@ -1631,12 +1654,29 @@ mod tests {
         // A view of the name made by a file does make it (tables, indexes and views share their names)
         assert!(problems(&["DROP TABLE IF EXISTS v;\nCREATE VIEW v AS SELECT 1;"], &[("v", "CREATE VIEW v AS SELECT 1")]).is_empty());
 
+        // A name used again for a while (review of 82303f7): a view of the name made and dropped again leaves nothing,
+        // so the table made by hand must be gone. With the view left there, the view's own statement is the check
+        let files = ["DROP TABLE legacy;", "CREATE VIEW legacy AS SELECT 1;", "DROP VIEW legacy;"];
+        let p = problems(&files, &[("legacy", "CREATE TABLE legacy (x)")]);
+        assert!(p.len() == 1 && p[0].starts_with("the table legacy is still in the database"), "{p:?}");
+        assert!(problems(&files, &[]).is_empty());
+        let p = problems(&files[..2], &[("legacy", "CREATE TABLE legacy (x)")]);
+        assert_eq!(p, ["the view legacy is not in the database"]);
+        assert!(problems(&files[..2], &[("legacy", "CREATE VIEW legacy AS SELECT 1")]).is_empty());
+        // Renamed away is taken away; what holds the name is named as what it is
+        let p = problems(&["DROP VIEW old;\nCREATE TABLE old (x);\nALTER TABLE old RENAME TO new;"], &[("old", "CREATE VIEW old AS SELECT 1"), ("new", "CREATE TABLE \"new\" (x)")]);
+        assert!(p.iter().any(|p| p.starts_with("the view old is still in the database, though a statement of this file drops it")), "{p:?}");
+
         // 2. The table a trigger or an index is on: the ON outside quotes
         let on = |sql: &str| other_object(sql).unwrap().2;
         assert_eq!(on("CREATE TRIGGER t AFTER UPDATE OF \"posted on date\" ON notes BEGIN SELECT 1"), Some("notes".to_string()));
         assert_eq!(on("CREATE TRIGGER t AFTER UPDATE OF [x on y], `a on b` ON\"my notes\" WHEN old.x = 'on on' BEGIN SELECT 1"), Some("my notes".to_string()));
         assert_eq!(on("create trigger t after insert on notes begin select 1"), Some("notes".to_string()));
         assert_eq!(on("CREATE TRIGGER t AFTER UPDATE OF on_date, date_on ON notes BEGIN SELECT 1"), Some("notes".to_string()));
+        // An unquoted name may end in the letters: any character outside ASCII and `$` are part of a name
+        assert_eq!(on("CREATE TRIGGER t AFTER UPDATE OF 項目on, price$on ON notes BEGIN SELECT 1"), Some("notes".to_string()));
+        assert_eq!(on("CREATE TRIGGER t AFTER UPDATE OF 項目on ON 日本on BEGIN SELECT 1"), Some("日本on".to_string()));
+        assert_eq!(references("CREATE TABLE 子(x INT,親references INT,y$references INT REFERENCES 親(id))").into_iter().map(|r| r.table).collect::<Vec<_>>(), ["親"]);
         let (name, index) = definition("CREATE INDEX \"notes on d\" ON notes (d)").unwrap();
         assert_eq!(index_table(&index, &name), Some("notes".to_string()));
         let files = ["CREATE TABLE notes (id, \"posted on date\" TEXT);\nCREATE TRIGGER n AFTER UPDATE OF \"posted on date\" ON notes BEGIN SELECT 1; END;", "DROP TABLE notes;"];
