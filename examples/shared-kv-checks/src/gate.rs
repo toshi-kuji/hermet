@@ -40,7 +40,8 @@ pub async fn form(deps: Deps, _session: Option<Session>, _form: FormData) -> Res
     Ok(Redirect::to(LocalUrl::new(&format!("/form-done?direct={direct}&shared={}", plain(&p.shared))).ok_or(Reject::BadRequest)?))
 }
 
-/// `POST /login` → without a name the input is not accepted: the login page is shown again (422), with its Server Island.
+/// `POST /login`, and `POST /session` (the same form at a path with no page) → without a name the input is not accepted:
+/// the login page is shown again (422), with its Server Island.
 /// With one, a redirect to /form-done. No session is started: the check is about the page shown again.
 pub async fn login(_deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
     if form.get("name").unwrap_or_default().trim().is_empty() {

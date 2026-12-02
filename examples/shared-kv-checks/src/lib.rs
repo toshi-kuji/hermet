@@ -40,6 +40,9 @@ mod manifest {
         app.login("/login/")
             .page(Page::at("/login", pages::login::load).until_deploy())
             .form(Form::at("/login", gate::login))
+            // The same form at a path where no page answers: the page it shows again (422) is the login page, shown at
+            // /session, and the login link its Island gets depends on where the form was sent from (part 7)
+            .form(Form::at("/session", gate::login))
             .page(Page::at("/kv/{kind}/{key}", pages::kv::load).cache(Cache::Ttl(300)))
             .page(Page::at("/html/{key}", pages::kv::load_html).cache(Cache::Ttl(300)))
             .page(Page::at("/undeclared", pages::kv::load_undeclared).cache(Cache::Ttl(300)))
