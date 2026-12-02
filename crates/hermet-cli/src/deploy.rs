@@ -525,6 +525,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 /// record of its own, are never taken over (Wrangler takes both over without asking when no one is at the terminal).
 /// The list is sent without either override, so Cloudflare itself refuses a name that was taken between the two calls:
 /// the answer to the first call is not what permits the write.
+/// A domain of the Worker's own that the plan marks as changed stops the deploy before the list is sent (see below).
 fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec<String>, String> {
     let sent = |r: Result<Reply, String>| match r {
         Ok(reply) if reply.ok() => Ok(reply),
@@ -540,9 +541,12 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
     let listed = |key: &str| result.get(key).map(Json::list).unwrap_or_default();
     let host = |d: &Json| d.get("hostname").and_then(Json::str).unwrap_or("(a domain Cloudflare did not name)").to_string();
     let mut taken: Vec<String> = Vec::new();
+    // This Worker's own domains that the plan marks as changed, and those it does not mark either way
     let mut own_changed: Vec<String> = Vec::new();
+    let mut own_unmarked: Vec<String> = Vec::new();
     // Only an entry that says it is unchanged is passed over: one without the mark is looked up like a changed one
     for d in listed("updated").into_iter().filter(|d| d.get("modified") != Some(&Json::Bool(false))) {
+        let marked_changed = d.get("modified") == Some(&Json::Bool(true));
         // The plan names this Worker, the owner to be. The record names the Worker that has the domain now
         let id = d.get("id").and_then(Json::str).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
         let owner = match id {
@@ -550,7 +554,8 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
             None => None,
         };
         match owner {
-            Some(owner) if owner == name => own_changed.push(host(d)),
+            Some(owner) if owner == name && marked_changed => own_changed.push(host(d)),
+            Some(owner) if owner == name => own_unmarked.push(host(d)),
             Some(owner) => taken.push(format!("{} is a custom domain of the Worker {owner}", host(d))),
             None => taken.push(format!("{} is a custom domain already, and Cloudflare did not say of which Worker", host(d))),
         }
@@ -562,16 +567,36 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
             taken.join("; ")
         ));
     }
+    // A domain of this Worker with settings other than the ones this list gives (set in the dashboard: preview traffic
+    // on, or production traffic off). Cloudflare takes such a list only with an override, which is never sent: it answers
+    // 409 (100116, "already in use by other custom domain"), though the domain is the Worker's own (seen on the real API,
+    // 2026-12-02). The refusal is known, and its words point at another Worker, so the list is not sent: the deploy
+    // stops here and says what the cause is. The way out named first keeps the site up; removing the domain from the
+    // Worker would take it down until the next deploy
+    if !own_changed.is_empty() {
+        let (it, its) = if own_changed.len() == 1 { ("is this Worker's own custom domain", "the domain") } else { ("are this Worker's own custom domains", "each domain") };
+        return Err(format!(
+            "{} {it}, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. No domain was changed. In the Cloudflare dashboard, set {its} back to production traffic only, then deploy again: the site stays up. Removing {its} from the Worker works too, but the site does not answer there until the next deploy",
+            own_changed.join(", ")
+        ));
+    }
+    // What Cloudflare refuses here is said in its own words: a name taken by another Worker after the plan was read, or
+    // anything else. One thing is added, and only to the refusal it explains (409, 100116): a domain of this Worker that
+    // the plan did not mark as changed or unchanged. That its settings differ is not known, so it is not said as the
+    // cause above, and the list is sent: without an override an unchanged domain passes and a changed one is refused
     let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
-    sent(api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))).map_err(|why| {
-        // A domain of this Worker with settings other than the ones sent (set in the dashboard: preview traffic, for
-        // example) may need an override, which is never sent
-        if own_changed.is_empty() {
-            why
-        } else {
-            format!("{why}. {} is this Worker's already, with settings other than a domain's defaults; hermet deploy does not write over an attached domain. Remove it from the Worker in the Cloudflare dashboard and deploy again", own_changed.join(", "))
+    match api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))? {
+        reply if reply.ok() => {}
+        reply if reply.status == 409 && reply.codes().contains(&100116) && !own_unmarked.is_empty() => {
+            let (are, their) = if own_unmarked.len() == 1 { ("is", "its") } else { ("are", "their") };
+            return Err(format!(
+                "{}. {} {are} this Worker's own, and Cloudflare did not say whether {their} settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up",
+                reply.describe(),
+                own_unmarked.join(", ")
+            ));
         }
-    })?;
+        reply => return Err(reply.describe()),
+    }
     Ok(listed("removed").into_iter().map(host).collect())
 }
 
