@@ -911,7 +911,7 @@ pub const FOLDERS_ENV: &str = "HERMET_PUBLIC_FOLDERS";
 /// A panic's backtrace is not governed by it (that one is `RUST_BACKTRACE` alone).
 pub const LIB_BACKTRACE_ENV: &str = "RUST_LIB_BACKTRACE";
 
-/// What worker-build is started with so that its errors come without a stack backtrace: `(RUST_LIB_BACKTRACE, "0")`,
+/// What the build command (worker-build) is started with so that its errors come without a stack backtrace: `(RUST_LIB_BACKTRACE, "0")`,
 /// or `None` when the caller's environment sets that variable itself, which is then left as it is.
 ///
 /// When the site does not compile, the error is the compiler's, printed above; worker-build then ends with an error of
@@ -920,7 +920,8 @@ pub const LIB_BACKTRACE_ENV: &str = "RUST_LIB_BACKTRACE";
 /// reader and the compiler's lines (2026-12-02). They are off unless asked for: `RUST_LIB_BACKTRACE=1 hermet build`
 /// shows them. The variable reaches what worker-build starts (cargo, the site's build script), where it turns off the
 /// same kind of backtrace and no other: a build script that panics still prints its backtrace under `RUST_BACKTRACE`.
-/// Given only to worker-build, not to the site's render program, whose errors are the site's own.
+/// Given to the command of the build step: worker-build, or the command a site names in its place for static generation
+/// (`[package.metadata.hermet.prerender] build`). Not to the site's render program, whose errors are the site's own.
 pub fn tool_backtrace_off() -> Option<(&'static str, &'static str)> {
     backtrace_off_unless_set(std::env::var_os(LIB_BACKTRACE_ENV).as_deref())
 }

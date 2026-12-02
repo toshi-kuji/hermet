@@ -187,9 +187,14 @@ pub(crate) fn connect(credentials: Credentials, me: &Resolved, words: &Words) ->
 /// checked and is deployed, not `default` or whatever the caller's environment happens to hold.
 /// The folders of public files that are there go with it (`HERMET_PUBLIC_FOLDERS`), so that a `static/` or `public/` created or
 /// removed since the last build has the build script run again: cargo is told to watch only the folders that were there.
+///
+/// worker-build's own error ("Compiling your crate to WebAssembly failed") comes without its stack backtrace, unless the
+/// caller's environment asks for it: the compiler's lines above it are the error (`hermet_build::tool_backtrace_off`).
+/// It is set here, where the process is made, so that the test of this function sees it in the process it starts.
 fn build_process(argv: &[String], dir: &Path, mode: &str) -> Command {
     let mut command = credentials::command(&argv[0]);
     command.args(&argv[1..]).current_dir(dir).env(hermet_build::MODE_ENV, mode).env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
+    command.envs(hermet_build::tool_backtrace_off());
     command
 }
 
@@ -211,11 +216,7 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
             }
             // The public directory is one for every profile: if a build of another profile wrote it with other folders than the site has now, the build script runs again
             hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
-            // worker-build's own error ("Compiling your crate to WebAssembly failed") comes without its stack backtrace:
-            // the compiler's lines above it are the error (hermet_build::tool_backtrace_off)
-            let mut process = build_process(&argv, dir, mode);
-            process.envs(hermet_build::tool_backtrace_off());
-            let status = process.status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+            let status = build_process(&argv, dir, mode).status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
             if !status.success() {
                 println!("Failed: build. {stopped}");
                 return Ok(false);
@@ -776,37 +777,49 @@ mod tests {
     /// This test process's environment is not changed (set_var is unsafe while other threads read the environment, and the values would linger).
     /// Instead, this test alone runs again in a separate process with dummy values, and the check happens there (the function below).
     /// Even on failure, environment variable values are not printed (fixed in review on 2026-11-22. Before, the failure message included the child's full env output)
+    ///
+    /// The same run sees what the build is given for `RUST_LIB_BACKTRACE` (2026-12-02): `0` when the caller's environment
+    /// does not set it, and the caller's value when it does. So the separate process runs twice, once for each.
     #[cfg(unix)]
     #[test]
     fn build_process_drops_cloudflare_credentials() {
-        if std::env::var_os(CREDENTIALS_CHILD).is_some() {
-            return check_build_process_env();
+        if let Ok(backtrace) = std::env::var(CREDENTIALS_CHILD) {
+            return check_build_process_env(&backtrace);
         }
-        let mut c = Command::new(std::env::current_exe().unwrap());
-        c.args(["--exact", "deploy::tests::build_process_drops_cloudflare_credentials", "--test-threads=1"]).env(CREDENTIALS_CHILD, "1").env("HERMET_TEST_KEPT", "kept");
-        for k in CREDENTIALS_SET {
-            c.env(k, "hermet-test-dummy");
+        // (what the caller's environment holds for RUST_LIB_BACKTRACE, what the build must see)
+        for (callers, expected) in [(None, "0"), (Some("1"), "1")] {
+            let mut c = Command::new(std::env::current_exe().unwrap());
+            c.args(["--exact", "deploy::tests::build_process_drops_cloudflare_credentials", "--test-threads=1"]).env(CREDENTIALS_CHILD, expected).env("HERMET_TEST_KEPT", "kept");
+            // Whatever the machine that runs the tests has for it does not decide the result
+            c.env_remove(hermet_build::LIB_BACKTRACE_ENV);
+            if let Some(value) = callers {
+                c.env(hermet_build::LIB_BACKTRACE_ENV, value);
+            }
+            for k in CREDENTIALS_SET {
+                c.env(k, "hermet-test-dummy");
+            }
+            // The separate process's output holds only test names and results (no environment variable values)
+            let out = c.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "the check in a separate process failed (RUST_LIB_BACKTRACE of the caller: {callers:?}): {text}{}", String::from_utf8_lossy(&out.stderr));
+            assert!(text.contains("1 passed"), "expected exactly this one test to run in the separate process: {text}");
         }
-        // The separate process's output holds only test names and results (no environment variable values)
-        let out = c.output().unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "the check in a separate process failed: {text}{}", String::from_utf8_lossy(&out.stderr));
-        assert!(text.contains("1 passed"), "expected exactly this one test to run in the separate process: {text}");
     }
 
     /// The body of the separate process. With the dummy values set, it calls `build_process`, checks only whether the names exist inside the child renderer,
-    /// and reports the result only through the exit code: 3 if any planted name is visible, 4 if other environment variables (PATH, HERMET_TEST_KEPT) are gone
+    /// and reports the result only through the exit code: 3 if any planted name is visible, 4 if other environment variables (PATH, HERMET_TEST_KEPT) are gone,
+    /// 5 if `RUST_LIB_BACKTRACE` in the child is not `backtrace`
     #[cfg(unix)]
-    fn check_build_process_env() {
+    fn check_build_process_env(backtrace: &str) {
         for k in CREDENTIALS_SET {
             assert!(std::env::var_os(k).is_some(), "precondition: this process has {k}");
         }
         let script = format!(
-            "for v in {}; do eval \"[ -z \\\"\\${{$v+x}}\\\" ]\" || exit 3; done; [ -n \"${{PATH+x}}\" ] && [ \"$HERMET_TEST_KEPT\" = kept ] || exit 4",
+            "for v in {}; do eval \"[ -z \\\"\\${{$v+x}}\\\" ]\" || exit 3; done; [ -n \"${{PATH+x}}\" ] && [ \"$HERMET_TEST_KEPT\" = kept ] || exit 4; [ \"$RUST_LIB_BACKTRACE\" = \"{backtrace}\" ] || exit 5",
             CREDENTIALS_SET.join(" ")
         );
         let status = build_process(&["sh".to_string(), "-c".to_string(), script], Path::new("."), "default").status().unwrap();
-        assert_eq!(status.code(), Some(0), "3: a planted name was visible to the child. 4: other environment variables were lost");
+        assert_eq!(status.code(), Some(0), "3: a planted name was visible to the child. 4: other environment variables were lost. 5: RUST_LIB_BACKTRACE in the child is not {backtrace:?}");
     }
 
     #[test]
