@@ -63,7 +63,7 @@ hermet<span class="w"> </span>build
 
 <span class="c1"># 2. Deploy job (with the token; does not build)</span>
 hermet<span class="w"> </span>deploy<span class="w"> </span>--no-build</code></pre></x-code><ul>
-<li><code>hermet build</code> writes the <strong>build record</strong> (<code>.hermet/build-record.json</code>) only when the checks, the build (static generation included) and the checks of the output all pass. It deletes the previous record when it starts, so a failed build leaves no record.</li>
+<li><code>hermet build</code> writes the <strong>build record</strong> (<code>.hermet/build-record.json</code>) only when the checks, the build (static generation included) and the checks of the output all pass. It deletes the previous record when its checks have passed and the build begins, so a build that fails leaves no record. If the checks stop it first, nothing is built, and the previous record stays with the previous output.</li>
 <li>Before it sends anything to Cloudflare, <code>hermet deploy --no-build</code> compares what is on your machine with the record. If the mode, the configuration, the Worker files or the public files differ, it stops without sending anything. It sends exactly what it compared.</li>
 <li>Hand over <code>build/</code> and <code>.hermet/build-record.json</code> between the jobs. For a site with public files, also hand over <code>.hermet/public/</code>.</li>
 <li>Give the deploy job the same environment variables as the build (the ones that <code>cloudflare.rs</code> reads with <code>require_env</code>). If a value differs, the configuration changes, and the comparison stops the deploy.</li>

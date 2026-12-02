@@ -21,7 +21,7 @@
 </tr>
 <tr>
 <td><code>config.env_missing</code> appears</td>
-<td data-label="What to check and how to fix it">Set a value for each variable that <code>cloudflare.rs</code> asks for with <code>require_env</code>. The diagnostic shows the names of the missing variables.</td>
+<td data-label="What to check and how to fix it">Set a value for each variable that <code>cloudflare.rs</code> asks for with <code>require_env</code>. The diagnostic names the first variable that is missing. Set it and run the command again until none is left.</td>
 </tr>
 <tr>
 <td><code>deploy --no-build</code> stops with an error about the build record</td>
@@ -103,7 +103,7 @@
 <li>A template whose name does not end in <code>.html</code> (<code>.htm</code> and so on). The build collects <code>&lt;script&gt;</code> and CSS only from <code>.html</code> files</li>
 <li>A <code>load</code> registered as it is with <code>Page::at</code> when its template is not a whole HTML document</li>
 <li><code>innerHTML</code> in Client Island JS</li>
-<li>A setting that enables the cache for the Gate</li>
+<li><code>disable_ctx_exports</code> in <code>compatibility_flags</code>, or a compatibility date before 2025-11-17</li>
 <li>Two bindings in the same mode that point to the same storage</li>
 </ul><h3>Mistakes that stop the Worker when it starts</h3><ul>
 <li>The same route shape declared twice (<code>/products/&#123;id}</code> and <code>/products/&#123;slug}</code>)</li>
