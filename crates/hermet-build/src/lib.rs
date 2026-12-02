@@ -906,6 +906,29 @@ fn watch_sources(always: bool) {
 /// folder: [`public_folders`]. The build script has cargo run it again when the value changes ([`watch_sources`]).
 pub const FOLDERS_ENV: &str = "HERMET_PUBLIC_FOLDERS";
 
+/// The environment variable that says whether an error of a Rust program carries a stack backtrace: the standard
+/// library reads it before `RUST_BACKTRACE`, and `anyhow`, which worker-build reports its errors with, follows it.
+/// A panic's backtrace is not governed by it (that one is `RUST_BACKTRACE` alone).
+pub const LIB_BACKTRACE_ENV: &str = "RUST_LIB_BACKTRACE";
+
+/// What worker-build is started with so that its errors come without a stack backtrace: `(RUST_LIB_BACKTRACE, "0")`,
+/// or `None` when the caller's environment sets that variable itself, which is then left as it is.
+///
+/// When the site does not compile, the error is the compiler's, printed above; worker-build then ends with an error of
+/// its own ("Compiling your crate to WebAssembly failed"). With `RUST_BACKTRACE` set in the environment, that error
+/// carried about ten lines of worker-build's own call stack, which say nothing about the site and stand between the
+/// reader and the compiler's lines (2026-12-02). They are off unless asked for: `RUST_LIB_BACKTRACE=1 hermet build`
+/// shows them. The variable reaches what worker-build starts (cargo, the site's build script), where it turns off the
+/// same kind of backtrace and no other: a build script that panics still prints its backtrace under `RUST_BACKTRACE`.
+/// Given only to worker-build, not to the site's render program, whose errors are the site's own.
+pub fn tool_backtrace_off() -> Option<(&'static str, &'static str)> {
+    backtrace_off_unless_set(std::env::var_os(LIB_BACKTRACE_ENV).as_deref())
+}
+
+fn backtrace_off_unless_set(set: Option<&std::ffi::OsStr>) -> Option<(&'static str, &'static str)> {
+    set.is_none().then_some((LIB_BACKTRACE_ENV, "0"))
+}
+
 /// Which of `static/` and `public/` are in the site folder now, as the value of [`FOLDERS_ENV`]: the names that are
 /// there, joined with `,` (`static,public`), empty when neither is. Always set by the commands, also when empty: cargo
 /// tells an empty value from no variable.
@@ -1794,6 +1817,17 @@ fn check_wrangler_table(table: &toml::Table) -> Vec<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    /// worker-build is started with its errors' stack backtrace off, unless the caller's environment says what it wants
+    #[test]
+    fn the_tools_backtrace_is_off_unless_the_environment_sets_it() {
+        use std::ffi::OsStr;
+        assert_eq!(super::backtrace_off_unless_set(None), Some(("RUST_LIB_BACKTRACE", "0")));
+        // Set by the caller, to any value: left as it is ("1" to see the backtrace, "0", or empty)
+        for set in ["1", "0", "full", ""] {
+            assert_eq!(super::backtrace_off_unless_set(Some(OsStr::new(set))), None, "{set:?}");
+        }
+    }
+
     /// A test site's configuration: mode default of a cloudflare.rs with a Worker name and a compatibility date, evaluated
     /// as a build evaluates it
     fn test_config() -> String {

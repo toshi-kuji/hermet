@@ -211,7 +211,11 @@ fn run_build(dir: &Path, me: &Resolved, worker_build: Option<&Path>, mode: &str,
             }
             // The public directory is one for every profile: if a build of another profile wrote it with other folders than the site has now, the build script runs again
             hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
-            let status = build_process(&argv, dir, mode).status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
+            // worker-build's own error ("Compiling your crate to WebAssembly failed") comes without its stack backtrace:
+            // the compiler's lines above it are the error (hermet_build::tool_backtrace_off)
+            let mut process = build_process(&argv, dir, mode);
+            process.envs(hermet_build::tool_backtrace_off());
+            let status = process.status().map_err(|e| format!("cannot start {}: {e}", argv[0]))?;
             if !status.success() {
                 println!("Failed: build. {stopped}");
                 return Ok(false);

@@ -241,6 +241,8 @@ cargo test                    # the parts of the site that run natively
 hermet-check-public           # checks all of .hermet/public before it is served
 ```
 
+When the site does not compile, the error is the compiler's (`error[E…]`, with the file and the line). worker-build then ends with a few lines of its own ("Compiling your crate to WebAssembly failed", and the command it ran), and `hermet` with `Failed: build`. worker-build's stack backtrace is not printed, even with `RUST_BACKTRACE` set: it says nothing about the site. `RUST_LIB_BACKTRACE=1 hermet build` shows it.
+
 `examples/guide` renders natively, but it still uses fhl (v0.7.2) to convert the Markdown body. Put it on your PATH or point the `FHL` environment variable at the executable. (For CI, see `.github/actions/hermet-tools/action.yml`, which downloads the release binary and verifies its SHA-256.)
 
 You verify the Worker's behavior after deploying. Deploy to a Worker separate from production (another mode) and open the workers.dev URL that is printed. For a site created with `hermet new`, add a mode `dev` with its own Worker name to `cloudflare.rs`:
