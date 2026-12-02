@@ -870,6 +870,230 @@
    ]
   },
   {
+   "name": "a trigger on a column whose name holds the word on, its table dropped later",
+   "files": [
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, \"posted on date\" TEXT);\nCREATE TABLE kept (x TEXT);\nCREATE TRIGGER notes_dated AFTER UPDATE OF \"posted on date\" ON notes BEGIN SELECT 1; END;",
+    "DROP TABLE notes;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, \"posted on date\" TEXT)"
+     ],
+     [
+      "kept",
+      "CREATE TABLE kept (x TEXT)"
+     ],
+     [
+      "notes_dated",
+      "CREATE TRIGGER notes_dated AFTER UPDATE OF \"posted on date\" ON notes BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "kept",
+      "CREATE TABLE kept (x TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "an index whose name holds the word on, its table renamed later",
+   "files": [
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, d TEXT);\nCREATE INDEX \"notes on d\" ON notes (d);\nCREATE INDEX [by on] ON [notes] (id);",
+    "ALTER TABLE notes RENAME TO pages;",
+    "DROP TABLE pages;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, d TEXT)"
+     ],
+     [
+      "notes on d",
+      "CREATE INDEX \"notes on d\" ON notes (d)"
+     ],
+     [
+      "by on",
+      "CREATE INDEX [by on] ON [notes] (id)"
+     ]
+    ],
+    [
+     [
+      "pages",
+      "CREATE TABLE \"pages\" (id INTEGER PRIMARY KEY, d TEXT)"
+     ],
+     [
+      "notes on d",
+      "CREATE INDEX \"notes on d\" ON \"pages\" (d)"
+     ],
+     [
+      "by on",
+      "CREATE INDEX [by on] ON \"pages\" (id)"
+     ]
+    ],
+    []
+   ]
+  },
+  {
+   "name": "unquoted names that end in the letters on, or in references",
+   "files": [
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY, 項目on TEXT, price$on INT);\nCREATE TABLE kept (x TEXT);\nCREATE TRIGGER notes_changed AFTER UPDATE OF 項目on, price$on ON notes BEGIN SELECT 1; END;\nCREATE TABLE 親 (id INTEGER PRIMARY KEY);\nCREATE TABLE 子 (x INT, 親references INT REFERENCES 親(id));",
+    "ALTER TABLE 親 RENAME TO 親2;",
+    "DROP TABLE notes;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, 項目on TEXT, price$on INT)"
+     ],
+     [
+      "kept",
+      "CREATE TABLE kept (x TEXT)"
+     ],
+     [
+      "notes_changed",
+      "CREATE TRIGGER notes_changed AFTER UPDATE OF 項目on, price$on ON notes BEGIN SELECT 1; END"
+     ],
+     [
+      "親",
+      "CREATE TABLE 親 (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "子",
+      "CREATE TABLE 子 (x INT, 親references INT REFERENCES 親(id))"
+     ]
+    ],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY, 項目on TEXT, price$on INT)"
+     ],
+     [
+      "kept",
+      "CREATE TABLE kept (x TEXT)"
+     ],
+     [
+      "notes_changed",
+      "CREATE TRIGGER notes_changed AFTER UPDATE OF 項目on, price$on ON notes BEGIN SELECT 1; END"
+     ],
+     [
+      "親2",
+      "CREATE TABLE \"親2\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "子",
+      "CREATE TABLE 子 (x INT, 親references INT REFERENCES \"親2\"(id))"
+     ]
+    ],
+    [
+     [
+      "kept",
+      "CREATE TABLE kept (x TEXT)"
+     ],
+     [
+      "親2",
+      "CREATE TABLE \"親2\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "子",
+      "CREATE TABLE 子 (x INT, 親references INT REFERENCES \"親2\"(id))"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "names in single quotes",
+   "files": [
+    "CREATE TABLE 'q t' (x TEXT);\nCREATE INDEX 'q i' ON 'q t' (x);\nCREATE VIEW 'summary' AS SELECT 1;\nCREATE TRIGGER 'q added' AFTER INSERT ON 'q t' BEGIN SELECT 1; END;",
+    "DROP VIEW 'summary';\nALTER TABLE 'q t' RENAME TO 'r t';",
+    "DROP TABLE 'r t';"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "q t",
+      "CREATE TABLE 'q t' (x TEXT)"
+     ],
+     [
+      "q i",
+      "CREATE INDEX 'q i' ON 'q t' (x)"
+     ],
+     [
+      "summary",
+      "CREATE VIEW 'summary' AS SELECT 1"
+     ],
+     [
+      "q added",
+      "CREATE TRIGGER 'q added' AFTER INSERT ON 'q t' BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "r t",
+      "CREATE TABLE \"r t\" (x TEXT)"
+     ],
+     [
+      "q i",
+      "CREATE INDEX 'q i' ON \"r t\" (x)"
+     ],
+     [
+      "q added",
+      "CREATE TRIGGER 'q added' AFTER INSERT ON \"r t\" BEGIN SELECT 1; END"
+     ]
+    ],
+    []
+   ]
+  },
+  {
+   "name": "a trigger named like a table that is dropped",
+   "files": [
+    "CREATE TABLE legacy (x TEXT);\nCREATE TABLE other (y TEXT);\nCREATE TRIGGER legacy AFTER INSERT ON other BEGIN SELECT 1; END;",
+    "DROP TABLE legacy;",
+    "DROP TRIGGER legacy;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "legacy",
+      "CREATE TABLE legacy (x TEXT)"
+     ],
+     [
+      "other",
+      "CREATE TABLE other (y TEXT)"
+     ],
+     [
+      "legacy",
+      "CREATE TRIGGER legacy AFTER INSERT ON other BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "other",
+      "CREATE TABLE other (y TEXT)"
+     ],
+     [
+      "legacy",
+      "CREATE TRIGGER legacy AFTER INSERT ON other BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "other",
+      "CREATE TABLE other (y TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
    "name": "a view, a trigger and a full-text table",
    "files": [
     "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT);",
