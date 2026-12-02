@@ -525,6 +525,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 /// record of its own, are never taken over (Wrangler takes both over without asking when no one is at the terminal).
 /// The list is sent without either override, so Cloudflare itself refuses a name that was taken between the two calls:
 /// the answer to the first call is not what permits the write.
+/// A domain of the Worker's own that the plan marks as changed stops the deploy before the list is sent (see below).
 fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec<String>, String> {
     let sent = |r: Result<Reply, String>| match r {
         Ok(reply) if reply.ok() => Ok(reply),
@@ -562,21 +563,23 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
             taken.join("; ")
         ));
     }
+    // A domain of this Worker with settings other than the ones this list gives (set in the dashboard: preview traffic
+    // on, or production traffic off). Cloudflare takes such a list only with an override, which is never sent: it answers
+    // 409 (100116, "already in use by other custom domain"), though the domain is the Worker's own (seen on the real API,
+    // 2026-12-02). The refusal is known, and its words point at another Worker, so the list is not sent: the deploy
+    // stops here and says what the cause is. The way out named first keeps the site up; removing the domain from the
+    // Worker would take it down until the next deploy
+    if !own_changed.is_empty() {
+        let (it, its) = if own_changed.len() == 1 { ("is this Worker's own custom domain", "the domain") } else { ("are this Worker's own custom domains", "each domain") };
+        return Err(format!(
+            "{} {it}, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. No domain was changed. In the Cloudflare dashboard, set {its} back to production traffic only, then deploy again: the site stays up. Removing {its} from the Worker works too, but the site does not answer there until the next deploy",
+            own_changed.join(", ")
+        ));
+    }
+    // What Cloudflare refuses here is said in its own words alone: a name taken by another Worker after the plan was
+    // read, or anything else (the hint above is for the one cause it names)
     let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
-    sent(api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))).map_err(|why| {
-        // A domain of this Worker with settings other than the ones sent (set in the dashboard: preview traffic, for
-        // example) needs an override, which is never sent: Cloudflare answers 409 (100116, "already in use by other
-        // custom domain"), though the domain is this Worker's own (seen on the real API, 2026-12-02). The way out that
-        // is named first keeps the site up: removing the domain from the Worker would take it down until the next deploy
-        if own_changed.is_empty() {
-            why
-        } else {
-            format!(
-                "{why}. {} is this Worker's own custom domain, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. In the Cloudflare dashboard, set the domain back to production traffic only, then deploy again: the site stays up. Removing the domain from the Worker works too, but the site does not answer there until the next deploy",
-                own_changed.join(", ")
-            )
-        }
-    })?;
+    sent(api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body)))?;
     Ok(listed("removed").into_iter().map(host).collect())
 }
 

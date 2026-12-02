@@ -149,10 +149,12 @@ impl Mock {
                 } else if let Some(id) = route.strip_prefix("GET /workers/domains/records/") {
                     let service = if id == "rec-taken" || id == "rec-unmarked" { "other-worker" } else { "with-domains" };
                     (200, format!("{{\"success\":true,\"errors\":[],\"result\":{{\"id\":\"{id}\",\"service\":\"{service}\"}}}}"))
-                } else if req.method == "PUT" && route.ends_with("/domains/records") && req.text().contains("refused.example.com") {
+                } else if req.method == "PUT" && route.ends_with("/domains/records") && (req.text().contains("refused.example.com") || req.text().contains("mine.example.com")) && !req.text().contains("\"override_existing_origin\":true") {
                     // What Cloudflare answers when the list needs an override that was not sent: the status, the code and
-                    // the text of the real API (2026-12-02), for another Worker's domain and for the Worker's own with other settings
-                    (409, "{\"success\":false,\"errors\":[{\"code\":100116,\"message\":\"Hostname 'refused.example.com' already in use by other custom domain. Either delete it, try a different hostname, or use the option 'override_existing_origin' to override.\"}],\"result\":null}".to_string())
+                    // the text of the real API (2026-12-02). `refused` is a name another Worker took after the plan was read;
+                    // `mine` is the Worker's own with other settings, which the real API refuses in the same words
+                    let host = if req.text().contains("mine.example.com") { "mine.example.com" } else { "refused.example.com" };
+                    (409, format!("{{\"success\":false,\"errors\":[{{\"code\":100116,\"message\":\"Hostname '{host}' already in use by other custom domain. Either delete it, try a different hostname, or use the option 'override_existing_origin' to override.\"}}],\"result\":null}}"))
                 } else if route == "GET /workers/subdomain" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
                 } else if route.ends_with("/secrets") {
@@ -568,12 +570,8 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     let _ = fs::remove_dir_all(&pre);
 }
 
-/// How the account is chosen (same order as Wrangler 4.162.0): Config::account_id in cloudflare.rs -> the CLOUDFLARE_ACCOUNT_ID environment variable ->
-/// the single account visible to the token (those in /accounts that are also in /memberships; /accounts alone if /memberships gives 9106 or 10000;
-/// any other failure, or failing to read to the last page, stops).
-/// Checked with `secret put`, which needs no build, so this runs without worker-build
 /// `Worker::domains`: the deploy makes the Worker's custom domains that list, with the calls Wrangler makes, and stops
-/// before changing any domain when a name is another Worker's or has a DNS record
+/// before changing any domain when a name is another Worker's, has a DNS record, or is the Worker's own with other settings
 #[test]
 fn custom_domains_against_a_mock_api() {
     if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
@@ -609,21 +607,30 @@ fn custom_domains_against_a_mock_api() {
     // What the Worker had and the list does not is removed by Cloudflare, and said
     assert!(out.contains("  domains removed (not in Worker::domains): old.example.com\n"), "{out}");
 
-    // 2. Names the Worker has already: an unchanged one needs nothing, a changed one is looked up and is this Worker's own.
-    // The list is sent without an override all the same. workers.dev stays on when the site says so
-    with(".domains([\"same.example.com\", \"mine.example.com\", \"old.example.com\"]).workers_dev(true)");
+    // 2. Names the Worker has already, unchanged: nothing is looked up, and the list is sent as it is. workers.dev stays
+    // on when the site says so
+    with(".domains([\"same.example.com\", \"old.example.com\"]).workers_dev(true)");
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
-    assert_eq!(
-        after_cron(&mock)[..4],
-        [format!("POST {script}/domains/changeset?replace_state=true"), "GET /workers/domains/records/rec-mine".to_string(), format!("PUT {script}/domains/records"), format!("POST {script}/subdomain")],
-        "{:?}",
-        mock.routes()
-    );
-    assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"same.example.com"},{"hostname":"mine.example.com"},{"hostname":"old.example.com"}]"#));
-    assert!(out.contains("  workers.dev URL: https://with-domains.mock.workers.dev\n") && out.contains("  domains: https://same.example.com, https://mine.example.com, https://old.example.com\n"), "{out}");
+    assert_eq!(after_cron(&mock)[..3], [format!("POST {script}/domains/changeset?replace_state=true"), format!("PUT {script}/domains/records"), format!("POST {script}/subdomain")], "{:?}", mock.routes());
+    assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"same.example.com"},{"hostname":"old.example.com"}]"#));
+    assert!(out.contains("  workers.dev URL: https://with-domains.mock.workers.dev\n") && out.contains("  domains: https://same.example.com, https://old.example.com\n"), "{out}");
     assert!(!out.contains("domains removed"), "{out}");
+
+    // 2b. A name the Worker has already, with other settings (the real API refuses such a list: 409, 100116, in words
+    // that point at another Worker). It is looked up, found to be this Worker's own, and the deploy stops before the
+    // list is sent, with the cause and the way out that keeps the site up first. workers.dev is not touched
+    with(".domains([\"shop.example.com\", \"mine.example.com\"])");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let said = "Failed: custom domains (workers.dev and the preview URLs were not changed) (mine.example.com is this Worker's own custom domain, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. No domain was changed. In the Cloudflare dashboard, set the domain back to production traffic only, then deploy again: the site stays up. Removing the domain from the Worker works too, but the site does not answer there until the next deploy)";
+    assert!(out.contains(said), "{out}");
+    assert!(!out.contains("already in use by other custom domain"), "Cloudflare's refusal, which points at another Worker, is not asked for: {out}");
+    let routes = mock.routes();
+    assert!(routes.contains(&"GET /workers/domains/records/rec-mine".to_string()), "{routes:?}");
+    assert!(!routes.iter().any(|r| r.ends_with("/domains/records") || r.ends_with("/subdomain")), "the list is not sent, and workers.dev is as it was: {routes:?}");
 
     // 3. Another Worker's domain and a name with a DNS record: the deploy stops, the list is not sent, and workers.dev is
     // not touched (this mode would turn it off: the site keeps the address it had)
@@ -641,18 +648,16 @@ fn custom_domains_against_a_mock_api() {
     assert!(routes.contains(&"GET /workers/domains/records/rec-taken".to_string()) && !routes.iter().any(|r| r.ends_with("/domains/records")), "{routes:?}");
     assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "a domain that is refused leaves workers.dev as it was: {routes:?}");
 
-    // 3b. Cloudflare refuses the list (a name taken after the plan was read, or a domain of this Worker that needs an
-    // override): the deploy stops the same way, and says which of the Worker's own domains has other settings
-    with(".domains([\"mine.example.com\", \"refused.example.com\"])");
+    // 3b. Cloudflare refuses the list (a name another Worker took after the plan was read): the deploy stops the same
+    // way, with Cloudflare's words alone. The hint for the Worker's own domain is not added to another cause
+    with(".domains([\"shop.example.com\", \"refused.example.com\"])");
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
-    assert!(out.contains("Failed: custom domains (workers.dev and the preview URLs were not changed) (HTTP 409: Hostname 'refused.example.com' already in use by other custom domain."), "{out}");
-    // The way out that keeps the site up comes first; removing the domain is named with what it costs
-    let hint = "(100116). mine.example.com is this Worker's own custom domain, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. In the Cloudflare dashboard, set the domain back to production traffic only, then deploy again: the site stays up. Removing the domain from the Worker works too, but the site does not answer there until the next deploy)";
-    assert!(out.contains(hint), "{out}");
+    assert!(out.contains("Failed: custom domains (workers.dev and the preview URLs were not changed) (HTTP 409: Hostname 'refused.example.com' already in use by other custom domain. Either delete it, try a different hostname, or use the option 'override_existing_origin' to override. (100116))\n"), "{out}");
+    assert!(!out.contains("this Worker's own"), "{out}");
     let routes = mock.routes();
-    assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"mine.example.com"},{"hostname":"refused.example.com"}]"#));
+    assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"shop.example.com"},{"hostname":"refused.example.com"}]"#));
     assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "{routes:?}");
 
     // 3c. Answers that are not what the plan is known to look like are not read as "nothing to change": a plan without
@@ -675,6 +680,10 @@ fn custom_domains_against_a_mock_api() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// How the account is chosen (same order as Wrangler 4.162.0): Config::account_id in cloudflare.rs -> the CLOUDFLARE_ACCOUNT_ID environment variable ->
+/// the single account visible to the token (those in /accounts that are also in /memberships; /accounts alone if /memberships gives 9106 or 10000;
+/// any other failure, or failing to read to the last page, stops).
+/// Checked with `secret put`, which needs no build, so this runs without worker-build
 #[test]
 fn account_is_chosen_like_wrangler() {
     let base = std::env::temp_dir().join(format!("hermet-account-{}", std::process::id()));
