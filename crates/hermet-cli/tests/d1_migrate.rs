@@ -484,6 +484,65 @@ fn files_are_marked_as_applied_only_when_the_database_already_has_what_they_crea
     let _ = fs::remove_dir_all(site.parent().unwrap());
 }
 
+/// `--mark-applied` on a database where a table that others refer to was renamed, and that has a view, a trigger and
+/// a full-text table (#54). SQLite rewrote the other table's `REFERENCES`; before, that table was "defined
+/// differently" and nothing could be recorded. A view, a trigger and a virtual table were recorded without a look.
+#[test]
+fn a_renamed_table_that_others_refer_to_is_accepted_and_views_triggers_and_virtual_tables_are_looked_for() {
+    let (site, repo) = site("mark-refs");
+    let dir = site.join("db/migrations/APP_DB");
+    fs::write(dir.join("0001_tables.sql"), "CREATE TABLE authors (id INTEGER PRIMARY KEY);\nCREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER REFERENCES authors(id), body TEXT);\n").unwrap();
+    fs::write(dir.join("0002_rename.sql"), "ALTER TABLE authors RENAME TO people;\n").unwrap();
+    fs::write(dir.join("0003_more.sql"), "CREATE VIEW recent AS SELECT id FROM posts;\nCREATE TRIGGER posts_added AFTER INSERT ON posts BEGIN SELECT 1; SELECT 2; END;\nCREATE VIRTUAL TABLE posts_fts USING fts5(body);\n").unwrap();
+    let mock = Mock::start();
+    let migrate = |extra: &[&str]| {
+        let mut args = vec!["d1", "migrate", "APP_DB", "--mark-applied"];
+        args.extend_from_slice(extra);
+        hermet(&site, &repo, &mock, &args)
+    };
+    let set_schema = |schema: &[(&str, &str)]| mock.state.lock().unwrap().schema = schema.iter().map(|(n, d)| (n.to_string(), d.to_string())).collect();
+    // What a real SQLite holds after the three files (the shadow tables of the full-text table left out)
+    let tables = [("people", "CREATE TABLE \"people\" (id INTEGER PRIMARY KEY)"), ("posts", "CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER REFERENCES \"people\"(id), body TEXT)")];
+    let others = [("recent", "CREATE VIEW recent AS SELECT id FROM posts"), ("posts_added", "CREATE TRIGGER posts_added AFTER INSERT ON posts BEGIN SELECT 1; SELECT 2; END"), ("posts_fts", "CREATE VIRTUAL TABLE posts_fts USING fts5(body)")];
+
+    // 1. All of it there: the comparison names what was looked for by name, and a trigger's body is not counted
+    set_schema(&[&tables[..], &others[..]].concat());
+    let (code, out) = migrate(&["--plan"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("0001_tables.sql: 2 definition(s) the same in the database (people, posts)"), "{out}");
+    assert!(out.contains("0003_more.sql: 0 definition(s) the same in the database; 3 in the database by name, text not compared (view recent, trigger posts_added, virtual table posts_fts)"), "{out}");
+    assert!(!out.contains("0003_more.sql: 0 definition(s) the same in the database; 3 in the database by name, text not compared (view recent, trigger posts_added, virtual table posts_fts);"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+
+    // 2. The rename not run (the database as the first file left it): refused
+    set_schema(&[&[("authors", "CREATE TABLE authors (id INTEGER PRIMARY KEY)"), ("posts", "CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER REFERENCES authors(id), body TEXT)")][..], &others[..]].concat());
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("authors is still in the database") && out.contains("posts is defined differently in the database") && out.contains("REFERENCES \"people\"(\"id\")"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+
+    // 3. Each of the view, the trigger and the full-text table missing in turn: refused, and named. A table of the
+    // view's name is not the view
+    for (missing, said) in [(0, "the view recent is not in the database"), (1, "the trigger posts_added is not in the database"), (2, "the virtual table posts_fts is not in the database")] {
+        let rest: Vec<(&str, &str)> = others.iter().enumerate().filter(|(i, _)| *i != missing).map(|(_, o)| *o).collect();
+        set_schema(&[&tables[..], &rest[..]].concat());
+        let (code, out) = migrate(&[]);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(out.contains(said) && out.contains("1 problem(s). Nothing was recorded"), "{out}");
+    }
+    set_schema(&[&tables[..], &others[1..], &[("recent", "CREATE TABLE recent (id INTEGER)")][..]].concat());
+    let (code, out) = migrate(&[]);
+    assert!(code == Some(1) && out.contains("the view recent is not in the database"), "{out}");
+    assert!(mock.writes().is_empty(), "{:?}", mock.writes());
+
+    // 4. Recorded
+    set_schema(&[&tables[..], &others[..]].concat());
+    let (code, out) = migrate(&[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert_eq!(mock.applied(), ["0001_tables.sql", "0002_rename.sql", "0003_more.sql"]);
+    let _ = fs::remove_dir_all(site.parent().unwrap());
+}
+
 #[test]
 fn nothing_is_sent_for_an_unknown_binding_a_local_database_or_a_misnamed_file() {
     let (site, repo) = site("refused");

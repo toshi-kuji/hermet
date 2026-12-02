@@ -454,6 +454,548 @@
    ]
   },
   {
+   "name": "a table that others refer to is renamed",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES a(id), other INT REFERENCES  a , FOREIGN KEY (a_id) REFERENCES a (id) ON DELETE CASCADE);\nCREATE INDEX child_a ON child (a_id);",
+    "ALTER TABLE a RENAME TO b;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES a(id), other INT REFERENCES  a , FOREIGN KEY (a_id) REFERENCES a (id) ON DELETE CASCADE)"
+     ],
+     [
+      "child_a",
+      "CREATE INDEX child_a ON child (a_id)"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (id INTEGER PRIMARY KEY, a_id INTEGER REFERENCES \"b\"(id), other INT REFERENCES  \"b\" , FOREIGN KEY (a_id) REFERENCES \"b\" (id) ON DELETE CASCADE)"
+     ],
+     [
+      "child_a",
+      "CREATE INDEX child_a ON child (a_id)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table that others refer to is renamed twice, to a name with a space",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (a_id INTEGER REFERENCES a(id));",
+    "ALTER TABLE a RENAME TO b;",
+    "ALTER TABLE b RENAME TO \"c d\";"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (a_id INTEGER REFERENCES a(id))"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (a_id INTEGER REFERENCES \"b\"(id))"
+     ]
+    ],
+    [
+     [
+      "c d",
+      "CREATE TABLE \"c d\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (a_id INTEGER REFERENCES \"c d\"(id))"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a column that others refer to is renamed",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY, n INT);\nCREATE TABLE child (a_id INTEGER REFERENCES a(id), FOREIGN KEY (a_id) REFERENCES a(id));\nCREATE TABLE other (a_id INTEGER REFERENCES a);",
+    "ALTER TABLE a RENAME COLUMN n TO m;",
+    "ALTER TABLE a RENAME COLUMN id TO code;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY, n INT)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (a_id INTEGER REFERENCES a(id), FOREIGN KEY (a_id) REFERENCES a(id))"
+     ],
+     [
+      "other",
+      "CREATE TABLE other (a_id INTEGER REFERENCES a)"
+     ]
+    ],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY, m INT)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (a_id INTEGER REFERENCES a(id), FOREIGN KEY (a_id) REFERENCES a(id))"
+     ],
+     [
+      "other",
+      "CREATE TABLE other (a_id INTEGER REFERENCES a)"
+     ]
+    ],
+    [
+     [
+      "a",
+      "CREATE TABLE a (code INTEGER PRIMARY KEY, m INT)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (a_id INTEGER REFERENCES a(code), FOREIGN KEY (a_id) REFERENCES a(code))"
+     ],
+     [
+      "other",
+      "CREATE TABLE other (a_id INTEGER REFERENCES a)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table that refers to itself is renamed",
+   "files": [
+    "CREATE TABLE node (id INTEGER PRIMARY KEY, up INTEGER REFERENCES node(id));",
+    "ALTER TABLE node RENAME TO nodes;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "node",
+      "CREATE TABLE node (id INTEGER PRIMARY KEY, up INTEGER REFERENCES node(id))"
+     ]
+    ],
+    [
+     [
+      "nodes",
+      "CREATE TABLE \"nodes\" (id INTEGER PRIMARY KEY, up INTEGER REFERENCES \"nodes\"(id))"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "targets written with quotes, and the word inside a default",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (x REFERENCES \"a\"(\"id\"), y REFERENCES [a], z REFERENCES `a`(id), t TEXT DEFAULT 'REFERENCES a(id)', u references A(ID));",
+    "ALTER TABLE a RENAME TO b;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES \"a\"(\"id\"), y REFERENCES [a], z REFERENCES `a`(id), t TEXT DEFAULT 'REFERENCES a(id)', u references A(ID))"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES \"b\"(\"id\"), y REFERENCES \"b\", z REFERENCES \"b\"(id), t TEXT DEFAULT 'REFERENCES a(id)', u references \"b\"(ID))"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a referred-to table made again (new table, copy, drop, rename)",
+   "files": [
+    "CREATE TABLE notes (id INTEGER PRIMARY KEY);\nCREATE TABLE child (n INTEGER REFERENCES notes(id));",
+    "CREATE TABLE notes_new (id INTEGER PRIMARY KEY, body TEXT);\nINSERT INTO notes_new SELECT id, NULL FROM notes;\nDROP TABLE notes;\nALTER TABLE notes_new RENAME TO notes;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "notes",
+      "CREATE TABLE notes (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (n INTEGER REFERENCES notes(id))"
+     ]
+    ],
+    [
+     [
+      "child",
+      "CREATE TABLE child (n INTEGER REFERENCES notes(id))"
+     ],
+     [
+      "notes",
+      "CREATE TABLE \"notes\" (id INTEGER PRIMARY KEY, body TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a table made after the one it refers to was renamed",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);",
+    "ALTER TABLE a RENAME TO b;\nCREATE TABLE child (x REFERENCES b(id));",
+    "ALTER TABLE b RENAME TO c;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES b(id))"
+     ]
+    ],
+    [
+     [
+      "c",
+      "CREATE TABLE \"c\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES \"c\"(id))"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a view, a trigger and a full-text table",
+   "files": [
+    "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT);",
+    "CREATE VIEW recent AS SELECT id FROM posts;",
+    "CREATE TRIGGER posts_added AFTER INSERT ON posts BEGIN UPDATE posts SET body = CASE WHEN body IS NULL THEN '' ELSE body END WHERE id = new.id; SELECT 1; END;\nCREATE TABLE after_trigger (x TEXT);",
+    "CREATE VIRTUAL TABLE posts_fts USING fts5(body);"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT)"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT)"
+     ],
+     [
+      "recent",
+      "CREATE VIEW recent AS SELECT id FROM posts"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT)"
+     ],
+     [
+      "recent",
+      "CREATE VIEW recent AS SELECT id FROM posts"
+     ],
+     [
+      "posts_added",
+      "CREATE TRIGGER posts_added AFTER INSERT ON posts BEGIN UPDATE posts SET body = CASE WHEN body IS NULL THEN '' ELSE body END WHERE id = new.id; SELECT 1; END"
+     ],
+     [
+      "after_trigger",
+      "CREATE TABLE after_trigger (x TEXT)"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT)"
+     ],
+     [
+      "recent",
+      "CREATE VIEW recent AS SELECT id FROM posts"
+     ],
+     [
+      "posts_added",
+      "CREATE TRIGGER posts_added AFTER INSERT ON posts BEGIN UPDATE posts SET body = CASE WHEN body IS NULL THEN '' ELSE body END WHERE id = new.id; SELECT 1; END"
+     ],
+     [
+      "after_trigger",
+      "CREATE TABLE after_trigger (x TEXT)"
+     ],
+     [
+      "posts_fts",
+      "CREATE VIRTUAL TABLE posts_fts USING fts5(body)"
+     ],
+     [
+      "posts_fts_data",
+      "CREATE TABLE 'posts_fts_data'(id INTEGER PRIMARY KEY, block BLOB)"
+     ],
+     [
+      "posts_fts_idx",
+      "CREATE TABLE 'posts_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"
+     ],
+     [
+      "posts_fts_content",
+      "CREATE TABLE 'posts_fts_content'(id INTEGER PRIMARY KEY, c0)"
+     ],
+     [
+      "posts_fts_docsize",
+      "CREATE TABLE 'posts_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"
+     ],
+     [
+      "posts_fts_config",
+      "CREATE TABLE 'posts_fts_config'(k PRIMARY KEY, v) WITHOUT ROWID"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a view and a trigger dropped later",
+   "files": [
+    "CREATE TABLE posts (id INTEGER PRIMARY KEY);\nCREATE VIEW recent AS SELECT id FROM posts;\nCREATE TRIGGER posts_added AFTER INSERT ON posts BEGIN SELECT 1; END;",
+    "DROP VIEW recent;",
+    "DROP TRIGGER IF EXISTS posts_added;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "recent",
+      "CREATE VIEW recent AS SELECT id FROM posts"
+     ],
+     [
+      "posts_added",
+      "CREATE TRIGGER posts_added AFTER INSERT ON posts BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "posts_added",
+      "CREATE TRIGGER posts_added AFTER INSERT ON posts BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a trigger whose table is dropped later",
+   "files": [
+    "CREATE TABLE log (x TEXT);\nCREATE TABLE kept (x TEXT);\nCREATE TRIGGER log_added AFTER INSERT ON log BEGIN SELECT 1; END;",
+    "DROP TABLE log;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "log",
+      "CREATE TABLE log (x TEXT)"
+     ],
+     [
+      "kept",
+      "CREATE TABLE kept (x TEXT)"
+     ],
+     [
+      "log_added",
+      "CREATE TRIGGER log_added AFTER INSERT ON log BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "kept",
+      "CREATE TABLE kept (x TEXT)"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a view on a table renamed later",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE VIEW v AS SELECT id FROM a;\nCREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END;",
+    "ALTER TABLE a RENAME TO b;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "v",
+      "CREATE VIEW v AS SELECT id FROM a"
+     ],
+     [
+      "t",
+      "CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "v",
+      "CREATE VIEW v AS SELECT id FROM \"b\""
+     ],
+     [
+      "t",
+      "CREATE TRIGGER t AFTER INSERT ON \"b\" BEGIN SELECT 1; END"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a full-text table renamed, then dropped",
+   "files": [
+    "CREATE VIRTUAL TABLE search USING fts5(body);",
+    "ALTER TABLE search RENAME TO search2;",
+    "DROP TABLE search2;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "search",
+      "CREATE VIRTUAL TABLE search USING fts5(body)"
+     ],
+     [
+      "search_data",
+      "CREATE TABLE 'search_data'(id INTEGER PRIMARY KEY, block BLOB)"
+     ],
+     [
+      "search_idx",
+      "CREATE TABLE 'search_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"
+     ],
+     [
+      "search_content",
+      "CREATE TABLE 'search_content'(id INTEGER PRIMARY KEY, c0)"
+     ],
+     [
+      "search_docsize",
+      "CREATE TABLE 'search_docsize'(id INTEGER PRIMARY KEY, sz BLOB)"
+     ],
+     [
+      "search_config",
+      "CREATE TABLE 'search_config'(k PRIMARY KEY, v) WITHOUT ROWID"
+     ]
+    ],
+    [
+     [
+      "search2",
+      "CREATE VIRTUAL TABLE \"search2\" USING fts5(body)"
+     ],
+     [
+      "search2_data",
+      "CREATE TABLE \"search2_data\"(id INTEGER PRIMARY KEY, block BLOB)"
+     ],
+     [
+      "search2_idx",
+      "CREATE TABLE \"search2_idx\"(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID"
+     ],
+     [
+      "search2_content",
+      "CREATE TABLE \"search2_content\"(id INTEGER PRIMARY KEY, c0)"
+     ],
+     [
+      "search2_docsize",
+      "CREATE TABLE \"search2_docsize\"(id INTEGER PRIMARY KEY, sz BLOB)"
+     ],
+     [
+      "search2_config",
+      "CREATE TABLE \"search2_config\"(k PRIMARY KEY, v) WITHOUT ROWID"
+     ]
+    ],
+    []
+   ]
+  },
+  {
+   "name": "a view dropped and made again with another text",
+   "files": [
+    "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT);\nCREATE VIEW recent AS SELECT id FROM posts;",
+    "DROP VIEW recent;\nCREATE VIEW recent AS SELECT id, body FROM posts;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT)"
+     ],
+     [
+      "recent",
+      "CREATE VIEW recent AS SELECT id FROM posts"
+     ]
+    ],
+    [
+     [
+      "posts",
+      "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT)"
+     ],
+     [
+      "recent",
+      "CREATE VIEW recent AS SELECT id, body FROM posts"
+     ]
+    ]
+   ]
+  },
+  {
    "name": "a trigger named like a table",
    "files": [
     "CREATE TABLE log (x TEXT);\nCREATE TRIGGER items AFTER INSERT ON log BEGIN SELECT 1; END;",
@@ -466,12 +1008,20 @@
      [
       "log",
       "CREATE TABLE log (x TEXT)"
+     ],
+     [
+      "items",
+      "CREATE TRIGGER items AFTER INSERT ON log BEGIN SELECT 1; END"
      ]
     ],
     [
      [
       "log",
       "CREATE TABLE log (x TEXT)"
+     ],
+     [
+      "items",
+      "CREATE TRIGGER items AFTER INSERT ON log BEGIN SELECT 1; END"
      ],
      [
       "items",
@@ -482,6 +1032,10 @@
      [
       "log",
       "CREATE TABLE log (x TEXT)"
+     ],
+     [
+      "items",
+      "CREATE TRIGGER items AFTER INSERT ON log BEGIN SELECT 1; END"
      ],
      [
       "items",
