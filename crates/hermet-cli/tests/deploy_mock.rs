@@ -130,11 +130,12 @@ impl Mock {
                     let label = |h: &str| h.split('.').next().unwrap().to_string();
                     let item = |h: &str, extra: &str| format!("{{\"id\":\"rec-{}\",\"hostname\":\"{h}\",\"service\":\"with-domains\"{extra}}}", label(h));
                     let of = |pick: &dyn Fn(&str) -> Option<&'static str>| hosts.iter().filter_map(|h| pick(&label(h)).map(|extra| item(h, extra))).collect::<Vec<_>>().join(",");
-                    let added = of(&|l| (!["taken", "mine", "same", "dns", "unmarked"].contains(&l)).then_some(""));
+                    let added = of(&|l| (!["taken", "mine", "same", "dns", "unmarked", "unsaid"].contains(&l)).then_some(""));
                     let updated = of(&|l| match l {
                         "taken" | "mine" => Some(",\"modified\":true"),
-                        // An entry that does not say whether it changed (not a form Cloudflare is known to send)
-                        "unmarked" => Some(""),
+                        // An entry that does not say whether it changed (not a form Cloudflare is known to send): `unmarked` is
+                        // another Worker's, `unsaid` is this Worker's own
+                        "unmarked" | "unsaid" => Some(""),
                         "same" => Some(",\"modified\":false"),
                         _ => None,
                     });
@@ -659,6 +660,33 @@ fn custom_domains_against_a_mock_api() {
     let routes = mock.routes();
     assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"shop.example.com"},{"hostname":"refused.example.com"}]"#));
     assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "{routes:?}");
+
+    // 2c. A name of the Worker's own that the plan does not mark as changed or unchanged (not a form Cloudflare is known
+    // to send). That its settings differ is not known, so the deploy does not stop with that as the cause: the list is
+    // sent, without an override as always, and passes
+    with(".domains([\"unsaid.example.com\"]).workers_dev(true)");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(ok, "{out}");
+    assert_eq!(
+        after_cron(&mock)[..4],
+        [format!("POST {script}/domains/changeset?replace_state=true"), "GET /workers/domains/records/rec-unsaid".to_string(), format!("PUT {script}/domains/records"), format!("POST {script}/subdomain")],
+        "{:?}",
+        mock.routes()
+    );
+    assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"unsaid.example.com"}]"#));
+    // ... and when Cloudflare refuses such a list as needing an override, its words come first and the unmarked domain is
+    // named as a possible cause, not as the cause
+    with(".domains([\"unsaid.example.com\", \"refused.example.com\"])");
+    let mock = Mock::start(false);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("(HTTP 409: Hostname 'refused.example.com' already in use by other custom domain. Either delete it, try a different hostname, or use the option 'override_existing_origin' to override. (100116). unsaid.example.com is this Worker's own, and Cloudflare did not say whether its settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up)"),
+        "{out}"
+    );
+    assert!(!out.contains("with settings other than"), "what is not known is not said as the cause: {out}");
+    assert!(!mock.routes().iter().any(|r| r.ends_with("/subdomain")), "{:?}", mock.routes());
 
     // 3c. Answers that are not what the plan is known to look like are not read as "nothing to change": a plan without
     // its lists stops, and an updated entry that does not say whether it changed is looked up (here it is another Worker's)

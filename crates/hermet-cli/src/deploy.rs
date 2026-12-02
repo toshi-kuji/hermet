@@ -541,9 +541,12 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
     let listed = |key: &str| result.get(key).map(Json::list).unwrap_or_default();
     let host = |d: &Json| d.get("hostname").and_then(Json::str).unwrap_or("(a domain Cloudflare did not name)").to_string();
     let mut taken: Vec<String> = Vec::new();
+    // This Worker's own domains that the plan marks as changed, and those it does not mark either way
     let mut own_changed: Vec<String> = Vec::new();
+    let mut own_unmarked: Vec<String> = Vec::new();
     // Only an entry that says it is unchanged is passed over: one without the mark is looked up like a changed one
     for d in listed("updated").into_iter().filter(|d| d.get("modified") != Some(&Json::Bool(false))) {
+        let marked_changed = d.get("modified") == Some(&Json::Bool(true));
         // The plan names this Worker, the owner to be. The record names the Worker that has the domain now
         let id = d.get("id").and_then(Json::str).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
         let owner = match id {
@@ -551,7 +554,8 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
             None => None,
         };
         match owner {
-            Some(owner) if owner == name => own_changed.push(host(d)),
+            Some(owner) if owner == name && marked_changed => own_changed.push(host(d)),
+            Some(owner) if owner == name => own_unmarked.push(host(d)),
             Some(owner) => taken.push(format!("{} is a custom domain of the Worker {owner}", host(d))),
             None => taken.push(format!("{} is a custom domain already, and Cloudflare did not say of which Worker", host(d))),
         }
@@ -576,10 +580,22 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
             own_changed.join(", ")
         ));
     }
-    // What Cloudflare refuses here is said in its own words alone: a name taken by another Worker after the plan was
-    // read, or anything else (the hint above is for the one cause it names)
+    // What Cloudflare refuses here is said in its own words: a name taken by another Worker after the plan was read, or
+    // anything else. One thing is added, and only to the refusal it explains (409, 100116): a domain of this Worker that
+    // the plan did not mark as changed or unchanged. That its settings differ is not known, so it is not said as the
+    // cause above, and the list is sent: without an override an unchanged domain passes and a changed one is refused
     let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
-    sent(api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body)))?;
+    match api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))? {
+        reply if reply.ok() => {}
+        reply if reply.status == 409 && reply.codes().contains(&100116) && !own_unmarked.is_empty() => {
+            return Err(format!(
+                "{}. {} is this Worker's own, and Cloudflare did not say whether its settings differ from the ones Worker::domains gives (production traffic, no previews). If they do, set them back to production traffic only in the Cloudflare dashboard, then deploy again: the site stays up",
+                reply.describe(),
+                own_unmarked.join(", ")
+            ));
+        }
+        reply => return Err(reply.describe()),
+    }
     Ok(listed("removed").into_iter().map(host).collect())
 }
 
