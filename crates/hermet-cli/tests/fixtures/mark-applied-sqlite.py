@@ -129,6 +129,26 @@ CASES = {
         "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE VIEW v AS SELECT id FROM a;\nCREATE TRIGGER v_insert INSTEAD OF INSERT ON v BEGIN SELECT 1; END;",
         "DROP VIEW v;",
     ],
+    # Names (2026-12-03): the word ON inside a quoted name, and names in single quotes
+    "a trigger on a column whose name holds the word on, its table dropped later": [
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, \"posted on date\" TEXT);\nCREATE TABLE kept (x TEXT);\nCREATE TRIGGER notes_dated AFTER UPDATE OF \"posted on date\" ON notes BEGIN SELECT 1; END;",
+        "DROP TABLE notes;",
+    ],
+    "an index whose name holds the word on, its table renamed later": [
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, d TEXT);\nCREATE INDEX \"notes on d\" ON notes (d);\nCREATE INDEX [by on] ON [notes] (id);",
+        "ALTER TABLE notes RENAME TO pages;",
+        "DROP TABLE pages;",
+    ],
+    "names in single quotes": [
+        "CREATE TABLE 'q t' (x TEXT);\nCREATE INDEX 'q i' ON 'q t' (x);\nCREATE VIEW 'summary' AS SELECT 1;\nCREATE TRIGGER 'q added' AFTER INSERT ON 'q t' BEGIN SELECT 1; END;",
+        "DROP VIEW 'summary';\nALTER TABLE 'q t' RENAME TO 'r t';",
+        "DROP TABLE 'r t';",
+    ],
+    "a trigger named like a table that is dropped": [
+        "CREATE TABLE legacy (x TEXT);\nCREATE TABLE other (y TEXT);\nCREATE TRIGGER legacy AFTER INSERT ON other BEGIN SELECT 1; END;",
+        "DROP TABLE legacy;",
+        "DROP TRIGGER legacy;",
+    ],
     # Views, triggers and virtual tables: looked for by name
     "a view, a trigger and a full-text table": [
         "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT);",
