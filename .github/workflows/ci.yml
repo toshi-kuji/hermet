@@ -16,7 +16,9 @@ name: CI
 
 # When it runs (2026-11-23, to cut usage time): not on pushes or PRs that change only files unrelated to these checks.
 # Unrelated: docs (README.md and so on; but the body text in examples/guide/content is input to the guide's generation, so it counts),
-# and other workflows (ci.yml itself and .github/actions count).
+# and other workflows. Three things under .github do count: ci.yml itself, .github/actions, and release.yml, which
+# publish-crates.test.sh reads (2026-12-02). A change to release.yml alone therefore runs all three jobs, not only that test:
+# the lists below are for the workflow as a whole.
 # The website (website/) is a site of its own, built by website.yml (with the crates of the same commit): a change there alone runs none of these.
 # Manual runs (workflow_dispatch) always run everything.
 #
@@ -32,6 +34,8 @@ on:
       - "examples/guide/content/**"
       - "!.github/workflows/**"
       - ".github/workflows/ci.yml"
+      # publish-crates.test.sh reads this file (the order of its steps, and which of them get the crates.io token)
+      - ".github/workflows/release.yml"
       - "!website/**"
   pull_request:
     # Same list as push
@@ -41,6 +45,8 @@ on:
       - "examples/guide/content/**"
       - "!.github/workflows/**"
       - ".github/workflows/ci.yml"
+      # publish-crates.test.sh reads this file (the order of its steps, and which of them get the crates.io token)
+      - ".github/workflows/release.yml"
       - "!website/**"
   workflow_dispatch:
     inputs:

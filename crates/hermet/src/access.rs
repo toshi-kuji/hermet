@@ -117,16 +117,27 @@ pub fn only_for_mistake(only_for: Option<&[Member]>, session_members: Option<&[M
     None
 }
 
-/// Where a guest who sent an `only_for` form goes back to after logging in: the page the form was sent from (the
-/// Referer's path and query, when the Referer is this site), or `/`. The form's own path is not a page.
-pub fn form_login_next(referer: Option<&str>, self_origin: &str) -> String {
+/// The page a form was sent from, as the request's Referer says it: its path and query, when the Referer is this
+/// site's (pages are served with `strict-origin-when-cross-origin`, so a form of this site carries it) and a path the
+/// login handler would take as `next` (LocalUrl). `None` when the Referer does not say it:
+///
+/// - there is none, or it is another site's;
+/// - it is the form's own address and no page answers there (`page_at_form` is false). The page a form shows again
+///   for refused input is the answer to the POST, so the browser shows it at the form's address, and the next
+///   submission from it carries that address: it names a place that answers 405 to a GET, not a page.
+pub fn form_sent_from<'a>(referer: Option<&'a str>, self_origin: &str, form_path: &str, page_at_form: bool) -> Option<&'a str> {
     referer
         .and_then(|r| r.strip_prefix(self_origin))
         .map(|rest| rest.split('#').next().unwrap_or(""))
-        // The same rule the login handler applies to `next` (LocalUrl): a path it would refuse is not sent
         .filter(|path| crate::LocalUrl::new(path).is_some())
-        .map(str::to_string)
-        .unwrap_or_else(|| "/".to_string())
+        .filter(|path| page_at_form || crate::page_path(path) != form_path)
+}
+
+/// Where a guest who sent an `only_for` form goes back to after logging in, from the Referer alone: the page the form
+/// was sent from, or `/`. The Gate also leaves out a Referer that is the form's own address with no page there
+/// ([`form_sent_from`]).
+pub fn form_login_next(referer: Option<&str>, self_origin: &str) -> String {
+    form_sent_from(referer, self_origin, "", true).unwrap_or("/").to_string()
 }
 
 #[cfg(test)]

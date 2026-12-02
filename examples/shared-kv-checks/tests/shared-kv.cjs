@@ -18,6 +18,9 @@
 //      and from the page its form shows again for input that is not accepted (422). On another page it gets the link
 //      to /login. (Before 2026-12-01 the path was kept as written and never equalled a request's: both showed
 //      /login/?next=/login, a link to the page it is on)
+//      The same form is also at /session, where no page answers (2026-12-02): on the page it shows again, the link
+//      comes back to the page the form was sent from, and there is none when that is the login page, the 422 page
+//      itself (a second refusal), or unknown.
 //
 // Usage (in examples/shared-kv-checks, with hermet on PATH): node tests/shared-kv.cjs
 const { spawn, spawnSync } = require("child_process");
@@ -129,6 +132,20 @@ const value = (text) => (text.match(/value=\[([^\]]*)\]/) || [])[1];
     const accepted = await post("/login", "name=ada", "application/x-www-form-urlencoded");
     check("the login form accepts a name (so the 422 above is the answer to its input, not to the path)", accepted.status === 303 && accepted.location === "/form-done", { status: accepted.status, location: accepted.location });
     check("another page: its Server Island gets the link to the login page, in the Gate's form, with the page to come back to", loginLink(island.text) === "/login?next=/island", { link: loginLink(island.text) });
+    // The same form at /session, where no page answers. The page it shows again is the login page, shown at /session:
+    // the link depends on where the form was sent from (the Referer; Node's fetch does not send one unless told to)
+    const session = async (referrer) => {
+      const r = await fetch(base + "/session", { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded" }, body: "name=", ...(referrer ? { referrer, referrerPolicy: "unsafe-url" } : {}) });
+      return { status: r.status, link: loginLink(await r.text()) };
+    };
+    const fromLogin = await session(base + "/login");
+    check("the login form at another path (/session), sent from the login page: the 422 page's Island gets no login link", fromLogin.status === 422 && fromLogin.link === "NONE", fromLogin);
+    const again = await session(base + "/session");
+    check("sent again from that 422 page (the browser shows it at /session): still no link, and not /login?next=/session", again.status === 422 && again.link === "NONE", again);
+    const fromIsland = await session(base + "/island?x=1");
+    check("sent from another page: the link comes back to that page, with its query", fromIsland.status === 422 && fromIsland.link === "/login?next=/island%3Fx%3D1", fromIsland);
+    const noReferer = await session(null);
+    check("sent with no Referer: where the visitor is cannot be known, so there is no link", noReferer.status === 422 && noReferer.link === "NONE", noReferer);
     const written = await fetch(base + "/login/", { redirect: "manual" });
     check("the path as the manifest writes it (/login/) is redirected to the page (308 to /login)", written.status === 308 && new URL(written.headers.get("location"), base).pathname === "/login", { status: written.status, location: written.headers.get("location") });
 

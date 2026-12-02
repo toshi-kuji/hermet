@@ -141,6 +141,9 @@ jobs:
   crates:
     needs: release
     runs-on: ubuntu-latest
+    # A run takes a few minutes. The waits for the index are bounded in the script (60 reads for a crate, each bounded in
+    # time); this bounds the job from outside as well. A job stopped here is run again: it passes over what is listed
+    timeout-minutes: 60
     permissions:
       contents: read
     env:

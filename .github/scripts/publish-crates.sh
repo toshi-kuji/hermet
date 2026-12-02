@@ -49,7 +49,9 @@ state() {
   local url body code line
   url=$(index_url "$1") || return 1
   body=$tmp/index-$1
-  if ! code=$(curl -s --retry 3 -o "$body" -w '%{http_code}' "$url"); then
+  # Bounded in time: an index that does not answer (packets dropped, not refused) would otherwise hold one read for as
+  # long as curl's defaults allow, and the wait below repeats the read. At most about 80 seconds for one read
+  if ! code=$(curl -s --connect-timeout 10 --max-time 20 --retry 3 --retry-max-time 60 -o "$body" -w '%{http_code}' "$url"); then
     echo "Could not reach the crates.io index for $1." >&2; return 1
   fi
   case "$code" in
@@ -65,16 +67,22 @@ state() {
 }
 
 wait_until_listed() {
-  local i s
+  local i s failed=0
   for ((i = 1; i <= tries; i++)); do
-    s=$(state "$1")
+    # A read that fails here (the index cannot be reached, or answers something else) is "not listed yet", not the end:
+    # the version is uploaded by now, and stopping would leave the crates after it unpublished for one bad answer
+    s=$(state "$1") || { s=unread; failed=$((failed + 1)); }
     case "$s" in
       listed) echo "$1 $version is listed on crates.io."; return 0 ;;
       yanked) echo "$1 $version is on crates.io and yanked: it cannot be installed. Release a new version." >&2; return 1 ;;
     esac
     [ "$i" -lt "$tries" ] && sleep "$pause"
   done
-  echo "$1 $version was uploaded, and the crates.io index did not list it after $tries reads. Run this job again later: it passes over what is listed." >&2
+  if [ "$failed" -gt 0 ]; then
+    echo "$1 $version was uploaded, and the crates.io index did not show it listed in $tries reads, $failed of which failed (the index could not be read). Run this job again later: it passes over what is listed." >&2
+  else
+    echo "$1 $version was uploaded, and the crates.io index did not list it after $tries reads. Run this job again later: it passes over what is listed." >&2
+  fi
   return 1
 }
 

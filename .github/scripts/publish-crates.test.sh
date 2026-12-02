@@ -6,12 +6,35 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
-port=$((20000 + RANDOM % 20000))
 mkdir -p "$work/index" "$work/bin"
-(cd "$work/index" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) &
+# The stand-in index: the system picks a free port (port 0) and the server says which, so a port in use on the machine
+# cannot make the cases fail. If it does not start, the test stops here and says so
+python3 -c 'import http.server, os, sys
+os.chdir(sys.argv[1])
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+with open(sys.argv[2] + ".tmp", "w") as f: f.write(str(server.server_address[1]))
+os.replace(sys.argv[2] + ".tmp", sys.argv[2])
+server.serve_forever()' "$work/index" "$work/port" >/dev/null 2>&1 &
 server=$!
 trap 'kill $server 2>/dev/null; rm -rf "$work"' EXIT
-for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && break; sleep 0.1; done
+for _ in $(seq 100); do [ -s "$work/port" ] && break; sleep 0.1; done
+port=$(cat "$work/port" 2>/dev/null || true)
+ready=0
+if [ -n "$port" ]; then
+  for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$port/" && { ready=1; break; }; sleep 0.1; done
+fi
+[ "$ready" = 1 ] || { echo "The stand-in index did not start (the python3 server above, on 127.0.0.1 and a port the system picks): no case was run." >&2; exit 1; }
+# A stand-in for curl, for the cases where a read of the index fails: it fails the reads numbered from CURL_FAIL_FROM to
+# CURL_FAIL_TO (counted over one run of the steps) as an index that cannot be reached, and is the real curl otherwise
+real_curl=$(command -v curl)
+cat > "$work/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+n=$(( $(cat "$CURL_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$CURL_COUNT"
+echo "$*" >> "$CURL_ARGS"
+if [ -n "${CURL_FAIL_FROM:-}" ] && [ "$n" -ge "$CURL_FAIL_FROM" ] && [ "$n" -le "${CURL_FAIL_TO:-$CURL_FAIL_FROM}" ]; then exit 7; fi
+exec "$REAL_CURL" "$@"
+STUB
+chmod +x "$work/bin/curl"
 
 # The stand-in for cargo. `cargo package` (the build of verify) succeeds, except in the mode unbuildable, and fails
 # if it is given the token. `cargo publish` follows CARGO_MODE: ok and unbuildable (lists the version at once), late
@@ -58,12 +81,12 @@ steps() {
 # run <name> <cargo mode> <expected exit> <expected number of cargo calls> [text the output must have]
 run() {
   local name=$1 mode=$2 want_exit=$3 want_calls=$4 want_text=${5:-}
-  : > "$work/calls"
+  : > "$work/calls"; : > "$work/curl-args"; rm -f "$work/curl-count"
   # The script's temporary files go under a folder of this test, which must be empty again when the steps have ended
   mkdir -p "$work/tmp"
   local out rc calls left
-  out=$(export TMPDIR="$work/tmp" PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=$mode \
-        VERSION=v9.9.9 CRATES_INDEX="${INDEX_URL:-http://127.0.0.1:$port}" INDEX_WAIT_TRIES=4 INDEX_WAIT_SECONDS=1
+  out=$(export TMPDIR="$work/tmp" PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=$mode REAL_CURL="$real_curl" CURL_COUNT="$work/curl-count" CURL_ARGS="$work/curl-args" \
+        VERSION=v9.9.9 CRATES_INDEX="${INDEX_URL:-http://127.0.0.1:$port}" INDEX_WAIT_TRIES="${WAIT_TRIES:-4}" INDEX_WAIT_SECONDS=1
         steps 2>&1)
   rc=$?
   calls=$(wc -l < "$work/calls" | tr -d ' ')
@@ -118,6 +141,29 @@ run "uploaded and never listed: stops after the bounded wait, the next crate is 
 reset
 run "cargo says the version already exists: taken for published" exists 0 8 "the index read before was behind"
 
+# One read of the index fails while a version is waited for (the third read of the run: the first after the first
+# upload). It is not the end of the wait: the next read lists the version, and all four are published
+reset
+CURL_FAIL_FROM=3 run "a read of the index fails during the wait: the wait goes on" ok 0 8 "hermet-cli 9.9.9 is listed"
+# Every read of the wait fails: stops after the bounded wait, and says the index could not be read
+reset
+CURL_FAIL_FROM=3 CURL_FAIL_TO=99 run "the index cannot be read during the whole wait: stops, the next crate is not published" ok 1 2 "did not show it listed in 4 reads, 4 of which failed"
+# The index is read but does not list the version, and one of the reads fails (the fourth of the run, the second of the
+# wait): the closing message counts the failed reads, whichever read came last
+reset
+CURL_FAIL_FROM=4 run "one read of the wait fails and the version is never listed: the message says how many reads failed" never 1 2 "did not show it listed in 4 reads, 1 of which failed"
+# A wait of no reads at all (INDEX_WAIT_TRIES=0) ends with the script's own message
+reset
+WAIT_TRIES=0 run "a wait of no reads: the script's own message" ok 1 2 "did not list it after 0 reads"
+# Every read of the index is bounded in time
+reset
+run "four published (for the reads of the index, looked at below)" ok 0 8
+if [ -s "$work/curl-args" ] && ! grep -v -e '--connect-timeout 10 --max-time 20 ' "$work/curl-args" | grep -q .; then
+  echo "ok    every read of the index has a connect timeout and a time limit"
+else
+  echo "FAIL  a read of the index without --connect-timeout and --max-time:"; sed 's/^/        /' "$work/curl-args"; failed=1
+fi
+
 reset
 run "cargo is refused: stops, the next crate is not published" refused 101 2
 
@@ -131,7 +177,7 @@ INDEX_URL="http://127.0.0.1:1" run "the index cannot be reached: stops, nothing 
 
 # verify does not build while the token is in the environment, whatever the workflow gives it
 reset; : > "$work/calls"
-out=$(PATH="$work/bin:$PATH" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=ok VERSION=v9.9.9 CRATES_INDEX="http://127.0.0.1:$port" \
+out=$(PATH="$work/bin:$PATH" REAL_CURL="$real_curl" CURL_COUNT="$work/curl-count" CURL_ARGS="$work/curl-args" CALLS="$work/calls" INDEX_DIR="$work/index" V=9.9.9 CARGO_MODE=ok VERSION=v9.9.9 CRATES_INDEX="http://127.0.0.1:$port" \
       CARGO_REGISTRY_TOKEN=stand-in bash "$here/publish-crates.sh" verify hermet-syntax 2>&1); rc=$?
 if [ "$rc" = 1 ] && [ ! -s "$work/calls" ] && grep -q -F "does not run with CARGO_REGISTRY_TOKEN set" <<< "$out"; then
   echo "ok    verify refuses to build with the token set"
