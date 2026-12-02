@@ -247,7 +247,10 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     // 1. Build the site. If a build of another profile wrote the public directory with other folders than the site has now, the build script runs again
     crate::rebuild_if_public_is_stale(root).map_err(|e| at(Step::Build)(format!("cannot write {}: {e}", crate::REBUILD_STAMP)))?;
     (opts.progress)(&format!("1. {}", cfg.build.join(" ")));
-    command(root, build, &mode, Some(lock)).map_err(at(Step::Build))?;
+    // The build command's own error (worker-build's, by default) comes without its stack backtrace (crate::tool_backtrace_off);
+    // the render program below is the site's code and is not given it
+    let build_env: Vec<(&str, &std::ffi::OsStr)> = mode.iter().copied().chain(crate::tool_backtrace_off().map(|(k, v)| (k, std::ffi::OsStr::new(v)))).collect();
+    command(root, build, &build_env, Some(lock)).map_err(at(Step::Build))?;
     // With no files to serve, hermet-build does not create .hermet/public
     fs::create_dir_all(public).map_err(|e| at(Step::Build)(format!("cannot create {}: {e}", public.display())))?;
     let _ = fs::remove_dir_all(staging);
