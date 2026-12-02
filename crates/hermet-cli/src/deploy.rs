@@ -565,11 +565,16 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
     let body = format!("{{\"override_scope\":true,\"override_existing_origin\":false,\"override_existing_dns_record\":false,\"origins\":{origins}}}");
     sent(api.call("PUT", &format!("{script}/domains/records"), &[], Body::Json(&body))).map_err(|why| {
         // A domain of this Worker with settings other than the ones sent (set in the dashboard: preview traffic, for
-        // example) may need an override, which is never sent
+        // example) needs an override, which is never sent: Cloudflare answers 409 (100116, "already in use by other
+        // custom domain"), though the domain is this Worker's own (seen on the real API, 2026-12-02). The way out that
+        // is named first keeps the site up: removing the domain from the Worker would take it down until the next deploy
         if own_changed.is_empty() {
             why
         } else {
-            format!("{why}. {} is this Worker's already, with settings other than a domain's defaults; hermet deploy does not write over an attached domain. Remove it from the Worker in the Cloudflare dashboard and deploy again", own_changed.join(", "))
+            format!(
+                "{why}. {} is this Worker's own custom domain, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. In the Cloudflare dashboard, set the domain back to production traffic only, then deploy again: the site stays up. Removing the domain from the Worker works too, but the site does not answer there until the next deploy",
+                own_changed.join(", ")
+            )
         }
     })?;
     Ok(listed("removed").into_iter().map(host).collect())

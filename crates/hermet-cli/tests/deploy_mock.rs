@@ -150,8 +150,9 @@ impl Mock {
                     let service = if id == "rec-taken" || id == "rec-unmarked" { "other-worker" } else { "with-domains" };
                     (200, format!("{{\"success\":true,\"errors\":[],\"result\":{{\"id\":\"{id}\",\"service\":\"{service}\"}}}}"))
                 } else if req.method == "PUT" && route.ends_with("/domains/records") && req.text().contains("refused.example.com") {
-                    // What Cloudflare answers when the list needs an override that was not sent
-                    (409, "{\"success\":false,\"errors\":[{\"code\":100117,\"message\":\"mock: the origin exists\"}],\"result\":null}".to_string())
+                    // What Cloudflare answers when the list needs an override that was not sent: the status, the code and
+                    // the text of the real API (2026-12-02), for another Worker's domain and for the Worker's own with other settings
+                    (409, "{\"success\":false,\"errors\":[{\"code\":100116,\"message\":\"Hostname 'refused.example.com' already in use by other custom domain. Either delete it, try a different hostname, or use the option 'override_existing_origin' to override.\"}],\"result\":null}".to_string())
                 } else if route == "GET /workers/subdomain" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
                 } else if route.ends_with("/secrets") {
@@ -646,7 +647,10 @@ fn custom_domains_against_a_mock_api() {
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
-    assert!(out.contains("Failed: custom domains (workers.dev and the preview URLs were not changed) (HTTP 409: mock: the origin exists (100117). mine.example.com is this Worker's already, with settings other than a domain's defaults"), "{out}");
+    assert!(out.contains("Failed: custom domains (workers.dev and the preview URLs were not changed) (HTTP 409: Hostname 'refused.example.com' already in use by other custom domain."), "{out}");
+    // The way out that keeps the site up comes first; removing the domain is named with what it costs
+    let hint = "(100116). mine.example.com is this Worker's own custom domain, with settings other than the ones Worker::domains gives (production traffic, no previews), and hermet deploy does not write over an attached domain. In the Cloudflare dashboard, set the domain back to production traffic only, then deploy again: the site stays up. Removing the domain from the Worker works too, but the site does not answer there until the next deploy)";
+    assert!(out.contains(hint), "{out}");
     let routes = mock.routes();
     assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"mine.example.com"},{"hostname":"refused.example.com"}]"#));
     assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "{routes:?}");

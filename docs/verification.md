@@ -66,6 +66,22 @@ If generation or a check fails, `.hermet/public` (including the HTML and `_heade
   - There is no such guarantee on Windows, or with build commands that close FDs themselves.
 - **Not restored**: the Worker build output (the folder of `main`, `build/`) is not restored. If a run stops in rendering, assembly or checks after the build succeeded, the Worker is the new build and `.hermet/public` is the previous one.
 
+## Custom domains, against the real API
+
+`Worker::domains` was run against Cloudflare's API on 2026-12-02 (the command built from `a261b83`; two throwaway Workers and two throwaway host names of a real zone, all removed afterwards). After each deploy the account's custom domains and the Worker's `workers.dev` setting were read back.
+
+| Case | Result |
+|---|---|
+| First deploy with one domain | Attached. `workers.dev` and the preview URLs off |
+| A second domain added to the list | Both attached |
+| The first taken out of the list | Removed; the result names it |
+| A deploy without `Worker::domains` | The attached domain stays |
+| Another Worker lists the first Worker's domain and a new name | Stops and names the Worker that has it. Neither name changes |
+| The list sent without an override for another Worker's domain | Cloudflare refuses it: 409, code 100116 |
+| The Worker's own domain with preview traffic turned on, then a deploy | Cloudflare refuses the list the same way (409, 100116). The deploy stops and says to set the domain back |
+
+Not run: a host name that has a DNS record of its own (the token of the check could not make a DNS record).
+
 ## The `_headers` rule limit and merging
 
 ### Why 100
@@ -138,3 +154,4 @@ The list of "since when" items left out of the README.
 | 2026-11-23 | Merges page rules when `_headers` has more than 100 rules |
 | 2026-11-23 | `[observability]` verified against the real API in the parity CI |
 | 2026-12-01 | The copy taken before static generation refuses a symbolic link at or in `.hermet/public` (before, it was followed) |
+| 2026-12-02 | `Worker::domains` run against the real API (above) |
