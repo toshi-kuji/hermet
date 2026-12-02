@@ -98,9 +98,12 @@ const USAGE: &str = "Usage:
       nothing. --check is --plan with an exit status: 1 while a file is not applied (for a deploy job to stop on).
       --mark-applied records the files as applied without running them, for a database whose tables were made from
       the same SQL some other way: every CREATE TABLE and CREATE INDEX of the files must be the same in the database,
-      or nothing is recorded (--plan with it shows the comparison only; what a later statement drops must be gone,
-      and a table a later statement alters must be there with the columns it adds, without the ones it drops). It is also the way onto a database with Wrangler's history and none of Hermet's, where the other
-      forms stop. --check and --mark-applied cannot be used together.
+      and every view, trigger and virtual table there under its name, or nothing is recorded (--plan with it shows
+      the comparison only; what a later statement drops must be gone, a table a later statement alters must be there
+      with the columns it adds, without the ones it drops, and a table whose foreign keys name what a later statement
+      renames is compared under the new names). Rows, and changes to a table that no file makes, are not checked.
+      It is also the way onto a database with Wrangler's history and none of Hermet's, where the other forms stop.
+      --check and --mark-applied cannot be used together.
       The database must exist (Hermet does not create D1 databases)
   deploy, secret put and d1 migrate need the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
   Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment variable, then the single

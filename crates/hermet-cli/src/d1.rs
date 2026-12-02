@@ -23,8 +23,9 @@
 //!   way (by hand, with `wrangler d1 execute`) from the same SQL. Before it writes a record it compares every
 //!   `CREATE TABLE` and `CREATE INDEX` of the files with the database's own definitions (`sqlite_master`): one that is
 //!   missing or differs stops everything, and nothing is written. A view, a trigger and a virtual table are looked for
-//!   by name (their text is not compared). Rows a file inserts are not checked, and are reported so. With `--plan` it
-//!   shows the comparison and writes nothing.
+//!   by name (their text is not compared). What a file drops and no file makes must be gone. Rows a file changes, and
+//!   an `ALTER` of a table no file makes, are not checked, and are reported so. With `--plan` it shows the comparison
+//!   and writes nothing.
 //! - `--check` is `--plan` with an exit status: 1 when a file is not applied yet, 0 when none is. For a deploy job that
 //!   must not go on while the database lacks a table the new Worker reads; it writes nothing, so applying stays a
 //!   decision someone makes.
@@ -33,7 +34,7 @@
 //! - `--mark-applied` compares every file, the recorded ones too, with the database as it is now, which is what all the files leave. What a later
 //!   statement drops must be gone. A table a later statement alters must be in the database (under its last name, with
 //!   the columns later statements add or rename to, without the ones they drop); only its definition is not compared
-//!   ([`compare`]). Checked against what a real SQLite holds after every prefix of 20 sets of files, the samples' own
+//!   ([`compare`]). Checked against what a real SQLite holds after every prefix of 37 sets of files, the samples' own
 //!   among them (tests/fixtures/mark-applied-sqlite.json).
 //!   What is inside quotes is compared exactly (a default `'a, b'` is not `'a,b'`).
 //! - SQLite rewrites a table's `REFERENCES` when the table it names is renamed, or a column it names is: the file's
@@ -361,7 +362,7 @@ pub(crate) fn other_object(statement: &str) -> Option<(Kind, String, Option<Stri
 }
 
 /// One foreign-key target in a table definition: `REFERENCES table` or `REFERENCES table(columns)`, the names without
-/// their quotes, and where the target (the table's name and the column list) is in the text.
+/// their quotes (`"…"`, `` `…` ``, `[…]`, `'…'`), and where the target (the table's name and the column list) is in the text.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Reference {
     pub(crate) table: String,
@@ -385,6 +386,22 @@ pub(crate) fn references(definition: &str) -> Vec<Reference> {
             Some('"' | '`' | '[') => {
                 let (name, after) = one_name(rest);
                 (name, definition.len() - after.len())
+            }
+            // SQLite takes a name in single quotes here too (`REFERENCES 'a'('id')`)
+            Some('\'') => {
+                let (mut name, mut chars) = (String::new(), rest[1..].char_indices().peekable());
+                while let Some((i, c)) = chars.next() {
+                    if c == '\'' {
+                        if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                            name.push(c);
+                            chars.next();
+                            continue;
+                        }
+                        return (name, from + 1 + i + 1);
+                    }
+                    name.push(c);
+                }
+                (name, definition.len())
             }
             _ => {
                 let end = rest.find([' ', '(', ')', ',', ';']).unwrap_or(rest.len());
@@ -415,7 +432,7 @@ pub(crate) fn references(definition: &str) -> Vec<Reference> {
             _ if definition.is_char_boundary(i)
                 && definition.get(i..i + WORD.len()).is_some_and(|w| w.eq_ignore_ascii_case(WORD))
                 && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
-                && matches!(bytes.get(i + WORD.len()), Some(b' ' | b'"' | b'`' | b'[')) =>
+                && matches!(bytes.get(i + WORD.len()), Some(b' ' | b'"' | b'`' | b'[' | b'\'')) =>
             {
                 let start = i + WORD.len() + usize::from(bytes[i + WORD.len()] == b' ');
                 let (table, mut end) = name_at(start);
@@ -473,22 +490,24 @@ fn with_references(definition: &str, renamed: impl Fn(&Reference) -> (String, Ve
     out
 }
 
-/// The names a foreign-key target has after the later statements: SQLite rewrites it by name, at every rename of a
-/// table called what the target names, and at every rename of a column of that table that the target lists.
-fn reference_after(reference: &Reference, later: &[&String]) -> (String, Vec<String>) {
-    let (mut table, mut columns) = (reference.table.clone(), reference.columns.clone());
+/// The names a foreign-key target has after the later statements, and whether any of them rewrote it: SQLite rewrites
+/// it by name, at every rename of a table called what the target names, and at every rename of a column of that table
+/// that the target lists. A rename away and back leaves the names it had, but SQLite has written them again (the
+/// table's in quotes), so "rewritten" is not "the names differ".
+fn reference_after(reference: &Reference, later: &[&String]) -> (String, Vec<String>, bool) {
+    let (mut table, mut columns, mut rewritten) = (reference.table.clone(), reference.columns.clone(), false);
     for statement in later {
         match changes(statement) {
-            Some(Change::RenameTable { from, to }) if from.eq_ignore_ascii_case(&table) => table = to,
+            Some(Change::RenameTable { from, to }) if from.eq_ignore_ascii_case(&table) => (table, rewritten) = (to, true),
             Some(Change::RenameColumn { table: on, from, to }) if on.eq_ignore_ascii_case(&table) => {
                 for column in columns.iter_mut().filter(|c| c.eq_ignore_ascii_case(&from)) {
-                    *column = to.clone();
+                    (*column, rewritten) = (to.clone(), true);
                 }
             }
             _ => {}
         }
     }
-    (table, columns)
+    (table, columns, rewritten)
 }
 
 /// What a statement does to a table or an index that an earlier statement made.
@@ -668,9 +687,10 @@ fn columns_of(definition: &str) -> Vec<String> {
 /// What marking a file as applied found: the names whose definition is the same in the database, the problems (missing,
 /// different), the names a later statement drops (not in the database by now: nothing to check), the tables a later
 /// statement alters (in the database; their definition is not compared), the views, triggers and virtual tables found
-/// by name (their text is not compared), and how many of its statements are none of these and so were not checked
-/// (rows; a `DROP` or an `ALTER` is not counted as checked itself, it is followed from the statement that made what
-/// it changes).
+/// by name (their text is not compared), and how many of its statements are none of these. That count is every
+/// other statement: the ones that change rows, which nothing checks, and each `DROP` and `ALTER`, which is followed
+/// from the statement that made what it changes (an `ALTER` of a table no file makes is not checked at all;
+/// [`compare_all`] checks a `DROP` of one).
 pub(crate) struct Compared {
     pub(crate) same: Vec<String>,
     pub(crate) problems: Vec<String>,
@@ -691,7 +711,7 @@ pub(crate) struct Compared {
 /// - A table whose columns later statements change: it must be in the database (under its last name), with each column
 ///   they add or rename to, and without each column they drop. Its definition is not compared, with one exception:
 ///   when no later statement drops a column, a definition still exactly as the file made it means the later
-///   statements were not run.
+///   statements were not run, unless they leave the column names as they were (a column renamed and renamed back).
 /// - An index on a table that is renamed later, or one of whose columns is: it must be in the database (SQLite
 ///   rewrites the index's text with the new names). On a table altered otherwise (a column added), or untouched: the
 ///   same definition.
@@ -701,7 +721,7 @@ pub(crate) struct Compared {
 ///   (SQLite quotes the names it writes).
 /// - A view, a trigger, a virtual table: in the database under its name, as what it is. Its text is not compared
 ///   (SQLite rewrites a view's and a trigger's when a table they name is renamed). One that a later statement drops, a
-///   trigger whose table is dropped, a virtual table renamed: gone under the name it left, unless made again.
+///   trigger whose table or view is dropped, a virtual table renamed: gone under the name it left, unless made again.
 ///
 /// Columns are read from the table's stored column list (`columns_of`): their names, not their types or defaults.
 ///
@@ -739,7 +759,8 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
                 (Kind::View, Some(Change::DropView(n))) | (Kind::Trigger, Some(Change::DropTrigger(n))) => n.eq_ignore_ascii_case(&name),
                 _ => false,
             };
-            let with_its_table = on.as_deref().and_then(|t| fate_of_table(t, &later).dropped_at);
+            // A trigger goes with what it is on: a table, or (an INSTEAD OF trigger) a view
+            let with_its_table = on.as_deref().and_then(|t| [fate_of_table(t, &later).dropped_at, later.iter().position(|s| matches!(changes(s), Some(Change::DropView(n)) if n.eq_ignore_ascii_case(t)))].into_iter().flatten().min());
             let mut left = fate.left.clone();
             if let Some(at) = [later.iter().position(dropped), with_its_table].into_iter().flatten().min() {
                 left.push((name.clone(), at));
@@ -831,8 +852,11 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
             // Untouched, or only renamed: the same definition under its last name. When a later statement renames
             // what one of its foreign keys names, SQLite has rewritten that target: the two are compared with every
             // target written one way, the file's under the names the later statements leave
-            let after = with_references(&as_made, |r| reference_after(r, &later));
-            if after == with_references(&as_made, |r| (r.table.clone(), r.columns.clone())) {
+            let after = with_references(&as_made, |r| {
+                let (table, columns, _) = reference_after(r, &later);
+                (table, columns)
+            });
+            if !references(&as_made).iter().any(|r| reference_after(r, &later).2) {
                 same_definition(&mut out, &last, &as_made);
             } else {
                 match in_database(&last) {
@@ -852,13 +876,18 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
         let list = |names: Vec<&String>| names.iter().map(|c| c.as_str()).collect::<Vec<_>>().join(", ");
         let columns = columns_of(&found);
         let has = |column: &String| columns.iter().any(|c| c.eq_ignore_ascii_case(column));
+        // What the later statements do to the column list may come to nothing (a column renamed and renamed back):
+        // then the definition as the file made it is what a database with every statement run holds
+        let made = columns_of(&as_made);
+        let made_has = |column: &String| made.iter().any(|c| c.eq_ignore_ascii_case(column));
+        let unchanged_columns = fate.present.iter().all(made_has) && !fate.absent.iter().any(made_has);
         let missing: Vec<&String> = fate.present.iter().filter(|c| !has(c)).collect();
         let lingering: Vec<&String> = fate.absent.iter().filter(|c| has(c)).collect();
         if !missing.is_empty() {
             out.problems.push(format!("{last} has no column {} in the database{made_as}; a later statement adds it or renames a column to it\n      database: {found}", list(missing)));
         } else if !lingering.is_empty() {
             out.problems.push(format!("{last} still has the column {} in the database{made_as}; a later statement drops or renames it\n      database: {found}", list(lingering)));
-        } else if !fate.column_dropped && found == as_made {
+        } else if !fate.column_dropped && found == as_made && !unchanged_columns {
             out.problems.push(format!("{last} is still defined in the database as this file made it{made_as}, though a later statement alters it: that statement was not run\n      database: {found}"));
         } else {
             out.altered_later.push(last);
@@ -869,15 +898,49 @@ pub(crate) fn compare(sql: &str, following: &[String], live: &[(String, String)]
 
 /// Compares every file with the database: (the file's name, what was found), in file order. Each file is compared
 /// with the statements of all the files after it as its `following`.
+///
+/// A `DROP` of something no statement before it makes (a table made by hand, which a file then drops) has no statement
+/// to be followed from: it is checked here, the name must be gone unless a later statement makes it again. An `ALTER`
+/// of such a table, and statements that change rows, are not checked (they are counted in `not_checked`).
 pub(crate) fn compare_all(files: &[Migration], live: &[(String, String)]) -> Vec<(String, Compared)> {
-    files
+    let all: Vec<(usize, String)> = files.iter().enumerate().flat_map(|(i, file)| statements(&file.sql).into_iter().map(move |s| (i, s))).collect();
+    // The name a statement makes: a table, an index, a view, a trigger, a virtual table, or a table renamed to it
+    let makes = |statement: &str, name: &str| {
+        definition(statement).is_some_and(|(n, _)| n.eq_ignore_ascii_case(name))
+            || other_object(statement).is_some_and(|(_, n, _)| n.eq_ignore_ascii_case(name))
+            || matches!(changes(statement), Some(Change::RenameTable { to, .. }) if to.eq_ignore_ascii_case(name))
+    };
+    let mut out: Vec<(String, Compared)> = files
         .iter()
         .enumerate()
         .map(|(i, file)| {
             let following: Vec<String> = files[i + 1..].iter().flat_map(|later| statements(&later.sql)).collect();
             (file.name.clone(), compare(&file.sql, &following, live))
         })
-        .collect()
+        .collect();
+    for (at, (file, statement)) in all.iter().enumerate() {
+        let (name, what) = match changes(statement) {
+            Some(Change::DropTable(n)) => (n, "table"),
+            Some(Change::DropIndex(n)) => (n, "index"),
+            Some(Change::DropView(n)) => (n, "view"),
+            Some(Change::DropTrigger(n)) => (n, "trigger"),
+            _ => continue,
+        };
+        if all[..at].iter().any(|(_, s)| makes(s, &name)) || all[at + 1..].iter().any(|(_, s)| makes(s, &name)) {
+            continue;
+        }
+        // In the database as what the statement drops (a trigger may share a table's name)
+        let found = live.iter().filter(|(n, _)| n.eq_ignore_ascii_case(&name)).filter_map(|(_, sql)| statements(sql).into_iter().next()).any(|s| match what {
+            "table" => definition(&s).is_some_and(|(_, d)| d.starts_with("CREATE TABLE ")) || matches!(other_object(&s), Some((Kind::VirtualTable, ..))),
+            "index" => definition(&s).is_some_and(|(_, d)| !d.starts_with("CREATE TABLE ")),
+            "view" => matches!(other_object(&s), Some((Kind::View, ..))),
+            _ => matches!(other_object(&s), Some((Kind::Trigger, ..))),
+        });
+        if found {
+            out[*file].1.problems.push(format!("the {what} {name} is still in the database, though a statement of this file drops it (no file makes it): that statement was not run"));
+        }
+    }
+    out
 }
 
 /// The request body that applies one file: a batch of its SQL and the record of it, as two elements (D1 applies a batch
@@ -984,7 +1047,7 @@ fn mark_applied(api: &Api, db: &str, files: &[Migration], plan: &Plan, has_histo
             if found.altered_later.is_empty() { String::new() } else { format!("; {} altered by a later statement: in the database, definition not compared ({})", found.altered_later.len(), found.altered_later.join(", ")) },
             if found.dropped_later.is_empty() { String::new() } else { format!("; {} dropped by a later statement, and gone ({})", found.dropped_later.len(), found.dropped_later.join(", ")) },
             if found.by_name.is_empty() { String::new() } else { format!("; {} in the database by name, text not compared ({})", found.by_name.len(), found.by_name.join(", ")) },
-            if found.not_checked > 0 { format!("; {} other statement(s) not checked (rows: that they are there is yours to know; an ALTER or a DROP is followed from what it changes)", found.not_checked) } else { String::new() }
+            if found.not_checked > 0 { format!("; {} other statement(s) not checked (rows, and changes to a table that no file makes: that they ran is yours to know)", found.not_checked) } else { String::new() }
         );
         for problem in &found.problems {
             println!("    {problem}");
@@ -1297,13 +1360,15 @@ mod tests {
     #[test]
     fn a_database_that_holds_less_than_the_files_leave_is_refused() {
         // (case, files applied): what --mark-applied does not see
-        // A view made again under its name with another text: a view is looked for by name, its text is not compared
-        const NOT_TOLD: [(&str, usize); 1] = [("a view dropped and made again with another text", 1)];
+        // - A view made again under its name with another text: a view is looked for by name, its text is not compared
+        // - A table renamed away and back, with only the first file run: the same tables as after all three, and the
+        //   texts differ only in the quotes SQLite writes around a name it renamed, which are not compared
+        const NOT_TOLD: [(&str, usize); 2] = [("a view dropped and made again with another text", 1), ("a table that others refer to is renamed away and back", 1)];
         let json = crate::json::Json::parse(include_str!("../tests/fixtures/mark-applied-sqlite.json")).unwrap();
         let mut wrong = Vec::new();
         let cases = json.get("cases").unwrap().list();
         // The samples' own files are among the cases
-        assert!(cases.len() >= 33 && cases.iter().filter(|c| c.get("name").and_then(|n| n.str()).is_some_and(|n| n.starts_with("examples/"))).count() == 3);
+        assert!(cases.len() >= 37 && cases.iter().filter(|c| c.get("name").and_then(|n| n.str()).is_some_and(|n| n.starts_with("examples/"))).count() == 3);
         for case in cases {
             let name = case.get("name").unwrap().str().unwrap();
             let files: Vec<String> = case.get("files").unwrap().list().iter().map(|f| f.str().unwrap().to_string()).collect();
@@ -1452,7 +1517,7 @@ mod tests {
         let later = ["ALTER TABLE a RENAME TO b".to_string(), "ALTER TABLE b RENAME COLUMN id TO code".to_string(), "ALTER TABLE b RENAME COLUMN n TO m".to_string(), "ALTER TABLE b RENAME TO \"c d\"".to_string()];
         let later: Vec<&String> = later.iter().collect();
         let as_made = def("CREATE TABLE child (x REFERENCES a(id), y REFERENCES other(id))");
-        assert_eq!(with_references(&as_made, |r| reference_after(r, &later)), "CREATE TABLE child(x REFERENCES \"c d\"(\"code\"),y REFERENCES \"other\"(\"id\"))");
+        assert_eq!(with_references(&as_made, |r| { let (t, c, _) = reference_after(r, &later); (t, c) }), "CREATE TABLE child(x REFERENCES \"c d\"(\"code\"),y REFERENCES \"other\"(\"id\"))");
 
         // In compare: the database after the renames is the same; before them, or with another target, it is not
         let files = ["CREATE TABLE a (id INTEGER PRIMARY KEY, n INT);\nCREATE TABLE child (x REFERENCES a(id), y TEXT DEFAULT 'a, b')".to_string()];
@@ -1467,6 +1532,54 @@ mod tests {
         // With no rename later, a target quoted another way is still a difference, as before
         let found = compare(&files[0], &[], &[("a".to_string(), "CREATE TABLE a (id INTEGER PRIMARY KEY, n INT)".to_string()), ("child".to_string(), "CREATE TABLE child (x REFERENCES \"a\"(id), y TEXT DEFAULT 'a, b')".to_string())]);
         assert_eq!(found.problems.len(), 1, "{:?}", found.problems);
+    }
+
+    /// The review of 940b065: a round trip of a name, single quotes, a trigger on a view, a DROP of what no file makes.
+    #[test]
+    fn round_trips_single_quotes_and_what_no_file_makes() {
+        let migrations = |files: &[&str]| files.iter().enumerate().map(|(i, sql)| m(i as u64 + 1, &format!("{:04}_file.sql", i + 1), sql)).collect::<Vec<_>>();
+        let live = |rows: &[(&str, &str)]| rows.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect::<Vec<_>>();
+        let problems = |files: &[&str], rows: &[(&str, &str)]| compare_all(&migrations(files), &live(rows)).into_iter().flat_map(|(_, f)| f.problems).collect::<Vec<_>>();
+
+        // A table renamed away and back: SQLite leaves the target in quotes. Rewritten, though the names are the same
+        let files = ["CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (x REFERENCES a(id));", "ALTER TABLE a RENAME TO tmp;", "ALTER TABLE tmp RENAME TO a;"];
+        assert!(problems(&files, &[("a", "CREATE TABLE \"a\" (id INTEGER PRIMARY KEY)"), ("child", "CREATE TABLE child (x REFERENCES \"a\"(id))")]).is_empty());
+        let reference = &references("CREATE TABLE child(x REFERENCES a(id))")[0];
+        let later = ["ALTER TABLE a RENAME TO tmp".to_string(), "ALTER TABLE tmp RENAME TO a".to_string()];
+        assert_eq!(reference_after(reference, &later.iter().collect::<Vec<_>>()), ("a".to_string(), vec!["id".to_string()], true));
+        assert!(!reference_after(reference, &[&"ALTER TABLE other RENAME TO a2".to_string()]).2);
+
+        // A column renamed and renamed back: the definition as the file made it is what every statement run leaves
+        let files = ["CREATE TABLE a (id INTEGER PRIMARY KEY);", "ALTER TABLE a RENAME COLUMN id TO tmp;", "ALTER TABLE a RENAME COLUMN tmp TO id;"];
+        assert!(problems(&files, &[("a", "CREATE TABLE a (id INTEGER PRIMARY KEY)")]).is_empty());
+        // Not so for a column added: as made means the ALTER was not run
+        let p = problems(&["CREATE TABLE a (id INTEGER PRIMARY KEY);", "ALTER TABLE a ADD COLUMN n INT;"], &[("a", "CREATE TABLE a (id INTEGER PRIMARY KEY)")]);
+        assert!(p.len() == 1 && p[0].contains("has no column n"), "{p:?}");
+
+        // Single quotes around a target's names
+        let targets = references("CREATE TABLE child(x REFERENCES 'a'(id),y REFERENCES 'it''s'('i d'),z REFERENCES a('id'))").into_iter().map(|r| (r.table, r.columns)).collect::<Vec<_>>();
+        assert_eq!(targets, [("a".to_string(), vec!["id".to_string()]), ("it's".to_string(), vec!["i d".to_string()]), ("a".to_string(), vec!["id".to_string()])]);
+
+        // An INSTEAD OF trigger goes with its view
+        let files = ["CREATE TABLE a (id);\nCREATE VIEW v AS SELECT id FROM a;\nCREATE TRIGGER t INSTEAD OF INSERT ON v BEGIN SELECT 1; END;", "DROP VIEW v;"];
+        assert!(problems(&files, &[("a", "CREATE TABLE a (id)")]).is_empty());
+        let p = problems(&files, &[("a", "CREATE TABLE a (id)"), ("t", "CREATE TRIGGER t INSTEAD OF INSERT ON v BEGIN SELECT 1; END")]);
+        assert!(p.len() == 1 && p[0].starts_with("the trigger t is still in the database"), "{p:?}");
+
+        // A DROP of what no file makes (made by hand): it must be gone. As what it is: a trigger of the name is not the table
+        let files = ["CREATE TABLE kept (id);", "DROP TABLE IF EXISTS legacy;\nDROP VIEW old_view;\nDROP INDEX old_index;\nDROP TRIGGER old_trigger;\nALTER TABLE by_hand ADD COLUMN y INT;"];
+        let kept = ("kept", "CREATE TABLE kept (id)");
+        assert!(problems(&files, &[kept]).is_empty());
+        assert!(problems(&files, &[kept, ("legacy", "CREATE TRIGGER legacy AFTER INSERT ON kept BEGIN SELECT 1; END")]).is_empty());
+        let p = problems(&files, &[kept, ("legacy", "CREATE TABLE legacy (x)"), ("old_view", "CREATE VIEW old_view AS SELECT 1"), ("old_index", "CREATE INDEX old_index ON kept (id)"), ("old_trigger", "CREATE TRIGGER old_trigger AFTER INSERT ON kept BEGIN SELECT 1; END")]);
+        assert_eq!(p.len(), 4, "{p:?}");
+        assert!(p[0].starts_with("the table legacy is still in the database, though a statement of this file drops it (no file makes it)") && p[1].starts_with("the view old_view") && p[2].starts_with("the index old_index") && p[3].starts_with("the trigger old_trigger"), "{p:?}");
+        // One that a file makes is told once, from the statement that made it; one made again later is not told
+        let p = problems(&["CREATE TABLE t (x);", "DROP TABLE t;"], &[("t", "CREATE TABLE t (x)")]);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(problems(&["DROP TABLE IF EXISTS t;\nCREATE TABLE t (x);"], &[("t", "CREATE TABLE t (x)")]).is_empty());
+        // The ALTER of a table no file makes is counted as not checked, with the four DROPs
+        assert_eq!(compare_all(&migrations(&files), &live(&[kept]))[1].1.not_checked, 5);
     }
 
     /// Views, triggers and virtual tables are read by name, and a trigger's body is not counted as statements (#54).

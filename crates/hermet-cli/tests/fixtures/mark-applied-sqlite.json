@@ -705,6 +705,171 @@
    ]
   },
   {
+   "name": "a table that others refer to is renamed away and back",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (x REFERENCES a(id));",
+    "ALTER TABLE a RENAME TO tmp;",
+    "ALTER TABLE tmp RENAME TO a;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES a(id))"
+     ]
+    ],
+    [
+     [
+      "tmp",
+      "CREATE TABLE \"tmp\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES \"tmp\"(id))"
+     ]
+    ],
+    [
+     [
+      "a",
+      "CREATE TABLE \"a\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES \"a\"(id))"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "a column renamed and renamed back",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (x REFERENCES a(id));",
+    "ALTER TABLE a RENAME COLUMN id TO tmp;",
+    "ALTER TABLE a RENAME COLUMN tmp TO id;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES a(id))"
+     ]
+    ],
+    [
+     [
+      "a",
+      "CREATE TABLE a (tmp INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES a(tmp))"
+     ]
+    ],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES a(id))"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "targets in single quotes",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (x REFERENCES 'a'(id), y REFERENCES 'a'('id'));\nCREATE TABLE other (z REFERENCES a('id'));",
+    "ALTER TABLE a RENAME TO b;",
+    "ALTER TABLE b RENAME COLUMN id TO code;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES 'a'(id), y REFERENCES 'a'('id'))"
+     ],
+     [
+      "other",
+      "CREATE TABLE other (z REFERENCES a('id'))"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES \"b\"(id), y REFERENCES \"b\"('id'))"
+     ],
+     [
+      "other",
+      "CREATE TABLE other (z REFERENCES \"b\"('id'))"
+     ]
+    ],
+    [
+     [
+      "b",
+      "CREATE TABLE \"b\" (code INTEGER PRIMARY KEY)"
+     ],
+     [
+      "child",
+      "CREATE TABLE child (x REFERENCES \"b\"(code), y REFERENCES \"b\"(\"code\"))"
+     ],
+     [
+      "other",
+      "CREATE TABLE other (z REFERENCES \"b\"(\"code\"))"
+     ]
+    ]
+   ]
+  },
+  {
+   "name": "an INSTEAD OF trigger on a view dropped later",
+   "files": [
+    "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE VIEW v AS SELECT id FROM a;\nCREATE TRIGGER v_insert INSTEAD OF INSERT ON v BEGIN SELECT 1; END;",
+    "DROP VIEW v;"
+   ],
+   "states": [
+    [],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ],
+     [
+      "v",
+      "CREATE VIEW v AS SELECT id FROM a"
+     ],
+     [
+      "v_insert",
+      "CREATE TRIGGER v_insert INSTEAD OF INSERT ON v BEGIN SELECT 1; END"
+     ]
+    ],
+    [
+     [
+      "a",
+      "CREATE TABLE a (id INTEGER PRIMARY KEY)"
+     ]
+    ]
+   ]
+  },
+  {
    "name": "a view, a trigger and a full-text table",
    "files": [
     "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT);",

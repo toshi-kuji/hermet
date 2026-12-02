@@ -110,6 +110,25 @@ CASES = {
         "ALTER TABLE a RENAME TO b;\nCREATE TABLE child (x REFERENCES b(id));",
         "ALTER TABLE b RENAME TO c;",
     ],
+    "a table that others refer to is renamed away and back": [
+        "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (x REFERENCES a(id));",
+        "ALTER TABLE a RENAME TO tmp;",
+        "ALTER TABLE tmp RENAME TO a;",
+    ],
+    "a column renamed and renamed back": [
+        "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (x REFERENCES a(id));",
+        "ALTER TABLE a RENAME COLUMN id TO tmp;",
+        "ALTER TABLE a RENAME COLUMN tmp TO id;",
+    ],
+    "targets in single quotes": [
+        "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE TABLE child (x REFERENCES 'a'(id), y REFERENCES 'a'('id'));\nCREATE TABLE other (z REFERENCES a('id'));",
+        "ALTER TABLE a RENAME TO b;",
+        "ALTER TABLE b RENAME COLUMN id TO code;",
+    ],
+    "an INSTEAD OF trigger on a view dropped later": [
+        "CREATE TABLE a (id INTEGER PRIMARY KEY);\nCREATE VIEW v AS SELECT id FROM a;\nCREATE TRIGGER v_insert INSTEAD OF INSERT ON v BEGIN SELECT 1; END;",
+        "DROP VIEW v;",
+    ],
     # Views, triggers and virtual tables: looked for by name
     "a view, a trigger and a full-text table": [
         "CREATE TABLE posts (id INTEGER PRIMARY KEY, body TEXT);",
