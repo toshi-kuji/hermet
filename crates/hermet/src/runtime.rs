@@ -2567,6 +2567,33 @@ impl App {
         self.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, next)))
     }
 
+    /// The login link an Island may show on the page a form shows again for input it did not accept (422), and where it
+    /// comes back to. That page is not at the form's address in general: the form at `/session` may be on the page
+    /// `/login`. So the page is taken from where the form was sent from (the Referer's path and query, when it is this
+    /// site's: pages are served with `strict-origin-when-cross-origin`, so a form of this site carries it). Without it,
+    /// the form's own address when a page answers there (`page_at_form`), or the top page: a form's path with no page
+    /// would answer 405 to the GET after logging in.
+    ///
+    /// `None` without a login page, and when the form is the login page's own or was sent from the login page: the
+    /// link would lead to the page it is on.
+    fn form_login_link(&self, form_path: &str, form_next: &str, page_at_form: bool, referer: Option<&str>, self_origin: &str) -> Option<Url> {
+        let login = self.login.as_ref()?;
+        let sent_from = referer
+            .and_then(|r| r.strip_prefix(self_origin))
+            .map(|rest| rest.split('#').next().unwrap_or(""))
+            // The same rule the login handler applies to `next` (LocalUrl): a path it would refuse is not sent
+            .filter(|path| crate::LocalUrl::new(path).is_some());
+        let next = match sent_from {
+            Some(page) => page.to_string(),
+            None if page_at_form => form_next.to_string(),
+            None => "/".to_string(),
+        };
+        if login.as_str() == form_path || login.as_str() == crate::page_path(&next) {
+            return None;
+        }
+        Url::local(&login_location(login, &next))
+    }
+
     /// Picks the one page or public text that answers GET for `path`. The one whose fixed segment comes first wins,
     /// regardless of registration order or kind (`crate::best_match`; 2026-11-19). The Gate and the Renderer both go through here.
     fn find_get(&self, path: &str) -> Option<(GetRoute<'_>, RouteParams)> {
@@ -3143,6 +3170,9 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     // Without only_for the session is read later, after the body's size and type are checked: a request refused for
     // those costs no KV reads, as before
     let cookie_header = headers.get("cookie")?;
+    // Where the form was sent from: for the guest sent to log in, and for the login link of the page shown again for
+    // input that is not accepted. Read here, before the body is (the headers borrow the request)
+    let referer = headers.get("referer")?;
     let only_for = match &route {
         Kind::Form(f) => f.only_for.as_deref(),
         Kind::Api(_, only_for) => *only_for,
@@ -3152,7 +3182,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
         let (id, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
         // A form (not an API) on a site with a login page sends a guest there, to come back to the page the form was on
         let guest_to = match (&route, &app.login) {
-            (Kind::Form(_), Some(login)) => Some(login_location(login, &crate::form_login_next(headers.get("referer")?.as_deref(), &self_origin))),
+            (Kind::Form(_), Some(login)) => Some(login_location(login, &crate::form_login_next(referer.as_deref(), &self_origin))),
             _ => None,
         };
         if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), guest_to)? {
@@ -3188,7 +3218,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     match handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.purge_queue }, session, body).await {
         Ok(response) if is_form => form_redirect_guard(app, path, response),
         Ok(response) => Ok(response),
-        Err(Reject::Invalid(page)) if is_form => invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1).await,
+        Err(Reject::Invalid(page)) if is_form => invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, referer.as_deref(), &self_origin).await,
         Err(reject) => reject_response(path, reject),
     }
 }
@@ -3203,7 +3233,18 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
 /// changes the session (`sessions().set`, `start`, `end`) and then answers `Reject::Invalid` shows Islands of the
 /// session before. They run once more for this response, like on any page view: an Island that writes (one that records
 /// a view) writes for a refused input too.
-async fn invalid_response(app: &App, env: &Env, url: &worker::Url, path: &str, page: InvalidPage, session: Option<Session>, cookie_header: Option<String>) -> Result<Response> {
+#[allow(clippy::too_many_arguments)]
+async fn invalid_response(
+    app: &App,
+    env: &Env,
+    url: &worker::Url,
+    path: &str,
+    page: InvalidPage,
+    session: Option<Session>,
+    cookie_header: Option<String>,
+    referer: Option<&str>,
+    self_origin: &str,
+) -> Result<Response> {
     if let Some(twice) = registered_twice(&page.islands) {
         console_error!("POST {path}: the Server Island \"{twice}\" is registered twice on the page shown for input that was not accepted");
         return plain(500, "Internal Server Error");
@@ -3216,13 +3257,12 @@ async fn invalid_response(app: &App, env: &Env, url: &worker::Url, path: &str, p
             return plain(500, "Internal Server Error");
         }
     };
-    // The login link an Island may show comes back to this address (path and query, as on a page), which the form's page
-    // has (a form's path with no page would answer 405 to the GET: such a site gives its Islands nothing that needs the link)
-    let next = match url.query() {
+    // The login link an Island may show comes back to the page the form was sent from (App::form_login_link)
+    let form_next = match url.query() {
         Some(q) => format!("{path}?{q}"),
         None => path.to_string(),
     };
-    let login_url = app.login_link(&path, &next);
+    let login_url = app.form_login_link(path, &form_next, app.find(path).is_some(), referer, self_origin);
     let t0 = now_ms();
     let timeout = app.island_timeout;
     let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
@@ -3971,5 +4011,32 @@ mod tests {
         assert_eq!(App::new(&GENERATED).login("/").login.as_ref().map(Url::as_str), Some("/"));
         // Without a login page there is no link
         assert_eq!(App::new(&GENERATED).login_link("/products", "/products"), None);
+    }
+
+    /// On the page a form shows again for input it did not accept, the login link comes back to the page the form was
+    /// sent from, and there is none when that page, or the form itself, is the login page.
+    #[test]
+    fn the_page_shown_again_for_refused_input_links_to_login_from_the_page_the_form_was_on() {
+        let app = App::new(&GENERATED).login("/login");
+        let origin = "https://shop.example";
+        let link = |form: &str, page_at_form: bool, referer: Option<&str>| app.form_login_link(form, form, page_at_form, referer, origin).map(|u| u.as_str().to_string());
+        // The login form posted to another path than the login page: no link to the page it is on
+        // (it was /login?next=/session, and GET /session answers 405)
+        assert_eq!(link("/session", false, Some("https://shop.example/login")), None);
+        assert_eq!(link("/session", false, Some("https://shop.example/login?next=/members")), None);
+        assert_eq!(link("/session", false, Some("https://shop.example/login/#form")), None);
+        // The login form posted to the login page's own path, with or without a Referer
+        assert_eq!(link("/login", true, Some("https://shop.example/login")), None);
+        assert_eq!(link("/login", true, None), None);
+        // Another form: back to the page it was sent from, with its query and without its fragment
+        assert_eq!(link("/contact/send", false, Some("https://shop.example/contact?topic=order#form")).as_deref(), Some("/login?next=/contact%3Ftopic%3Dorder"));
+        // No Referer, or one that is not this site's or not a path the login handler would take: the form's own address
+        // when a page answers there, the top page when none does
+        for referer in [None, Some("https://other.example/contact"), Some("https://shop.example.evil/contact"), Some("https://shop.example//evil.example")] {
+            assert_eq!(link("/contact", true, referer).as_deref(), Some("/login?next=/contact"), "{referer:?}");
+            assert_eq!(link("/contact/send", false, referer).as_deref(), Some("/login?next=/"), "{referer:?}");
+        }
+        // Without a login page there is no link
+        assert_eq!(App::new(&GENERATED).form_login_link("/contact", "/contact", true, Some("https://shop.example/contact"), origin), None);
     }
 }

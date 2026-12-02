@@ -768,6 +768,10 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     // `from` is looked at as it is (not through a link): `read_dir` below would follow one
     let ft = fs::symlink_metadata(from)?.file_type();
+    if ft.is_file() {
+        // Said as what it is: `not_copied` is for an entry, where a file is what is expected
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is a file where a folder is expected. Remove it and run again", from.display())));
+    }
     if !ft.is_dir() {
         return Err(not_copied(from, ft));
     }
@@ -1488,7 +1492,7 @@ mod tests {
     #[test]
     fn keep_previous_refuses_a_public_folder_that_is_a_link_or_a_file() {
         use std::os::unix::fs::symlink;
-        let cases: [(&str, &str); 4] = [("to-folder", "a symbolic link"), ("to-file", "a symbolic link"), ("to-nothing", "a symbolic link"), ("a-file", "neither a regular file nor a folder")];
+        let cases: [(&str, &str); 4] = [("to-folder", "a symbolic link"), ("to-file", "a symbolic link"), ("to-nothing", "a symbolic link"), ("a-file", "is a file where a folder is expected")];
         for (case, said) in cases {
             let root = tmp(&format!("public-is-{case}"));
             let hermet = root.join(".hermet");

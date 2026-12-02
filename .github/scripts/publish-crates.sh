@@ -67,14 +67,20 @@ state() {
 wait_until_listed() {
   local i s
   for ((i = 1; i <= tries; i++)); do
-    s=$(state "$1")
+    # A read that fails here (the index cannot be reached, or answers something else) is "not listed yet", not the end:
+    # the version is uploaded by now, and stopping would leave the crates after it unpublished for one bad answer
+    s=$(state "$1") || s=unread
     case "$s" in
       listed) echo "$1 $version is listed on crates.io."; return 0 ;;
       yanked) echo "$1 $version is on crates.io and yanked: it cannot be installed. Release a new version." >&2; return 1 ;;
     esac
     [ "$i" -lt "$tries" ] && sleep "$pause"
   done
-  echo "$1 $version was uploaded, and the crates.io index did not list it after $tries reads. Run this job again later: it passes over what is listed." >&2
+  if [ "$s" = unread ]; then
+    echo "$1 $version was uploaded, and the crates.io index could not be read to see it listed ($tries reads). Run this job again later: it passes over what is listed." >&2
+  else
+    echo "$1 $version was uploaded, and the crates.io index did not list it after $tries reads. Run this job again later: it passes over what is listed." >&2
+  fi
   return 1
 }
 

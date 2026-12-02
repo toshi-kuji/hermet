@@ -32,6 +32,8 @@ on:
       - "examples/guide/content/**"
       - "!.github/workflows/**"
       - ".github/workflows/ci.yml"
+      # publish-crates.test.sh reads this file (the order of its steps, and which of them get the crates.io token)
+      - ".github/workflows/release.yml"
       - "!website/**"
   pull_request:
     # Same list as push
@@ -41,6 +43,8 @@ on:
       - "examples/guide/content/**"
       - "!.github/workflows/**"
       - ".github/workflows/ci.yml"
+      # publish-crates.test.sh reads this file (the order of its steps, and which of them get the crates.io token)
+      - ".github/workflows/release.yml"
       - "!website/**"
   workflow_dispatch:
     inputs:
