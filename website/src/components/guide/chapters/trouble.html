@@ -84,6 +84,10 @@
 <td data-label="What to check and how to fix it">Update Hermet to 0.2.1 or later. Before that, <code>Purge::Page</code> for such a path reported success and purged nothing. Until you update, purge by tag (<code>Purge::Tag</code>).</td>
 </tr>
 <tr>
+<td>After updating to 0.3.0, <code>cloudflare.rs</code> does not compile: <code>no method named `compatibility_date` found for struct `Config`</code>, or the same for <code>d1</code>, <code>kv</code>, <code>r2</code>, <code>var</code> or <code>crons</code></td>
+<td data-label="What to check and how to fix it">The settings were renamed in 0.3.0 to follow Cloudflare's own configuration file. The compatibility date moves to the Worker (<code>Worker::new("my-site").compatibility_date("…")</code>), storage and values become <code>.env(DB, bindings::d1().id("…"))</code> and <code>.env("NAME", bindings::text("…"))</code>, and cron becomes <code>.triggers([triggers::scheduled("…")])</code>. The README has the full table under "The settings, and how they follow Cloudflare's <code>cloudflare.config.ts</code>". What is sent to Cloudflare does not change.</td>
+</tr>
+<tr>
 <td>On your own domain, the browser console says <code>Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/…' violates the following Content Security Policy directive</code></td>
 <td data-label="What to check and how to fix it">Cloudflare Web Analytics adds this script on a domain that Cloudflare proxies, and the page's policy refuses it. The site works; only the measurement is missing. To use Web Analytics, add <code>.web_analytics()</code> to the mode in <code>cloudflare.rs</code> and deploy (see <a href="/guide/deploy">Deploying</a>). If you do not want it, turn Web Analytics off for the domain in the Cloudflare dashboard.</td>
 </tr>
