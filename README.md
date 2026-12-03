@@ -204,7 +204,7 @@ You choose when and where HTML is rendered for each page. Static generation is a
 | Server Islands, members-only pages (`only_for`), `redirect_with` | Supported | Not supported | Not supported |
 | Client Islands | Supported | Supported (the Worker build writes their JS) | They run on the generated page, but the render package cannot emit their JS |
 | Images and fonts under `static/` | Supported | Supported | Not supported in the render package yet |
-| Rendering code in the production Wasm | Yes | Yes (the same pages are built for the Worker) | No |
+| Rendering code in the production Wasm | Yes | No for a page given as `Page::at(pattern, load)` (its `load` and the templates only it uses are left out of the Worker); a `PageBody` is kept | No |
 | Files at a fixed URL (`/favicon.ico`, `/robots.txt` and the like) | Supported (`public/`) | Supported (`public/`; also from the post-processing step or the render program) | Supported (`public/` of the site, not of the render package; also from the post-processing step or the render program) |
 | Node.js and Wrangler needed to build | No | No | No |
 | Sample | `examples/shop`, `examples/law` | `examples/prerender-worker` | `examples/guide` |
@@ -216,7 +216,7 @@ There are three ways to develop: without a local Worker (A), with `hermet dev` (
 | | A. Develop without a local Worker | B. `hermet dev` | C. `wrangler dev` |
 |---|---|---|---|
 | Wrangler (and Node.js) on the developer's machine | Not needed | Not needed | Needed |
-| What you can check locally | `hermet check` (`--deploy`, `--full`), `cargo test`, `hermet build` (static generation included), the public-directory check (`hermet-check-public`), and the generated HTML (`.hermet/public`) | Everything in A, plus the Worker's responses (routes, redirects, 404s, middleware, Islands, forms), responses with `_headers` and `_redirects` applied, statically generated pages, D1, KV and R2 with local data, and the site's own caching and purging (which pages are cached, that a write purges them) on local stand-ins | Everything in A, plus the Worker's responses, responses with `_headers` applied, Service Workers, R2, and statically generated pages |
+| What you can check locally | `hermet check` (`--deploy`, `--full`), `cargo test`, `hermet build` (static generation included), the public-directory check (`hermet check-public`), and the generated HTML (`.hermet/public`) | Everything in A, plus the Worker's responses (routes, redirects, 404s, middleware, Islands, forms), responses with `_headers` and `_redirects` applied, statically generated pages, D1, KV and R2 with local data, and the site's own caching and purging (which pages are cached, that a write purges them) on local stand-ins | Everything in A, plus the Worker's responses, responses with `_headers` applied, Service Workers, R2, and statically generated pages |
 | Where you verify the Worker's behavior | On Cloudflare, after deploying | In `hermet dev`; what Cloudflare itself does (its cache, the purge rate limit, D1, KV and R2 as services) after deploying; see [Local vs. production](#local-vs-production) | In local `wrangler dev` (Workers Cache and purge only after deploying; see [Local vs. production](#local-vs-production)) |
 | Sites it serves | Any | Sites with D1, KV, R2, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`) | Any |
 
@@ -238,7 +238,7 @@ The samples (shop, law, guide) use neither Node.js nor Wrangler in CI, for build
 hermet check                  # configuration, templates, CSS, Client Island JS (the site's own code is not compiled)
 hermet build                  # builds mode default (and runs static generation when the site uses it), without a token
 cargo test                    # the parts of the site that run natively
-hermet-check-public           # checks all of .hermet/public before it is served
+hermet check-public           # checks all of .hermet/public before it is served
 ```
 
 When the site does not compile, the error is the compiler's (`error[E…]`, with the file and the line). worker-build then ends with a few lines of its own ("Compiling your crate to WebAssembly failed", and the command it ran), and `hermet` with `Failed: build`. worker-build's stack backtrace is not printed, even with `RUST_BACKTRACE` set: it says nothing about the site. `RUST_LIB_BACKTRACE=1 hermet build` shows it.
