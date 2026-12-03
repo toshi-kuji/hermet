@@ -4,12 +4,14 @@
 //!   Client Island with `await import("uplot")`. The policy stays as it is: scripts by hash only, and Trusted Types.
 //! - A Client Island whose JS is loaded when it is about to be used (`<script for="x-reveal" load="hover">`): on the
 //!   first hover, keyboard focus or touch, not with the page.
+//! - A Client Island whose JS is only on the pages that have its element (`<script for="x-chart">`): a page rendered on
+//!   request, a page generated at build time, and a page whose Server Island returns the element after the page's
+//!   `<head>` was sent.
 
 pub mod components;
 pub mod pages;
 
-#[cfg(target_arch = "wasm32")]
-mod manifest {
+pub mod manifest {
     use hermet::{App, Page};
 
     use crate::pages;
@@ -18,10 +20,13 @@ mod manifest {
         App::new(hermet::generated!())
             .page(Page::at("/", pages::home::load).until_deploy())
             .page(Page::at("/chart", pages::chart::load).until_deploy())
+            // The chart is not in this page: its Server Island returns it
+            .page(Page::at("/late", pages::late::page()).until_deploy())
+            // Generated at build time by src/bin/render.rs: one page with the chart, one without
+            .page(Page::at("/generated/{name}", pages::generated::load).prerender(pages::generated::paths))
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 mod worker_entry {
     use worker::*;
 

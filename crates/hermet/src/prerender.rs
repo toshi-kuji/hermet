@@ -119,10 +119,12 @@ pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, pa
     // Same shape as rendering in the Worker: run the Renderer checks (no Server Island placeholders, placement of {hermet:head}),
     // cut everything after the last </body>, and append the closing tags the Gate streams
     let body = hermet_syntax::check_rendered_html(html, &[], crate::head()).map_err(|why| format!("{path}: {why}"))?;
+    // As the Renderer does: only the JS of the elements this page has (<script for="x-…">)
+    let body = hermet_syntax::drop_unused_scripts(body, crate::head(), generated.page_scripts);
     // The canonical URL, as the Renderer writes it into a page it renders
     let body = match canonical {
-        Some(url) => hermet_syntax::insert_canonical(body, url).map_err(|why| format!("{path}: {why}"))?,
-        None => body.to_string(),
+        Some(url) => hermet_syntax::insert_canonical(&body, url).map_err(|why| format!("{path}: {why}"))?,
+        None => body,
     };
     let html = format!("{body}{TAIL}");
     let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
@@ -223,7 +225,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[] };
         write_prerendered(&out, &generated, "/guide/a/", &Doc("<!doctype html><html><head></head><body><p>a</p>\n</body>\n</html>\n")).unwrap();
         write_prerendered(&out, &generated, "/about", &Doc("<!doctype html><html><head></head><body>b</body></html>")).unwrap();
         // Cut everything after the last </body> and append the closing tags the Gate streams (same as rendered in the Worker)
@@ -252,7 +254,7 @@ mod tests {
         }
     }
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[] };
 
     fn out_dir(name: &str) -> std::path::PathBuf {
         let out = std::env::temp_dir().join(format!("hermet-manifest-prerender-{name}-{}", std::process::id()));
@@ -299,7 +301,7 @@ mod tests {
         }
     }
 
-    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com") };
+    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[] };
 
     /// With a public origin: every generated page names its canonical URL (its own address, as it is served), and
     /// sitemap.xml lists the pages whose canonical URL is their own. Page::canonical names another URL, or none.

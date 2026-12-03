@@ -4,7 +4,8 @@
 <style>
   .chart { display: block; max-width: 480px; }
 </style>
-<script type="module">
+<script type="module" for="x-chart">
+// for="x-chart": this file is loaded on the pages that have an <x-chart>, and not on the others.
 // Draws the points with uPlot. The library is a file in src/modules/, loaded where it is used: import("uplot") is the
 // name of that file, which the import map in {hermet:head} turns into its URL and checks against its integrity.
 customElements.define("x-chart", class extends HTMLElement {

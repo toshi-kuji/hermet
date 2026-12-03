@@ -1120,6 +1120,10 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // Client Island JS that is loaded when its element is about to be used (load="hover"): the elements, and the JS
     #[cfg_attr(feature = "experimental-island-bundle", allow(unused_mut))]
     let mut on_hover: Vec<(Vec<String>, AssetOut)> = Vec::new();
+    // Client Island JS that is loaded only on the pages that have its element (for="x-…" without load): the elements, and
+    // the URL of the JS (which is in `assets`, as every Client Island's loaded with the page)
+    #[cfg_attr(feature = "experimental-island-bundle", allow(unused_mut))]
+    let mut for_elements: Vec<(Vec<String>, String)> = Vec::new();
     for file in &files {
         let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
         // The folder gives the role (2026-11-25, D11): src/pages/ holds pages and their parts, src/components/ everything else
@@ -1205,6 +1209,16 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                     #[cfg(not(feature = "experimental-island-bundle"))]
                     on_hover.push((loading.elements, asset(&stem, script, Kind::Module)));
                     continue;
+                }
+                // for="x-…" alone: loaded with the page, on the pages that have the element
+                if !loading.elements.is_empty() {
+                    #[cfg(feature = "experimental-island-bundle")]
+                    {
+                        problems.push(Diagnostic::new("html.client_load", rel(file), "for=\"…\" cannot be used when Client Island JS is bundled (experimental-island-bundle): the bundle is one file, loaded with every page"));
+                        continue;
+                    }
+                    #[cfg(not(feature = "experimental-island-bundle"))]
+                    for_elements.push((loading.elements, asset(&stem, script, Kind::Module).path));
                 }
                 #[cfg(feature = "experimental-island-bundle")]
                 {
@@ -1421,7 +1435,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                 head.push_str(&format!("<style>{}</style>", a.body))
             }
             Kind::Module => {
-                head.push_str(&format!("<script type=\"module\" src=\"{}\" integrity=\"sha256-{}\"></script>", a.path, a.integrity));
+                // The one form of a Client Island's <script> (hermet-syntax): the Renderer finds it in the head by it
+                head.push_str(&hermet_syntax::module_script(&a.path, &a.integrity));
                 script_src.push(format!("'sha256-{}'", a.integrity));
             }
             Kind::Inline => {
@@ -1474,7 +1489,17 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
 
     // The URLs of the files in public/: the manifest stops a route written at one of them (Static Assets answers first)
     let fixed_files: Vec<&str> = fixed.iter().map(|f| f.url.as_str()).collect();
-    let code = format!("::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?} }}");
+    // The Client Island JS a page gets only when it has the element (for="x-…"): the Renderer takes the others out of the
+    // page's head, and the Gate sends one ahead of a Server Island's fragment that needs it. The policy does not change
+    // with the page: it allows every script of the site, as before
+    let page_scripts: Vec<String> = for_elements
+        .iter()
+        .filter_map(|(elements, path)| assets.iter().find(|a| a.path == *path).map(|a| format!("::hermet::ElementScript {{ elements: &{elements:?}, src: {:?}, integrity: {:?} }}", a.path, a.integrity)))
+        .collect();
+    let code = format!(
+        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}] }}",
+        page_scripts.join(", ")
+    );
     // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
     let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).chain(on_hover.iter().map(|(_, a)| a)).chain(modules.iter().map(|(_, m)| m)).map(|a| (a.path.clone(), a.body.clone())).collect();
@@ -1547,7 +1572,8 @@ fn import_map(modules: &[(String, AssetOut)], on_hover: &[(Vec<String>, AssetOut
 /// What a Client Island's `<script>` declares about when its JS is loaded (Issue #53).
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Loading {
-    /// `for="x-menu x-menu-item"`: the custom elements the JS is for
+    /// `for="x-menu x-menu-item"`: the custom elements the JS is for. Without `load`, the JS is loaded on the pages that
+    /// have one of them, and not on the others
     elements: Vec<String>,
     /// `load="hover"`: the JS is loaded when the pointer or the keyboard focus first reaches one of the elements
     hover: bool,
@@ -1571,7 +1597,7 @@ fn client_loading(attrs: &[(String, Option<String>)]) -> Result<Loading, String>
     }
     match (hover, elements.is_empty(), value("for").is_some()) {
         (true, true, _) => Err("load=\"hover\" needs the element to watch: add for=\"x-…\", the name of the custom element this <script> defines".into()),
-        (false, _, true) => Err("for=\"…\" is written with load=\"hover\": it names the element whose first use loads the JS".into()),
+        (false, true, true) => Err("for names no element: write the name of the custom element this <script> defines (for=\"x-…\"), or leave for out (the JS is then loaded on every page)".into()),
         _ => Ok(Loading { elements, hover }),
     }
 }
@@ -2976,19 +3002,57 @@ type = "worker"
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// for="x-…" without load (Issue #53): the JS is in the head and the policy as every Client Island's, and Generated
+    /// lists it with its elements, for the Renderer and the Gate to match against a page's HTML
+    #[cfg(not(feature = "experimental-island-bundle"))]
+    #[test]
+    fn client_js_for_an_element_is_listed_in_generated() {
+        let root = std::env::temp_dir().join(format!("hermet-for-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let chart = "customElements.define(\"x-chart\", class extends HTMLElement {});\n";
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><x-chart></x-chart><x-now></x-now></body></html>");
+        put("src/components/now.html", "<script type=\"module\">customElements.define(\"x-now\", class extends HTMLElement {});\n</script>");
+        put("src/components/chart.html", &format!("<script type=\"module\">{chart}</script>"));
+        // Without for: nothing listed, and the head and policy a site got before
+        let before = generate(&root);
+        assert!(before.contains("page_scripts: &[] }"), "{before}");
+        put("src/components/chart.html", &format!("<script type=\"module\" for=\"x-chart x-chart-legend\">{chart}</script>"));
+        let code = generate(&root);
+        let (hash, integrity) = (hex(&sha256(chart.as_bytes()))[..16].to_string(), base64(&sha256(chart.as_bytes())));
+        let listed = format!("page_scripts: &[::hermet::ElementScript {{ elements: &[\"x-chart\", \"x-chart-legend\"], src: \"/assets/chart.{hash}.js\", integrity: \"{integrity}\" }}] }}");
+        assert!(code.ends_with(&listed), "{code}");
+        // The head and the policy are the ones from before: every page may get the script, so the policy allows it on all
+        let upto = |code: &str| code.split(", page_scripts: ").next().unwrap().to_string();
+        assert_eq!(upto(&code), upto(&before));
+        // The <script> in the head is the form the Renderer looks for
+        let tag = hermet_syntax::ElementScript { elements: &["x-chart"], src: &format!("/assets/chart.{hash}.js"), integrity: &integrity }.head_tag();
+        assert!(code.contains(&format!("{tag:?}").trim_matches('"').to_string()), "{code}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// What a Client Island's <script> may declare: load="hover" with for="…" naming custom elements, each by one <script>
     #[test]
     fn client_loading_declarations_are_checked() {
         let attrs = |pairs: &[(&str, Option<&str>)]| pairs.iter().map(|(n, v)| (n.to_string(), v.map(str::to_string))).collect::<Vec<_>>();
         assert_eq!(client_loading(&attrs(&[("type", Some("module"))])), Ok(Loading::default()));
         assert_eq!(client_loading(&attrs(&[("type", Some("module")), ("for", Some("x-menu  x-menu-item")), ("load", Some("hover"))])), Ok(Loading { elements: vec!["x-menu".into(), "x-menu-item".into()], hover: true }));
+        // for alone: loaded with the page, on the pages that have the element
+        assert_eq!(client_loading(&attrs(&[("for", Some("x-menu"))])), Ok(Loading { elements: vec!["x-menu".into()], hover: false }));
         for bad in [
             attrs(&[("load", Some("hover"))]),
             attrs(&[("load", Some("hover")), ("for", Some(""))]),
             attrs(&[("load", Some("hover")), ("for", None)]),
             attrs(&[("load", Some("visible")), ("for", Some("x-menu"))]),
             attrs(&[("load", None), ("for", Some("x-menu"))]),
-            attrs(&[("for", Some("x-menu"))]),
+            attrs(&[("for", Some(""))]),
+            attrs(&[("for", None)]),
+            attrs(&[("for", Some("menu"))]),
             attrs(&[("load", Some("hover")), ("for", Some("menu"))]),
             attrs(&[("load", Some("hover")), ("for", Some("X-Menu"))]),
             attrs(&[("load", Some("hover")), ("for", Some("x-menu,x-item"))]),

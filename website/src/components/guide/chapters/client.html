@@ -38,11 +38,20 @@
 <li>The browser fetches a module when a Client Island imports it, once. The build writes an import map into <code>&#123;hermet:head}</code> with the module's URL and its hash, and adds the hash to the CSP. You do not need to write anything.</li>
 <li>The CSP also applies inside the library. A library that builds HTML from strings or uses <code>eval</code> throws in the browser. Open the page once with the browser's console open.</li>
 <li>Put a library's own CSS in <code>src/global.css</code>. A library names its classes itself, and classes in <code>global.css</code> keep their names.</li>
-</ul><h2 id="load-hover">Loading the JS when it is about to be used</h2><p>By default the JS of a Client Island is loaded with every page. A Client Island that most visitors never touch (a menu, a dialog, an editor) can wait. Write <code>for</code> and <code>load="hover"</code> on its <code>&lt;script&gt;</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-menu&gt; … &lt;/x-menu&gt;
+</ul><h2 id="load-for">Loading the JS only on the pages that use it</h2><p>By default the JS of a Client Island is loaded with every page of the site. To load it only on the pages that have its element, name the element with <code>for</code> on the <code>&lt;script&gt;</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/chart.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-chart&gt; … &lt;/x-chart&gt;
+&lt;script type="module" for="x-chart"&gt;
+customElements.define("x-chart", class extends HTMLElement { /* … */ });
+&lt;/script&gt;</code></pre></x-code><ul>
+<li>A page gets the JS when its HTML has the element, and not otherwise. It does not matter which template the element came from. This is the same for a page rendered per request and for a page generated at build time.</li>
+<li>When a Server Island returns the element, the JS is sent just before the Island's HTML.</li>
+<li>An element inside a <code>&lt;template&gt;</code> counts. An element that only JS creates does not count: put a <code>&lt;template&gt;</code> with the element in the page, or leave <code>for</code> out.</li>
+<li>A <code>&lt;script&gt;</code> without <code>for</code> is loaded with every page, as before.</li>
+<li>The CSP stays the same on every page. You cannot use <code>for</code> together with <code>experimental-island-bundle</code>.</li>
+</ul><h2 id="load-hover">Loading the JS when it is about to be used</h2><p>A Client Island that most visitors never touch (a menu, a dialog, an editor) can wait. Add <code>load="hover"</code> to a <code>&lt;script&gt;</code> that names its element with <code>for</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-menu&gt; … &lt;/x-menu&gt;
 &lt;script type="module" for="x-menu" load="hover"&gt;
 customElements.define("x-menu", class extends HTMLElement { /* … */ });
 &lt;/script&gt;</code></pre></x-code><ul>
-<li><code>for</code> names the custom element that the script defines. The file is loaded once, the first time the pointer comes over such an element or the keyboard focus enters it. On a touch screen that is the first touch.</li>
+<li>The file is loaded once, the first time the pointer comes over such an element or the keyboard focus enters it. On a touch screen that is the first touch.</li>
 <li><strong>Make the first use work without the JS.</strong> The first click or tap can arrive before the file has loaded, and Hermet does not replay it. Use a link or a form that works as it is, to which the JS adds behavior. For a Client Island whose first tap must be handled by the JS, leave <code>load</code> out.</li>
 <li>You cannot use <code>load="hover"</code> together with <code>experimental-island-bundle</code>.</li>
 </ul><h2>Rules for writing the JS</h2><ul>

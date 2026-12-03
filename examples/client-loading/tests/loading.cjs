@@ -7,6 +7,9 @@
 //  2. load="hover": the Client Island's JS is not fetched with the page. It is fetched once, when the pointer first comes
 //     over its element, when the keyboard focus first enters it, or on the first touch; the first tap itself is not
 //     replayed (the second one is handled)
+//  3. for="x-chart": the chart's JS is in the <head> of the pages that have an <x-chart>, and not of the others, on a page
+//     rendered on request and on a page generated at build time. The policy is the same on both. A page whose Server
+//     Island returns the chart gets the JS ahead of the Island's fragment, and the chart is drawn
 const { chromium } = require("playwright");
 const crypto = require("crypto");
 const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
@@ -51,6 +54,7 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   const home = await visit("/");
   await home.page.waitForLoadState("networkidle");
   check("a page that imports nothing does not fetch the library", !home.fetched.some((p) => p.startsWith("/assets/uplot.")) && home.errors.length === 0, home.fetched.join(" ") + " " + home.errors.join(" / "));
+  const homeFetched = home.fetched.join(" ");
   // Last on this page: the refusal is reported in the console
   const refused = await chart.page.evaluate((u) => import(u + "?other").then(() => "loaded", () => "refused"), url);
   check("a same-site script the import map does not name is refused", refused === "refused", refused);
@@ -90,6 +94,29 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   check("the first tap fetches the JS; the tap itself is not replayed", revealJs(touch).length === 1 && (await reveal(touch)).state === "ready" && !(await reveal(touch)).shown, JSON.stringify(await reveal(touch)));
   await touch.page.tap("x-reveal button");
   check("the second tap shows the text", (await reveal(touch)).shown && touch.errors.length === 0, JSON.stringify(await reveal(touch)) + touch.errors.join(" / "));
+
+  // 3. for="x-chart"
+  const chartTag = /<script type="module" src="\/assets\/chart\.[0-9a-f]{16}\.js" integrity="sha256-[^"]+"><\/script>/;
+  const headOf = (html) => html.slice(0, html.indexOf("</head>"));
+  check("the page with the chart has the chart's JS in its <head>", chartTag.test(headOf(chart.html)), headOf(chart.html).slice(-300));
+  check("the page without the chart does not, and does not fetch it", !home.html.includes("/assets/chart.") && !homeFetched.includes("/assets/chart."), homeFetched);
+  check("the policy is the same on both pages", home.csp === chart.csp && home.csp.length > 0, `${home.csp.length} / ${chart.csp.length}`);
+  for (const [path, has] of [["/generated/chart/", true], ["/generated/plain/", false]]) {
+    const v = await visit(path);
+    if (has) await v.page.waitForSelector('x-chart[data-state="drawn"]', { timeout: 10000 }).catch(() => {});
+    else await v.page.waitForLoadState("networkidle");
+    const drawnThere = await v.page.evaluate(() => !!document.querySelector('x-chart[data-state="drawn"] canvas'));
+    check(`${path} (generated at build time) ${has ? "has the chart's JS in its <head> and draws the chart" : "has no chart JS and fetches none"}`,
+      chartTag.test(headOf(v.html)) === has && v.fetched.some((p) => p.startsWith("/assets/chart.")) === has && drawnThere === has && v.errors.length === 0, v.fetched.join(" ") + " " + v.errors.join(" / "));
+    check(`${path} has the policy of the other pages`, v.csp === chart.csp, v.csp.length);
+  }
+  const late = await visit("/late");
+  await late.page.waitForSelector('[data-island="late-chart"] x-chart[data-state="drawn"]', { timeout: 10000 }).catch(() => {});
+  const lateTag = late.html.match(/<script type="module" async src="(\/assets\/chart\.[0-9a-f]{16}\.js)" integrity="sha256-[^"]+"><\/script>/);
+  check("/late: the page's <head> has no chart JS (the page itself has no <x-chart>)", !headOf(late.html).includes("/assets/chart."), headOf(late.html).slice(-300));
+  check("/late: the chart's JS comes ahead of the Server Island's fragment", !!lateTag && late.html.indexOf(lateTag[0]) > late.html.indexOf("</head>") && late.html.indexOf(lateTag[0]) < late.html.indexOf('<hermet-patch for="late-chart"'), lateTag ? lateTag[0] : "no script");
+  const lateDrawn = await late.page.evaluate(() => !!document.querySelector('[data-island="late-chart"] x-chart[data-state="drawn"] canvas'));
+  check("/late: the chart from the Server Island is drawn, and the browser reported nothing", lateDrawn && late.errors.length === 0, late.errors.join(" / "));
 
   await browser.close();
   console.log(ng === 0 ? "All checks passed" : `${ng} check(s) failed`);

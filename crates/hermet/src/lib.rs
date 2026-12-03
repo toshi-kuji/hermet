@@ -55,7 +55,13 @@ pub struct Generated {
     /// declares none, and in a render package of its own (`run_static`), which reads no configuration: there, static
     /// generation passes the origin to the render program (`HERMET_PUBLIC_ORIGIN`)
     pub public_origin: Option<&'static str>,
+    /// The Client Island JS that is loaded only on the pages that have its element (`<script for="x-chart">`): the
+    /// Renderer takes the others out of a page's `<head>`, and the Gate sends one ahead of a Server Island's fragment
+    /// that has the element. Empty for a site that declares none: its pages are sent as they were rendered
+    pub page_scripts: &'static [ElementScript<'static>],
 }
+
+pub use hermet_syntax::ElementScript;
 
 static HEAD: OnceLock<&'static str> = OnceLock::new();
 
