@@ -32,7 +32,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 
 | Path | Contents |
 |---|---|
-| `cloudflare.rs` | The configuration: a static generation site, no storage. `.public_origin("https://hermet.build")` puts a canonical URL on every page and makes static generation write `sitemap.xml` |
+| `cloudflare.rs` | The configuration: a static generation site, no storage |
 | `src/pages/home.rs`, `home.html` | The landing page: its view, its HTML and the CSS of its layout |
 | `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
 | `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header of every page |
@@ -41,7 +41,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 | `src/global.css` | Fonts, the design tokens, the classes of the Hermet design system (`hm-*`), and the classes of the guide's text (`doc`, `doc-*`) |
 | `src/bin/render.rs` | The render program `hermet build` runs to write the pages |
 | `static/` | The logo (two rasters, one per theme) and the fonts |
-| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`), `robots.txt` (it names the sitemap), and the image shown where a link to the site is shared (`og.png`, 1200×630; the pages name it in `og:image`) |
+| `public/` | Files served under their own names: the icons (`favicon.svg`, `favicon.ico`, `apple-touch-icon.png`) and the image shown where a link to the site is shared (`og.png`, 1200×630; the pages name it in `og:image`) |
 | `art/og.html` | What `og.png` is a picture of: open it in a browser window of 1200×630 and take a screenshot to make the image again |
 
 The Client Islands:
