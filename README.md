@@ -13,7 +13,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
 - [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
-- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, `hermet deploy`, Cloudflare Web Analytics, deployment settings
+- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
 - Verification records and edge-case rules live in a separate document: [docs/verification.md](docs/verification.md)
@@ -173,7 +173,7 @@ Where it differs, and why:
 
 - **Storage is named by a typed constant** (`DB`, `SESSIONS`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
-- **The build is in the same file** (`Config::build`); Cloudflare keeps it in `wrangler.config.ts`. **`Config::web_analytics`** is Hermet's own.
+- **The build is in the same file** (`Config::build`); Cloudflare keeps it in `wrangler.config.ts`. **`Config::web_analytics`** and **`Config::public_origin`** (canonical URLs and `sitemap.xml`) are Hermet's own.
 - An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage.
 - Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, email and the rest) are not in Hermet.
 
@@ -799,6 +799,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - A generated URL that ends with `/` is written to `<path>/index.html` (served at `/<path>/`; `/<path>` is redirected there with a 307). Otherwise it is written to `<path>.html` (served at `/<path>`).
   - Static generation (in `hermet build` and `hermet deploy`) runs worker-build (which writes the static files, the Client Island JS and their `_headers` rules), then runs the render program (`cargo run --locked -p <native> -- <temporary directory>`), which writes the pages and their `_headers` rules (the headers the Gate adds to pages, except `Cache-Control`: see below). No Worker is started to render.
   - A generated page is served with `Cache-Control: public, max-age=0, must-revalidate`, not with the `private, no-store` of a page the Gate answers: its HTML is the same for everyone and changes only at a deploy. A browser may keep the page, and asks whether it has changed before it uses its copy for a new visit (Static Assets answers 304 when it has not), so a deploy is seen at the next visit. Back and Forward can restore a saved copy without a request, so they may show an earlier version after a deploy, until the next visit or a reload ([how this was checked](docs/verification.md#cache-control-of-a-generated-page)).
+  - When the mode declares the site's public origin (`Config::public_origin`), every generated page names its canonical URL, and `sitemap.xml` is written with the generated pages ([canonical URLs and `sitemap.xml`](#canonical-urls-and-sitemapxml)).
   - A mode with static generation always serves `.hermet/public` (Hermet adds it to the configuration).
   - Generated URLs may contain only alphanumerics, `-._~`, and `/`. `hermet::write_prerendered` rejects a URL whose file was already written in the run, and URLs under paths Hermet reserves (such as `/assets/`). With the render program in the site's own package, the URLs come from the manifest itself (`.prerender(paths)`), so the generated files and the pages the Gate answers 404 for cannot differ.
   - For site-specific post-processing, such as inserting body content, set `[package.metadata.hermet.prerender] assemble = ["<command>", "<arg>", …]` in Cargo.toml. (When rendering natively, you can do this inside the render program instead, as `examples/guide` does.) The rendered pages and `_headers` are in a temporary directory (the `HERMET_PRERENDER_OUT` environment variable), and the post-processing step edits them there. The build command can be changed with `build` (default `["worker-build", "--release"]`).
@@ -1841,6 +1842,38 @@ hermet deploy --mode dev --no-build
 - HTTP is built into `hermet` (no external `curl` or similar is needed). Proxies follow the environment (`HTTPS_PROXY`), and trusted CAs follow the OS certificate store (plus `SSL_CERT_FILE` on Linux).
 - Child processes started by `hermet` (the build in `build` and `deploy`, `cargo check` in `check --full`, the `worker-build` version check) do not receive environment variables starting with `CLOUDFLARE_`, nor `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY`, or `CF_EMAIL` (so the site's `build.rs` cannot read them; `hermet_build::credentials`). On Linux, `hermet` also makes itself non-dumpable at start (`prctl(PR_SET_DUMPABLE, 0)`): otherwise a child of the same user could read the token from `/proc/<hermet's pid>/environ` (2026-11-28, review; checked with a child run as an ordinary user, which read the token before and got "Permission denied" after). Root, or a process with `CAP_SYS_PTRACE`, can still read it: the token is as safe as the account that runs `hermet`.
 - `tools/dev-env.sh`, which creates the storage, is a setup tool for the sample and uses `curl`, `sed`, and `awk` (the token is passed to `curl` on standard input, not as an argument). If storage with the same name already exists, it stops without creating anything.
+
+### Canonical URLs and `sitemap.xml`
+
+A canonical URL and a sitemap are written with absolute URLs. One Worker answers on its `workers.dev` address and on each custom domain, and only the site can say which address is the one to show. Declare it once, in the mode's configuration:
+
+```rust
+// cloudflare.rs
+Config::new().public_origin("https://example.com").worker(Worker::new("my-site").compatibility_date("2026-11-13"))
+```
+
+With it, Hermet writes what it can decide from the manifest:
+
+- **`<link rel="canonical" href="https://example.com/<path>">`** as the last thing in the `<head>` of every page, rendered by the Worker or generated at build time. The URL is the origin and the path the page is served at, without the query string: a page does not receive the query, so `/guide?utm_source=x` is the same HTML as `/guide`. A generated page's path is the one that is served without a redirect (`/notes/hello/` for a page written as `index.html`, `/notes/hello` for one written as `.html`).
+- **`sitemap.xml`**, written by static generation with the URL of every generated page, from the same list the pages are written from (`.prerender(paths)`), so the sitemap and the pages cannot differ. It is served at `/sitemap.xml` with the headers Hermet gives XML.
+
+What the site can say per page, with `Page::canonical`:
+
+```rust
+.page(Page::at("/copy", pages::copy).until_deploy().canonical(|_| Url::local("/original")))          // another page of this site
+.page(Page::at("/posts/{slug}", pages::post).cache(Cache::Ttl(600)).canonical(pages::first_published)) // fn(&RouteParams) -> Option<Url>: Url::https("https://first.example/…")
+.page(Page::at("/thanks", pages::thanks).until_deploy().canonical(|_| None))                          // no canonical URL
+```
+
+- A page with `only_for` gets no canonical URL (a members-only page is not a page for search), unless it names one. The error pages and the page a form shows again (422) get none.
+- A page whose canonical URL is not its own address (another URL, or none) is left out of `sitemap.xml`.
+- A response on another host than the public origin (the `workers.dev` address, a second domain) carries the same canonical URL. It is not redirected: `hermet dev` and a preview address keep working.
+- With a public origin, a template must not write `<link rel="canonical">` itself: the page would name two. Rendering such a page fails (static generation stops; the Worker answers 500 and logs the reason, without caching). Name another URL with `Page::canonical` instead.
+- The origin is `https://` and a host name in lower case, with nothing after it. When the Worker lists `domains`, the origin's host must be one of them. It is per mode; a mode for development usually has none, and then nothing is written, as before.
+- Not written yet: `og:url` (write it in the template), a sitemap for pages the Worker renders (a route with `{param}` has URLs only the site's data knows: write it with `Download::public("/sitemap.xml", …)`, as `examples/law` does; such a site must not also generate one), `<lastmod>` (the only date Hermet knows is the build's, the same for every page), and a sitemap index (more than 50,000 generated pages stop the build).
+- `robots.txt` is the site's file (`public/robots.txt`). A line `Sitemap: https://example.com/sitemap.xml` in it tells crawlers where the sitemap is; Hermet does not write that file.
+- A `public/sitemap.xml` and a public origin together stop static generation: there would be two sources for one list.
+- A render package of its own (`hermet_build::run_static`, as `examples/guide`) reads no configuration when it is built. Static generation passes it the mode's origin (`HERMET_PUBLIC_ORIGIN`): `hermet::write_prerendered` writes the canonical URL of the page it is given, and the program calls `hermet::write_sitemap(out, generated, &paths)` once for the sitemap.
 
 ### Cloudflare Web Analytics
 

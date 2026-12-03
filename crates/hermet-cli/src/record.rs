@@ -150,6 +150,10 @@ fn config_text(me: &Resolved) -> String {
     if me.web_analytics {
         text.push_str("\nweb_analytics=true");
     }
+    // The public origin is written into the pages (rel="canonical") and the sitemap at build time
+    if let Some(origin) = &me.public_origin {
+        text.push_str(&format!("\npublic_origin={origin}"));
+    }
     text
 }
 
@@ -183,6 +187,9 @@ mod tests {
         assert_ne!(off, on, "a build without web_analytics must not pass for a configuration with it");
         // Off, written or not, is the same configuration: records made before the setting existed still match
         assert_eq!(off, of(",\"web_analytics\":false"));
+        // The public origin is written into the pages at build time: another origin is another build
+        let (a, b) = (of(",\"public_origin\":\"https://a.example\""), of(",\"public_origin\":\"https://b.example\""));
+        assert!(off != a && a != b);
         let (built_off, now_on) = (record("default", &off, &[], None), record("default", &on, &[], None));
         assert!(built_off.difference(&now_on).is_some_and(|why| why.contains("configuration of mode default")));
         assert!(now_on.difference(&built_off).is_some());

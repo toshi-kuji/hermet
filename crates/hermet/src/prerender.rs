@@ -51,12 +51,50 @@ pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_memb
 pub fn write_prerendered(out: &std::path::Path, generated: &crate::Generated, path: &str, page: &impl crate::Template) -> Result<(), String> {
     // Before the page is rendered: {hermet:head} in its template reads this
     crate::set_head(generated.head);
-    write_html(out, generated, path, &page.to_html())
+    let canonical = public_origin(generated).map(|origin| format!("{origin}{path}"));
+    write_html(out, generated, path, &page.to_html(), canonical.as_deref())
+}
+
+/// The name of the environment variable static generation passes the mode's public origin in, to the render program.
+#[cfg(not(target_arch = "wasm32"))]
+pub const PUBLIC_ORIGIN_ENV: &str = "HERMET_PUBLIC_ORIGIN";
+
+/// The site's public origin, in a render program: what static generation passed ([`PUBLIC_ORIGIN_ENV`], the origin of
+/// the mode being built), or else what this package was built with. A render package of its own reads no configuration
+/// when it is built (`run_static`), so for it the variable is the only source.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn public_origin(generated: &crate::Generated) -> Option<String> {
+    std::env::var(PUBLIC_ORIGIN_ENV).ok().filter(|origin| !origin.is_empty()).or_else(|| generated.public_origin.map(str::to_string))
+}
+
+/// Writes `sitemap.xml` to `out`, listing the generated pages at `paths` (`/guide/a/`, `/about`), when the site
+/// declares its public origin; without one nothing is written (a sitemap's URLs are absolute). For a render program
+/// that writes its pages one by one with [`write_prerendered`]; `App::write_prerendered` writes the sitemap itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_sitemap(out: &std::path::Path, generated: &crate::Generated, paths: &[&str]) -> Result<(), String> {
+    let Some(origin) = public_origin(generated) else { return Ok(()) };
+    write_sitemap_file(out, &paths.iter().map(|path| format!("{origin}{path}")).collect::<Vec<_>>())
+}
+
+/// `sitemap.xml` in `out` with these absolute URLs. Nothing is written for an empty list.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_sitemap_file(out: &std::path::Path, urls: &[String]) -> Result<(), String> {
+    if urls.is_empty() {
+        return Ok(());
+    }
+    if urls.len() > hermet_syntax::SITEMAP_MAX_URLS {
+        return Err(format!("sitemap.xml would list {} URLs, and one sitemap file holds at most {}. Hermet does not write a sitemap index yet: leave pages out with Page::canonical, or write the sitemaps in the assemble step", urls.len(), hermet_syntax::SITEMAP_MAX_URLS));
+    }
+    let file = out.join("sitemap.xml");
+    if file.exists() {
+        return Err("sitemap.xml is already in the output folder (a page generated at /sitemap.xml?). With a public origin declared, static generation writes it".to_string());
+    }
+    std::fs::write(&file, hermet_syntax::sitemap_xml(urls)).map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 
 /// [`write_prerendered`] for HTML that is already rendered (a page's `load`, called by `App::write_prerendered`).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, path: &str, html: &str) -> Result<(), String> {
+pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, path: &str, html: &str, canonical: Option<&str>) -> Result<(), String> {
     use hermet_syntax::prerender::{format_rule, output_file};
     let file = out.join(output_file(path).map_err(|why| format!("generated URL {why}"))?);
     if file.exists() {
@@ -65,6 +103,11 @@ pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, pa
     // Same shape as rendering in the Worker: run the Renderer checks (no Server Island placeholders, placement of {hermet:head}),
     // cut everything after the last </body>, and append the closing tags the Gate streams
     let body = hermet_syntax::check_rendered_html(html, &[], crate::head()).map_err(|why| format!("{path}: {why}"))?;
+    // The canonical URL, as the Renderer writes it into a page it renders
+    let body = match canonical {
+        Some(url) => hermet_syntax::insert_canonical(body, url).map_err(|why| format!("{path}: {why}"))?,
+        None => body.to_string(),
+    };
     let html = format!("{body}{TAIL}");
     let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
     std::fs::create_dir_all(file.parent().unwrap_or(out)).map_err(io)?;
@@ -164,7 +207,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[] };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None };
         write_prerendered(&out, &generated, "/guide/a/", &Doc("<!doctype html><html><head></head><body><p>a</p>\n</body>\n</html>\n")).unwrap();
         write_prerendered(&out, &generated, "/about", &Doc("<!doctype html><html><head></head><body>b</body></html>")).unwrap();
         // Cut everything after the last </body> and append the closing tags the Gate streams (same as rendered in the Worker)
@@ -193,7 +236,7 @@ mod tests {
         }
     }
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[] };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None };
 
     fn out_dir(name: &str) -> std::path::PathBuf {
         let out = std::env::temp_dir().join(format!("hermet-manifest-prerender-{name}-{}", std::process::id()));
@@ -236,6 +279,62 @@ mod tests {
         assert_eq!(crate::App::new(&GENERATED).page(crate::Page::at("/live", home).until_deploy()).write_prerendered(&none), Ok(0));
         assert!(std::fs::read_dir(&none).unwrap().next().is_none());
         for dir in [out, none] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com") };
+
+    /// With a public origin: every generated page names its canonical URL (its own address, as it is served), and
+    /// sitemap.xml lists the pages whose canonical URL is their own. Page::canonical names another URL, or none.
+    #[test]
+    fn with_a_public_origin_pages_get_a_canonical_url_and_the_sitemap_lists_them() {
+        let out = out_dir("origin");
+        let app = crate::App::new(&WITH_ORIGIN)
+            .page(crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/notes/a/".into(), "/notes/b".into()]))
+            .page(crate::Page::at("/", home).prerender(|| vec!["/".into()]))
+            .page(crate::Page::at("/copy", home).prerender(|| vec!["/copy".into()]).canonical(|_| crate::Url::local("/")))
+            .page(crate::Page::at("/reprint", home).prerender(|| vec!["/reprint".into()]).canonical(|_| crate::Url::https("https://first.example/post?a=1&b=2")))
+            .page(crate::Page::at("/unlisted", home).prerender(|| vec!["/unlisted".into()]).canonical(|_| None))
+            .page(crate::Page::at("/live", home).until_deploy());
+        assert_eq!(app.write_prerendered(&out), Ok(6));
+        let page = |file: &str| std::fs::read_to_string(out.join(file)).unwrap();
+        let head = |href: &str| format!("<head><link rel=\"canonical\" href=\"{href}\"></head>");
+        // The address as it is served: /notes/a/ is a folder, /notes/b is not
+        assert!(page("notes/a/index.html").contains(&head("https://example.com/notes/a/")));
+        assert!(page("notes/b.html").contains(&head("https://example.com/notes/b")));
+        assert_eq!(page("index.html"), "<!doctype html><html><head><link rel=\"canonical\" href=\"https://example.com/\"></head><body>home</body></html>\n");
+        // Named by the page: another page of the site (written with the origin), another site, none
+        assert!(page("copy.html").contains(&head("https://example.com/")));
+        assert!(page("reprint.html").contains(&head("https://first.example/post?a=1&amp;b=2")));
+        assert!(page("unlisted.html").contains("<head></head>"));
+        // The sitemap: only the pages whose canonical URL is their own address, in the manifest's order
+        assert_eq!(page("sitemap.xml"), hermet_syntax::sitemap_xml(&["https://example.com/notes/a/".to_string(), "https://example.com/notes/b".to_string(), "https://example.com/".to_string()]));
+        // Without a public origin: no canonical URL (whatever Page::canonical says) and no sitemap
+        let plain = out_dir("no-origin");
+        let app = crate::App::new(&GENERATED).page(crate::Page::at("/", home).prerender(|| vec!["/".into()]).canonical(|_| crate::Url::https("https://first.example/")));
+        assert_eq!(app.write_prerendered(&plain), Ok(1));
+        assert_eq!(std::fs::read_to_string(plain.join("index.html")).unwrap(), "<!doctype html><html><head></head><body>home</body></html>\n");
+        assert!(!plain.join("sitemap.xml").exists());
+        // A page that writes rel="canonical" itself stops when the site declares its origin (two would be named)
+        async fn own() -> crate::Result<Doc> {
+            Ok(Doc("<!doctype html><html><head><link rel=\"canonical\" href=\"https://example.com/own\"></head><body>own</body></html>"))
+        }
+        let twice = out_dir("twice");
+        let why = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/own", own).prerender(|| vec!["/own".into()])).write_prerendered(&twice).unwrap_err();
+        assert!(why.starts_with("/own: the page already has <link rel=\"canonical\">"), "{why}");
+        // A page generated at /sitemap.xml and the sitemap cannot both be written
+        let taken = out_dir("taken");
+        std::fs::write(taken.join("sitemap.xml"), "x").unwrap();
+        assert!(write_sitemap(&taken, &WITH_ORIGIN, &["/"]).unwrap_err().contains("sitemap.xml is already in the output folder"));
+        // The one-page form: the canonical URL is the page's own address, and the program lists its pages for the sitemap
+        let single = out_dir("single");
+        write_prerendered(&single, &WITH_ORIGIN, "/about", &Doc("<!doctype html><html><head></head><body>b</body></html>")).unwrap();
+        write_sitemap(&single, &WITH_ORIGIN, &["/about"]).unwrap();
+        assert!(std::fs::read_to_string(single.join("about.html")).unwrap().contains(&head("https://example.com/about")));
+        assert_eq!(std::fs::read_to_string(single.join("sitemap.xml")).unwrap(), hermet_syntax::sitemap_xml(&["https://example.com/about".to_string()]));
+        write_sitemap(&single, &GENERATED, &["/about"]).unwrap();
+        for dir in [out, plain, twice, taken, single] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }

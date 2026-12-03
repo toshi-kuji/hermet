@@ -8,5 +8,7 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().build(Build::prerender()).worker(Worker::new("hermet-prerender-worker").compatibility_date("2026-11-13")))
+    // public_origin(): the generated page names its canonical URL, and static generation writes sitemap.xml
+    // (tests/prerender.cjs asks for both). The host is a name for this check; the sample is not deployed
+    Ok(Config::new().build(Build::prerender()).public_origin("https://prerender-worker.example").worker(Worker::new("hermet-prerender-worker").compatibility_date("2026-11-13")))
 }

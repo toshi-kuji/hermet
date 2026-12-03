@@ -318,6 +318,64 @@ pub fn check_rendered_html<'a>(html: &'a str, registered: &[&str], head: &str) -
     Ok(html)
 }
 
+/// Writes a page's canonical URL into its rendered HTML: `<link rel="canonical" href="…">` as the last thing in `<head>`.
+/// `url` is the absolute URL (the site's public origin and the page's path, or the URL the page names).
+///
+/// Called on HTML that passed [`check_rendered_html`], with the same reading of the document (comments, the inside of
+/// `<style>`, `<script>` and `<template>`, and attribute values are not tags). Refused, with the reason:
+/// - a document without `<head>…</head>`: there is nowhere to write it;
+/// - a `<head>` that already has a `<link rel="canonical">`: the page would name two, and a crawler may take either.
+pub fn insert_canonical(html: &str, url: &str) -> Result<String, String> {
+    let lower = mask_html(html, true, false).to_ascii_lowercase();
+    let head = find_tag(&lower, "<head", 0).and_then(|open| Some((open, find_tag(&lower, "</head", open)?)));
+    let Some((open, close)) = head else {
+        return Err("the page has no <head>…</head> to write <link rel=\"canonical\"> in".into());
+    };
+    let written = prerender::scan(&html[open..close]).into_iter().any(|e| {
+        e.name == "link" && e.attrs.iter().any(|(name, value)| name == "rel" && value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("canonical")))
+    });
+    if written {
+        return Err("the page already has <link rel=\"canonical\"> in its <head>, and the site declares its public origin, so Hermet writes one too. Take it out of the template; to name another URL for this page, use Page::canonical".into());
+    }
+    let mut out = String::with_capacity(html.len() + url.len() + 40);
+    out.push_str(&html[..close]);
+    out.push_str("<link rel=\"canonical\" href=\"");
+    escape_xml(url, "&#39;", &mut out);
+    out.push_str("\">");
+    out.push_str(&html[close..]);
+    Ok(out)
+}
+
+/// `s` with the five characters that end text or an attribute value written as references (`apos`: how `'` is written).
+fn escape_xml(s: &str, apos: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str(apos),
+            _ => out.push(c),
+        }
+    }
+}
+
+/// The most URLs one sitemap file may list (the sitemap protocol's limit).
+pub const SITEMAP_MAX_URLS: usize = 50_000;
+
+/// A `sitemap.xml` listing `urls` (absolute URLs), in the order given. No `<lastmod>`: the only date known at build time
+/// is the build's, the same for every page, and a date that is not the page's is worse than none.
+pub fn sitemap_xml(urls: &[String]) -> String {
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
+    for url in urls {
+        out.push_str("<url><loc>");
+        escape_xml(url, "&apos;", &mut out);
+        out.push_str("</loc></url>\n");
+    }
+    out.push_str("</urlset>\n");
+    out
+}
+
 /// Characters allowed after a tag name (`>`, whitespace, `/`). Checked so `<header>` is not taken for `<head>`, nor `</header>` for `</head>`.
 fn name_ends(b: Option<&u8>) -> bool {
     matches!(b, Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'/'))
@@ -1239,6 +1297,33 @@ pub fn hex(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn canonical_goes_last_in_head_once() {
+        let page = "<!doctype html><html><head><title>a</title></head><body><p>x</p>";
+        assert_eq!(insert_canonical(page, "https://example.com/a?b=1&c=\"2\"").unwrap(), "<!doctype html><html><head><title>a</title><link rel=\"canonical\" href=\"https://example.com/a?b=1&amp;c=&quot;2&quot;\"></head><body><p>x</p>");
+        // </head> in a comment, a script or an attribute value is not the end of <head>; <header> is not <head>
+        let tricky = "<html><HEAD><!-- </head> --><script>var a = '</head>';</script><meta content=\"</head>\"></HEAD><body><header></header>";
+        let out = insert_canonical(tricky, "https://example.com/").unwrap();
+        assert!(out.ends_with("<meta content=\"</head>\"><link rel=\"canonical\" href=\"https://example.com/\"></HEAD><body><header></header>"), "{out}");
+        // A page that writes its own stops: two would be named
+        for own in ["<link rel=\"canonical\" href=\"/x\">", "<LINK REL=Canonical href=/x>", "<link rel=\"alternate canonical\" href=\"/x\">"] {
+            let e = insert_canonical(&format!("<html><head>{own}</head><body>"), "https://example.com/").unwrap_err();
+            assert!(e.contains("already has <link rel=\"canonical\">"), "{e}");
+        }
+        // Other links, and the word in a comment or outside <head>, are not one
+        for other in ["<link rel=\"stylesheet\" href=\"/canonical.css\">", "<!-- <link rel=\"canonical\" href=\"/x\"> -->"] {
+            assert!(insert_canonical(&format!("<html><head>{other}</head><body>"), "https://example.com/").is_ok(), "{other}");
+        }
+        assert!(insert_canonical("<html><head></head><body><link rel=\"canonical\" href=\"/x\">", "https://example.com/").is_ok());
+        assert!(insert_canonical("<p>a fragment</p>", "https://example.com/").unwrap_err().contains("no <head>"));
+    }
+
+    #[test]
+    fn sitemap_lists_the_urls_escaped() {
+        let xml = sitemap_xml(&["https://example.com/".to_string(), "https://example.com/a?b=1&c=2".to_string()]);
+        assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n<url><loc>https://example.com/</loc></url>\n<url><loc>https://example.com/a?b=1&amp;c=2</loc></url>\n</urlset>\n");
+    }
+
     /// Only a whole document is a document: `<head>…</head>` then `<body>`, outside comments, <template>, <style>, <script>
     /// and attribute values. The site's JS and CSS play no part (unlike check_head_placement, which needs the head string)
     #[test]

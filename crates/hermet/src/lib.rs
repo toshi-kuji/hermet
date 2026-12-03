@@ -28,7 +28,7 @@ pub use http::{names_status_429, allow_header, cookie_value, island_query, origi
 pub use session::{set_target, SetRefused, ended_key, marker_ttl_secs, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_value, session_expired, session_id_from, session_key, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
 pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
-pub use prerender::{render_main, write_prerendered};
+pub use prerender::{render_main, write_prerendered, write_sitemap, PUBLIC_ORIGIN_ENV};
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
@@ -50,6 +50,11 @@ pub struct Generated {
     /// The URLs of the files in the site's `public/` (`/favicon.ico`). Static Assets answers them before the Worker runs,
     /// so the manifest stops a route written at one of them
     pub fixed_files: &'static [&'static str],
+    /// The site's public origin (`Config::public_origin` in cloudflare.rs, for the mode that was built): `https://example.com`.
+    /// With it, pages get `<link rel="canonical">` and static generation writes `sitemap.xml`. `None` when the mode
+    /// declares none, and in a render package of its own (`run_static`), which reads no configuration: there, static
+    /// generation passes the origin to the render program (`HERMET_PUBLIC_ORIGIN`)
+    pub public_origin: Option<&'static str>,
 }
 
 static HEAD: OnceLock<&'static str> = OnceLock::new();

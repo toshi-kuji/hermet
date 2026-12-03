@@ -1054,6 +1054,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let mut problems: Vec<Diagnostic> = Vec::new();
     // Config::web_analytics() of the mode being built; off when there is no configuration to read
     let mut web_analytics = false;
+    // Config::public_origin(…) of the mode being built; none when there is no configuration to read
+    let mut public_origin: Option<String> = None;
     // The font_css value is checked up front regardless of whether global.css exists (2026-11-20, fixed in review. Previously it was checked only when global.css
     // existed, so a typo passed on sites without one and stopped only once global.css was added)
     let font_css = match font_css_mode(root) {
@@ -1243,6 +1245,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                         // The checks name an internal file; the configuration is the Rust file
                         problems.extend(found.map(|d| rust_config_diagnostic(in_mode(d, &env))));
                         web_analytics = env.web_analytics;
+                        public_origin = env.public_origin.clone();
                         *resolved_out = Some(env);
                     }
                 }
@@ -1386,7 +1389,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
 
     // The URLs of the files in public/: the manifest stops a route written at one of them (Static Assets answers first)
     let fixed_files: Vec<&str> = fixed.iter().map(|f| f.url.as_str()).collect();
-    let code = format!("::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?} }}");
+    let code = format!("::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?} }}");
     // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
     let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).map(|a| (a.path.clone(), a.body.clone())).collect();

@@ -652,6 +652,7 @@ pub struct Config {
     observability: Option<Json>,
     assets: Assets,
     web_analytics: bool,
+    public_origin: Option<String>,
 }
 
 /// Settings of the public files (Static Assets): how a request for one is answered. The name the Worker reads them by is
@@ -690,6 +691,7 @@ impl Config {
             observability: None,
             assets: Assets::default(),
             web_analytics: false,
+            public_origin: None,
         }
     }
     pub fn build(mut self, build: impl Into<Build>) -> Self {
@@ -717,6 +719,23 @@ impl Config {
     /// Analytics on; that is a setting of the domain at Cloudflare.
     pub fn web_analytics(mut self) -> Self {
         self.web_analytics = true;
+        self
+    }
+    /// The site's public origin: the one address its pages are meant to be found at (`"https://example.com"`).
+    ///
+    /// One Worker answers on its `workers.dev` address and on each custom domain, and only the site can say which of
+    /// them is the one to show. With this, Hermet writes what needs an absolute URL:
+    /// - `<link rel="canonical" href="<origin><path>">` in the `<head>` of every page, rendered by the Worker or generated
+    ///   at build time (a page with `only_for` gets none, and `Page::canonical` names another URL or none);
+    /// - `sitemap.xml`, written by static generation with the URL of every generated page.
+    ///
+    /// A response on another host (the `workers.dev` address, a second domain) carries the same canonical URL; it is
+    /// not redirected. Without this, Hermet writes neither, as before. A mode for development usually has none.
+    ///
+    /// The form is `https://` and a host name in lower case, with nothing after it (no path, no port, no `/` at the
+    /// end). When the Worker lists custom domains ([`Worker::domains`]), the host is one of them.
+    pub fn public_origin(mut self, origin: impl Into<String>) -> Self {
+        self.public_origin = Some(origin.into());
         self
     }
 }
@@ -903,6 +922,23 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         }
         if worker.domains[..i].contains(domain) {
             return Err(ConfigError::Invalid(format!("the domain {domain:?} is listed twice")));
+        }
+    }
+    // The public origin: https:// and a host name, nothing else. It is written into every page as it is
+    if let Some(origin) = &config.public_origin {
+        if is_placeholder(origin) {
+            return Err(ConfigError::Placeholder(format!("the public origin \"{origin}\" is still a placeholder (<…>)")));
+        }
+        let Some(host) = origin.strip_prefix("https://").filter(|host| host_name_ok(host)) else {
+            return Err(ConfigError::Invalid(format!(
+                "the public origin {origin:?} is not https:// and a host name. Write the origin alone, in lower case (\"https://shop.example.com\"): no path, no port and no / at the end"
+            )));
+        };
+        if !worker.domains.is_empty() && !worker.domains.iter().any(|d| d == host) {
+            return Err(ConfigError::Invalid(format!(
+                "the public origin {origin:?} is not one of the Worker's domains ({}). The pages would name an address this Worker is not published at",
+                worker.domains.join(", ")
+            )));
         }
     }
     // The account ID goes into the API path: the same rule as today's deploy.account_id_invalid (alphanumeric only)
@@ -1134,6 +1170,11 @@ impl Resolved {
         &self.worker.domains
     }
 
+    /// The site's public origin (`https://example.com`), as written in [`Config::public_origin`].
+    pub fn public_origin(&self) -> Option<&str> {
+        self.config.public_origin.as_deref()
+    }
+
     /// `workers.dev` is on unless the site turns it off or the Worker has a custom domain (Wrangler's rule: on when
     /// there are no routes, and a custom domain is a route).
     pub fn workers_dev(&self) -> bool {
@@ -1237,7 +1278,9 @@ impl Resolved {
     pub fn to_json(&self) -> String {
         // "web_analytics" is written only when the site asked for it: the reader takes its absence as off
         let web_analytics = if self.config.web_analytics { ",\"web_analytics\":true" } else { "" };
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        // "public_origin" likewise: only when the site declared one
+        let public_origin = self.config.public_origin.as_ref().map(|o| format!(",\"public_origin\":{}", json_string(o))).unwrap_or_default();
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -1927,6 +1970,35 @@ mod tests {
         assert_eq!(check_same_bindings(&all).unwrap_err().to_string(), "the binding ASSETS (the assets binding) is in mode dev and not in mode default. Every mode must have the same bindings (the site's code uses one constant for each)");
         let same: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, [("DEV_DB_ID", "x")]), &site()).unwrap()).collect();
         assert_eq!(check_same_bindings(&same), Ok(()));
+    }
+
+    #[test]
+    fn public_origin() {
+        thread_local! { static CASE: RefCell<(&'static str, Vec<&'static str>)> = const { RefCell::new(("", Vec::new())) }; }
+        fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
+            let (origin, domains) = CASE.with(|c| c.borrow().clone());
+            Ok(base().public_origin(origin).worker(Worker::new("w").compatibility_date("2026-11-13").domains(domains)))
+        }
+        let eval = |origin: &'static str, domains: &[&'static str]| {
+            CASE.with(|c| *c.borrow_mut() = (origin, domains.to_vec()));
+            evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
+        };
+        // Written beside Wrangler's settings, not among them; a site without one writes nothing
+        let r = eval("https://example.com", &[]).unwrap();
+        assert_eq!(r.public_origin(), Some("https://example.com"));
+        assert!(r.to_json().ends_with(",\"public_origin\":\"https://example.com\"}") && !r.wrangler_json().contains("public_origin"), "{}", r.to_json());
+        let none = evaluate(&Ctx::with_env("default", []), &Site::new(|_| Ok(base().worker(Worker::new("w").compatibility_date("2026-11-13"))))).unwrap();
+        assert!(none.public_origin().is_none() && !none.to_json().contains("public_origin"));
+        // With custom domains, the origin is one of them
+        assert!(eval("https://www.example.com", &["example.com", "www.example.com"]).is_ok());
+        let e = eval("https://example.org", &["example.com", "www.example.com"]).unwrap_err();
+        assert_eq!(e.to_string(), "the public origin \"https://example.org\" is not one of the Worker's domains (example.com, www.example.com). The pages would name an address this Worker is not published at");
+        for bad in ["", "example.com", "http://example.com", "https://example.com/", "https://example.com/shop", "https://example.com:443", "https://Example.com", "https://", "https://例え.com", " https://example.com", "https://example.com?x"] {
+            let e = eval(bad, &[]).unwrap_err();
+            assert_eq!(e.code(), "config.invalid", "{bad:?}");
+            assert!(e.to_string().contains("is not https:// and a host name"), "{e}");
+        }
+        assert_eq!(eval("https://<your-domain>", &[]).unwrap_err().code(), "deploy.placeholder");
     }
 
     #[test]

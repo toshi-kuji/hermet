@@ -11,5 +11,6 @@ pub fn site() -> Site {
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
     // web_analytics(): the pages' CSP lets the script of Cloudflare Web Analytics load (Cloudflare adds it on hermet.build)
-    Ok(Config::new().build(Build::prerender()).web_analytics().worker(Worker::new("hermet-website").compatibility_date("2026-11-13")))
+    // public_origin(): every page names its canonical URL (rel="canonical"), and static generation writes sitemap.xml
+    Ok(Config::new().build(Build::prerender()).web_analytics().public_origin("https://hermet.build").worker(Worker::new("hermet-website").compatibility_date("2026-11-13")))
 }
