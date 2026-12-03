@@ -72,12 +72,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     return {
       reveal: one("x-reveal"), seen: one("x-seen"), narrow: one("x-narrow"), chart: one("x-chart"),
       loaded: performance.getEntriesByType("resource").map((e) => new URL(e.name).pathname).filter((p) => p.startsWith("/assets/")),
-      refused: globalThis.__refused || [], width: innerWidth, height: innerHeight, scrollY, ready: document.readyState,
+      refused: (globalThis.__refused || []).filter((r) => r.startsWith("script-src")), refusedOther: (globalThis.__refused || []).filter((r) => !r.startsWith("script-src")), width: innerWidth, height: innerHeight, scrollY, ready: document.readyState,
       loader: [...document.scripts].some((s) => !s.src && s.textContent.startsWith("(()=>{let p=0")),
       attach: Function.prototype.toString.call(Element.prototype.attachShadow).replace(/\\s+/g, " "),
     };`;
   const state = () => run(STATE);
-  const until = async (test, ms = 8000) => { let s; for (const end = Date.now() + ms; ; ) { s = await state(); if (test(s) || Date.now() > end) return s; await sleep(200); } };
+  const until = async (test, ms = 8000) => { let s; for (const end = Date.now() + ms; ; ) { s = await state(); if (test(s) || Date.now() > end) { note(s); return s; } await sleep(200); } };
   const open = async (path) => {
     asked = [];
     await d.goto(B + path);
@@ -86,6 +86,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     await sleep(600);
     return state();
   };
+  // What the policy refused that is not a script is printed, not counted: this test site has no image, so its policy has
+  // no img-src, and the browser's own request for /favicon.ico is refused
+  const others = new Set();
+  const note = (s) => { for (const r of s.refusedOther) if (!others.has(r)) { others.add(r); console.log(`     refused, not a script: ${r}`); } };
   const file = (list, name) => list.filter((p) => p.startsWith(`/assets/${name}.`));
   const size = async (width, height) => { await d.size(width, height); await sleep(500); };
 
