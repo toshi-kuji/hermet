@@ -2,11 +2,24 @@ name: Release
 
 # Makes a release and its tag vX.Y.Z on main. Run it by hand on main (Actions → Release → Run workflow, or the API)
 # with the version: the tag is made here, on the commit the run started from, by this workflow's own token. Nobody
-# pushes a tag: an agent working on this repository releases by running this workflow, not with `git push origin vX.Y.Z`.
+# pushes a tag: a release is made by running this workflow, not with `git push origin vX.Y.Z`.
 #
 # The version must be the one in the crates (crates/hermet-cli/Cargo.toml): `hermet new` writes a new site's dependency
 # on Hermet at the tag of the CLI's own version, and the README's install line names the same version. A tag that does not
 # match would point new sites at the wrong crates.
+#
+# Where the version is written (all set to the same version, in one pull request, before this workflow is run; the
+# run stops before the tag when a crate or the website has another version):
+#   - `version` in every crates/*/Cargo.toml and in website/Cargo.toml;
+#   - where one crate names another (`version = "=X.Y.Z"` beside `path = …` in crates/hermet-build/Cargo.toml and
+#     crates/hermet-cli/Cargo.toml): the crates on crates.io depend on each other at exactly the version they were
+#     released with;
+#   - the three Cargo.lock files (the root one, crates/hermet-cli/Cargo.lock, website/Cargo.lock);
+#   - the install lines (`cargo install hermet-cli --version X.Y.Z --locked`): README.md, website/README.md,
+#     website/src/components/start_commands.html;
+#   - the guide on the website: the install line and the output of `hermet --version` in
+#     website/src/components/guide/chapters/setup.html, "(version X.Y.Z)" in chapters/about.html and in the footers
+#     of website/src/pages/guide/index.html and chapter.html.
 # Notes (Markdown) can be given: they go above the generated list of changes (the merged pull requests) on the release
 # page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
 #
