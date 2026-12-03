@@ -1,6 +1,7 @@
 # Builds the Hermet website (website/) with the hermet of this repository and, when asked to, publishes it: the Worker
 # hermet-website on Cloudflare, which serves https://hermet.build
-#   0. plan: decides whether this run builds (see "What a run builds" below). No checkout, no token of Cloudflare
+#   0. plan: a run that publishes looks for the build of this commit that the push to main made (see "What a run
+#      builds" below). No checkout, no token of Cloudflare
 #   1. build: the hermet CLI from crates/hermet-cli -> hermet check -> hermet build (the Worker, then the pages,
 #      natively; no token, no API calls) -> the outputs are saved
 #   2. deploy: the outputs of a build are uploaded with hermet deploy --no-build (the API token is passed to this job
@@ -19,9 +20,7 @@
 # merged waits for the next release, or for a run by hand.
 #
 # What a run builds (2026-12-03):
-#   - a pull request: the check before the merge. The workflow starts for every pull request, so that the job
-#     "Build website/ with hermet" can be a required check of main; it builds when the pull request changes website/,
-#     crates/ or this file, and is skipped otherwise (GitHub counts a skipped job as passed). Its outputs are not
+#   - a pull request that changes website/, crates/ or this file: the check before the merge. Its outputs are not
 #     published and are kept for a day;
 #   - a push to main that changes those paths: the build of the merged commit. Its outputs are kept for 30 days, for a
 #     later run to publish;
@@ -42,8 +41,11 @@ on:
       - "website/**"
       - "crates/**"
       - ".github/workflows/website.yml"
-  # No paths here: see "What a run builds" (the plan job reads the changed files instead)
   pull_request:
+    paths:
+      - "website/**"
+      - "crates/**"
+      - ".github/workflows/website.yml"
   workflow_dispatch:
   # Called by the Release workflow (release.yml). In a called workflow the event is the caller's (workflow_dispatch).
   # The caller hands the token over by name; the variable (vars.…) is read here as in any workflow of this repository
@@ -67,14 +69,14 @@ env:
 
 jobs:
   plan:
-    name: Decide what this run builds
+    name: Look for the build of this commit
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       build: ${{ steps.plan.outputs.build }}
       built_run: ${{ steps.plan.outputs.built_run }}
     steps:
-      # Whatever fails here, the answer is "build": the look-ups only ever save a build
+      # Whatever fails here, the answer is "build": the look-up only ever saves a build
       - id: plan
         shell: bash
         env:
@@ -83,21 +85,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           build=true
           built_run=""
-          if [ "$EVENT" = pull_request ]; then
-            # The files the pull request changes. The comparison lists 300 at most: with that many, build
-            if files=$(gh api "repos/$REPO/compare/$BASE...$HEAD" --jq '.files[].filename'); then
-              count=$(printf '%s\n' "$files" | grep -c . || true)
-              if [ "$count" -lt 300 ] && ! printf '%s\n' "$files" | grep -qE '^(website/|crates/|\.github/workflows/website\.yml$)'; then
-                build=false
-                echo "This pull request changes none of website/, crates/ and this workflow: nothing to build." >> "$GITHUB_STEP_SUMMARY"
-              fi
-            fi
-          elif [ "$EVENT" = workflow_dispatch ] && [ "$REF" = refs/heads/main ]; then
+          if [ "$EVENT" = workflow_dispatch ] && [ "$REF" = refs/heads/main ]; then
             # A build of this very commit, made by a push to main, whose outputs are still there
             runs=$(gh api "repos/$REPO/actions/workflows/website.yml/runs?head_sha=$SHA&event=push&branch=main&status=success&per_page=20" --jq '.workflow_runs[].id' || true)
             for run in $runs; do
