@@ -81,6 +81,7 @@ customElements.define("x-menu", class extends HTMLElement { /* … */ });
 <li>With <code>load="visible"</code>, an element that is not rendered (<code>hidden</code>, <code>display: none</code>) is not near the screen. Its file is loaded when the element is shown.</li>
 <li>With <code>load="media …"</code>, write the media query as you write it in CSS, after the word <code>media</code> and a space. The build checks the characters and the brackets of the query. It does not check that browsers know the query: a query they do not know never matches, and the file is never loaded.</li>
 <li>The element can also arrive later, for example from a Server Island.</li>
+<li>With <code>load="visible"</code> and <code>load="media …"</code>, an element is not found when it is inside a shadow root that a script attaches, after the page has been parsed, to an element that is already in the page. Its file is never loaded. For a Client Island that you use there, leave <code>load</code> out.</li>
 <li>You cannot use <code>load</code> together with <code>experimental-island-bundle</code>.</li>
 </ul><h2>Rules for writing the JS</h2><ul>
 <li>Avoid code that makes the browser parse a string as HTML, such as assigning to <code>innerHTML</code>. Hermet's checks and Trusted Types in supporting browsers restrict such assignments. Trusted Types is part of <strong>CSP (Content Security Policy)</strong>, which tells the browser what a page is allowed to do.</li>

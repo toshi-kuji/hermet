@@ -150,6 +150,21 @@ On 2026-12-03, Chrome 158, Firefox 160 and 161, and Safari 27.2 were driven thro
 
 Not checked: Safari on an iPhone, and the new value on real Cloudflare delivery (it is the value Static Assets already gives the other files of a site).
 
+## The loader of `load` in Safari
+
+On 2026-12-03, Safari 27.2 was driven through safaridriver on macOS 15.8.2 and macOS 26.7.2 (GitHub Actions, run 47183403458; the script and its workflow are not kept in the repository). It opened the pages that `hermet build` generates for `examples/client-loading`, served by `hermet dev`, so what ran is the loader as a site gets it (an inline script that is not a module, allowed by its hash, calling `import()` for a file named in the import map's `integrity`). 17 checks on each system, all passed:
+
+- **With the page**: none of the three files is fetched, and none of the three elements is defined.
+- **`load="hover"`**: the file is loaded when the pointer comes over the element, and a click after that is handled by the JS. On the page read again, it is loaded when the keyboard focus enters the element (`focus()` on its button).
+- **`load="visible"`**: not loaded at the top of the page, nor at 400 px from the screen; loaded at 100 px from the screen, before the element is on screen.
+- **`load="media (max-width: 600px)"`**: not loaded on a window 1200 px wide; loaded when the window becomes 480 px wide; loaded with the page's first reading on a narrow window; a page without the element loads nothing.
+- **Other pages**: the chart is drawn with the library its Client Island imports (`/chart`); an element that a Server Island returns is found by `visible`, and the chart from another Server Island is drawn (`/late`).
+- The policy refused no script on any of these pages (`securitypolicyviolation`, listened for after each page had loaded).
+
+One earlier run of the same day (47181937428) reported, on macOS 26 only, that the policy refused Safari's own request for `/favicon.ico` (`img-src`). The test site has no image and no `public/favicon.ico`, so its policy has no `img-src`; it is not about the loader.
+
+Not checked: Safari on an iPhone, a touch in Safari, and this loader in Firefox.
+
 ## Serving Client Island JS from Static Assets
 
 - On 2026-11-21, on the sample shop, we counted 10 openings of a product page in a new browser. The 10 JS fetches were recorded under Static Assets, and Worker executions were only the 10 for the pages (before, the Gate also ran for the JS).

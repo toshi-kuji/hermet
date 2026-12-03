@@ -1729,10 +1729,11 @@ fn custom_element_name_ok(name: &str) -> bool {
 ///
 /// For the last two the loader has to find the elements: it reads what is added to the document from the start (a
 /// `MutationObserver`: the page as it is parsed, a Server Island's fragment, what a script adds), goes into the shadow
-/// roots it meets, and reads the whole document once more when it has been parsed. A shadow root attached later, to an
-/// element that is already in the page, adds nothing to the document that an observer is told of: the loader wraps
-/// `Element.prototype.attachShadow` to be told (the wrapper calls the browser's own function and returns its root).
-/// When there is nothing left to load, the loader stops reading for good, and the wrapper does nothing more.
+/// open shadow roots it meets, and reads the whole document once more when it has been parsed. A shadow root that a
+/// script attaches after that, to an element that is already in the page, adds nothing to the document that an
+/// observer is told of, so the loader does not find what is put in it (the README says so: such a Client Island is
+/// written without `load`). The loader replaces no function of the page. When there is nothing left to load, it stops
+/// reading for good.
 ///
 /// `media` loads for an element that is in the page when the query matches: one that was there and has been removed
 /// does not count.
@@ -1766,7 +1767,7 @@ fn loader(later: &[Later]) -> String {
             .flatten()
             .collect();
         out.push_str(&format!(
-            "const v={},q={},Q={{{}}},W=new Map,io=new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting)L(v,e.target.localName)}},{{rootMargin:\"{VISIBLE_MARGIN}\"}}),see=n=>{{if(n.nodeType===1){{const k=n.localName;if(v.has(k))io.observe(n);if(q.has(k)){{let w=W.get(k);if(!w){{const x=matchMedia(Q[k]),s=new Set;w={{s,f:()=>{{for(const e of s)e.isConnected||s.delete(e);if(s.size&&x.matches)L(q,k)}}}};x.addEventListener(\"change\",w.f);W.set(k,w)}}w.s.add(n);w.f()}}if(n.shadowRoot)R(n.shadowRoot);for(const c of n.children)see(c)}}}},mo=new MutationObserver(rs=>{{for(const r of rs)for(const n of r.addedNodes)see(n)}}),R=r=>{{if(!S){{mo.observe(r,{{childList:true,subtree:true}});for(const c of r.children)see(c)}}}},A=Element.prototype.attachShadow;Element.prototype.attachShadow=function(o){{const r=A.call(this,o);R(r);return r}};D=()=>{{if(!v.size&&!q.size&&!p){{S=1;mo.disconnect();io.disconnect()}}}};R(document);addEventListener(\"DOMContentLoaded\",()=>{{S||see(document.documentElement)}});",
+            "const v={},q={},Q={{{}}},W=new Map,io=new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting)L(v,e.target.localName)}},{{rootMargin:\"{VISIBLE_MARGIN}\"}}),see=n=>{{if(n.nodeType===1){{const k=n.localName;if(v.has(k))io.observe(n);if(q.has(k)){{let w=W.get(k);if(!w){{const x=matchMedia(Q[k]),s=new Set;w={{s,f:()=>{{for(const e of s)e.isConnected||s.delete(e);if(s.size&&x.matches)L(q,k)}}}};x.addEventListener(\"change\",w.f);W.set(k,w)}}w.s.add(n);w.f()}}if(n.shadowRoot)R(n.shadowRoot);for(const c of n.children)see(c)}}}},mo=new MutationObserver(rs=>{{for(const r of rs)for(const n of r.addedNodes)see(n)}}),R=r=>{{if(!S){{mo.observe(r,{{childList:true,subtree:true}});for(const c of r.children)see(c)}}}};D=()=>{{if(!v.size&&!q.size&&!p){{S=1;mo.disconnect();io.disconnect()}}}};R(document);addEventListener(\"DOMContentLoaded\",()=>{{S||see(document.documentElement)}});",
             map(|w| *w == When::Visible),
             map(|w| matches!(w, When::Media(_))),
             queries.join(",")
@@ -3172,6 +3173,8 @@ type = "worker"
         ] {
             assert!(code.contains(&escaped(&part)), "{part}\n{code}");
         }
+        // The loader replaces no function of the page (it does not wrap attachShadow to be told of new shadow roots)
+        assert!(!code.contains("attachShadow") && !code.contains(".prototype"), "{code}");
         let csp = code.split("csp: \"").nth(1).unwrap().split('"').next().unwrap();
         let script_src = csp.split("script-src ").nth(1).unwrap().split(';').next().unwrap();
         // The four above (the loader's hash is another now), and the two files
