@@ -1,6 +1,6 @@
 [package]
 name = "hermet-config"
-version = "0.3.1"
+version = "0.4.0"
 license = "MIT"
 edition = "2021"
 repository = "https://github.com/toshi-kuji/hermet"
