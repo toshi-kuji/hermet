@@ -185,7 +185,9 @@ fn generate_is_callable_as_a_library() {
     let collect = |l: &str| lines.lock().unwrap().push(l.to_string());
     let quiet = |_: &str| {};
     let outcome = generate_site(&sample, &Options { progress: &collect }).unwrap_or_else(|f| panic!("generation failed: {f:?}"));
-    assert_eq!((outcome.report.html, outcome.report.rule_urls.clone()), (1, vec![URL.to_string()]), "{outcome:?}");
+    assert_eq!((outcome.report.html, outcome.report.rule_urls.clone()), (1, vec![URL.to_string(), hermet_syntax::prerender::XML_RULE_URL.to_string()]), "{outcome:?}");
+    // The sample declares its public origin, so sitemap.xml is generated too, and with it the header rule for XML
+    assert!(fs::read_to_string(sample.join(".hermet/public/sitemap.xml")).unwrap().contains(&format!("<loc>https://prerender-worker.example{URL}</loc>")));
     assert!(fs::read_to_string(page_html(&sample)).unwrap().contains("HERMET_PRERENDER_WORKER_BODY"));
     assert!(lines.lock().unwrap().iter().any(|l| l.starts_with("5-6. checks passed")), "progress reaches the caller: {:?}", lines.lock().unwrap());
     // The Client Island's JS is served from the public directory, and the page's CSP allows it

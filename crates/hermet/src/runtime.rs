@@ -2393,6 +2393,7 @@ pub struct App {
     purge_queue: Option<&'static str>,
     cron: Option<CronFn>,
     island_timeout: std::time::Duration,
+    own_sitemap: bool,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -2403,7 +2404,15 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false }
+    }
+
+    /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
+    /// generation writes no `sitemap.xml`. For a site that declares its public origin (`Config::public_origin`, for the
+    /// canonical URLs) and whose sitemap also lists pages the Worker renders, which only the site's data knows.
+    pub fn own_sitemap(mut self) -> Self {
+        self.own_sitemap = true;
+        self
     }
 
     /// Declares a D1 the Renderer may read (plan chapter 13, D27): a page's load reads only the D1s declared here, through
@@ -2465,16 +2474,7 @@ impl App {
                     return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and it does not match the page's path"));
                 };
                 // The route the Gate would choose for this URL must be this page (Pattern::beats: a fixed segment wins)
-                let other = match self.find_get(route) {
-                    Some((GetRoute::Page(chosen), _)) if std::ptr::eq(chosen, page) => None,
-                    Some((GetRoute::Page(chosen), _)) => Some(("the page", chosen.pattern.source())),
-                    Some((GetRoute::Download(d), _)) => Some(("the public text", d.pattern.source())),
-                    Some((GetRoute::File(f), _)) => Some(("the private file", f.pattern.source())),
-                    Some((GetRoute::PublicFile(f), _)) => Some(("the public file", f.pattern.source())),
-                    None => None,
-                }
-                .or_else(|| self.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())));
-                if let Some((kind, pattern)) = other {
+                if let Some((kind, pattern)) = self.get_owner(route, Some(page)) {
                     return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). Take the URL out of the list, or change one of the paths"));
                 }
                 let canonical = page.canonical_url(origin.as_deref(), &path, &params);
@@ -2495,8 +2495,30 @@ impl App {
                 written += 1;
             }
         }
+        // sitemap.xml is a generated file too: a route that answers /sitemap.xml would be replaced by it without a word
+        if self.own_sitemap || listed.is_empty() {
+            return Ok(written);
+        }
+        if let Some((kind, pattern)) = self.get_owner("/sitemap.xml", None) {
+            return Err(format!("/sitemap.xml: the site declares its public origin, so static generation writes sitemap.xml, and {kind} at {pattern} answers that URL. The generated file would be served in its place (Static Assets answers before the Gate). Keep one: take the route out, or say that the site writes its sitemap itself with App::own_sitemap()"));
+        }
         crate::prerender::write_sitemap_file(out, &listed)?;
         Ok(written)
+    }
+
+    /// The GET route the Gate would choose for `route`, as (what it is, its path), unless it is `own` (the page being
+    /// generated). A generated file at that URL would be served in the route's place.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn get_owner(&self, route: &str, own: Option<&Page>) -> Option<(&'static str, String)> {
+        match self.find_get(route) {
+            Some((GetRoute::Page(chosen), _)) if own.is_some_and(|own| std::ptr::eq(chosen, own)) => None,
+            Some((GetRoute::Page(chosen), _)) => Some(("the page", chosen.pattern.source())),
+            Some((GetRoute::Download(d), _)) => Some(("the public text", d.pattern.source())),
+            Some((GetRoute::File(f), _)) => Some(("the private file", f.pattern.source())),
+            Some((GetRoute::PublicFile(f), _)) => Some(("the public file", f.pattern.source())),
+            None => None,
+        }
+        .or_else(|| self.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
     }
 
     /// Declares the R2 location that files the same for everyone (`Download::public_file`) may read: a bucket (binding name) and a key prefix.

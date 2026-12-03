@@ -326,12 +326,13 @@ pub fn check_rendered_html<'a>(html: &'a str, registered: &[&str], head: &str) -
 /// - a document without `<head>…</head>`: there is nowhere to write it;
 /// - a `<head>` that already has a `<link rel="canonical">`: the page would name two, and a crawler may take either.
 pub fn insert_canonical(html: &str, url: &str) -> Result<String, String> {
-    let lower = mask_html(html, true, false).to_ascii_lowercase();
+    // The inside of <template> is not part of the document: a </head> there does not end <head>, and a link there names nothing
+    let lower = mask_html(html, true, true).to_ascii_lowercase();
     let head = find_tag(&lower, "<head", 0).and_then(|open| Some((open, find_tag(&lower, "</head", open)?)));
     let Some((open, close)) = head else {
         return Err("the page has no <head>…</head> to write <link rel=\"canonical\"> in".into());
     };
-    let written = prerender::scan(&html[open..close]).into_iter().any(|e| {
+    let written = prerender::scan(&mask_html(html, false, true)[open..close]).into_iter().any(|e| {
         e.name == "link" && e.attrs.iter().any(|(name, value)| name == "rel" && value.split_ascii_whitespace().any(|token| token.eq_ignore_ascii_case("canonical")))
     });
     if written {
@@ -1316,6 +1317,12 @@ mod tests {
         }
         assert!(insert_canonical("<html><head></head><body><link rel=\"canonical\" href=\"/x\">", "https://example.com/").is_ok());
         assert!(insert_canonical("<p>a fragment</p>", "https://example.com/").unwrap_err().contains("no <head>"));
+        // The inside of <template> is not the document's: its link is not a canonical, and its </head> does not end <head>
+        let inert = "<html><head><template><link rel='canonical' href='/sample'></head></template><title>a</title></head><body>";
+        let out = insert_canonical(inert, "https://example.com/").unwrap();
+        assert!(out.ends_with("<title>a</title><link rel=\"canonical\" href=\"https://example.com/\"></head><body>"), "{out}");
+        // A link after the template is the document's
+        assert!(insert_canonical("<html><head><template><p>x</p></template><link rel=canonical href=/x></head><body>", "https://example.com/").is_err());
     }
 
     #[test]

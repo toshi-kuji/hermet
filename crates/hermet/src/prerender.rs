@@ -64,7 +64,17 @@ pub const PUBLIC_ORIGIN_ENV: &str = "HERMET_PUBLIC_ORIGIN";
 /// when it is built (`run_static`), so for it the variable is the only source.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn public_origin(generated: &crate::Generated) -> Option<String> {
-    std::env::var(PUBLIC_ORIGIN_ENV).ok().filter(|origin| !origin.is_empty()).or_else(|| generated.public_origin.map(str::to_string))
+    origin_from(std::env::var(PUBLIC_ORIGIN_ENV).ok(), generated)
+}
+
+/// `passed` is the variable's value. Set and empty means the mode being built declares no origin: nothing is taken from
+/// the package then, which may have been built with another mode's.
+#[cfg(not(target_arch = "wasm32"))]
+fn origin_from(passed: Option<String>, generated: &crate::Generated) -> Option<String> {
+    match passed {
+        Some(origin) => (!origin.is_empty()).then_some(origin),
+        None => generated.public_origin.map(str::to_string),
+    }
 }
 
 /// Writes `sitemap.xml` to `out`, listing the generated pages at `paths` (`/guide/a/`, `/about`), when the site
@@ -73,7 +83,13 @@ pub(crate) fn public_origin(generated: &crate::Generated) -> Option<String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_sitemap(out: &std::path::Path, generated: &crate::Generated, paths: &[&str]) -> Result<(), String> {
     let Some(origin) = public_origin(generated) else { return Ok(()) };
-    write_sitemap_file(out, &paths.iter().map(|path| format!("{origin}{path}")).collect::<Vec<_>>())
+    let mut urls = Vec::with_capacity(paths.len());
+    for path in paths {
+        // The same reading of a path as write_prerendered: "about" (no leading /) would be written as https://example.comabout
+        hermet_syntax::prerender::output_file(path).map_err(|e| format!("sitemap.xml: {e}"))?;
+        urls.push(format!("{origin}{path}"));
+    }
+    write_sitemap_file(out, &urls)
 }
 
 /// `sitemap.xml` in `out` with these absolute URLs. Nothing is written for an empty list.
@@ -298,7 +314,8 @@ mod tests {
             .page(crate::Page::at("/unlisted", home).prerender(|| vec!["/unlisted".into()]).canonical(|_| None))
             .page(crate::Page::at("/live", home).until_deploy());
         assert_eq!(app.write_prerendered(&out), Ok(6));
-        let page = |file: &str| std::fs::read_to_string(out.join(file)).unwrap();
+        let page_in = |dir: &std::path::Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
+        let page = |file: &str| page_in(&out, file);
         let head = |href: &str| format!("<head><link rel=\"canonical\" href=\"{href}\"></head>");
         // The address as it is served: /notes/a/ is a folder, /notes/b is not
         assert!(page("notes/a/index.html").contains(&head("https://example.com/notes/a/")));
@@ -334,7 +351,26 @@ mod tests {
         assert!(std::fs::read_to_string(single.join("about.html")).unwrap().contains(&head("https://example.com/about")));
         assert_eq!(std::fs::read_to_string(single.join("sitemap.xml")).unwrap(), hermet_syntax::sitemap_xml(&["https://example.com/about".to_string()]));
         write_sitemap(&single, &GENERATED, &["/about"]).unwrap();
-        for dir in [out, plain, twice, taken, single] {
+        // A path is read as write_prerendered reads it: one without the leading / is refused, not joined to the host name
+        assert!(write_sitemap(&single, &WITH_ORIGIN, &["/about", "about"]).unwrap_err().starts_with("sitemap.xml: \"about\" does not start with /"));
+        // A route that answers /sitemap.xml would be replaced by the generated file: stopped, unless the site says its sitemap is its own
+        async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
+            Ok(None)
+        }
+        let hybrid = || crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender(|| vec!["/".into()])).download(crate::Download::public("/sitemap.xml", feed).cache(crate::Cache::Ttl(3600)));
+        let both = out_dir("both");
+        let why = hybrid().write_prerendered(&both).unwrap_err();
+        assert!(why.starts_with("/sitemap.xml: ") && why.contains("the public text at /sitemap.xml answers that URL") && why.contains("App::own_sitemap()"), "{why}");
+        assert!(!both.join("sitemap.xml").exists());
+        let own_dir = out_dir("own-sitemap");
+        assert_eq!(hybrid().own_sitemap().write_prerendered(&own_dir), Ok(1));
+        assert!(!own_dir.join("sitemap.xml").exists() && page_in(&own_dir, "index.html").contains("rel=\"canonical\" href=\"https://example.com/\""));
+        // The origin passed by static generation wins; passed empty (the mode declares none), the package's own is not used
+        assert_eq!(origin_from(Some("https://other.example".into()), &WITH_ORIGIN).as_deref(), Some("https://other.example"));
+        assert_eq!(origin_from(Some(String::new()), &WITH_ORIGIN), None);
+        assert_eq!(origin_from(None, &WITH_ORIGIN).as_deref(), Some("https://example.com"));
+        assert_eq!(origin_from(None, &GENERATED), None);
+        for dir in [out, plain, twice, taken, single, both, own_dir] {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
