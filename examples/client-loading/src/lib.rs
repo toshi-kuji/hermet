@@ -4,6 +4,9 @@
 //!   Client Island with `await import("uplot")`. The policy stays as it is: scripts by hash only, and Trusted Types.
 //! - A Client Island whose JS is loaded when it is about to be used (`<script for="x-reveal" load="hover">`): on the
 //!   first hover, keyboard focus or touch, not with the page.
+//! - A Client Island whose JS is loaded when its element comes on screen (`<script for="x-seen" load="visible">`), in
+//!   the page and from a Server Island, and one whose JS is loaded when a media query matches
+//!   (`<script for="x-narrow" load="media (max-width: 600px)">`).
 //! - A Client Island whose JS is only on the pages that have its element (`<script for="x-chart">`): a page rendered on
 //!   request, a page generated at build time, and a page whose Server Island returns the element after the page's
 //!   `<head>` was sent.

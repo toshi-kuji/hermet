@@ -47,13 +47,41 @@ customElements.define("x-chart", class extends HTMLElement { /* … */ });
 <li>An element inside a <code>&lt;template&gt;</code> counts. An element that only JS creates does not count: put a <code>&lt;template&gt;</code> with the element in the page, or leave <code>for</code> out.</li>
 <li>A <code>&lt;script&gt;</code> without <code>for</code> is loaded with every page, as before.</li>
 <li>The CSP stays the same on every page. You cannot use <code>for</code> together with <code>experimental-island-bundle</code>.</li>
-</ul><h2 id="load-hover">Loading the JS when it is about to be used</h2><p>A Client Island that most visitors never touch (a menu, a dialog, an editor) can wait. Add <code>load="hover"</code> to a <code>&lt;script&gt;</code> that names its element with <code>for</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-menu&gt; … &lt;/x-menu&gt;
+</ul><h2 id="load-hover">Loading the JS later</h2><p>A Client Island that a visitor may never use can wait. Add <code>load</code> to a <code>&lt;script&gt;</code> that names its element with <code>for</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-menu&gt; … &lt;/x-menu&gt;
 &lt;script type="module" for="x-menu" load="hover"&gt;
 customElements.define("x-menu", class extends HTMLElement { /* … */ });
-&lt;/script&gt;</code></pre></x-code><ul>
-<li>The file is loaded once, the first time the pointer comes over such an element or the keyboard focus enters it. On a touch screen that is the first touch.</li>
-<li><strong>Make the first use work without the JS.</strong> The first click or tap can arrive before the file has loaded, and Hermet does not replay it. Use a link or a form that works as it is, to which the JS adds behavior. For a Client Island whose first tap must be handled by the JS, leave <code>load</code> out.</li>
-<li>You cannot use <code>load="hover"</code> together with <code>experimental-island-bundle</code>.</li>
+&lt;/script&gt;</code></pre></x-code><div class="doc-table"><table>
+<thead>
+<tr>
+<th><code>load</code></th>
+<th>When the file is loaded</th>
+<th>Use it for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hover</code></td>
+<td data-label="When the file is loaded">The first time the pointer comes over the element or the keyboard focus enters it. On a touch screen that is the first touch.</td>
+<td data-label="Use it for">A menu, a dialog, an editor: what most visitors never touch</td>
+</tr>
+<tr>
+<td><code>visible</code></td>
+<td data-label="When the file is loaded">The first time the element comes within 200 px of the part of the page on screen.</td>
+<td data-label="Use it for">A chart, a map or a comment form far down the page</td>
+</tr>
+<tr>
+<td><code>media (max-width: 600px)</code></td>
+<td data-label="When the file is loaded">When the page has the element and the media query matches: at once, or later when it starts to match.</td>
+<td data-label="Use it for">A menu that only a narrow screen has. A device the query never matches never fetches the file.</td>
+</tr>
+</tbody>
+</table></div><ul>
+<li>Each file is loaded once. Without <code>load</code>, the file is loaded with the page.</li>
+<li><strong>Make the element work without the JS.</strong> With <code>load="hover"</code>, the first click or tap can arrive before the file has loaded, and Hermet does not replay it. Use a link or a form that works as it is, to which the JS adds behavior. For a Client Island whose first tap must be handled by the JS, leave <code>load</code> out.</li>
+<li>With <code>load="visible"</code>, an element that is not rendered (<code>hidden</code>, <code>display: none</code>) is not near the screen. Its file is loaded when the element is shown.</li>
+<li>With <code>load="media …"</code>, write the media query as you write it in CSS, after the word <code>media</code> and a space. The build checks the characters and the brackets of the query. It does not check that browsers know the query: a query they do not know never matches, and the file is never loaded.</li>
+<li>The element can also arrive later, for example from a Server Island.</li>
+<li>You cannot use <code>load</code> together with <code>experimental-island-bundle</code>.</li>
 </ul><h2>Rules for writing the JS</h2><ul>
 <li>Avoid code that makes the browser parse a string as HTML, such as assigning to <code>innerHTML</code>. Hermet's checks and Trusted Types in supporting browsers restrict such assignments. Trusted Types is part of <strong>CSP (Content Security Policy)</strong>, which tells the browser what a page is allowed to do.</li>
 <li>Create elements by cloning a <code>&lt;template&gt;</code> rendered by the server, and set values through <code>textContent</code> or attributes.</li>

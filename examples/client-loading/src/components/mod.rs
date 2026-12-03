@@ -29,3 +29,23 @@ pub struct RevealView {
     pub text: &'static str,
 }
 hermet::template!(RevealView, "components/reveal.html");
+
+/// Client Island "seen": its JS is loaded when the element comes near the part of the page on screen
+/// (`load="visible"` on its `<script>`).
+pub struct SeenView {
+    pub text: &'static str,
+}
+hermet::template!(SeenView, "components/seen.html");
+
+/// Server Island "late-seen": returns an `<x-seen>` after the page was sent, so the loader meets an element it did not
+/// find in the page.
+pub async fn late_seen(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _params: hermet::RouteParams) -> hermet::Result<SeenView> {
+    Ok(SeenView { text: "This element came from a Server Island." })
+}
+
+/// Client Island "narrow": its JS is loaded when a media query matches (`load="media (max-width: 600px)"` on its
+/// `<script>`), and never on a screen it does not match.
+pub struct NarrowView {
+    pub text: &'static str,
+}
+hermet::template!(NarrowView, "components/narrow.html");

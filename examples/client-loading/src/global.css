@@ -1,5 +1,7 @@
 body { margin: 0; font-family: system-ui, sans-serif; line-height: 1.6; }
 main { max-width: 720px; margin: 0 auto; padding: 24px; }
+/* Puts what follows it far below the first screen (the check of load="visible") */
+.far { height: 3000px; }
 
 /* The layout rules of uPlot's own stylesheet (dist/uPlot.min.css) that a chart without a legend needs. A library names
    its classes itself and sets them from JS, so its CSS goes here: classes in global.css keep their names */
