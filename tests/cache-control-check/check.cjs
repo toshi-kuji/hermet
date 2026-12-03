@@ -5,6 +5,7 @@
 //   node check.cjs chrome|firefox|safari
 //
 // TLS_KEY and TLS_CERT (files): serve over HTTPS, with a certificate the browser trusts. Without them: HTTP.
+// TUNNEL=1: serve over HTTP and reach the pages through a Cloudflare quick tunnel (HTTPS, a certificate every browser trusts).
 // LIVE=https://…: also go Back and Forward on that site as it is served today.
 const http = require('http'), https = require('https'), fs = require('fs'), crypto = require('crypto'), { spawn } = require('child_process');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -136,12 +137,22 @@ async function live(b, site) {
   const name = process.argv[2], tls = process.env.TLS_KEY && process.env.TLS_CERT;
   const srv = tls ? https.createServer({ key: fs.readFileSync(process.env.TLS_KEY), cert: fs.readFileSync(process.env.TLS_CERT) }, handle) : http.createServer(handle);
   await new Promise(r => srv.listen(0, '127.0.0.1', r));
-  const base = `${tls ? 'https' : 'http'}://localhost:${srv.address().port}`;
+  let base = `${tls ? 'https' : 'http'}://localhost:${srv.address().port}`, tunnel = null;
+  if (process.env.TUNNEL) {
+    tunnel = spawn('cloudflared', ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${srv.address().port}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; tunnel.stdout.on('data', d => out += d); tunnel.stderr.on('data', d => out += d);
+    for (let i = 0; i < 120 && !/https:\/\/[a-z0-9-]+\.trycloudflare\.com/.test(out); i++) await sleep(500);
+    const m = out.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
+    if (!m) { console.log(out); throw new Error('no tunnel'); }
+    base = m[0];
+    for (let i = 0; ; i++) { try { const r = await fetch(`${base}/control/0/a`); if (r.ok) { console.log(`through ${base}: ${[...r.headers].filter(([k]) => /cache|etag|encoding|cf-/.test(k)).map(h => h.join(': ')).join(' | ')}`); break; } } catch {} if (i > 60) throw new Error('the tunnel does not answer'); await sleep(1000); }
+    log.length = 0;
+  }
   const repeat = Number(process.env.REPEAT || 1);
   const b = await driver(name);
   let failed = false;
   try {
-    console.log(`\n===== ${b.label}, pages over ${tls ? 'HTTPS' : 'HTTP'}`);
+    console.log(`\n===== ${b.label}, pages over ${tunnel ? 'HTTPS (a Cloudflare quick tunnel)' : tls ? 'HTTPS' : 'HTTP'}`);
     for (const v of Object.keys(variants)) {
       for (let run = 1; run <= repeat; run++) {
         console.log(`\n--- Cache-Control: ${variants[v] || '(none)'}   [${v}, run ${run}]`);
@@ -158,6 +169,6 @@ async function live(b, site) {
         } catch (e) { failed = true; console.log(`  STOPPED: ${e.message}`); }
       }
     }
-  } finally { await b.quit(); srv.close(); }
+  } finally { await b.quit(); srv.close(); if (tunnel) tunnel.kill(); }
   process.exit(failed ? 1 : 0);
 })();

@@ -18,12 +18,10 @@ jobs:
     env:
       REPEAT: 2
       LIVE: https://hermet.build
-      TLS_KEY: ${{ github.workspace }}/tls/leaf.key
-      TLS_CERT: ${{ github.workspace }}/tls/leaf.pem
     steps:
       - uses: actions/checkout@v4
       - run: sw_vers && node --version
-      - name: A certificate for localhost that the system trusts
+      - name: HTTPS for the pages: a certificate the system trusts, or a tunnel
         run: |
           mkdir tls && cd tls
           printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=Hermet check CA\n[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > ca.cnf
@@ -31,8 +29,13 @@ jobs:
           openssl req -newkey rsa:2048 -nodes -keyout leaf.key -out leaf.csr -subj "/CN=localhost"
           printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > leaf.ext
           openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 7 -out leaf.pem -extfile leaf.ext
-          sudo security authorizationdb write com.apple.trust-settings.admin allow
-          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem
+          if perl -e 'alarm 30; exec @ARGV' sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem; then
+            echo "TLS_KEY=$PWD/leaf.key" >> "$GITHUB_ENV"; echo "TLS_CERT=$PWD/leaf.pem" >> "$GITHUB_ENV"; echo "the system trusts the CA"
+          else
+            echo "the system does not take the CA: the pages go through a tunnel"
+            brew install cloudflared
+            echo "TUNNEL=1" >> "$GITHUB_ENV"
+          fi
       - run: sudo safaridriver --enable
       - name: Safari
         run: node tests/cache-control-check/check.cjs safari
