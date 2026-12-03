@@ -33,7 +33,7 @@
     new uPlot(options, data, this);
   }
 });</code></pre></x-code><ul>
-<li><strong>Write <code>import("name")</code>, not <code>import … from "name"</code>.</strong> Hermet's CSP allows scripts by hash only. A file loaded with <code>import()</code> passes it in every browser. A file loaded by a static <code>import</code> does not pass it in Safari, so the build refuses a static <code>import</code> and says where it is.</li>
+<li><strong>Write <code>import("name")</code>, not <code>import … from "name"</code>.</strong> Hermet's CSP allows scripts by hash only. A file loaded with <code>import()</code> passes it in every browser. A file loaded by a static <code>import</code> does not pass it in Safari. So the build refuses a static <code>import</code> in a module, and in a Client Island on a site that has modules, and says where it is.</li>
 <li><strong>A module is one file.</strong> Use the single-file ES module build that a library publishes (often named <code>*.esm.js</code> or <code>*.module.js</code>), as it is. A module may load another module with <code>import("name")</code>.</li>
 <li>The browser fetches a module when a Client Island imports it, once. The build writes an import map into <code>&#123;hermet:head}</code> with the module's URL and its hash, and adds the hash to the CSP. You do not need to write anything.</li>
 <li>The CSP also applies inside the library. A library that builds HTML from strings or uses <code>eval</code> throws in the browser. Open the page once with the browser's console open.</li>
@@ -47,7 +47,7 @@ customElements.define("x-chart", class extends HTMLElement { /* … */ });
 <li>An element inside a <code>&lt;template&gt;</code> counts. An element that only JS creates does not count: put a <code>&lt;template&gt;</code> with the element in the page, or leave <code>for</code> out.</li>
 <li>A <code>&lt;script&gt;</code> without <code>for</code> is loaded with every page, as before.</li>
 <li>The CSP stays the same on every page. You cannot use <code>for</code> together with <code>experimental-island-bundle</code>.</li>
-</ul><h2 id="load-hover">Loading the JS later</h2><p>A Client Island that a visitor may never use can wait. Add <code>load</code> to a <code>&lt;script&gt;</code> that names its element with <code>for</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-menu&gt; … &lt;/x-menu&gt;
+</ul><h2 id="load">Loading the JS later</h2><p>A Client Island that a visitor may never use can wait. Add <code>load</code> to a <code>&lt;script&gt;</code> that names its element with <code>for</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-menu&gt; … &lt;/x-menu&gt;
 &lt;script type="module" for="x-menu" load="hover"&gt;
 customElements.define("x-menu", class extends HTMLElement { /* … */ });
 &lt;/script&gt;</code></pre></x-code><div class="doc-table"><table>

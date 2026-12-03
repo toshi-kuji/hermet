@@ -117,14 +117,17 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
     .replace(/const v=new Map\(\[.*?\]\),q=new Map\(\[.*?\]\),Q=\{.*?\}/, 'const v=new Map([["x-v","/v.js"],["x-w","/v.js"]]),q=new Map([["x-m","/m.js"]]),Q={"x-m":"(max-width: 1px)"}')
     .replace("import(u)", "imp(u)");
   check("the loader's text is the one this check knows", stubbed.includes('["x-b","/a.js"]') && stubbed.includes('["x-w","/v.js"]') && stubbed.includes("imp(u)") && !stubbed.includes("import("), loaderText.slice(0, 200));
-  const el = (localName, children = [], shadowRoot = null) => ({ nodeType: 1, localName, children, shadowRoot });
+  const el = (localName, children = [], shadowRoot = null) => ({ nodeType: 1, localName, children, shadowRoot, isConnected: true });
   const start = (html) => {
     const t = { calls: [], handlers: {}, fail: false, observed: new Set(), roots: [], stopped: [], media: {} };
     class IO { constructor(fn, options) { t.io = fn; t.ioOptions = options; } observe(n) { t.observed.add(n); } disconnect() { t.stopped.push("io"); } }
     class MO { constructor(fn) { t.mo = fn; } observe(root) { t.roots.push(root); } disconnect() { t.stopped.push("mo"); } }
     const matchMedia = (query) => (t.media[query] = t.media[query] || { matches: false, listeners: [], addEventListener(type, fn) { this.listeners.push(fn); } });
-    new Function("addEventListener", "imp", "IntersectionObserver", "MutationObserver", "matchMedia", "document", stubbed)(
-      (type, fn) => { t.handlers[type] = fn; }, (u) => { t.calls.push(u); return t.fail ? Promise.reject(new Error("offline")) : Promise.resolve({}); }, IO, MO, matchMedia, { children: [html], documentElement: html });
+    // The browser's attachShadow, as far as the loader uses it: it makes the root and returns it
+    t.Element = function () {};
+    t.Element.prototype.attachShadow = function () { return (this.shadowRoot = { children: [] }); };
+    new Function("addEventListener", "imp", "IntersectionObserver", "MutationObserver", "matchMedia", "document", "Element", stubbed)(
+      (type, fn) => { t.handlers[type] = fn; }, (u) => { t.calls.push(u); return t.fail ? Promise.reject(new Error("offline")) : Promise.resolve({}); }, IO, MO, matchMedia, { children: [html], documentElement: html }, t.Element);
     t.over = (type, ...names) => t.handlers[type]({ composedPath: () => [...names.map((localName) => ({ localName })), {}, {}] });
     return t;
   };
@@ -179,6 +182,31 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   query.listeners[0]();
   await settled();
   check("when the query starts to match, the file is loaded once; with nothing left to load, the loader stops watching", see.calls.join(" ") === "/v.js /v.js /m.js" && see.stopped.sort().join(" ") === "io mo", see.calls.join(" ") + " | " + see.stopped);
+  // After it has stopped, the loader watches nothing again: not when the document has been parsed, not for a new shadow root
+  const rootsAtStop = see.roots.length;
+  doc.children.push(el("div", [], { children: [el("x-v")] }));
+  see.handlers.DOMContentLoaded();
+  const lateHost = el("div");
+  const lateRoot = see.Element.prototype.attachShadow.call(lateHost, { mode: "open" });
+  check("once stopped, the end of parsing and a new shadow root start no watching again (attachShadow still returns its root)", see.roots.length === rootsAtStop && lateRoot === lateHost.shadowRoot && see.observed.size === 3, `${see.roots.length} ${rootsAtStop} ${see.observed.size}`);
+  // A shadow root attached to an element that is already in the page, and an element put in it afterwards
+  const hostFirst = el("div"), rootLater = start(el("html", [el("body", [hostFirst])]));
+  check("before the document has been parsed, nothing is found in a page without the elements", rootLater.observed.size === 0 && rootLater.roots.length === 1, `${rootLater.observed.size} ${rootLater.roots.length}`);
+  const attached = rootLater.Element.prototype.attachShadow.call(hostFirst, { mode: "open" });
+  const inLater = el("x-v");
+  rootLater.mo([{ addedNodes: [inLater] }]);
+  check("a shadow root attached to an element already in the page is watched, and an element put in it is found", rootLater.roots.includes(attached) && rootLater.observed.has(inLater), `${rootLater.roots.length} ${rootLater.observed.size}`);
+  rootLater.handlers.DOMContentLoaded();
+  check("while there is something to load, the end of parsing reads the document once more", rootLater.roots.length >= 3, String(rootLater.roots.length));
+  // An element of load="media" that was removed before the query matched does not load its file
+  const gone = el("x-m"), goneDoc = start(el("html", [gone]));
+  const goneQuery = goneDoc.media["(max-width: 1px)"];
+  gone.isConnected = false;
+  goneQuery.matches = true;
+  goneQuery.listeners[0]();
+  check("when the query starts to match after the element was removed, nothing is loaded", goneDoc.calls.length === 0, goneDoc.calls.join(" "));
+  goneDoc.mo([{ addedNodes: [el("x-m")] }]);
+  check("an element that arrives after that loads the file, and the query is still asked once", goneDoc.calls.join(" ") === "/m.js" && goneQuery.listeners.length === 1, goneDoc.calls.join(" ") + " " + goneQuery.listeners.length);
   const matching = start(el("html", [el("x-a"), el("p")]));
   check("a page without the element does not ask the media query", Object.keys(matching.media).length === 0 && matching.calls.length === 0, Object.keys(matching.media).join(" "));
   const lateMedia = start(el("html"));
@@ -240,10 +268,26 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
     document.querySelector("main").prepend(host);
   });
   await frames(chart);
-  const beforeShadow = seenJs(chart).length;
+  const beforeShadow = seenJs(chart).length, errorsBeforeShadow = chart.errors.length;
   await chart.page.evaluate(() => { document.querySelector("#shadow-host").shadowRoot.append(document.createElement("x-seen")); });
   await chart.page.waitForFunction(() => document.querySelector("#shadow-host").shadowRoot.querySelector('x-seen[data-state="ready"]'), null, { timeout: 10000 }).catch(() => {});
-  check("an element added inside a shadow root on screen is found, and its JS is fetched", beforeShadow === 0 && seenJs(chart).length === 1, `${beforeShadow} ${seenJs(chart).join(" ")}`);
+  // (the chart's page has one error from before: the refused import of section 1)
+  check("an element added inside a shadow root on screen is found, and its JS is fetched; the browser reported nothing more", beforeShadow === 0 && seenJs(chart).length === 1 && chart.errors.length === errorsBeforeShadow, `${beforeShadow} ${seenJs(chart).join(" ")} ${chart.errors.slice(errorsBeforeShadow).join(" / ")}`);
+  // The same, with the shadow root attached after its element is in the page (a fresh page: nothing is loaded yet)
+  const rooted = await visit("/chart");
+  await rooted.page.waitForLoadState("networkidle");
+  await rooted.page.evaluate(() => {
+    const host = document.createElement("div");
+    host.id = "late-root";
+    document.querySelector("main").prepend(host);
+  });
+  await frames(rooted);
+  await rooted.page.evaluate(() => {
+    const root = document.querySelector("#late-root").attachShadow({ mode: "open" });
+    root.append(document.createElement("x-seen"));
+  });
+  await rooted.page.waitForFunction(() => document.querySelector("#late-root").shadowRoot.querySelector('x-seen[data-state="ready"]'), null, { timeout: 10000 }).catch(() => {});
+  check("a shadow root attached to an element already in the page: an element put in it is found, and its JS is fetched", seenJs(rooted).length === 1 && rooted.errors.length === 0, seenJs(rooted).join(" ") + rooted.errors.join(" / "));
 
   // 5. load="media (max-width: 600px)"
   const narrowJs = (v) => v.fetched.filter((p) => p.startsWith("/assets/narrow."));
@@ -261,7 +305,17 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   check("on a narrow screen the JS is fetched with the page's first reading, and the element starts", narrowJs(phone).length === 1 && (await narrowState(phone)).state === "ready" && phone.errors.length === 0, narrowJs(phone).join(" ") + phone.errors.join(" / "));
   const phoneChart = await visit("/chart", { viewport: { width: 390, height: 800 } });
   await phoneChart.page.waitForLoadState("networkidle");
-  check("a page without the element fetches nothing, on a narrow screen too", narrowJs(phoneChart).length === 0 && seenJs(phoneChart).length === 0, phoneChart.fetched.join(" "));
+  check("a page without the element fetches nothing, on a narrow screen too, and the browser reported nothing", narrowJs(phoneChart).length === 0 && seenJs(phoneChart).length === 0 && phoneChart.errors.length === 0, phoneChart.fetched.join(" ") + phoneChart.errors.join(" / "));
+  // An element that was in the page and has been removed when the query starts to match (on the fresh wide page above)
+  await rooted.page.evaluate(() => { document.querySelector("main").append(document.createElement("x-narrow")); });
+  await frames(rooted);
+  await rooted.page.evaluate(() => { document.querySelector("x-narrow").remove(); });
+  await rooted.page.setViewportSize({ width: 390, height: 800 });
+  await frames(rooted);
+  check("when the screen becomes narrow after the element was removed, its JS is not fetched", narrowJs(rooted).length === 0, narrowJs(rooted).join(" "));
+  await rooted.page.evaluate(() => { document.querySelector("main").append(document.createElement("x-narrow")); });
+  await rooted.page.waitForSelector('x-narrow[data-state="ready"]', { timeout: 10000 }).catch(() => {});
+  check("an element added while the screen is narrow fetches it, and the browser reported nothing", narrowJs(rooted).length === 1 && rooted.errors.length === 0, narrowJs(rooted).join(" ") + rooted.errors.join(" / "));
 
   await browser.close();
   console.log(ng === 0 ? "All checks passed" : `${ng} check(s) failed`);

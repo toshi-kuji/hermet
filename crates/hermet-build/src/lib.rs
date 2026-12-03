@@ -1115,6 +1115,9 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let mut has_placeholders = false;
     // Client JS already taken from a file under components/, by the name its asset URL uses: the same name twice is an error
     let mut script_owners: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // The site's ES modules (src/modules/; Issue #53), read first: whether the site has any decides one check below
+    let module_files = collect_modules(root);
+    let site_has_modules = !matches!(&module_files, Ok(found) if found.is_empty());
     // The element names Client Islands declare (for="x-…"), each with the file whose <script> names it
     let mut element_owners: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     // Client Island JS that is not loaded with the page (load="hover", load="visible", load="media …"): the elements, when
@@ -1174,8 +1177,13 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                     problems.push(Diagnostic::new("html.client_script", rel(file), problem));
                     continue;
                 }
-                if let Some(found) = hermet_syntax::js::static_imports(script).first() {
-                    problems.push(Diagnostic::new("html.client_import", rel(file), format!("line {} of the <script>: {}", found.line, static_import_problem(found, "a Client Island <script>"))));
+                // A static import, on a site that has modules. There it would load a module in Chromium and Firefox and
+                // fail in Safari alone, so the build stops it. On a site without modules a static import loads nothing
+                // in any browser (the policy has no hash for what it names), as before modules existed: the author
+                // sees it at once, and the check, which reads the JS without a parser (hermet_syntax::js), is not
+                // run on sites that do not use what it is for
+                if let Some(found) = site_has_modules.then(|| hermet_syntax::js::static_imports(script)).and_then(|all| all.into_iter().next()) {
+                    problems.push(Diagnostic::new("html.client_import", rel(file), format!("line {} of the <script>: {}", found.line, static_import_problem(&found, "a Client Island <script>"))));
                     continue;
                 }
                 // The asset URL uses the file name in lowercase (/assets/<name>.<hash>.js), whatever folder under components/ it is in
@@ -1240,7 +1248,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // The site's ES modules (src/modules/<name>.js; Issue #53): served like Client Island JS, never put in <head> as a
     // <script>. A Client Island loads one with import("<name>"); the import map below names its URL and its integrity
     let mut modules: Vec<(String, AssetOut)> = Vec::new();
-    match collect_modules(root) {
+    match module_files {
         Ok(found) => {
             for m in found {
                 if let Some(first) = script_owners.get(&m.name) {
@@ -1597,7 +1605,6 @@ enum When {
 
 impl When {
     /// As written in `load`.
-    #[cfg_attr(not(feature = "experimental-island-bundle"), allow(dead_code))]
     fn written(&self) -> String {
         match self {
             When::Hover => "hover".into(),
@@ -1721,9 +1728,14 @@ fn custom_element_name_ok(name: &str) -> bool {
 ///   starts to match (`matchMedia`).
 ///
 /// For the last two the loader has to find the elements: it reads what is added to the document from the start (a
-/// `MutationObserver`: the page as it is parsed, a Server Island's fragment, what a script adds), goes into open shadow
-/// roots, and reads the whole document once more when it has been parsed. It stops reading when there is nothing left
-/// to load.
+/// `MutationObserver`: the page as it is parsed, a Server Island's fragment, what a script adds), goes into the shadow
+/// roots it meets, and reads the whole document once more when it has been parsed. A shadow root attached later, to an
+/// element that is already in the page, adds nothing to the document that an observer is told of: the loader wraps
+/// `Element.prototype.attachShadow` to be told (the wrapper calls the browser's own function and returns its root).
+/// When there is nothing left to load, the loader stops reading for good, and the wrapper does nothing more.
+///
+/// `media` loads for an element that is in the page when the query matches: one that was there and has been removed
+/// does not count.
 ///
 /// A file that several elements share is asked for once: all of its elements are taken out together, and if the import
 /// fails (the network) they are put back together, so the next time tries again (the next hover, the next time the
@@ -1734,7 +1746,7 @@ fn loader(later: &[Later]) -> String {
         format!("new Map([{}])", entries.join(","))
     };
     let mut out = String::from(
-        "(()=>{let p=0,D=()=>{};const L=(m,k)=>{const u=m.get(k);if(u){const s=[...m.keys()].filter(x=>m.get(x)===u);for(const x of s)m.delete(x);p++;import(u).then(()=>{p--;D()},()=>{p--;for(const x of s)m.set(x,u)})}};",
+        "(()=>{let p=0,S=0,D=()=>{};const L=(m,k)=>{const u=m.get(k);if(u){const s=[...m.keys()].filter(x=>m.get(x)===u);for(const x of s)m.delete(x);p++;import(u).then(()=>{p--;D()},()=>{p--;for(const x of s)m.set(x,u)})}};",
     );
     if later.iter().any(|l| l.when == When::Hover) {
         out.push_str(&format!(
@@ -1754,7 +1766,7 @@ fn loader(later: &[Later]) -> String {
             .flatten()
             .collect();
         out.push_str(&format!(
-            "const v={},q={},Q={{{}}},W=new Set,io=new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting)L(v,e.target.localName)}},{{rootMargin:\"{VISIBLE_MARGIN}\"}}),see=n=>{{if(n.nodeType===1){{const k=n.localName;if(v.has(k))io.observe(n);if(q.has(k)&&!W.has(k)){{W.add(k);const x=matchMedia(Q[k]),f=()=>{{if(x.matches)L(q,k)}};x.addEventListener(\"change\",f);f()}}if(n.shadowRoot)R(n.shadowRoot);for(const c of n.children)see(c)}}}},mo=new MutationObserver(rs=>{{for(const r of rs)for(const n of r.addedNodes)see(n)}}),R=r=>{{mo.observe(r,{{childList:true,subtree:true}});for(const c of r.children)see(c)}};D=()=>{{if(!v.size&&!q.size&&!p){{mo.disconnect();io.disconnect()}}}};R(document);addEventListener(\"DOMContentLoaded\",()=>see(document.documentElement));",
+            "const v={},q={},Q={{{}}},W=new Map,io=new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting)L(v,e.target.localName)}},{{rootMargin:\"{VISIBLE_MARGIN}\"}}),see=n=>{{if(n.nodeType===1){{const k=n.localName;if(v.has(k))io.observe(n);if(q.has(k)){{let w=W.get(k);if(!w){{const x=matchMedia(Q[k]),s=new Set;w={{s,f:()=>{{for(const e of s)e.isConnected||s.delete(e);if(s.size&&x.matches)L(q,k)}}}};x.addEventListener(\"change\",w.f);W.set(k,w)}}w.s.add(n);w.f()}}if(n.shadowRoot)R(n.shadowRoot);for(const c of n.children)see(c)}}}},mo=new MutationObserver(rs=>{{for(const r of rs)for(const n of r.addedNodes)see(n)}}),R=r=>{{if(!S){{mo.observe(r,{{childList:true,subtree:true}});for(const c of r.children)see(c)}}}},A=Element.prototype.attachShadow;Element.prototype.attachShadow=function(o){{const r=A.call(this,o);R(r);return r}};D=()=>{{if(!v.size&&!q.size&&!p){{S=1;mo.disconnect();io.disconnect()}}}};R(document);addEventListener(\"DOMContentLoaded\",()=>{{S||see(document.documentElement)}});",
             map(|w| *w == When::Visible),
             map(|w| matches!(w, When::Media(_))),
             queries.join(",")
@@ -3347,10 +3359,26 @@ type = "worker"
         put("src/components/part.html", "<script type=\"module\">\nif (ready) /import chart/.test(label);\nconst result = await /import \"x\"/.test(label);\nconst s = 'import x from \"x\"'; o.import\n(\"x\");</script>");
         put("src/modules/table.js", "export const looksLike = (s) => /^import .* from \"/.test(s) || s === `import \"x\"`;\n");
         assert_eq!(found(), []);
+        // A regular expression that starts a statement after a line break ended `break` (from the review of PR #64)
+        put("src/components/part.html", "<script type=\"module\">\nwhile (ready) {\n  break\n  /;import \"chart\"/.test(label);\n}</script>");
+        assert_eq!(found(), []);
         // A natively rendered static generation package serves no modules
         put("src/components/part.html", "<p>x</p>");
         let codes: Vec<_> = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable).err().unwrap_or_default().into_iter().map(|d| d.code).collect();
         assert_eq!(codes, ["static_site.module"]);
+        // A site without modules: the check of Client Island <script>s is not run. A static import there loads nothing in
+        // any browser, as before modules existed (with the bundle, the parser refuses import declarations, as it did)
+        fs::remove_dir_all(root.join("src/modules")).unwrap();
+        put("src/components/part.html", "<script type=\"module\">\nimport chart from \"/static/chart.js\";\nchart();</script>");
+        let codes: Vec<_> = diagnose(&root).into_iter().map(|d| d.code).collect();
+        if cfg!(feature = "experimental-island-bundle") {
+            assert_eq!(codes, ["html.client_bundle"]);
+        } else {
+            assert_eq!(codes, [] as [&str; 0]);
+        }
+        // An empty src/modules/ is a site without modules
+        fs::create_dir_all(root.join("src/modules")).unwrap();
+        assert!(!diagnose(&root).iter().any(|d| d.code == "html.client_import"));
         let _ = fs::remove_dir_all(&root);
     }
 
