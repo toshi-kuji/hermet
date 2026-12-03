@@ -126,6 +126,30 @@ How `/parent-folder/:p/` matches was also verified on production Cloudflare (202
 - It was not added to a `_redirects` 302 in another location, and was added to a `_redirects` 302 in the same folder.
 - For a redirect source containing `..` (`/g/x/../old/`), a local `wrangler dev` collapsed it and redirected `/g/old/`, while production did not redirect. Hermet compares the collapsed form (erring on the side of not merging), so the served responses do not change either way.
 
+## `Cache-Control` of a generated page
+
+A statically generated page is served with `Cache-Control: public, max-age=0, must-revalidate` (the value Static Assets gives a file without a rule). Until 2026-12-03 it had the `private, no-store` of a page the Gate answers.
+
+### What was verified
+
+On 2026-12-03, Chrome 158, Firefox 160 and 161, and Safari 27.2 were driven through WebDriver on macOS 15 and macOS 26 (GitHub Actions, run 47092136411; the script is not kept in the repository). Two pages that link to each other were served over HTTPS by a server written by hand that answers as Static Assets does (a strong `ETag`, 304 for `If-None-Match`), once for each value below, each twice. Both systems gave the same results.
+
+| | `private, no-store` (before) | `no-cache` | `public, max-age=0, must-revalidate` |
+|---|---|---|---|
+| A link to a page seen before | downloaded again (all three) | asked, 304 (all three) | asked, 304 (all three) |
+| Back and Forward, Chrome | from the back-forward cache; in one run of two, the first Back and the first Forward were downloads | from the back-forward cache | from the back-forward cache |
+| Back and Forward, Firefox | downloaded again; what was typed in a field is lost | no request; what was typed is kept | no request; what was typed is kept |
+| Back and Forward, Safari | downloaded again | from the back-forward cache | from the back-forward cache |
+| After a deploy, a link to the page or its address | the new page | the new page (asked, 200) | the new page (asked, 200) |
+| After a deploy, Back | Chrome: the page of before (back-forward cache). Firefox, Safari: the new page | the page of before (all three) | the page of before (all three) |
+
+- The two candidates did not differ in any browser. The one chosen is Static Assets' own default, and it says the response is not per-user.
+- In Firefox, Back to the first page of the session showed the browser's copy without a request, and was not a restore from the back-forward cache (`pageshow` with `persisted` false); Forward was one. A page without any `Cache-Control` did the same, so this is not an effect of the value.
+- The same Back and Forward on https://hermet.build as it was served that day (`private, no-store`): Chrome restored both pages from the back-forward cache; Firefox and Safari downloaded both again in full.
+- Static Assets answers a conditional request for a generated page with 304: `GET https://hermet.build/` with `If-None-Match` set to the page's `ETag` (also in its weak form) gave 304, and another value gave 200 (2026-12-03).
+
+Not checked: Safari on an iPhone, and the new value on real Cloudflare delivery (it is the value Static Assets already gives the other files of a site).
+
 ## Serving Client Island JS from Static Assets
 
 - On 2026-11-21, on the sample shop, we counted 10 openings of a product page in a new browser. The 10 JS fetches were recorded under Static Assets, and Worker executions were only the 10 for the pages (before, the Gate also ran for the JS).
@@ -167,3 +191,4 @@ The list of "since when" items left out of the README.
 | 2026-11-23 | `[observability]` verified against the real API in the parity CI |
 | 2026-12-01 | The copy taken before static generation refuses a symbolic link at or in `.hermet/public` (before, it was followed) |
 | 2026-12-02 | `Worker::domains` run against the real API (above) |
+| 2026-12-03 | A generated page is served with `Cache-Control: public, max-age=0, must-revalidate` (before, `private, no-store`) |

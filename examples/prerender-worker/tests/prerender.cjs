@@ -7,7 +7,7 @@
 //   1. From a clean state, generate the page with `hermet build`. The build record is written. The page loads the Client
 //      Island's JS from the public directory, with the integrity the page's CSP allows
 //   2. The generated page: served from Static Assets (no server-timing, which marks the Gate). The URL without the trailing / redirects.
-//      Headers match the _headers rule. The Client Island's JS is served. The public directory check (hermet-check-public) passes
+//      Headers match the _headers rule, and Cache-Control is the one of a generated page. The Client Island's JS is served. The public directory check (hermet-check-public) passes
 //   3. A URL that matches a route declared with prerender but was not generated: the Gate returns 404 without calling Load
 //      (Load returns a body for any URL, so if it ran the result would be 200). /__hermet/prerender is 404 too
 //   4. Pages that cannot be prerendered (Server Island, only_for): the manifest stops at startup. They are in a separate test
@@ -106,6 +106,8 @@ const parseHeaders = (text) => {
   const rule = parseHeaders(fs.readFileSync(path.join(pub, "_headers"), "utf8"))[URL_PATH] || {};
   check("_headers has a CSP for this page", !!rule["content-security-policy"], rule["content-security-policy"]);
   check("headers match the _headers rule", COPY_HEADERS.every((h) => (page.headers[h] ?? null) === (rule[h] ?? null)), Object.fromEntries(COPY_HEADERS.map((h) => [h, page.headers[h] ?? null])));
+  // Not the Gate's private, no-store: the page is the same for everyone, and a browser may keep it and ask whether it changed
+  check("the generated page may be kept by a browser, which asks before using its copy (Cache-Control)", page.headers["cache-control"] === "public, max-age=0, must-revalidate", page.headers["cache-control"]);
   if (js[1]) {
     const script = await get(js[1]);
     check(`the Client Island's JS (${js[1]}) is served from Static Assets`, script.status === 200 && /javascript/.test(script.headers["content-type"] || "") && script.text.includes('customElements.define("x-greet"'), `${script.status} ${script.headers["content-type"]}`);
