@@ -1918,7 +1918,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` (https://hermet.build) |
 | `docs/verification.md` | Verification records and edge-case rules |
-| `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand with the version (see [AGENTS.md](AGENTS.md)) |
+| `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand with the version, and publishes the crates and the website (the steps, and where the version is written, are at the top of the file) |
 | `docs/ci-examples/` | The workflows the samples are deployed with (`hermet deploy --no-build` across two jobs), as examples to copy: they are not run from this repository |
 | `scripts/` | Dependency allowlist check (`check-deps.cjs`), running a command against a site served by `hermet dev` (`with-hermet-dev.sh`), and other scripts |
 

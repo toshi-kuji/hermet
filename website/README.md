@@ -83,7 +83,7 @@ In a chapter's file:
   is inside `<div class="doc-table">` with `data-label` on the cells after the first (a narrow screen shows each row
   as a card), numbered steps are `<ol class="doc-steps">`.
 
-The guide names the version of Hermet it is written for; `AGENTS.md` lists the places.
+The guide names the version of Hermet it is written for; the top of `.github/workflows/release.yml` lists the places.
 
 ## Where it is served
 
@@ -116,4 +116,5 @@ License 1.1: `licenses/Geist-OFL.txt` and `licenses/IBM-Plex-Mono-OFL.txt`.
 
 The site is published with a release of Hermet (the Release workflow publishes the site of the released commit), or
 alone, by running the Website workflow by hand on `main`. Merging a change here publishes nothing by itself. The
-steps of a release, the places that name the version among them, are in `AGENTS.md`.
+steps of a release, the places that name the version among them, are at the top of
+`.github/workflows/release.yml`.

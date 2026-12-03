@@ -23,7 +23,7 @@ name: CI
 # Manual runs (workflow_dispatch) always run everything.
 #
 # A push starts it on main only (2026-12-01). A branch is checked by its pull request: every change goes through one
-# (AGENTS.md), and with both events a push to a pull request's branch ran the `test` job twice on the same commit.
+# (main is protected), and with both events a push to a pull request's branch ran the `test` job twice on the same commit.
 # A branch without a pull request is checked by a manual run.
 on:
   push:
