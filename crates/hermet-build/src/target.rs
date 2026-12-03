@@ -96,7 +96,12 @@ impl Resolved {
             Some(Json::Bool(on)) => *on,
             Some(_) => return Err("the resolved configuration's web_analytics is not true or false".to_string()),
         };
-        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics })
+        let public_origin = match json.get("public_origin") {
+            None => None,
+            Some(Json::Str(origin)) => Some(origin.clone()),
+            Some(_) => return Err("the resolved configuration's public_origin is not a string".to_string()),
+        };
+        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin })
     }
 
     /// The configuration as `wrangler.json` text, for `wrangler dev --config`. Written from this resolved environment on
@@ -118,6 +123,9 @@ pub struct Resolved {
     /// `Config::web_analytics()`: the pages' Content Security Policy lets Cloudflare Web Analytics' script load. Not a
     /// setting of Wrangler's, so it is beside `table` and not in it
     pub web_analytics: bool,
+    /// `Config::public_origin(…)`: the address the pages' canonical URLs and the sitemap are written with
+    /// (`https://example.com`). Hermet's own, like `web_analytics`
+    pub public_origin: Option<String>,
 }
 
 impl Resolved {
@@ -587,7 +595,7 @@ id = "kv-alice"
     fn resolved(settings: &str) -> Resolved {
         let table: toml::Table = settings.parse().unwrap();
         let name = table.get("name").and_then(|v| v.as_str()).map(str::to_string);
-        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false }
+        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None }
     }
 
     /// The error codes in order (warnings excluded)

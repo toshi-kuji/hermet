@@ -1600,7 +1600,12 @@ pub struct Page {
     /// ([`PageContents::into_unused_body`]). The real list and the real `load` exist natively, in the render program
     /// ([`App::write_prerendered`]). Code that needs the generated URLs in the Worker cannot take them from here.
     prerender: Option<PrerenderFn>,
+    /// `Page::canonical`: the page names its canonical URL itself (or says it has none).
+    canonical: Option<CanonicalFn>,
 }
+
+/// The `Page::canonical` function: the canonical URL of the page at these path values. `None`: the page has none.
+pub type CanonicalFn = fn(&RouteParams) -> Option<Url>;
 
 /// The `Page::prerender` function: returns the list of URLs to generate (`/guide/a/` becomes `guide/a/index.html`, `/about` becomes `about.html`).
 pub type PrerenderFn = fn() -> Vec<String>;
@@ -1885,7 +1890,7 @@ direct_load!(per_member, Live, (Shared, RouteParams, Member), |load, shared, par
 
 impl<D, V, L: PageContents> PageAt<D, V, L> {
     fn with(self, cache: CachePolicy) -> Page {
-        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None }
+        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None, canonical: None }
     }
 
     /// Chooses how long to keep the page in Workers Cache (Q4 of the tree in plan chapter 4).
@@ -1936,7 +1941,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
             let _ = paths;
             (self.body.into_unused_body(), Vec::new)
         };
-        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(paths) }
+        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(paths), canonical: None }
     }
 
     /// Shared until the next deploy (Q3 of the tree in plan chapter 4, chapter 6). Only pages whose Load does not receive `Shared` can choose this.
@@ -1987,6 +1992,35 @@ impl Page {
     pub fn redirect_with(mut self, f: RedirectFn) -> Self {
         self.redirect = Some(f);
         self
+    }
+
+    /// Names the page's canonical URL, in place of the one Hermet writes.
+    ///
+    /// When the site declares its public origin (`Config::public_origin` in cloudflare.rs), every page gets
+    /// `<link rel="canonical" href="<origin><path>">` in its `<head>`: the page's own address, without the query string
+    /// (a page does not receive it, so the query does not change the page). A page with `only_for` gets none. This
+    /// changes that for one page:
+    /// - `Some(Url::local("/notes/hello"))`: another page of this site (two routes with the same content). Written with the origin;
+    /// - `Some(Url::https("https://first.example/post"))`: another site (content first published there);
+    /// - `None`: no canonical URL (a page that is not meant to be found by search).
+    ///
+    /// A page whose canonical URL is not its own address is left out of the `sitemap.xml` static generation writes.
+    /// Without a public origin nothing is written, whatever `f` returns.
+    pub fn canonical(mut self, f: CanonicalFn) -> Self {
+        self.canonical = Some(f);
+        self
+    }
+
+    /// The URL to write as this page's `rel="canonical"` when it is served at `path` (`None`: write none).
+    /// `origin` is the site's public origin, if it declares one.
+    fn canonical_url(&self, origin: Option<&str>, path: &str, params: &RouteParams) -> Option<String> {
+        let origin = origin?;
+        match self.canonical {
+            Some(named) => named(params).map(|url| if url.as_str().starts_with('/') { format!("{origin}{}", url.as_str()) } else { url.as_str().to_string() }),
+            // A members-only page is not a page for search: nothing names it
+            None if self.only_for.is_some() => None,
+            None => Some(format!("{origin}{path}")),
+        }
     }
 }
 
@@ -2359,6 +2393,7 @@ pub struct App {
     purge_queue: Option<&'static str>,
     cron: Option<CronFn>,
     island_timeout: std::time::Duration,
+    own_sitemap: bool,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -2369,7 +2404,15 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false }
+    }
+
+    /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
+    /// generation writes no `sitemap.xml`. For a site that declares its public origin (`Config::public_origin`, for the
+    /// canonical URLs) and whose sitemap also lists pages the Worker renders, which only the site's data knows.
+    pub fn own_sitemap(mut self) -> Self {
+        self.own_sitemap = true;
+        self
     }
 
     /// Declares a D1 the Renderer may read (plan chapter 13, D27): a page's load reads only the D1s declared here, through
@@ -2418,6 +2461,9 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_prerendered(&self, out: &std::path::Path) -> std::result::Result<usize, String> {
         let mut written = 0;
+        let origin = crate::prerender::public_origin(self.generated);
+        // The URLs for sitemap.xml: the generated pages whose canonical URL is their own address
+        let mut listed: Vec<String> = Vec::new();
         for page in &self.pages {
             let Some(paths) = page.prerender else { continue };
             let at = page.pattern.source();
@@ -2428,17 +2474,12 @@ impl App {
                     return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and it does not match the page's path"));
                 };
                 // The route the Gate would choose for this URL must be this page (Pattern::beats: a fixed segment wins)
-                let other = match self.find_get(route) {
-                    Some((GetRoute::Page(chosen), _)) if std::ptr::eq(chosen, page) => None,
-                    Some((GetRoute::Page(chosen), _)) => Some(("the page", chosen.pattern.source())),
-                    Some((GetRoute::Download(d), _)) => Some(("the public text", d.pattern.source())),
-                    Some((GetRoute::File(f), _)) => Some(("the private file", f.pattern.source())),
-                    Some((GetRoute::PublicFile(f), _)) => Some(("the public file", f.pattern.source())),
-                    None => None,
-                }
-                .or_else(|| self.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())));
-                if let Some((kind, pattern)) = other {
+                if let Some((kind, pattern)) = self.get_owner(route, Some(page)) {
                     return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). Take the URL out of the list, or change one of the paths"));
+                }
+                let canonical = page.canonical_url(origin.as_deref(), &path, &params);
+                if let Some(origin) = origin.as_deref().filter(|origin| canonical.as_deref() == Some(format!("{origin}{path}").as_str())) {
+                    listed.push(format!("{origin}{path}"));
                 }
                 let shared = Shared { env: None, names: self.shared.clone() };
                 // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
@@ -2450,11 +2491,34 @@ impl App {
                     Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404) for a URL its own .prerender(…) list names")),
                     Ok(Some(Ok(Some(page)))) => page.0.into_html(),
                 };
-                crate::prerender::write_html(out, self.generated, &path, &html)?;
+                crate::prerender::write_html(out, self.generated, &path, &html, canonical.as_deref())?;
                 written += 1;
             }
         }
+        // sitemap.xml is a generated file too: a route that answers /sitemap.xml would be replaced by it without a word
+        if self.own_sitemap || listed.is_empty() {
+            return Ok(written);
+        }
+        if let Some((kind, pattern)) = self.get_owner("/sitemap.xml", None) {
+            return Err(format!("/sitemap.xml: the site declares its public origin, so static generation writes sitemap.xml, and {kind} at {pattern} answers that URL. The generated file would be served in its place (Static Assets answers before the Gate). Keep one: take the route out, or say that the site writes its sitemap itself with App::own_sitemap()"));
+        }
+        crate::prerender::write_sitemap_file(out, &listed)?;
         Ok(written)
+    }
+
+    /// The GET route the Gate would choose for `route`, as (what it is, its path), unless it is `own` (the page being
+    /// generated). A generated file at that URL would be served in the route's place.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn get_owner(&self, route: &str, own: Option<&Page>) -> Option<(&'static str, String)> {
+        match self.find_get(route) {
+            Some((GetRoute::Page(chosen), _)) if own.is_some_and(|own| std::ptr::eq(chosen, own)) => None,
+            Some((GetRoute::Page(chosen), _)) => Some(("the page", chosen.pattern.source())),
+            Some((GetRoute::Download(d), _)) => Some(("the public text", d.pattern.source())),
+            Some((GetRoute::File(f), _)) => Some(("the private file", f.pattern.source())),
+            Some((GetRoute::PublicFile(f), _)) => Some(("the public file", f.pattern.source())),
+            None => None,
+        }
+        .or_else(|| self.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
     }
 
     /// Declares the R2 location that files the same for everyone (`Download::public_file`) may read: a bucket (binding name) and a key prefix.
@@ -3915,6 +3979,7 @@ pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Res
         None
     };
     let tags = cache_tag_header(&path, &(page.tags)(&params));
+    let canonical = page.canonical_url(app.generated.public_origin, &path, &params);
     match (page.body.load)(app.shared(&env), params, member).await {
         Ok(Some(html)) => {
             let html = html.0.into_html();
@@ -3924,8 +3989,13 @@ pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Res
             // If the build produced JS or CSS, pages without Islands are checked too.
             // Either way, return 500 without storing it, so the problem is noticed on the first render
             let registered: Vec<&str> = page.body.islands.iter().map(|i| i.name).collect();
-            let html = match hermet_syntax::check_rendered_html(&html, &registered, crate::head()) {
-                Ok(cut) => cut.to_string(),
+            // The canonical URL goes into <head> here, so the cached page carries it (it depends only on the path)
+            let html = hermet_syntax::check_rendered_html(&html, &registered, crate::head()).and_then(|cut| match &canonical {
+                Some(url) => hermet_syntax::insert_canonical(cut, url),
+                None => Ok(cut.to_string()),
+            });
+            let html = match html {
+                Ok(html) => html,
                 Err(problem) => {
                     console_error!("{path}: {problem}");
                     return renderer_response(500, "no-store", renderer_message("Something went wrong"), "");
@@ -3990,7 +4060,37 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
 mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[] };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None };
+
+    /// A page's canonical URL: the public origin and the path, unless the page is members-only or names its own.
+    #[test]
+    fn a_page_names_its_own_address_as_canonical_unless_it_says_otherwise() {
+        async fn load() -> crate::Result<Doc> {
+            Ok(Doc)
+        }
+        struct Doc;
+        impl crate::Islands for Doc {}
+        impl crate::DocumentTemplate for Doc {}
+        impl crate::Template for Doc {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<!doctype html><html><head></head><body></body></html>");
+            }
+        }
+        const MEMBER: Member = Member::new("member");
+        let params = RouteParams::default();
+        let origin = Some("https://example.com");
+        let page = Page::at("/products/{id}", load).cache(Cache::Ttl(60));
+        assert_eq!(page.canonical_url(origin, "/products/7", &params).as_deref(), Some("https://example.com/products/7"));
+        // No origin declared: nothing, as before
+        assert_eq!(page.canonical_url(None, "/products/7", &params), None);
+        // A members-only page has none; a page that names its own has that one, even with only_for
+        let members = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]);
+        assert_eq!(members.canonical_url(origin, "/account", &params), None);
+        let named = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]).canonical(|_| Url::local("/members"));
+        assert_eq!(named.canonical_url(origin, "/account", &params).as_deref(), Some("https://example.com/members"));
+        let none = Page::at("/draft", load).cache(Cache::Ttl(60)).canonical(|_| None);
+        assert_eq!(none.canonical_url(origin, "/draft", &params), None);
+    }
 
     /// The login page is the same page however `App::login` writes its path: on it, an Island gets no login link
     /// (`GetDeps::login_url`), from the page (GET) and from the page shown again for input that was not accepted

@@ -107,6 +107,14 @@ const parseHeaders = (text) => {
   check("_headers has a CSP for this page", !!rule["content-security-policy"], rule["content-security-policy"]);
   check("headers match the _headers rule", COPY_HEADERS.every((h) => (page.headers[h] ?? null) === (rule[h] ?? null)), Object.fromEntries(COPY_HEADERS.map((h) => [h, page.headers[h] ?? null])));
   // Not the Gate's private, no-store: the page is the same for everyone, and a browser may keep it and ask whether it changed
+  // Config::public_origin in cloudflare.rs: the page names its canonical URL (the origin and the path it is served at),
+  // and sitemap.xml lists the generated pages, served as XML with the headers Hermet gives XML
+  const ORIGIN = "https://prerender-worker.example";
+  const canonical = page.text.match(/<link rel="canonical" href="([^"]*)"><\/head>/);
+  check("the generated page names its canonical URL, last in <head>", !!canonical && canonical[1] === ORIGIN + URL_PATH, canonical ? canonical[1] : "none");
+  const sitemap = await get("/sitemap.xml");
+  check("/sitemap.xml is served from Static Assets and lists the generated page", sitemap.status === 200 && !sitemap.headers["server-timing"] && sitemap.text.includes(`<url><loc>${ORIGIN}${URL_PATH}</loc></url>`), `${sitemap.status} ${sitemap.text.slice(0, 300)}`);
+  check("/sitemap.xml has the headers of XML (a CSP with sandbox, nosniff)", /sandbox/.test(sitemap.headers["content-security-policy"] || "") && sitemap.headers["x-content-type-options"] === "nosniff" && /xml/.test(sitemap.headers["content-type"] || ""), JSON.stringify({ csp: sitemap.headers["content-security-policy"], type: sitemap.headers["content-type"] }));
   check("the generated page may be kept by a browser, which asks before using its copy (Cache-Control)", page.headers["cache-control"] === "public, max-age=0, must-revalidate", page.headers["cache-control"]);
   if (js[1]) {
     const script = await get(js[1]);
