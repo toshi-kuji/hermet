@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sw_vers && node --version
-      - name: HTTPS for the pages: a certificate the system trusts, or a tunnel
+      - name: HTTPS for the pages (a certificate the system trusts, or a tunnel)
         run: |
           mkdir tls && cd tls
           printf '[req]\ndistinguished_name=dn\nx509_extensions=v3\nprompt=no\n[dn]\nCN=Hermet check CA\n[v3]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n' > ca.cnf
