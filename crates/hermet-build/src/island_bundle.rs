@@ -130,6 +130,53 @@ mod tests {
         }
     }
 
+    /// The build finds static imports with a scanner (`hermet_syntax::js`), which every site runs without the parser. Here,
+    /// where the parser is, the two are compared: on code that is a module, the scanner reports a declaration exactly
+    /// when the parser reads one that names another file.
+    #[test]
+    fn the_static_import_scanner_agrees_with_the_parser() {
+        for src in [
+            "import x from \"x\";",
+            "import \"x\"",
+            "import x, { y as z } from 'x'; import * as ns from \"y\";",
+            "import\u{a0}x from \"x\";",
+            "import\u{feff}{ a }\u{3000}from\u{2003}\"x\";",
+            "import { \"a-b\" as c } from \"x\";",
+            "import defer * as ns from \"x\";",
+            "export * from \"x\";",
+            "export * as ns from \"x\";",
+            "export * as \"a b\" from \"x\";",
+            "export { /* } */ a } from \"x\";",
+            "export { \"}\" as a } from \"x\";",
+            "export {} from \"x\"",
+            "const a = 1\nimport x from \"x\"",
+            "a++\nimport x from \"x\"",
+            "function f() {}import x from \"x\"",
+            "const s = \"a\\\r\n b\";\r\nimport \"y\";",
+            "const a = 1; export { a }; export default a; export const b = 2;",
+            "const a = 1; export { a }\nconst from = \"x\";",
+            "let ready, label; if (ready) /import chart/.test(label);",
+            "let label; const result = await /import chart/.test(label);",
+            "let ready, label; if (ready) /import \"x\"/.test(label);",
+            "let more, next; while (more) /; import x from \"x\"/.test(next());",
+            "let all, n; for (const s of all) /;import \"x\"/.test(s) && n++;",
+            "let all; for await (const s of all) /;import \"x\"/.test(s);",
+            "let a, s, g; if (a) {}\n/;import \"x\"/.test(s);\nfunction f() {}/;import \"x\"/.test(s) && g();",
+            "let a, b; a++ / 2 + b / 3; const s = \"import 'x'\";",
+            "export default /;import \"x\"/;",
+            "const m = await import(\"chart\"); const u = import.meta.url; import(\"x\").then((m) => m.default);",
+            "const o = { import: 1, export: 2 }; o.import; o?.import(1); o.export * 2; class A { import() {} export() {} }",
+            "const s = `a ${ f({ b: `inner ${1} import x from \"x\"` }) } import y from \"y\"`; function f() {}",
+            "const r = /[/\"]import \"x\"/.test(`import \"x\"`); // import \"x\"\n/* import \"x\" */",
+        ] {
+            let alloc = Allocator::default();
+            let parsed = Parser::new(&alloc, src, SourceType::mjs()).parse();
+            assert!(parsed.diagnostics.is_empty(), "the example is not a module: {src}: {:?}", parsed.diagnostics);
+            let names_a_file = !parsed.module_record.requested_modules.is_empty();
+            assert_eq!(!hermet_syntax::js::static_imports(src).is_empty(), names_a_file, "{src}");
+        }
+    }
+
     #[test]
     fn the_bundle_itself_is_checked() {
         // Forms that fail the original Client Island check are also stopped by the bundle check alone (verified on the final output)

@@ -6,7 +6,8 @@
 //     A same-site script the import map does not name is still refused
 //  2. load="hover": the Client Island's JS is not fetched with the page. It is fetched once, when the pointer first comes
 //     over its element, when the keyboard focus first enters it, or on the first touch; the first tap itself is not
-//     replayed (the second one is handled)
+//     replayed (the second one is handled). The loader imports a file that several elements share once, tries again
+//     after a failed import, and does nothing once every file is imported
 //  3. for="x-chart": the chart's JS is in the <head> of the pages that have an <x-chart>, and not of the others, on a page
 //     rendered on request and on a page generated at build time. The policy is the same on both. A page whose Server
 //     Island returns the chart gets the JS ahead of the Island's fragment, and the chart is drawn
@@ -87,13 +88,48 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   await ready(keys);
   await keys.page.keyboard.press("Enter");
   check("the keyboard focus entering the element fetches its JS, and Enter then shows the text", revealJs(keys).length === 1 && (await reveal(keys)).shown && keys.errors.length === 0, JSON.stringify(await reveal(keys)) + keys.errors.join(" / "));
-  // A touch screen: the first tap starts the load and is not replayed
+  // A touch screen: the first tap starts the load and is not replayed. The file is held back until the tap is over, so
+  // the tap cannot be one the JS handled itself (on a fast connection the file could arrive between the touch and the click)
   const touch = await visit("/", { hasTouch: true, isMobile: true, viewport: { width: 390, height: 800 } });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await touch.page.route(/\/assets\/reveal\./, async (route) => { await held; await route.continue(); });
+  const asked = touch.page.waitForRequest(/\/assets\/reveal\./, { timeout: 10000 }).catch(() => null);
   await touch.page.tap("x-reveal button");
+  await asked;
+  check("the first tap asks for the JS, and the tap is over before the JS arrives", revealJs(touch).length === 1 && !(await reveal(touch)).defined && !(await reveal(touch)).shown, JSON.stringify(await reveal(touch)));
+  release();
   await ready(touch);
-  check("the first tap fetches the JS; the tap itself is not replayed", revealJs(touch).length === 1 && (await reveal(touch)).state === "ready" && !(await reveal(touch)).shown, JSON.stringify(await reveal(touch)));
+  check("the JS then arrives and the element starts; the tap itself is not replayed", revealJs(touch).length === 1 && (await reveal(touch)).state === "ready" && !(await reveal(touch)).shown, JSON.stringify(await reveal(touch)));
   await touch.page.tap("x-reveal button");
   check("the second tap shows the text", (await reveal(touch)).shown && touch.errors.length === 0, JSON.stringify(await reveal(touch)) + touch.errors.join(" / "));
+  // The loader's own steps, with the page's loader text: its elements are replaced by three (two that share a file) and
+  // its import() by a function that records the call. Run here, in Node, where each call can be counted and made to fail
+  const loaderText = (home.html.match(/<script>(\(\(\)=>\{const m=new Map\(\[.*?)<\/script>/) || [])[1] || "";
+  const stubbed = loaderText.replace(/new Map\(\[.*?\]\)/, 'new Map([["x-a","/a.js"],["x-b","/a.js"],["x-c","/c.js"]])').replace("import(u)", "imp(u)");
+  check("the loader's text is the one this check knows", stubbed.includes('["x-b","/a.js"]') && stubbed.includes("imp(u)") && !stubbed.includes("import("), loaderText.slice(0, 200));
+  const calls = [], handlers = {};
+  let fail = true;
+  new Function("addEventListener", "imp", stubbed)((type, fn) => { handlers[type] = fn; }, (u) => { calls.push(u); return fail ? Promise.reject(new Error("offline")) : Promise.resolve({}); });
+  const over = (type, ...names) => handlers[type]({ composedPath: () => [...names.map((localName) => ({ localName })), {}, {}] });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+  over("pointerover", "p", "x-a", "x-b", "body");
+  over("focusin", "x-b");
+  check("an element inside another that shares its file: the file is imported once", calls.join(" ") === "/a.js", calls.join(" "));
+  await settled();
+  over("pointerover", "x-b");
+  check("after a failed import, either of the file's elements tries again", calls.join(" ") === "/a.js /a.js", calls.join(" "));
+  fail = false;
+  await settled();
+  over("pointerover", "x-b");
+  over("focusin", "x-c");
+  await settled();
+  over("pointerover", "x-a", "x-b");
+  over("focusin", "x-c");
+  check("each file is imported once more, and nothing after that", calls.join(" ") === "/a.js /a.js /a.js /c.js", calls.join(" "));
+  let walked = 0;
+  handlers.pointerover({ composedPath: () => { walked++; return []; } });
+  check("once every file has been imported, the listener returns without walking the path", walked === 0, String(walked));
 
   // 3. for="x-chart"
   const chartTag = /<script type="module" src="\/assets\/chart\.[0-9a-f]{16}\.js" integrity="sha256-[^"]+"><\/script>/;

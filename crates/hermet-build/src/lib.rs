@@ -1525,22 +1525,35 @@ struct ModuleFile {
 /// (a `chart.mjs` there would be imported by a name the import map does not have, and fail only in the browser).
 fn collect_modules(root: &Path) -> Result<Vec<ModuleFile>, Vec<Diagnostic>> {
     let dir = root.join(MODULES_DIR);
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
     let unreadable = |e: std::io::Error| vec![Diagnostic::new("site.unreadable", MODULES_DIR, format!("cannot read: {e}"))];
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for entry in fs::read_dir(&dir).map_err(unreadable)? {
-        paths.push(entry.map_err(unreadable)?.path());
+    // The folder and what is in it are looked at as they are, not through a link (as in static/ and public/): every file
+    // here is served to everyone, and a link could name a file outside the site's folder
+    match fs::symlink_metadata(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(unreadable(e)),
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(vec![Diagnostic::new("module.invalid", MODULES_DIR, "src/modules/ is a symbolic link. Put the modules in src/modules/ itself (the link's target would be served to everyone)")]);
+        }
+        Ok(_) => {}
     }
-    paths.sort();
+    let mut entries: Vec<(PathBuf, fs::FileType)> = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        // DirEntry::file_type does not follow links
+        entries.push((entry.path(), entry.file_type().map_err(unreadable)?));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut found = Vec::new();
     let mut problems = Vec::new();
-    for path in paths {
+    for (path, kind) in entries {
         let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         let rel = format!("{MODULES_DIR}/{file_name}");
+        if kind.is_symlink() {
+            problems.push(Diagnostic::new("module.invalid", rel, "symbolic links are not allowed. Put the file itself in src/modules/ (the link's target would be served to everyone)"));
+            continue;
+        }
         let name = match file_name.strip_suffix(".js") {
-            Some(name) if path.is_file() => name.to_string(),
+            Some(name) if kind.is_file() => name.to_string(),
             _ => {
                 problems.push(Diagnostic::new("module.invalid", rel, "src/modules/ holds only .js files, each one ES module, directly in the folder (no subfolders, no other kinds of file)"));
                 continue;
@@ -1582,6 +1595,11 @@ struct Loading {
 /// Reads `for` and `load` from the attributes of a Client Island's `<script>`. The other attributes are left as they
 /// were (`type="module"`): the build takes the element out, so none of them reaches a browser.
 fn client_loading(attrs: &[(String, Option<String>)]) -> Result<Loading, String> {
+    // A browser keeps the first of two attributes with one name and drops the other without a word. Which one was meant is
+    // not Hermet's to guess
+    if let Some(twice) = ["for", "load"].into_iter().find(|name| attrs.iter().filter(|(n, _)| n == name).count() > 1) {
+        return Err(format!("the <script> has {twice} more than once: write it once (several elements go in one for, separated by spaces: for=\"x-menu x-menu-item\")"));
+    }
     let value = |name: &str| attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_deref().unwrap_or(""));
     let hover = match value("load") {
         None => false,
@@ -1618,12 +1636,13 @@ fn custom_element_name_ok(name: &str) -> bool {
 /// before a touch's `pointerdown`, so a first tap starts the load; the tap itself is not replayed.
 ///
 /// One listener on the window for each event, in the capture phase: it sees elements that arrive later (a Server Island's
-/// fragment) and elements inside an open shadow root (`composedPath`). If the import fails (the network), the element is
-/// put back, so the next hover tries again.
+/// fragment) and elements inside an open shadow root (`composedPath`). Once every file has been asked for, the listeners
+/// return at once. A file that several elements share is asked for once: all of its elements are taken out together, and
+/// if the import fails (the network) they are put back together, so the next hover tries again.
 fn hover_loader(on_hover: &[(Vec<String>, AssetOut)]) -> String {
     let entries: Vec<String> = on_hover.iter().flat_map(|(elements, a)| elements.iter().map(move |e| format!("[{e:?},{:?}]", a.path))).collect();
     format!(
-        "(()=>{{const m=new Map([{}]);const go=e=>{{for(const n of e.composedPath()){{const k=n.localName,u=m.get(k);if(u){{m.delete(k);import(u).catch(()=>{{m.set(k,u)}})}}}}}};addEventListener(\"pointerover\",go,{{capture:true,passive:true}});addEventListener(\"focusin\",go,true)}})()",
+        "(()=>{{const m=new Map([{}]);const go=e=>{{if(!m.size)return;for(const n of e.composedPath()){{const u=m.get(n.localName);if(u){{const s=[...m.keys()].filter(k=>m.get(k)===u);for(const k of s)m.delete(k);import(u).catch(()=>{{for(const k of s)m.set(k,u)}})}}}}}};addEventListener(\"pointerover\",go,{{capture:true,passive:true}});addEventListener(\"focusin\",go,true)}})()",
         entries.join(",")
     )
 }
@@ -3060,6 +3079,11 @@ type = "worker"
             attrs(&[("load", Some("hover")), ("for", Some("-menu"))]),
             attrs(&[("load", Some("hover")), ("for", Some("x-"))]),
             attrs(&[("load", Some("hover")), ("for", Some("x-menu\"]"))]),
+            // Written twice: a browser would keep the first and drop the second
+            attrs(&[("for", Some("x-menu")), ("for", Some("x-item"))]),
+            attrs(&[("for", Some("x-menu")), ("for", Some("x-menu"))]),
+            attrs(&[("for", Some("x-menu")), ("load", Some("hover")), ("load", Some("hover"))]),
+            attrs(&[("for", Some("x-menu")), ("load", None), ("load", Some("hover"))]),
         ] {
             assert!(client_loading(&bad).is_err(), "{bad:?}");
         }
@@ -3109,6 +3133,27 @@ type = "worker"
             let _ = fs::remove_file(root.join(rel));
             let _ = fs::remove_dir_all(root.join("src/modules/vendor"));
         }
+        // A symbolic link is not followed: not a link to a file (inside the folder or outside the site), and not the folder itself
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            put("outside.js", "export default \"not a file of the site's modules\";\n");
+            symlink(root.join("outside.js"), root.join("src/modules/secret.js")).unwrap();
+            assert_eq!(found(), [("module.invalid", "src/modules/secret.js".to_string(), None)]);
+            assert!(diagnose(&root)[0].message.starts_with("symbolic links are not allowed"), "{}", diagnose(&root)[0].message);
+            fs::remove_file(root.join("src/modules/secret.js")).unwrap();
+            symlink("chart.js", root.join("src/modules/again.js")).unwrap();
+            assert_eq!(found(), [("module.invalid", "src/modules/again.js".to_string(), None)]);
+            fs::remove_file(root.join("src/modules/again.js")).unwrap();
+            fs::rename(root.join("src/modules"), root.join("elsewhere")).unwrap();
+            symlink(root.join("elsewhere"), root.join("src/modules")).unwrap();
+            assert_eq!(found(), [("module.invalid", "src/modules".to_string(), None)]);
+            assert!(diagnose(&root)[0].message.starts_with("src/modules/ is a symbolic link"), "{}", diagnose(&root)[0].message);
+            fs::remove_file(root.join("src/modules")).unwrap();
+            fs::rename(root.join("elsewhere"), root.join("src/modules")).unwrap();
+            fs::remove_file(root.join("outside.js")).unwrap();
+            assert_eq!(found(), []);
+        }
         // The name a Client Island's JS is served under
         put("src/modules/part.js", "export default 1;\n");
         assert_eq!(found(), [("module.name_taken", "src/modules/part.js".to_string(), None)]);
@@ -3123,6 +3168,10 @@ type = "worker"
         let problems = diagnose(&root);
         assert_eq!(problems.iter().map(|d| d.code).collect::<Vec<_>>(), ["html.client_import"]);
         assert!(problems[0].message.starts_with("line 2 of the <script>: import is a static import") && problems[0].message.contains("await import("), "{}", problems[0].message);
+        // Code that only looks like one is not stopped: a regular expression, a string, a property
+        put("src/components/part.html", "<script type=\"module\">\nif (ready) /import chart/.test(label);\nconst result = await /import \"x\"/.test(label);\nconst s = 'import x from \"x\"'; o.import\n(\"x\");</script>");
+        put("src/modules/table.js", "export const looksLike = (s) => /^import .* from \"/.test(s) || s === `import \"x\"`;\n");
+        assert_eq!(found(), []);
         // A natively rendered static generation package serves no modules
         put("src/components/part.html", "<p>x</p>");
         let codes: Vec<_> = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable).err().unwrap_or_default().into_iter().map(|d| d.code).collect();
