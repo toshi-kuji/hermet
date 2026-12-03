@@ -7,6 +7,17 @@
 /// Native rendering ([`write_prerendered`]) produces the same shape.
 pub(crate) const TAIL: &str = "</body></html>\n";
 
+/// `Cache-Control` of a generated page: a browser may keep the page, and asks whether it has changed before it uses its
+/// copy for a new visit (Static Assets answers 304 when it has not), so a deploy is seen at the next visit.
+///
+/// A page the Gate answers is `private, no-store`: Server Island HTML for one visitor can follow the shared HTML in the
+/// same response. A generated page has no Server Island, `only_for` or `redirect_with` ([`prerender_refusal`]): its HTML
+/// is the same for everyone and changes only at a deploy. With `no-store` on it, a browser downloaded the page again at
+/// every visit, and Firefox and Safari also did for Back and Forward (2026-12-03, Issue #58). The value is the one Static
+/// Assets gives a file without a rule.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const GENERATED_CACHE_CONTROL: &str = "public, max-age=0, must-revalidate";
+
 /// Why `Page::prerender` is refused. `None` means the page can be generated.
 pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_member: bool, redirect: bool) -> Option<String> {
     let mut why = Vec::new();
@@ -31,7 +42,8 @@ pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_memb
 /// Renders a static generation page natively at build time (a program on the local machine, not Wasm) and writes it to `out`
 /// (plan 5.8. As of 2026-11-22 this is being tried on one page of examples/guide. The shape is not settled yet).
 /// - The HTML goes to the file derived from `path` (`<path>/index.html` if it ends with `/`, otherwise `<path>.html`)
-/// - A rule for this URL is added to `out/_headers`. The headers are the same as the ones the Gate adds to pages
+/// - A rule for this URL is added to `out/_headers`. The headers are the ones the Gate adds to pages, except
+///   `Cache-Control`: `public, max-age=0, must-revalidate`, since a generated page is the same for everyone
 ///
 /// `out` is a temporary directory passed by static generation (`hermet build` / `hermet deploy`). It then runs the site build,
 /// checks the finished HTML, and copies it into the public directory. `generated` is this package's `hermet::generated!()`.
@@ -57,12 +69,13 @@ pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, pa
     let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
     std::fs::create_dir_all(file.parent().unwrap_or(out)).map_err(io)?;
     std::fs::write(&file, html).map_err(io)?;
-    // The same values, in the same order, as the headers the Gate adds to page responses (where runtime returns the Renderer response)
+    // The same values, in the same order, as the headers the Gate adds to page responses (where runtime returns the
+    // Renderer response), except Cache-Control: a generated page is the same for everyone
     let headers = [
         ("content-security-policy", generated.csp),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "strict-origin-when-cross-origin"),
-        ("cache-control", "private, no-store"),
+        ("cache-control", GENERATED_CACHE_CONTROL),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()));
     let rules = out.join("_headers");
@@ -157,7 +170,8 @@ mod tests {
         // Cut everything after the last </body> and append the closing tags the Gate streams (same as rendered in the Worker)
         assert_eq!(std::fs::read_to_string(out.join("guide/a/index.html")).unwrap(), "<!doctype html><html><head></head><body><p>a</p>\n</body></html>\n");
         assert_eq!(std::fs::read_to_string(out.join("about.html")).unwrap(), "<!doctype html><html><head></head><body>b</body></html>\n");
-        let rule = "  content-security-policy: default-src 'none'\n  x-content-type-options: nosniff\n  referrer-policy: strict-origin-when-cross-origin\n  cache-control: private, no-store\n";
+        // Cache-Control is not the Gate's private, no-store: the page is the same for everyone, and a browser may keep it
+        let rule = "  content-security-policy: default-src 'none'\n  x-content-type-options: nosniff\n  referrer-policy: strict-origin-when-cross-origin\n  cache-control: public, max-age=0, must-revalidate\n";
         assert_eq!(std::fs::read_to_string(out.join("_headers")).unwrap(), format!("/guide/a/\n{rule}/about\n{rule}"));
         // Duplicate URLs, URLs that cannot be written, and Server Island placeholders stop without writing
         assert!(write_prerendered(&out, &generated, "/about", &Doc("x")).unwrap_err().contains("is duplicated"));

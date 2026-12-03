@@ -95,6 +95,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; { 
 </ul><ul>
 <li><code>hermet build</code> needs no Node.js, no Wrangler and no Cloudflare token. If your templates include Client Islands, it also outputs their JavaScript and the CSP that allows the browser to run it.</li>
 <li>HTML served this way is a public file. A page that needs a member check at request time or a Server Island must be a route that the Worker answers.</li>
+<li>The browser may keep a generated page. Before it uses its copy for a new visit, it asks the server whether the page has changed (<code>Cache-Control: public, max-age=0, must-revalidate</code>), so visitors see a deploy at their next visit. Back and Forward show the page as the browser kept it, without asking.</li>
 <li>Hermet checks the HTML's CSP and the public files it references. If generation fails, Hermet restores the public directory to its previous state and aborts the deploy. No build record is written for this build either, so <code>deploy --no-build</code> refuses the output of the failed build.</li>
 <li>On Cloudflare, <code>_headers</code>, which sets response headers, is limited to 100 rules. If there are more rules than that, Hermet collapses the rules that meet certain conditions. If there are still too many, Hermet shows an error.</li>
 <li>You can also put the render program in a package of its own. For example, <code>examples/guide</code> keeps the code that converts Markdown to HTML in a separate package.</li>
