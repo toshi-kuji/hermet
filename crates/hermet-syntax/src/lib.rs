@@ -7,6 +7,7 @@ mod html;
 mod trusted;
 pub mod prerender;
 pub mod css;
+pub mod js;
 pub use css::{layer_of, local_class_name, scope_file, site_css, Scoped};
 pub use trusted::{check_trusted_html, trusted_href_ok};
 

@@ -1,0 +1,14 @@
+body { margin: 0; font-family: system-ui, sans-serif; line-height: 1.6; }
+main { max-width: 720px; margin: 0 auto; padding: 24px; }
+
+/* The layout rules of uPlot's own stylesheet (dist/uPlot.min.css) that a chart without a legend needs. A library names
+   its classes itself and sets them from JS, so its CSS goes here: classes in global.css keep their names */
+.uplot { width: min-content; line-height: 1.5; }
+.u-wrap { position: relative; user-select: none; }
+.u-over, .u-under { position: absolute; }
+.u-under { overflow: hidden; }
+.uplot canvas { display: block; position: relative; width: 100%; height: 100%; }
+.u-axis { position: absolute; }
+.u-select { position: absolute; pointer-events: none; background: rgba(0, 0, 0, 0.07); }
+.u-cursor-x, .u-cursor-y { position: absolute; left: 0; top: 0; pointer-events: none; }
+.u-cursor-pt { position: absolute; top: 0; left: 0; border-radius: 50%; pointer-events: none; }

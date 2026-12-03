@@ -284,6 +284,19 @@ jobs:
           cargo test --locked -p hermet-status
           hermet build
           hermet-check-public
+      # How a Client Island's JS reaches the browser (examples/client-loading, Issue #53), in Chromium against hermet dev:
+      # a library in src/modules/ (uPlot) loaded with import() under the policy every site has (hashes only, Trusted
+      # Types). Playwright is installed here for this check alone (the other checks of this job use no browser)
+      - name: Playwright and Chromium
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Client loading - a library loaded with import() in Chromium (tests/loading.cjs)
+        working-directory: examples/client-loading
+        run: |
+          hermet build
+          hermet-check-public
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8793 / default node tests/loading.cjs http://127.0.0.1:8793
       # The smallest form site (examples/min-form): the checks of its input, the build, and its HTTP answers against
       # hermet dev (tests/refused.py: the 303 to /thanks, the 422 with the page for an input that is not accepted, Hermet's
       # refusal of a POST from another site). It stores nothing. No Node.js and no Wrangler (2026-11-29; before, wrangler dev)

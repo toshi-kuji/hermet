@@ -364,6 +364,7 @@ You write two entrypoints, the manifest, and the Rust and HTML for each page and
 |---|---|---|---|
 | `src/pages/` | Pages and their parts: `product.rs` (the view type and Load) and `product.html` | Not allowed (put JS in a component) | `pages` |
 | `src/components/` | Everything else: shared parts (`badge.html`), the layout (`layout.html`), Server Islands (`cart.rs` + `cart.html`), and components with client JS (`counter.html`) | At most one per file; the build takes it out and serves it | `components` (`layout` for a file directly in `components/` whose name starts with `layout`) |
+| `src/modules/` | Libraries and code that Client Islands share: one ES module per `.js` file (`uplot.js`), loaded with `import("uplot")` (see [Libraries and shared code](#libraries-and-shared-code-srcmodules)) | The folder holds JS only, no HTML | None |
 
 - HTML anywhere else under `src/`, or with one of the old role suffixes (`.page.html`, `.server.html`, `.client.html`), stops the build (`html.unknown_role`), with where HTML goes.
 - A template is a `.html` file: `hermet::template!` refuses any other name (`.htm` and so on). The build finds templates by that name before compiling, to take out their `<script>` and collect their CSS, so a template under another name would lose both without an error.
@@ -1066,6 +1067,35 @@ APIs that build HTML from strings are unavailable. With `require-trusted-types-f
 
 Client Islands are primarily for transient, on-screen state. They may also `fetch` your own site's APIs and update the display in place (insert received values through `textContent` or attributes). Whether to submit a form and reload the page (PRG) or call an API without reloading is up to you.
 
+#### Libraries and shared code (`src/modules/`)
+
+A Client Island that needs a library (a chart, an editor, a map), or code that two Client Islands share, loads it from `src/modules/`. Each `.js` file directly in that folder is one ES module. The file's name is the name it is imported by:
+
+```
+src/modules/uplot.js       → import("uplot")
+```
+
+```js
+// src/components/chart.html, inside its <script type="module">
+customElements.define("x-chart", class extends HTMLElement {
+  async connectedCallback() {
+    const { default: uPlot } = await import("uplot");   // fetched here, the first time an <x-chart> is on a page
+    new uPlot(options, data, this);
+  }
+});
+```
+
+- **Write `import("name")`, not `import … from "name"`.** Hermet's CSP allows scripts by hash only. A file loaded with `import()` passes it in every browser; a file loaded by a static `import` does not pass it in Safari. So the build refuses a static `import` (and `export … from`) in a Client Island's `<script>` and in a module, and says where it is. `export` of the module's own values is how a module is written.
+- **A module is one file with nothing to import statically.** Use the single-file ES module build a library publishes (often named `*.esm.js` or `*.module.js`), as it is. A library published only as many files that import each other does not fit; bundle it into one file first, outside Hermet. A module may load another module with `import("name")`.
+- **How it reaches the browser.** The build serves each module as `/assets/<name>.<hash>.js`, like a Client Island's JS, and writes an import map into `{hermet:head}`: the name, the URL, and the file's `integrity`. The policy gets the hash of the import map and of each module, and nothing else: no `'self'`, no host. A module is not a `<script>` of the page: the browser fetches it when a Client Island imports it, once.
+- **The policy still applies inside the library.** A library that builds HTML from strings (`innerHTML`) or uses `eval` throws under Trusted Types and the CSP, as a Client Island would. The build does not search a module for these (a library may name them without using them), so open the page once in a browser with the console open. A library's own stylesheet goes in `src/global.css`: it names its classes itself, and classes in `global.css` keep their names.
+- Names are lowercase letters, digits, `-` and `_` (`date-format.js`). The folder holds nothing else: no subfolders, no other kinds of file (keep a library's license text elsewhere in the site, for example in `licenses/`). A module and a Client Island's file cannot have the same name (both would be `/assets/<name>.<hash>.js`).
+- A site without `src/modules/` gets no import map, and the same `<head>` and policy as before.
+
+The check site `examples/client-loading` draws a chart with [uPlot](https://github.com/leeoniya/uPlot) this way (`tests/loading.cjs` opens it in Chromium).
+
+Import maps with `integrity` are in Chrome and Edge 127, Safari 18 and Firefox 138. In an older browser the import is refused (the policy has no other way in), so the Client Island that imports does not get its library; the page's HTML is as it was.
+
 #### Serving the JS: one file per Client Island (default) or a single bundle
 
 By default each Client Island is served as its own file (`/assets/<name>.<hash>.js`), and `{hermet:head}` contains one `<script type="module">` per Client Island. The files are served with a one-year `immutable` cache lifetime and `nosniff`, so a browser that has fetched one does not fetch it again until its content changes.
@@ -1093,7 +1123,7 @@ Config::new().build(Build::worker_build().release().features(["island-bundle"]))
 
 In the bundle, each Client Island is wrapped in an async function. Each one has its own variable scope, and while one is suspended in an `await`, the following ones can start initializing. A runtime exception stops only that Client Island and surfaces as an `error` event. Execution order, however, is not guaranteed to match separate files. For example, a task that an earlier Client Island schedules with `queueMicrotask()` runs before the next Client Island when they are separate files, but in the bundle the next Client Island's synchronous initialization runs first. A single syntax error would stop every Client Island, so the build checks both the original Client Islands and the bundle as ES modules (including early errors such as `let a; let a;`). The build also rejects constructs whose meaning would change when wrapped:
 
-- `import` and `export` declarations (`import` is blocked by the CSP even with separate files)
+- `import` and `export` declarations (a static `import` is refused with separate files too; `import("name")` of a module in `src/modules/` works in the bundle as well)
 - `import.meta` (its value would change from the Client Island's file URL to the bundle's URL)
 - A leading `#!` line
 
@@ -1604,6 +1634,7 @@ The build fails on mistakes like these:
 - A CSP header larger than 8 KB (there is one CSP for the whole site; hashes for other pages are allowed on every page)
 - `<script>` in a page's HTML (`src/pages/`), more than one `<script>` in a component, HTML outside `src/pages/` and `src/components/`, an old role suffix in a file name, a template that is not a `.html` file, and two components whose `<script>` would be served under the same name
 - APIs that build HTML from strings in Client Island JS (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `setHTMLUnsafe`, `DOMParser`, `document.write`, `eval`, and so on). This is a plain text search (`eval(` and `Function(` count only as those names, not as the end of a longer one such as `isFunction(`), so it also triggers on comments and can be evaded by writing the code differently. The real defense is Trusted Types in the CSP
+- A static `import` or `export … from` in a Client Island's `<script>` or in a module (`html.client_import`, `module.static_import`: Safari would stop the imported file); in `src/modules/`, anything that is not a `.js` file directly in the folder, a name that is not lowercase letters, digits, `-` and `_`, and the name of a Client Island's file
 - `disable_ctx_exports` in `compatibility_flags`, or a compatibility date before 2025-11-17 (checked for every mode)
 - Two bindings (D1, KV, R2) in the same mode that point to the same storage. Hermet's protections (what a Load may read, the session KV, webhook secrets) are keyed by binding name, so an alias would bypass them. What is caught is **an alias within one mode that can be determined from the configuration**.
 - A value in `form_redirects` that is not an HTTPS origin
@@ -1744,6 +1775,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 |---|---|---|---|---|
 | `examples/prerender-worker` | `Page::prerender` with the render program in the site's own package: one page with a Client Island (JS and CSP), and 404 for URLs that were not generated | `src/pages/note.rs`, `src/bin/render.rs`, `src/components/greet.html` | `tests/prerender.cjs` (`hermet build`, then `hermet dev`); `crates/hermet-build/tests/generate.rs` (the generator called as a function) | CI, manual and PR; local |
 | `examples/prerender-refusals` | Pages that cannot be prerendered (a Server Island, `only_for`) stop the build | `src/lib.rs`, `src/pages/note.rs` | `tests/prerender.cjs` of `examples/prerender-worker` | CI, manual and PR; local |
+| `examples/client-loading` | A library in `src/modules/` (uPlot) loaded by a Client Island with `import()`, under the policy every site has | `src/components/chart.html`, `src/modules/uplot.js` | `tests/loading.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
 | `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
 
 ### Local vs. production
@@ -1916,6 +1948,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
+| `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
 | `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` (https://hermet.build) |
 | `docs/verification.md` | Verification records and edge-case rules |
 | `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand with the version, and publishes the crates and the website (the steps, and where the version is written, are at the top of the file) |

@@ -1163,6 +1163,10 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                     problems.push(Diagnostic::new("html.client_script", rel(file), problem));
                     continue;
                 }
+                if let Some(found) = hermet_syntax::js::static_imports(script).first() {
+                    problems.push(Diagnostic::new("html.client_import", rel(file), format!("line {} of the <script>: {}", found.line, static_import_problem(found, "a Client Island <script>"))));
+                    continue;
+                }
                 // The asset URL uses the file name in lowercase (/assets/<name>.<hash>.js), whatever folder under components/ it is in
                 let stem = name.trim_end_matches(".html").to_ascii_lowercase();
                 if !asset_name_ok(&stem) {
@@ -1190,7 +1194,31 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         }
     }
 
+    // The site's ES modules (src/modules/<name>.js; Issue #53): served like Client Island JS, never put in <head> as a
+    // <script>. A Client Island loads one with import("<name>"); the import map below names its URL and its integrity
+    let mut modules: Vec<(String, AssetOut)> = Vec::new();
+    match collect_modules(root) {
+        Ok(found) => {
+            for m in found {
+                if let Some(first) = script_owners.get(&m.name) {
+                    problems.push(Diagnostic::new("module.name_taken", m.rel.clone(), format!("{first} has a <script>, and both would be served as /assets/{}.<hash>.js. Rename one of the files", m.name)));
+                    continue;
+                }
+                if let Some(found) = hermet_syntax::js::static_imports(&m.body).first() {
+                    problems.push(Diagnostic::new("module.static_import", m.rel.clone(), static_import_problem(found, "a module")).line(found.line));
+                    continue;
+                }
+                let out = asset(&m.name, &m.body, Kind::Module);
+                modules.push((m.name, out));
+            }
+        }
+        Err(found) => problems.extend(found),
+    }
+
     if site == Site::Static {
+        if !modules.is_empty() {
+            problems.push(Diagnostic::new("static_site.module", MODULES_DIR, "a natively rendered static generation package cannot serve modules yet (put them in the Worker site's src/modules/)"));
+        }
         if has_placeholders {
             problems.push(Diagnostic::new("static_site.server_island", "src", "a Server Island placeholder (data-island) is present. Generated pages are served by Static Assets and the Gate does not run, so Server Islands cannot be used"));
         }
@@ -1215,9 +1243,9 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // the default since 2026-11-21, plan 9.2). Its presence decides, with static/ and static generation, whether the
     // resolved configuration serves the public directory (below)
     #[cfg(feature = "experimental-island-bundle")]
-    let has_client_js = !bundled.is_empty();
+    let has_client_js = !bundled.is_empty() || !modules.is_empty();
     #[cfg(not(feature = "experimental-island-bundle"))]
-    let has_client_js = assets.iter().any(|a| a.kind == Kind::Module);
+    let has_client_js = assets.iter().any(|a| a.kind == Kind::Module) || !modules.is_empty();
 
     // The Rust configuration: one resolved environment. Whether the site has public files is known only here (static/ files,
     // Client Island JS, or a static generation build), so the public directory is added here, and then the configuration
@@ -1320,7 +1348,24 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     if font_link.is_some() {
         style_src.insert(0, "'self'".to_string());
     }
+    // The import map (Issue #53), for a site with modules: the name a Client Island imports, the URL it is served at, and
+    // the file's integrity. With the integrity there, import("<name>") passes the hash-only policy in every browser (the
+    // file's hash is in script-src too). It is written before the first module script: a browser reads no import map after
+    // a module has started to load. A site without modules gets none, and the <head> it got before
+    let import_map = (!modules.is_empty()).then(|| import_map(&modules));
+    let mut import_map_written = false;
+    let mut write_import_map = |head: &mut String, script_src: &mut Vec<String>| {
+        if let (Some(map), false) = (&import_map, import_map_written) {
+            head.push_str(&format!("<script type=\"importmap\">{map}</script>"));
+            script_src.push(format!("'sha256-{}'", base64(&sha256(map.as_bytes()))));
+            script_src.extend(modules.iter().map(|(_, m)| format!("'sha256-{}'", m.integrity)));
+            import_map_written = true;
+        }
+    };
     for a in &assets {
+        if a.kind == Kind::Module {
+            write_import_map(&mut head, &mut script_src);
+        }
         match a.kind {
             // style-src allows it by the hash of these contents
             Kind::Style => {
@@ -1350,6 +1395,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
             }
         }
     }
+    // A site whose modules no Client Island of its own loads yet (or whose Client Island JS is one bundle, written above)
+    write_import_map(&mut head, &mut script_src);
     let or_none = |v: &[String]| if v.is_empty() { "'none'".to_string() } else { v.join(" ") };
     // If the public files include images, allow img-src, and if they include fonts, font-src, for the same site only (plan 11.2).
     // img-src is also added when the site declares images in Cargo.toml (icons placed at fixed URLs outside static/, etc.)
@@ -1392,8 +1439,78 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let code = format!("::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?} }}");
     // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
-    let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).map(|a| (a.path.clone(), a.body.clone())).collect();
+    let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).chain(modules.iter().map(|(_, m)| m)).map(|a| (a.path.clone(), a.body.clone())).collect();
     Ok((code, files))
+}
+
+/// Where a site's ES modules are, relative to the site's folder (Issue #53).
+const MODULES_DIR: &str = "src/modules";
+
+/// One file of `src/modules/`.
+struct ModuleFile {
+    /// The name a Client Island imports it by, and the name part of its URL (`/assets/<name>.<hash>.js`): the file name without `.js`
+    name: String,
+    /// The path relative to the site's folder (`src/modules/chart.js`)
+    rel: String,
+    body: String,
+}
+
+/// The site's modules: every file directly in `src/modules/`, in the order of their names. A site without the folder has none.
+///
+/// A module is one `.js` file, an ES module with nothing to import statically: a library's single-file build, or code two
+/// Client Islands share. The folder holds nothing else, so a file the build would leave out is reported and not skipped
+/// (a `chart.mjs` there would be imported by a name the import map does not have, and fail only in the browser).
+fn collect_modules(root: &Path) -> Result<Vec<ModuleFile>, Vec<Diagnostic>> {
+    let dir = root.join(MODULES_DIR);
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let unreadable = |e: std::io::Error| vec![Diagnostic::new("site.unreadable", MODULES_DIR, format!("cannot read: {e}"))];
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(unreadable)? {
+        paths.push(entry.map_err(unreadable)?.path());
+    }
+    paths.sort();
+    let mut found = Vec::new();
+    let mut problems = Vec::new();
+    for path in paths {
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let rel = format!("{MODULES_DIR}/{file_name}");
+        let name = match file_name.strip_suffix(".js") {
+            Some(name) if path.is_file() => name.to_string(),
+            _ => {
+                problems.push(Diagnostic::new("module.invalid", rel, "src/modules/ holds only .js files, each one ES module, directly in the folder (no subfolders, no other kinds of file)"));
+                continue;
+            }
+        };
+        if !asset_name_ok(&name) {
+            problems.push(Diagnostic::new("module.invalid", rel, "the name is what a Client Island imports the module by, and part of its URL: use only lowercase letters, digits, - and _ before .js"));
+            continue;
+        }
+        match fs::read_to_string(&path) {
+            Ok(body) => found.push(ModuleFile { name, rel, body }),
+            Err(e) => problems.push(Diagnostic::new("module.invalid", rel, format!("cannot read as UTF-8 text: {e}"))),
+        }
+    }
+    if problems.is_empty() { Ok(found) } else { Err(problems) }
+}
+
+/// The import map's text: `{"imports":{"<name>":"<URL>"},"integrity":{"<URL>":"sha256-…"}}`, in the order of the modules.
+/// Names and URLs are made of letters, digits, `-`, `_`, `.` and `/` ([`asset_name_ok`], [`asset`]), and the integrity
+/// is base64: nothing in it needs escaping, in JSON or inside `<script>`.
+fn import_map(modules: &[(String, AssetOut)]) -> String {
+    let imports: Vec<String> = modules.iter().map(|(name, m)| format!("{name:?}:{:?}", m.path)).collect();
+    let integrity: Vec<String> = modules.iter().map(|(_, m)| format!("{:?}:\"sha256-{}\"", m.path, m.integrity)).collect();
+    format!("{{\"imports\":{{{}}},\"integrity\":{{{}}}}}", imports.join(","), integrity.join(","))
+}
+
+/// What to write instead of a static `import` (or `export … from`), found in `what`. Safari stops a file loaded that way
+/// under a policy of hashes, whatever the import map says, so the build stops it for every browser (Issue #53).
+fn static_import_problem(found: &hermet_syntax::js::StaticImport, what: &str) -> String {
+    format!(
+        "{} is a static import, and {what} cannot have one: Safari stops the imported file under Hermet's Content-Security-Policy (scripts are allowed by hash only). Put the file in src/modules/ and load it where it is used, with const {{ … }} = await import(\"<its name>\")",
+        found.form
+    )
 }
 
 /// The site's CSS (plan 11.1, D39).
@@ -2659,6 +2776,103 @@ type = "worker"
             let ok = collect_site_css(&root).unwrap();
             assert_eq!(ok.font_css.is_some(), mode != "inline", "{mode}");
         }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A site's modules (src/modules/, Issue #53): each is served, and named in an import map with its integrity; the
+    /// policy allows the map and each module by hash. No module is put in <head> as a <script>
+    #[test]
+    fn modules_are_served_and_named_in_an_import_map() {
+        let root = std::env::temp_dir().join(format!("hermet-modules-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let chart = "export default function chart() {}\n";
+        let part = "customElements.define(\"x-part\", class extends HTMLElement { async connectedCallback() { const { default: chart } = await import(\"chart\"); chart(); } });\n";
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><x-part></x-part></body></html>");
+        put("src/components/part.html", &format!("<script type=\"module\">{part}</script>"));
+        // Without the folder: no import map, and the head a site got before
+        let before = generate(&root);
+        assert!(!before.contains("importmap"), "{before}");
+        put("src/modules/chart.js", chart);
+        put("src/modules/date-format.js", "export const format = (d) => String(d);\n");
+        let (code, files) = generate_parts(&root);
+        let digest = |body: &str| (hex(&sha256(body.as_bytes()))[..16].to_string(), base64(&sha256(body.as_bytes())));
+        let (chart_hash, chart_integrity) = digest(chart);
+        let (part_hash, part_integrity) = digest(part);
+        let chart_url = format!("/assets/chart.{chart_hash}.js");
+        // Served: the Client Island's JS and both modules
+        let served: Vec<&str> = files.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(served.len(), 3, "{served:?}");
+        assert!(served.contains(&chart_url.as_str()) && served.iter().any(|p| p.starts_with("/assets/date-format.")), "{served:?}");
+        assert_eq!(files.iter().find(|(path, _)| *path == chart_url).unwrap().1, chart);
+        // The import map: names in the order of the files, each URL with its integrity. It comes before the module script
+        let map = format!("{{\"imports\":{{\"chart\":\"{chart_url}\",\"date-format\":\"");
+        let escaped = |text: &str| format!("{text:?}").trim_matches('"').to_string();
+        assert!(code.contains(&escaped(&format!("<script type=\"importmap\">{map}"))), "{code}");
+        assert!(code.contains(&escaped(&format!("\"integrity\":{{\"{chart_url}\":\"sha256-{chart_integrity}\","))), "{code}");
+        // (with experimental-island-bundle the Client Islands' JS is one file, /assets/islands.<hash>.js)
+        let (map_at, part_at) = (code.find("importmap").unwrap(), code.find("type=\\\"module\\\" src=").unwrap());
+        assert!(map_at < part_at, "{code}");
+        assert_eq!(served.contains(&format!("/assets/part.{part_hash}.js").as_str()), cfg!(not(feature = "experimental-island-bundle")), "{served:?}");
+        // No <script src> for a module: it loads when a Client Island imports it
+        assert!(!code.contains(&escaped(&format!("src=\"{chart_url}\""))), "{code}");
+        // The policy: the Client Island, the import map and each module, by hash and nothing else
+        let csp = code.split("csp: \"").nth(1).unwrap().split('"').next().unwrap();
+        let script_src = csp.split("script-src ").nth(1).unwrap().split(';').next().unwrap();
+        assert_eq!(script_src.matches("'sha256-").count(), 4, "{script_src}");
+        assert!(script_src.contains(&format!("'sha256-{chart_integrity}'")), "{script_src}");
+        assert_eq!(script_src.contains(&format!("'sha256-{part_integrity}'")), cfg!(not(feature = "experimental-island-bundle")), "{script_src}");
+        assert!(!script_src.contains("'self'") && !script_src.contains("strict-dynamic"), "{script_src}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// What src/modules/ refuses: a file that is not a .js file directly in it, a name that cannot be imported, the name
+    /// of a Client Island's file, and a static import (in a module, and in a Client Island's <script>)
+    #[test]
+    fn modules_and_static_imports_are_checked() {
+        let root = std::env::temp_dir().join(format!("hermet-modules-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let found = || diagnose(&root).into_iter().map(|d| (d.code, d.file, d.line)).collect::<Vec<_>>();
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><x-part></x-part></body></html>");
+        put("src/components/part.html", "<script type=\"module\">await import(\"chart\");</script>");
+        put("src/modules/chart.js", "export default 1;\n");
+        assert_eq!(found(), []);
+        for (rel, text) in [("src/modules/chart.mjs", "export default 1;"), ("src/modules/README.md", "x"), ("src/modules/vendor/a.js", "export default 1;"), ("src/modules/Chart.js", "export default 1;"), ("src/modules/a.b.js", "export default 1;")] {
+            put(rel, text);
+            let top = rel.split('/').take(3).collect::<Vec<_>>().join("/");
+            assert_eq!(found(), [("module.invalid", top.clone(), None)], "{rel}");
+            let _ = fs::remove_file(root.join(rel));
+            let _ = fs::remove_dir_all(root.join("src/modules/vendor"));
+        }
+        // The name a Client Island's JS is served under
+        put("src/modules/part.js", "export default 1;\n");
+        assert_eq!(found(), [("module.name_taken", "src/modules/part.js".to_string(), None)]);
+        fs::remove_file(root.join("src/modules/part.js")).unwrap();
+        // A static import in a module, with its line; a dynamic import of another module is how it is written
+        put("src/modules/table.js", "// a table\nimport chart from \"chart\";\nexport default chart;\n");
+        assert_eq!(found(), [("module.static_import", "src/modules/table.js".to_string(), Some(2))]);
+        put("src/modules/table.js", "export default async () => (await import(\"chart\")).default;\n");
+        assert_eq!(found(), []);
+        // A static import in a Client Island's <script>
+        put("src/components/part.html", "<script type=\"module\">\nimport chart from \"chart\";\nchart();</script>");
+        let problems = diagnose(&root);
+        assert_eq!(problems.iter().map(|d| d.code).collect::<Vec<_>>(), ["html.client_import"]);
+        assert!(problems[0].message.starts_with("line 2 of the <script>: import is a static import") && problems[0].message.contains("await import("), "{}", problems[0].message);
+        // A natively rendered static generation package serves no modules
+        put("src/components/part.html", "<p>x</p>");
+        let codes: Vec<_> = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable).err().unwrap_or_default().into_iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["static_site.module"]);
         let _ = fs::remove_dir_all(&root);
     }
 

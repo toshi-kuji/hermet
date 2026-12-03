@@ -237,6 +237,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-client-loading"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "worker",
+]
+
+[[package]]
 name = "hermet-config"
 version = "0.3.1"
 

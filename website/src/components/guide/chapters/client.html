@@ -27,6 +27,17 @@
 </ul><h2>How the JS is served</h2><p>At build time, the JavaScript of a Client Island is written to <code>.hermet/public/assets/</code>, and Static Assets serves it. Hermet finds the Client Islands and adds the public directory to the configuration itself. You do not need to write anything.</p><ul>
 <li>The file name contains a short hash computed from the file's content. Browsers are told to cache the file for up to one year. When you change the JavaScript, the new HTML refers to the new file name.</li>
 <li>A page opened just before a deploy may not find the old JS and get a 404. Only that page's Client Islands stop working, and reloading the page fixes it.</li>
+</ul><h2 id="libraries">Using a library</h2><p>A Client Island that needs a library (a chart, an editor, a map), or code that two Client Islands share, loads it from <code>src/modules/</code>. Each <code>.js</code> file directly in that folder is one ES module, and the file's name is the name you import it by.</p><x-code class="doc-code" data-file><span class="doc-file">Inside the component's &lt;script&gt; (the library is src/modules/uplot.js)</span><pre class="highlight" data-lang="text"><code class="language-text">customElements.define("x-chart", class extends HTMLElement {
+  async connectedCallback() {
+    const { default: uPlot } = await import("uplot");
+    new uPlot(options, data, this);
+  }
+});</code></pre></x-code><ul>
+<li><strong>Write <code>import("name")</code>, not <code>import … from "name"</code>.</strong> Hermet's CSP allows scripts by hash only. A file loaded with <code>import()</code> passes it in every browser. A file loaded by a static <code>import</code> does not pass it in Safari, so the build refuses a static <code>import</code> and says where it is.</li>
+<li><strong>A module is one file.</strong> Use the single-file ES module build that a library publishes (often named <code>*.esm.js</code> or <code>*.module.js</code>), as it is. A module may load another module with <code>import("name")</code>.</li>
+<li>The browser fetches a module when a Client Island imports it, once. The build writes an import map into <code>&#123;hermet:head}</code> with the module's URL and its hash, and adds the hash to the CSP. You do not need to write anything.</li>
+<li>The CSP also applies inside the library. A library that builds HTML from strings or uses <code>eval</code> throws in the browser. Open the page once with the browser's console open.</li>
+<li>Put a library's own CSS in <code>src/global.css</code>. A library names its classes itself, and classes in <code>global.css</code> keep their names.</li>
 </ul><h2>Rules for writing the JS</h2><ul>
 <li>Avoid code that makes the browser parse a string as HTML, such as assigning to <code>innerHTML</code>. Hermet's checks and Trusted Types in supporting browsers restrict such assignments. Trusted Types is part of <strong>CSP (Content Security Policy)</strong>, which tells the browser what a page is allowed to do.</li>
 <li>Create elements by cloning a <code>&lt;template&gt;</code> rendered by the server, and set values through <code>textContent</code> or attributes.</li>
