@@ -27,6 +27,61 @@
 </ul><h2>How the JS is served</h2><p>At build time, the JavaScript of a Client Island is written to <code>.hermet/public/assets/</code>, and Static Assets serves it. Hermet finds the Client Islands and adds the public directory to the configuration itself. You do not need to write anything.</p><ul>
 <li>The file name contains a short hash computed from the file's content. Browsers are told to cache the file for up to one year. When you change the JavaScript, the new HTML refers to the new file name.</li>
 <li>A page opened just before a deploy may not find the old JS and get a 404. Only that page's Client Islands stop working, and reloading the page fixes it.</li>
+</ul><h2 id="libraries">Using a library</h2><p>A Client Island that needs a library (a chart, an editor, a map), or code that two Client Islands share, loads it from <code>src/modules/</code>. Each <code>.js</code> file directly in that folder is one ES module, and the file's name is the name you import it by.</p><x-code class="doc-code" data-file><span class="doc-file">Inside the component's &lt;script&gt; (the library is src/modules/uplot.js)</span><pre class="highlight" data-lang="text"><code class="language-text">customElements.define("x-chart", class extends HTMLElement {
+  async connectedCallback() {
+    const { default: uPlot } = await import("uplot");
+    new uPlot(options, data, this);
+  }
+});</code></pre></x-code><ul>
+<li><strong>Write <code>import("name")</code>, not <code>import … from "name"</code>.</strong> Hermet's CSP allows scripts by hash only. A file loaded with <code>import()</code> passes it in every browser. A file loaded by a static <code>import</code> does not pass it in Safari. So the build refuses a static <code>import</code> in a module, and in a Client Island on a site that has modules, and says where it is.</li>
+<li><strong>A module is one file.</strong> Use the single-file ES module build that a library publishes (often named <code>*.esm.js</code> or <code>*.module.js</code>), as it is. A module may load another module with <code>import("name")</code>.</li>
+<li>The browser fetches a module when a Client Island imports it, once. The build writes an import map into <code>&#123;hermet:head}</code> with the module's URL and its hash, and adds the hash to the CSP. You do not need to write anything.</li>
+<li>The CSP also applies inside the library. A library that builds HTML from strings or uses <code>eval</code> throws in the browser. Open the page once with the browser's console open.</li>
+<li>Put a library's own CSS in <code>src/global.css</code>. A library names its classes itself, and classes in <code>global.css</code> keep their names.</li>
+</ul><h2 id="load-for">Loading the JS only on the pages that use it</h2><p>By default the JS of a Client Island is loaded with every page of the site. To load it only on the pages that have its element, name the element with <code>for</code> on the <code>&lt;script&gt;</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/chart.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-chart&gt; … &lt;/x-chart&gt;
+&lt;script type="module" for="x-chart"&gt;
+customElements.define("x-chart", class extends HTMLElement { /* … */ });
+&lt;/script&gt;</code></pre></x-code><ul>
+<li>A page gets the JS when its HTML has the element, and not otherwise. It does not matter which template the element came from. This is the same for a page rendered per request and for a page generated at build time.</li>
+<li>When a Server Island returns the element, the JS is sent just before the Island's HTML.</li>
+<li>An element inside a <code>&lt;template&gt;</code> counts. An element that only JS creates does not count: put a <code>&lt;template&gt;</code> with the element in the page, or leave <code>for</code> out.</li>
+<li>A <code>&lt;script&gt;</code> without <code>for</code> is loaded with every page, as before.</li>
+<li>The CSP stays the same on every page. You cannot use <code>for</code> together with <code>experimental-island-bundle</code>.</li>
+</ul><h2 id="load">Loading the JS later</h2><p>A Client Island that a visitor may never use can wait. Add <code>load</code> to a <code>&lt;script&gt;</code> that names its element with <code>for</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-menu&gt; … &lt;/x-menu&gt;
+&lt;script type="module" for="x-menu" load="hover"&gt;
+customElements.define("x-menu", class extends HTMLElement { /* … */ });
+&lt;/script&gt;</code></pre></x-code><div class="doc-table"><table>
+<thead>
+<tr>
+<th><code>load</code></th>
+<th>When the file is loaded</th>
+<th>Use it for</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hover</code></td>
+<td data-label="When the file is loaded">The first time the pointer comes over the element or the keyboard focus enters it. On a touch screen that is the first touch.</td>
+<td data-label="Use it for">A menu, a dialog, an editor: what most visitors never touch</td>
+</tr>
+<tr>
+<td><code>visible</code></td>
+<td data-label="When the file is loaded">The first time the element comes within 200 px of the part of the page on screen.</td>
+<td data-label="Use it for">A chart, a map or a comment form far down the page</td>
+</tr>
+<tr>
+<td><code>media (max-width: 600px)</code></td>
+<td data-label="When the file is loaded">When the page has the element and the media query matches: at once, or later when it starts to match.</td>
+<td data-label="Use it for">A menu that only a narrow screen has. A device the query never matches never fetches the file.</td>
+</tr>
+</tbody>
+</table></div><ul>
+<li>Each file is loaded once. Without <code>load</code>, the file is loaded with the page.</li>
+<li><strong>Make the element work without the JS.</strong> With <code>load="hover"</code>, the first click or tap can arrive before the file has loaded, and Hermet does not replay it. Use a link or a form that works as it is, to which the JS adds behavior. For a Client Island whose first tap must be handled by the JS, leave <code>load</code> out.</li>
+<li>With <code>load="visible"</code>, an element that is not rendered (<code>hidden</code>, <code>display: none</code>) is not near the screen. Its file is loaded when the element is shown.</li>
+<li>With <code>load="media …"</code>, write the media query as you write it in CSS, after the word <code>media</code> and a space. The build checks the characters and the brackets of the query. It does not check that browsers know the query: a query they do not know never matches, and the file is never loaded.</li>
+<li>The element can also arrive later, for example from a Server Island.</li>
+<li>You cannot use <code>load</code> together with <code>experimental-island-bundle</code>.</li>
 </ul><h2>Rules for writing the JS</h2><ul>
 <li>Avoid code that makes the browser parse a string as HTML, such as assigning to <code>innerHTML</code>. Hermet's checks and Trusted Types in supporting browsers restrict such assignments. Trusted Types is part of <strong>CSP (Content Security Policy)</strong>, which tells the browser what a page is allowed to do.</li>
 <li>Create elements by cloning a <code>&lt;template&gt;</code> rendered by the server, and set values through <code>textContent</code> or attributes.</li>

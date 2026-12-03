@@ -1,0 +1,15 @@
+<x-narrow class="narrow">
+  <p>{text}</p>
+</x-narrow>
+<style>
+  .narrow { display: block; margin: 16px 0; }
+</style>
+<script type="module" for="x-narrow" load="media (max-width: 600px)">
+// Not loaded with the page: load="media …" loads this file when the page has an <x-narrow> and the media query
+// matches, at once or when it starts to match. A wide screen never fetches it.
+customElements.define("x-narrow", class extends HTMLElement {
+  connectedCallback() {
+    this.dataset.state = "ready";
+  }
+});
+</script>

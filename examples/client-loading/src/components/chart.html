@@ -1,0 +1,22 @@
+<x-chart class="chart" data-x="{x}" data-y="{y}">
+  <p>{label}</p>
+</x-chart>
+<style>
+  .chart { display: block; max-width: 480px; }
+</style>
+<script type="module" for="x-chart">
+// for="x-chart": this file is loaded on the pages that have an <x-chart>, and not on the others.
+// Draws the points with uPlot. The library is a file in src/modules/, loaded where it is used: import("uplot") is the
+// name of that file, which the import map in {hermet:head} turns into its URL and checks against its integrity.
+customElements.define("x-chart", class extends HTMLElement {
+  async connectedCallback() {
+    if (this.dataset.state) return;
+    this.dataset.state = "loading";
+    const numbers = (name) => this.getAttribute(name).split(",").map(Number);
+    const { default: uPlot } = await import("uplot");
+    const options = { width: 480, height: 240, legend: { show: false }, scales: { x: { time: false } }, series: [{}, { stroke: "#2563eb", width: 2 }] };
+    new uPlot(options, [numbers("data-x"), numbers("data-y")], this);
+    this.dataset.state = "drawn";
+  }
+});
+</script>

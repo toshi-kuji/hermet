@@ -1,0 +1,15 @@
+<x-seen class="seen">
+  <p>{text}</p>
+</x-seen>
+<style>
+  .seen { display: block; margin: 16px 0; }
+</style>
+<script type="module" for="x-seen" load="visible">
+// Not loaded with the page: load="visible" loads this file when an <x-seen> first comes within 200 px of the part of
+// the page on screen (for="x-seen" names the element to watch).
+customElements.define("x-seen", class extends HTMLElement {
+  connectedCallback() {
+    this.dataset.state = "ready";
+  }
+});
+</script>

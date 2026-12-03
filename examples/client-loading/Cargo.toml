@@ -1,0 +1,28 @@
+[package]
+name = "hermet-client-loading"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Test site for tests/loading.cjs: how a Client Island's JS reaches the browser. A library in src/modules/ loaded with import() (uPlot), JS loaded later (load=hover, load=visible, load=media), and JS only on the pages that have its element (for=x-chart). Not a sample; not deployed."
+
+[lib]
+# cdylib: the Worker (worker-build). rlib: the render program below uses the same manifest natively
+crate-type = ["cdylib", "rlib"]
+
+# The render program static generation runs natively (`cargo run --locked -p hermet-client-loading -- <dir>`)
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+
+# Static generation (cloudflare.rs chooses it with Build::prerender()): the pages are rendered by this package's render program
+[package.metadata.hermet.prerender]
+native = "hermet-client-loading"
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

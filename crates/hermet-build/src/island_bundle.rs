@@ -130,6 +130,96 @@ mod tests {
         }
     }
 
+    /// The build finds static imports with a scanner (`hermet_syntax::js`), which every site runs without the parser. Here,
+    /// where the parser is, the two are compared: on code that is a module, the scanner reports a declaration exactly
+    /// when the parser reads one that names another file.
+    #[test]
+    fn the_static_import_scanner_agrees_with_the_parser() {
+        for src in [
+            "import x from \"x\";",
+            "import \"x\"",
+            "import x, { y as z } from 'x'; import * as ns from \"y\";",
+            "import\u{a0}x from \"x\";",
+            "import\u{feff}{ a }\u{3000}from\u{2003}\"x\";",
+            "import { \"a-b\" as c } from \"x\";",
+            "import defer * as ns from \"x\";",
+            "export * from \"x\";",
+            "export * as ns from \"x\";",
+            "export * as \"a b\" from \"x\";",
+            "export { /* } */ a } from \"x\";",
+            "export { \"}\" as a } from \"x\";",
+            "export {} from \"x\"",
+            "const a = 1\nimport x from \"x\"",
+            "a++\nimport x from \"x\"",
+            "function f() {}import x from \"x\"",
+            "const s = \"a\\\r\n b\";\r\nimport \"y\";",
+            "const a = 1; export { a }; export default a; export const b = 2;",
+            "const a = 1; export { a }\nconst from = \"x\";",
+            "let ready, label; if (ready) /import chart/.test(label);",
+            "let label; const result = await /import chart/.test(label);",
+            "let ready, label; if (ready) /import \"x\"/.test(label);",
+            "let more, next; while (more) /; import x from \"x\"/.test(next());",
+            "let all, n; for (const s of all) /;import \"x\"/.test(s) && n++;",
+            "let all; for await (const s of all) /;import \"x\"/.test(s);",
+            "let a, s, g; if (a) {}\n/;import \"x\"/.test(s);\nfunction f() {}/;import \"x\"/.test(s) && g();",
+            "let a, b; a++ / 2 + b / 3; const s = \"import 'x'\";",
+            "export default /;import \"x\"/;",
+            "let ready, label; while (ready) {\n  break\n  /;import \"chart\"/.test(label);\n}",
+            "let ready, label; outer: while (ready) {\n  continue outer\n  /;import \"chart\"/.test(label);\n}",
+            "let s; debugger\n/;import \"x\"/.test(s);",
+            "let s; a: { }\n/;import \"x\"/.test(s);",
+            "let s; a: { }/;import \"x\"/.test(s);",
+            "let s, x = 0; do x++; while (x < 3)\n/;import \"x\"/.test(s);",
+            "let s, x; x = {} / 1; /;import \"x\"/.test(s);",
+            "let s, x; x = { a: { b: 1 } } / 1; /;import \"x\"/.test(s);",
+            "let s, x; x = function () {} / 1; /;import \"x\"/.test(s);",
+            "let s, x; x = async function ({ a } = {}) { return { a } } / 1; /;import \"x\"/.test(s);",
+            "let s, x; class Base {} x = class extends Base {} / 1; /;import \"x\"/.test(s);",
+            "let s, x; x = new class { m() {} } / 1; /;import \"x\"/.test(s);",
+            "let y\n++/;import \"x\"/.lastIndex;",
+            "let s; const of = 4; of / 2; /;import \"x\"/.test(s);",
+            "class C { #if(a) { return a } m(a, s) { const x = this.#if(a) / 2; /;import \"x\"/.test(s); return x } }",
+            "let x; x = y => /;import \"x\"/;",
+            "let x, s; x = y => { return 1 }\n/;import \"x\"/.test(s);",
+            "class A extends /;import \"x\"/.constructor {}",
+            "let a, s; function b() {} if (a) b(); else /;import \"x\"/.test(s);",
+            "let s; let z\n/;import \"x\"/.test(s);",
+            "let s; let z, w\n/;import \"x\"/.test(s);",
+            "let s; var q\n, w\n/;import \"x\"/.test(s);",
+            "let s; export let z\n/;import \"x\"/.test(s);",
+            "let s; let\nget\n/;import \"x\"/.test(s);",
+            "let s; export const k = 1\nlet z, w\n/;import \"x\"/.test(s);",
+            "let s, x = {}; x.y\nlabel: {}\n/;import \"x\"/.test(s);",
+            "let s; export default async function h() {} /;import \"x\"/.test(s);",
+            "let s; export default\nasync function h() {} /;import \"x\"/.test(s);",
+            "let s; import \"x\"\n/;import \"x\"/.test(s);",
+            "let s; export * from \"x\"\n/;import \"x\"/.test(s);",
+            "export default async function g() {} import \"x\";",
+            "let x; x\nlabel: {} import \"x\";",
+            "let a = 1, b\nimport \"x\";",
+            "let x = 0; do x++; while (x < 3)\nimport \"x\";",
+            "export default class {}\nimport \"x\";",
+            "export default function () {}\nimport \"x\";",
+            "let c; export default { a: { b: 1 } }\nimport \"x\";",
+            "let c; const x = { a() { return [1, { b: `${c}` }] } }\nimport \"x\";",
+            "const f = function () {};import \"x\";",
+            "function g() {} const f = () => { g() }\nimport \"x\";",
+            "function b() {} a: { b() }\nimport \"x\";",
+            "class A { static x = /}/; m() { return /{/ } }\nimport \"x\";",
+            "let all; function f() {} for await (const s of all) { f(s) }\nimport \"x\";",
+            "const m = await import(\"chart\"); const u = import.meta.url; import(\"x\").then((m) => m.default);",
+            "const o = { import: 1, export: 2 }; o.import; o?.import(1); o.export * 2; class A { import() {} export() {} }",
+            "const s = `a ${ f({ b: `inner ${1} import x from \"x\"` }) } import y from \"y\"`; function f() {}",
+            "const r = /[/\"]import \"x\"/.test(`import \"x\"`); // import \"x\"\n/* import \"x\" */",
+        ] {
+            let alloc = Allocator::default();
+            let parsed = Parser::new(&alloc, src, SourceType::mjs()).parse();
+            assert!(parsed.diagnostics.is_empty(), "the example is not a module: {src}: {:?}", parsed.diagnostics);
+            let names_a_file = !parsed.module_record.requested_modules.is_empty();
+            assert_eq!(!hermet_syntax::js::static_imports(src).is_empty(), names_a_file, "{src}");
+        }
+    }
+
     #[test]
     fn the_bundle_itself_is_checked() {
         // Forms that fail the original Client Island check are also stopped by the bundle check alone (verified on the final output)

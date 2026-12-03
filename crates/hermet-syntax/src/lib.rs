@@ -7,6 +7,7 @@ mod html;
 mod trusted;
 pub mod prerender;
 pub mod css;
+pub mod js;
 pub use css::{layer_of, local_class_name, scope_file, site_css, Scoped};
 pub use trusted::{check_trusted_html, trusted_href_ok};
 
@@ -316,6 +317,79 @@ pub fn check_rendered_html<'a>(html: &'a str, registered: &[&str], head: &str) -
     check_islands(html, registered).map_err(|p| format!("Server Island placeholders and registrations do not match: {p}"))?;
     check_head_placement(html, head).map_err(|p| format!("the Hermet head ({{hermet:head}}: JS and CSS) is not where it can take effect: {p}"))?;
     Ok(html)
+}
+
+/// A Client Island's JS that is loaded only on the pages that have its element (`<script for="x-chart">`; Issue #53):
+/// the custom elements it is for, and the file. The build lists them in `Generated`; the Renderer and the Gate read a
+/// page's HTML against the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElementScript<'a> {
+    /// Lowercase custom element names (`x-chart`)
+    pub elements: &'a [&'a str],
+    /// The URL the file is served at (`/assets/chart.<hash>.js`)
+    pub src: &'a str,
+    /// The base64 SHA-256 of the file (what follows `sha256-`)
+    pub integrity: &'a str,
+}
+
+impl ElementScript<'_> {
+    /// The `<script>` of this file in `{hermet:head}`: the same form as every Client Island's. The build writes the head
+    /// with it and the Renderer finds it there with it, so there is one place that says how it is written.
+    pub fn head_tag(&self) -> String {
+        module_script(self.src, self.integrity)
+    }
+
+    /// The `<script>` sent ahead of a Server Island's fragment that has one of the elements. `async`: a module script
+    /// otherwise waits for the whole document, which ends only after the page's last Island.
+    pub fn late_tag(&self) -> String {
+        format!("<script type=\"module\" async src=\"{}\" integrity=\"sha256-{}\"></script>", self.src, self.integrity)
+    }
+
+    /// Whether `lower` (a masked, lowercased copy of some HTML) has a start tag of one of the elements.
+    fn used_in(&self, lower: &str) -> bool {
+        self.elements.iter().any(|name| find_tag(lower, &format!("<{name}"), 0).is_some())
+    }
+}
+
+/// A Client Island's `<script>` in `{hermet:head}`: a module at a hashed URL, with the integrity the policy allows.
+pub fn module_script(src: &str, integrity: &str) -> String {
+    format!("<script type=\"module\" src=\"{src}\" integrity=\"sha256-{integrity}\"></script>")
+}
+
+/// A copy of `html` to look for elements in: comments, the inside of `<style>` and `<script>`, and attribute values are
+/// blanked (an element's name in a text or a value is not an element). The inside of `<template>` stays: an element
+/// there is one a Client Island clones into the page, and an element of a declarative shadow root.
+fn elements_copy(html: &str) -> String {
+    mask_html(html, true, false).to_ascii_lowercase()
+}
+
+/// Takes out of a page's `<head>` the scripts of [`ElementScript`]s whose elements the page does not have.
+///
+/// `html` passed [`check_rendered_html`] with `head`, the string rendered for `{hermet:head}`: it is there exactly once.
+/// Only that part of the page is changed. With an empty `scripts` (a site that declares none) the page is returned as it is,
+/// without being read.
+pub fn drop_unused_scripts(html: &str, head: &str, scripts: &[ElementScript]) -> String {
+    if scripts.is_empty() || head.is_empty() {
+        return html.to_string();
+    }
+    let Some(at) = html.find(head) else { return html.to_string() };
+    let lower = elements_copy(html);
+    let mut page_head = head.to_string();
+    for script in scripts.iter().filter(|s| !s.used_in(&lower)) {
+        page_head = page_head.replacen(&script.head_tag(), "", 1);
+    }
+    format!("{}{page_head}{}", &html[..at], &html[at + head.len()..])
+}
+
+/// The scripts a Server Island's fragment needs: the [`ElementScript`]s whose elements are in `html`, as `<script>` tags to
+/// send ahead of it. The page's `<head>` was written before the fragment existed, so it may not have them. A script the
+/// page already has is loaded once all the same (a browser loads a module's URL once).
+pub fn fragment_scripts(html: &str, scripts: &[ElementScript]) -> String {
+    if scripts.is_empty() {
+        return String::new();
+    }
+    let lower = elements_copy(html);
+    scripts.iter().filter(|s| s.used_in(&lower)).map(ElementScript::late_tag).collect()
 }
 
 /// Writes a page's canonical URL into its rendered HTML: `<link rel="canonical" href="…">` as the last thing in `<head>`.
@@ -1137,6 +1211,10 @@ pub fn extract_scripts(src: &str) -> (String, Vec<String>) {
 pub struct Extracted {
     pub html: String,
     pub scripts: Vec<String>,
+    /// The attributes of each script's start tag, in the order of `scripts`: the name in lowercase, and the value as
+    /// written (`None` for an attribute without one). The build reads what a Client Island's `<script>` declares from
+    /// them (`for`, `load`); they never reach a browser, because the build takes the element out
+    pub attrs: Vec<Vec<(String, Option<String>)>>,
     /// Where each removal happened (position in the stripped HTML) and how many newlines were removed there
     removed: Vec<(usize, usize)>,
 }
@@ -1162,6 +1240,7 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
     let b = lower.as_bytes();
     let mut out = String::new();
     let mut scripts = Vec::new();
+    let mut attrs = Vec::new();
     let mut removed = Vec::new();
     let mut depth = 0usize;
     let mut last = 0;
@@ -1191,6 +1270,7 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
                 if let Some(close) = html::find_end_tag(&lower, "script", tag.end) {
                     out.push_str(&src[last..i]);
                     scripts.push(src[tag.end..close].to_string());
+                    attrs.push(tag.attrs.iter().map(|a| (a.name.to_string(), a.value.map(|(from, to)| src[from..to].to_string()))).collect());
                     let end = html::end_tag_end(&lower, close);
                     removed.push((out.len(), src[i..end].matches('\n').count()));
                     i = end;
@@ -1203,7 +1283,7 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
         i = tag.end;
     }
     out.push_str(&src[last..]);
-    Extracted { html: out, scripts, removed }
+    Extracted { html: out, scripts, attrs, removed }
 }
 
 /// The content of every `<style>` (including inside `<template>`). These are hashed for CSP.
@@ -1298,6 +1378,51 @@ pub fn hex(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A page's <head> keeps the scripts of the elements the page has, and loses the others (Issue #53)
+    #[test]
+    fn scripts_follow_the_elements_of_the_page() {
+        use super::{check_rendered_html, drop_unused_scripts, fragment_scripts, module_script, ElementScript};
+        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
+        let menu = ElementScript { elements: &["x-menu", "x-menu-item"], src: "/assets/menu.2.js", integrity: "BBB=" };
+        let always = module_script("/assets/always.3.js", "CCC=");
+        let head = format!("<style>p{{}}</style>{always}{}{}", chart.head_tag(), menu.head_tag());
+        let page = |body: &str| format!("<!doctype html><html><head><title>x-chart</title>{head}</head><body>{body}");
+        let scripts = [chart, menu];
+        let trimmed = |body: &str| {
+            let html = page(body);
+            let out = drop_unused_scripts(&html, &head, &scripts);
+            // Only the head changed, and what is left of it is where the full head was
+            assert!(out.starts_with("<!doctype html><html><head><title>x-chart</title><style>p{}</style>") && out.ends_with(&format!("</head><body>{body}")), "{out}");
+            // The script that names no element stays on every page
+            assert!(out.contains(&always), "{out}");
+            (out.contains("/assets/chart.1.js"), out.contains("/assets/menu.2.js"))
+        };
+        assert_eq!(trimmed("<p>plain</p>"), (false, false));
+        assert_eq!(trimmed("<x-chart data-x=\"1\"></x-chart>"), (true, false));
+        assert_eq!(trimmed("<X-Chart></X-Chart>"), (true, false));
+        assert_eq!(trimmed("<ul><x-menu-item>a</x-menu-item></ul>"), (false, true));
+        assert_eq!(trimmed("<x-chart></x-chart><x-menu></x-menu>"), (true, true));
+        // In a <template> (cloned by a Client Island, or a declarative shadow root): the page has it
+        assert_eq!(trimmed("<template><x-chart></x-chart></template>"), (true, false));
+        assert_eq!(trimmed("<x-card><template shadowrootmode=\"open\"><x-menu></x-menu></template></x-card>"), (false, true));
+        // Not elements: a longer name, text, an attribute value, a comment, the title in <head>
+        assert_eq!(trimmed("<x-chart-legend></x-chart-legend><x-menus></x-menus>"), (false, false));
+        assert_eq!(trimmed("<p>&lt;x-chart&gt; <a title=\"<x-menu>\">x</a></p><!-- <x-chart> -->"), (false, false));
+        // The trimmed page still passes the Renderer's check with the head it now has
+        let html = page("<x-chart></x-chart>");
+        let out = drop_unused_scripts(&html, &head, &scripts);
+        let now = head.replacen(&menu.head_tag(), "", 1);
+        assert!(check_rendered_html(&out, &[], &now).is_ok());
+        // A site that declares none: the page as it is
+        assert_eq!(drop_unused_scripts(&html, &head, &[]), html);
+
+        // A Server Island's fragment brings the scripts of its elements, async
+        assert_eq!(fragment_scripts("<p>3 items</p>", &scripts), "");
+        assert_eq!(fragment_scripts("<x-menu><a href=\"/\">x</a></x-menu>", &scripts), "<script type=\"module\" async src=\"/assets/menu.2.js\" integrity=\"sha256-BBB=\"></script>");
+        assert_eq!(fragment_scripts("<x-menu></x-menu><x-chart></x-chart>", &scripts), format!("{}{}", chart.late_tag(), menu.late_tag()));
+        assert_eq!(fragment_scripts("<x-menu></x-menu>", &[]), "");
+    }
+
     #[test]
     fn canonical_goes_last_in_head_once() {
         let page = "<!doctype html><html><head><title>a</title></head><body><p>x</p>";

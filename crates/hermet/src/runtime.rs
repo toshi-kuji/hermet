@@ -3103,6 +3103,7 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
             Query(crate::island_query(if island.query_keys.is_empty() { "" } else { url.query().unwrap_or("") }, island.query_keys)),
         );
         let timeout = app.island_timeout;
+        let page_scripts = app.generated.page_scripts;
         fragments.push(Box::pin(async move {
             let started = now_ms() - t0;
             // The time is counted from when the Gate starts processing this Island (plan 8.1). On timeout, the Island's Future is dropped
@@ -3122,8 +3123,11 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
             };
             // Measurement (V12): when this Island started and finished, relative to receiving the request (milliseconds)
             let ended = now_ms() - t0;
+            // The JS of a Client Island that names its element (<script for="x-…">) goes ahead of a fragment that has
+            // the element: the page's head was written without knowing what this Island would return
+            let scripts = hermet_syntax::fragment_scripts(&html, page_scripts);
             Ok(format!(
-                "<hermet-patch for=\"{name}\" data-ms=\"{started}-{ended}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n"
+                "{scripts}<hermet-patch for=\"{name}\" data-ms=\"{started}-{ended}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n"
             )
             .into_bytes())
         }));
@@ -3316,7 +3320,8 @@ async fn invalid_response(
     }
     let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
     let cut = match hermet_syntax::check_rendered_html(&page.html, &registered, crate::head()) {
-        Ok(cut) => cut,
+        // As on a page from the Renderer: only the JS of the elements this page has (<script for="x-…">)
+        Ok(cut) => hermet_syntax::drop_unused_scripts(cut, crate::head(), app.generated.page_scripts),
         Err(problem) => {
             console_error!("POST {path}: the page shown for input that was not accepted: {problem}");
             return plain(500, "Internal Server Error");
@@ -3330,6 +3335,7 @@ async fn invalid_response(
     let login_url = app.form_login_link(path, &form_next, app.find(path).is_some(), referer, self_origin);
     let t0 = now_ms();
     let timeout = app.island_timeout;
+    let page_scripts = app.generated.page_scripts;
     let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
         let name = island.name;
         let fut = (island.render)(
@@ -3354,12 +3360,13 @@ async fn invalid_response(
                     ISLAND_FAILED.to_string()
                 }
             };
-            format!("<hermet-patch for=\"{name}\" data-ms=\"0-{}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n", now_ms() - t0)
+            let scripts = hermet_syntax::fragment_scripts(&html, page_scripts);
+            format!("{scripts}<hermet-patch for=\"{name}\" data-ms=\"0-{}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n", now_ms() - t0)
         }
     }))
     .await;
     let mut body = String::with_capacity(cut.len() + 256);
-    body.push_str(cut);
+    body.push_str(&cut);
     for fragment in &fragments {
         body.push_str(fragment);
     }
@@ -3990,9 +3997,11 @@ pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Res
             // Either way, return 500 without storing it, so the problem is noticed on the first render
             let registered: Vec<&str> = page.body.islands.iter().map(|i| i.name).collect();
             // The canonical URL goes into <head> here, so the cached page carries it (it depends only on the path)
-            let html = hermet_syntax::check_rendered_html(&html, &registered, crate::head()).and_then(|cut| match &canonical {
-                Some(url) => hermet_syntax::insert_canonical(cut, url),
-                None => Ok(cut.to_string()),
+            // A page gets the JS of a Client Island that names its element (<script for="x-…">) only when it has
+            // the element: the others are taken out of its head here, so the cached page is without them
+            let html = hermet_syntax::check_rendered_html(&html, &registered, crate::head()).map(|cut| hermet_syntax::drop_unused_scripts(cut, crate::head(), app.generated.page_scripts)).and_then(|page| match &canonical {
+                Some(url) => hermet_syntax::insert_canonical(&page, url),
+                None => Ok(page),
             });
             let html = match html {
                 Ok(html) => html,
@@ -4060,7 +4069,7 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
 mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[] };
 
     /// A page's canonical URL: the public origin and the path, unless the page is members-only or names its own.
     #[test]
