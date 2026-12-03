@@ -58,7 +58,5 @@ published in two ways, and only these:
 - **with a release**: the Release workflow publishes the site of the released commit after it has made the release;
 - **the site alone**: run the Website workflow by hand on `main` (`workflow: .github/workflows/website.yml   ref: main`),
   for a correction that should not wait for a release.
-  Not while `main` shows something the last release does not have (a setting renamed, a new one): the page would
-  give an install line whose command does not match its examples. Such a site waits for the release.
 
 Merging a change to `website/` publishes nothing by itself.
