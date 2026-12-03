@@ -196,8 +196,10 @@ jobs:
   # The website of the released commit (see the top of this file)
   website:
     needs: [release, crates]
+    # actions: read: the Website workflow looks for the build of this commit made by the push to main, and publishes it
     permissions:
       contents: read
+      actions: read
     uses: ./.github/workflows/website.yml
     # The token the Website workflow deploys with, and nothing else of this repository's secrets
     secrets:
