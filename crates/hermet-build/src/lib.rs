@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use hermet_syntax::{asset_name_ok, base64, check_comments, check_scripts, extract_scripts, hex, data_islands, scope_file, sha256, site_css, static_kind, static_rel_ok, static_url, FixedKind, StaticKind};
+use hermet_syntax::{asset_name_ok, base64, check_comments, check_scripts, hex, data_islands, scope_file, sha256, site_css, static_kind, static_rel_ok, static_url, FixedKind, StaticKind};
 use hermet_syntax::{fixed_kind, fixed_rel_ok};
 
 pub mod credentials;
@@ -1115,6 +1115,11 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let mut has_placeholders = false;
     // Client JS already taken from a file under components/, by the name its asset URL uses: the same name twice is an error
     let mut script_owners: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // The element names Client Islands declare (for="x-…"), each with the file whose <script> names it
+    let mut element_owners: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // Client Island JS that is loaded when its element is about to be used (load="hover"): the elements, and the JS
+    #[cfg_attr(feature = "experimental-island-bundle", allow(unused_mut))]
+    let mut on_hover: Vec<(Vec<String>, AssetOut)> = Vec::new();
     for file in &files {
         let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
         // The folder gives the role (2026-11-25, D11): src/pages/ holds pages and their parts, src/components/ everything else
@@ -1152,7 +1157,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         }
         // data-island can only be written lowercase, double-quoted, with no insertion (the template parser checks), so it can be counted from the source
         has_placeholders |= !data_islands(&src).is_empty();
-        let (_, scripts) = extract_scripts(&src);
+        let extracted = hermet_syntax::extract_scripts_mapped(&src);
+        let scripts = &extracted.scripts;
         if in_components {
             if scripts.len() > 1 {
                 problems.push(Diagnostic::new("html.client_many_scripts", rel(file), "only one <script> is allowed"));
@@ -1178,6 +1184,28 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                     continue;
                 }
                 script_owners.insert(stem.clone(), rel(file));
+                // What the <script> declares about when its JS loads (Issue #53): for="x-…" load="hover"
+                let loading = match client_loading(&extracted.attrs[0]) {
+                    Ok(loading) => loading,
+                    Err(problem) => {
+                        problems.push(Diagnostic::new("html.client_load", rel(file), problem));
+                        continue;
+                    }
+                };
+                // An element is named by one <script>: its JS is the one loaded for it
+                if let Some((element, first)) = loading.elements.iter().find_map(|e| element_owners.get(e).map(|first| (e, first))) {
+                    problems.push(Diagnostic::new("html.client_load", rel(file), format!("for=\"{element}\" is also on the <script> of {first}: one <script> per element name")));
+                    continue;
+                }
+                element_owners.extend(loading.elements.iter().map(|e| (e.clone(), rel(file))));
+                if loading.hover {
+                    // One bundle is one file: no part of it can load later
+                    #[cfg(feature = "experimental-island-bundle")]
+                    problems.push(Diagnostic::new("html.client_load", rel(file), "load=\"hover\" cannot be used when Client Island JS is bundled (experimental-island-bundle): the bundle is one file, loaded with the page"));
+                    #[cfg(not(feature = "experimental-island-bundle"))]
+                    on_hover.push((loading.elements, asset(&stem, script, Kind::Module)));
+                    continue;
+                }
                 #[cfg(feature = "experimental-island-bundle")]
                 {
                     if let Err(problem) = island_bundle::check_island(script) {
@@ -1225,7 +1253,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         #[cfg(feature = "experimental-island-bundle")]
         let client_js = !bundled.is_empty();
         #[cfg(not(feature = "experimental-island-bundle"))]
-        let client_js = assets.iter().any(|a| a.kind == Kind::Module);
+        let client_js = assets.iter().any(|a| a.kind == Kind::Module) || !on_hover.is_empty();
         if client_js {
             problems.push(Diagnostic::new("static_site.client_island", "src", "a natively rendered static generation package cannot emit Client Island JS yet (Client Islands themselves do run on generated pages; for now, use Page::prerender rendered by a Worker)"));
         }
@@ -1245,7 +1273,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     #[cfg(feature = "experimental-island-bundle")]
     let has_client_js = !bundled.is_empty() || !modules.is_empty();
     #[cfg(not(feature = "experimental-island-bundle"))]
-    let has_client_js = assets.iter().any(|a| a.kind == Kind::Module) || !modules.is_empty();
+    let has_client_js = assets.iter().any(|a| a.kind == Kind::Module) || !modules.is_empty() || !on_hover.is_empty();
 
     // The Rust configuration: one resolved environment. Whether the site has public files is known only here (static/ files,
     // Client Island JS, or a static generation build), so the public directory is added here, and then the configuration
@@ -1352,13 +1380,23 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // the file's integrity. With the integrity there, import("<name>") passes the hash-only policy in every browser (the
     // file's hash is in script-src too). It is written before the first module script: a browser reads no import map after
     // a module has started to load. A site without modules gets none, and the <head> it got before
-    let import_map = (!modules.is_empty()).then(|| import_map(&modules));
+    //
+    // Client Island JS loaded on hover (load="hover") is in the import map too, by its integrity alone: the loader below
+    // loads it by its URL with import(), which passes the policy the same way. The loader is a small inline script,
+    // allowed by its hash, written after the import map; a site without load="hover" gets none
+    let import_map = (!modules.is_empty() || !on_hover.is_empty()).then(|| import_map(&modules, &on_hover));
+    let hover_loader = (!on_hover.is_empty()).then(|| hover_loader(&on_hover));
     let mut import_map_written = false;
     let mut write_import_map = |head: &mut String, script_src: &mut Vec<String>| {
         if let (Some(map), false) = (&import_map, import_map_written) {
             head.push_str(&format!("<script type=\"importmap\">{map}</script>"));
             script_src.push(format!("'sha256-{}'", base64(&sha256(map.as_bytes()))));
-            script_src.extend(modules.iter().map(|(_, m)| format!("'sha256-{}'", m.integrity)));
+            script_src.extend(modules.iter().map(|(_, m)| m).chain(on_hover.iter().map(|(_, a)| a)).map(|a| format!("'sha256-{}'", a.integrity)));
+            if let Some(loader) = &hover_loader {
+                assert!(!loader.contains("</"), "the hover loader containing </ cannot be written directly inside <script>");
+                head.push_str(&format!("<script>{loader}</script>"));
+                script_src.push(format!("'sha256-{}'", base64(&sha256(loader.as_bytes()))));
+            }
             import_map_written = true;
         }
     };
@@ -1439,7 +1477,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let code = format!("::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?} }}");
     // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
-    let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).chain(modules.iter().map(|(_, m)| m)).map(|a| (a.path.clone(), a.body.clone())).collect();
+    let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).chain(on_hover.iter().map(|(_, a)| a)).chain(modules.iter().map(|(_, m)| m)).map(|a| (a.path.clone(), a.body.clone())).collect();
     Ok((code, files))
 }
 
@@ -1498,10 +1536,70 @@ fn collect_modules(root: &Path) -> Result<Vec<ModuleFile>, Vec<Diagnostic>> {
 /// The import map's text: `{"imports":{"<name>":"<URL>"},"integrity":{"<URL>":"sha256-…"}}`, in the order of the modules.
 /// Names and URLs are made of letters, digits, `-`, `_`, `.` and `/` ([`asset_name_ok`], [`asset`]), and the integrity
 /// is base64: nothing in it needs escaping, in JSON or inside `<script>`.
-fn import_map(modules: &[(String, AssetOut)]) -> String {
+///
+/// `on_hover` is the Client Island JS loaded on hover: no name (the loader imports it by its URL), only its integrity.
+fn import_map(modules: &[(String, AssetOut)], on_hover: &[(Vec<String>, AssetOut)]) -> String {
     let imports: Vec<String> = modules.iter().map(|(name, m)| format!("{name:?}:{:?}", m.path)).collect();
-    let integrity: Vec<String> = modules.iter().map(|(_, m)| format!("{:?}:\"sha256-{}\"", m.path, m.integrity)).collect();
+    let integrity: Vec<String> = modules.iter().map(|(_, m)| m).chain(on_hover.iter().map(|(_, a)| a)).map(|a| format!("{:?}:\"sha256-{}\"", a.path, a.integrity)).collect();
     format!("{{\"imports\":{{{}}},\"integrity\":{{{}}}}}", imports.join(","), integrity.join(","))
+}
+
+/// What a Client Island's `<script>` declares about when its JS is loaded (Issue #53).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Loading {
+    /// `for="x-menu x-menu-item"`: the custom elements the JS is for
+    elements: Vec<String>,
+    /// `load="hover"`: the JS is loaded when the pointer or the keyboard focus first reaches one of the elements
+    hover: bool,
+}
+
+/// Reads `for` and `load` from the attributes of a Client Island's `<script>`. The other attributes are left as they
+/// were (`type="module"`): the build takes the element out, so none of them reaches a browser.
+fn client_loading(attrs: &[(String, Option<String>)]) -> Result<Loading, String> {
+    let value = |name: &str| attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_deref().unwrap_or(""));
+    let hover = match value("load") {
+        None => false,
+        Some("hover") => true,
+        Some(other) => return Err(format!("load=\"{other}\" is not a way to load a Client Island's JS: write load=\"hover\" (when the pointer or the keyboard focus first reaches the element), or leave load out (with the page)")),
+    };
+    let elements: Vec<String> = value("for").unwrap_or("").split_ascii_whitespace().map(str::to_string).collect();
+    if let Some(bad) = elements.iter().find(|e| !custom_element_name_ok(e)) {
+        return Err(format!("for=\"{bad}\" is not a custom element's name: lowercase letters, digits and -, starting with a letter and with at least one - (x-menu)"));
+    }
+    if let Some(twice) = elements.iter().enumerate().find_map(|(i, e)| elements[..i].contains(e).then_some(e)) {
+        return Err(format!("for names {twice} twice"));
+    }
+    match (hover, elements.is_empty(), value("for").is_some()) {
+        (true, true, _) => Err("load=\"hover\" needs the element to watch: add for=\"x-…\", the name of the custom element this <script> defines".into()),
+        (false, _, true) => Err("for=\"…\" is written with load=\"hover\": it names the element whose first use loads the JS".into()),
+        _ => Ok(Loading { elements, hover }),
+    }
+}
+
+/// A custom element's name as Hermet reads it in `for`: lowercase ASCII letters, digits and `-`, starting with a letter,
+/// with at least one `-` and none at the end. (HTML allows more characters; these are the ones a selector and a JSON
+/// string take as they are.)
+fn custom_element_name_ok(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.contains('-')
+        && !name.ends_with('-')
+        && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+/// The inline script that loads Client Island JS on hover (`load="hover"`): when the pointer first comes over one of the
+/// named elements, or the keyboard focus first enters it, the element's JS is imported, once. `pointerover` also comes
+/// before a touch's `pointerdown`, so a first tap starts the load; the tap itself is not replayed.
+///
+/// One listener on the window for each event, in the capture phase: it sees elements that arrive later (a Server Island's
+/// fragment) and elements inside an open shadow root (`composedPath`). If the import fails (the network), the element is
+/// put back, so the next hover tries again.
+fn hover_loader(on_hover: &[(Vec<String>, AssetOut)]) -> String {
+    let entries: Vec<String> = on_hover.iter().flat_map(|(elements, a)| elements.iter().map(move |e| format!("[{e:?},{:?}]", a.path))).collect();
+    format!(
+        "(()=>{{const m=new Map([{}]);const go=e=>{{for(const n of e.composedPath()){{const k=n.localName,u=m.get(k);if(u){{m.delete(k);import(u).catch(()=>{{m.set(k,u)}})}}}}}};addEventListener(\"pointerover\",go,{{capture:true,passive:true}});addEventListener(\"focusin\",go,true)}})()",
+        entries.join(",")
+    )
 }
 
 /// What to write instead of a static `import` (or `export … from`), found in `what`. Safari stops a file loaded that way
@@ -2828,6 +2926,98 @@ type = "worker"
         assert!(script_src.contains(&format!("'sha256-{chart_integrity}'")), "{script_src}");
         assert_eq!(script_src.contains(&format!("'sha256-{part_integrity}'")), cfg!(not(feature = "experimental-island-bundle")), "{script_src}");
         assert!(!script_src.contains("'self'") && !script_src.contains("strict-dynamic"), "{script_src}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// load="hover" (Issue #53): the Client Island's JS is served and allowed by the policy, but is no <script> of the
+    /// page. The import map has its integrity, and an inline loader, allowed by its hash, imports it by its URL
+    #[cfg(not(feature = "experimental-island-bundle"))]
+    #[test]
+    fn hover_loaded_client_js_is_in_the_import_map_and_the_loader() {
+        let root = std::env::temp_dir().join(format!("hermet-hover-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let menu = "customElements.define(\"x-menu\", class extends HTMLElement {});\n";
+        let now = "customElements.define(\"x-now\", class extends HTMLElement {});\n";
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><x-menu></x-menu><x-now></x-now></body></html>");
+        put("src/components/now.html", &format!("<script type=\"module\">{now}</script>"));
+        // Without load="hover": no import map and no loader
+        let before = generate(&root);
+        assert!(!before.contains("importmap") && !before.contains("pointerover"), "{before}");
+        put("src/components/menu.html", &format!("<script type=\"module\" for=\"x-menu x-menu-item\" load=\"hover\">{menu}</script>"));
+        let (code, files) = generate_parts(&root);
+        let digest = |body: &str| (hex(&sha256(body.as_bytes()))[..16].to_string(), base64(&sha256(body.as_bytes())));
+        let (menu_hash, menu_integrity) = digest(menu);
+        let menu_url = format!("/assets/menu.{menu_hash}.js");
+        let escaped = |text: &str| format!("{text:?}").trim_matches('"').to_string();
+        // Served, and not a <script> of the page; the other Client Island still is
+        assert!(files.iter().any(|(path, body)| *path == menu_url && body == menu), "{files:?}");
+        assert!(!code.contains(&escaped(&format!("src=\"{menu_url}\""))) && code.contains("src=\\\"/assets/now."), "{code}");
+        // The import map: no name to import it by, only its integrity
+        assert!(code.contains(&escaped(&format!("<script type=\"importmap\">{{\"imports\":{{}},\"integrity\":{{\"{menu_url}\":\"sha256-{menu_integrity}\"}}}}</script>"))), "{code}");
+        // The loader, right after the import map and before the module scripts, with each element and the URL
+        let loader = hover_loader(&[(vec!["x-menu".to_string(), "x-menu-item".to_string()], asset("menu", menu, Kind::Module))]);
+        assert!(loader.contains(&format!("new Map([[\"x-menu\",\"{menu_url}\"],[\"x-menu-item\",\"{menu_url}\"]])")), "{loader}");
+        let (map_at, loader_at, module_at) = (code.find("importmap").unwrap(), code.find("pointerover").unwrap(), code.find("type=\\\"module\\\" src=").unwrap());
+        assert!(map_at < loader_at && loader_at < module_at, "{code}");
+        // The policy: the Client Island loaded with the page, the import map, the hover JS and the loader, by hash
+        let csp = code.split("csp: \"").nth(1).unwrap().split('"').next().unwrap();
+        let script_src = csp.split("script-src ").nth(1).unwrap().split(';').next().unwrap();
+        assert_eq!(script_src.matches("'sha256-").count(), 4, "{script_src}");
+        for hash in [menu_integrity, base64(&sha256(loader.as_bytes()))] {
+            assert!(script_src.contains(&format!("'sha256-{hash}'")), "{script_src}");
+        }
+        assert!(!script_src.contains("'self'") && !script_src.contains("strict-dynamic"), "{script_src}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// What a Client Island's <script> may declare: load="hover" with for="…" naming custom elements, each by one <script>
+    #[test]
+    fn client_loading_declarations_are_checked() {
+        let attrs = |pairs: &[(&str, Option<&str>)]| pairs.iter().map(|(n, v)| (n.to_string(), v.map(str::to_string))).collect::<Vec<_>>();
+        assert_eq!(client_loading(&attrs(&[("type", Some("module"))])), Ok(Loading::default()));
+        assert_eq!(client_loading(&attrs(&[("type", Some("module")), ("for", Some("x-menu  x-menu-item")), ("load", Some("hover"))])), Ok(Loading { elements: vec!["x-menu".into(), "x-menu-item".into()], hover: true }));
+        for bad in [
+            attrs(&[("load", Some("hover"))]),
+            attrs(&[("load", Some("hover")), ("for", Some(""))]),
+            attrs(&[("load", Some("hover")), ("for", None)]),
+            attrs(&[("load", Some("visible")), ("for", Some("x-menu"))]),
+            attrs(&[("load", None), ("for", Some("x-menu"))]),
+            attrs(&[("for", Some("x-menu"))]),
+            attrs(&[("load", Some("hover")), ("for", Some("menu"))]),
+            attrs(&[("load", Some("hover")), ("for", Some("X-Menu"))]),
+            attrs(&[("load", Some("hover")), ("for", Some("x-menu,x-item"))]),
+            attrs(&[("load", Some("hover")), ("for", Some("x-menu x-menu"))]),
+            attrs(&[("load", Some("hover")), ("for", Some("-menu"))]),
+            attrs(&[("load", Some("hover")), ("for", Some("x-"))]),
+            attrs(&[("load", Some("hover")), ("for", Some("x-menu\"]"))]),
+        ] {
+            assert!(client_loading(&bad).is_err(), "{bad:?}");
+        }
+        // The same element named by two files
+        let root = std::env::temp_dir().join(format!("hermet-hover-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><x-menu></x-menu></body></html>");
+        put("src/components/menu.html", "<script type=\"module\" for=\"x-menu\" load=\"hover\">a();</script>");
+        put("src/components/other.html", "<script type=\"module\" for=\"x-menu\" load=\"hover\">b();</script>");
+        let found: Vec<_> = diagnose(&root).into_iter().map(|d| (d.code, d.file)).collect();
+        // With the bundle, load="hover" itself is refused, in both files
+        if cfg!(feature = "experimental-island-bundle") {
+            assert!(!found.is_empty() && found.iter().all(|(code, _)| *code == "html.client_load"), "{found:?}");
+        } else {
+            assert_eq!(found, [("html.client_load", "src/components/other.html".to_string())]);
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

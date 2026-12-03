@@ -285,13 +285,13 @@ jobs:
           hermet build
           hermet-check-public
       # How a Client Island's JS reaches the browser (examples/client-loading, Issue #53), in Chromium against hermet dev:
-      # a library in src/modules/ (uPlot) loaded with import() under the policy every site has (hashes only, Trusted
-      # Types). Playwright is installed here for this check alone (the other checks of this job use no browser)
+      # a library in src/modules/ (uPlot) loaded with import(), and JS loaded on the first hover, keyboard focus or touch
+      # (load="hover"), under the policy every site has (hashes only, Trusted Types). Playwright is installed here for this check alone (the other checks of this job use no browser)
       - name: Playwright and Chromium
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
-      - name: Client loading - a library loaded with import() in Chromium (tests/loading.cjs)
+      - name: Client loading - a library loaded with import(), and JS loaded on hover, in Chromium (tests/loading.cjs)
         working-directory: examples/client-loading
         run: |
           hermet build

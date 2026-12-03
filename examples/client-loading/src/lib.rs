@@ -2,6 +2,8 @@
 //!
 //! - A library in `src/modules/` (uPlot, a chart library: one ES module file, as its authors publish it), loaded by a
 //!   Client Island with `await import("uplot")`. The policy stays as it is: scripts by hash only, and Trusted Types.
+//! - A Client Island whose JS is loaded when it is about to be used (`<script for="x-reveal" load="hover">`): on the
+//!   first hover, keyboard focus or touch, not with the page.
 
 pub mod components;
 pub mod pages;

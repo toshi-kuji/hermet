@@ -1046,7 +1046,7 @@ let buy = Markup::of(&BuyForm { id: p.id.clone(), counter: Markup::of(&CounterVi
 
 - Unlike a Server Island, a Client Island is not registered anywhere: not in the manifest, not in a template's `islands { … }`. The Renderer entrypoint renders its HTML along with the page. (It becomes part of the cached HTML, so do not put per-user values in it; those are rendered by Server Islands.)
 - You choose both the element name (`x-buy`) and the file name (`buy.html`). The name passed to `customElements.define` must match the element name in the HTML.
-- The JS is included in `{hermet:head}` on every page (one file per Client Island, or a single bundle; see [Serving the JS](#serving-the-js-one-file-per-client-island-default-or-a-single-bundle) below). On pages without the element, it does nothing.
+- The JS is included in `{hermet:head}` on every page (one file per Client Island, or a single bundle; see [Serving the JS](#serving-the-js-one-file-per-client-island-default-or-a-single-bundle) below). On pages without the element, it does nothing. A Client Island can instead be loaded when it is about to be used ([`load="hover"`](#loading-a-client-islands-js-when-it-is-about-to-be-used-loadhover)).
 - **A custom element is the recommended form; the build does not enforce it.** The build checks where a `<script>` may be and that it does not build HTML from strings. It does not check that the script defines a custom element. The reason to use one: the browser starts it for every such element, whenever the element enters the page. A script that runs once (`DOMContentLoaded` and `document.querySelector`) reaches only the elements that are there at that moment, so an element added later (for example one that another Client Island makes by cloning a `<template>`) gets no behavior. Server Island fragments are not such a case: they arrive in the same response, so they are in the page before `DOMContentLoaded`. A script with no element of its own (a keyboard shortcut for the whole page) can be written without a custom element.
 - **Do not rely on the order in which the scripts run.** They are loaded in the order of the files' paths under `src/` (within `src/components/`, alphabetical by file name), so `island_demo.html`'s script runs before `stage.html`'s whatever the page looks like, and renaming a file changes the order. When one Client Island's script runs, another's element may not be defined yet: it is still a plain element without its methods. Two ways to connect Islands that do not depend on the order:
   - A DOM event, for something that happens after the page has loaded (a click, a response from the server): one Island announces (`document.dispatchEvent(new CustomEvent("cart:changed", { detail }))`), the others listen. Neither needs the other to be defined (see [Combining a Server Island and a Client Island](#combining-a-server-island-and-a-client-island)). An event reaches only the listeners that are registered when it is sent, so it does not carry a starting state: an Island that announces while its script starts is not heard by an Island whose script runs later. For the state at the start, each Island reads it itself when it starts (from the HTML the server rendered, or from the other element once it is defined), and listens for the changes after that.
@@ -1095,6 +1095,25 @@ customElements.define("x-chart", class extends HTMLElement {
 The check site `examples/client-loading` draws a chart with [uPlot](https://github.com/leeoniya/uPlot) this way (`tests/loading.cjs` opens it in Chromium).
 
 Import maps with `integrity` are in Chrome and Edge 127, Safari 18 and Firefox 138. In an older browser the import is refused (the policy has no other way in), so the Client Island that imports does not get its library; the page's HTML is as it was.
+
+#### Loading a Client Island's JS when it is about to be used (`load="hover"`)
+
+By default a Client Island's JS is loaded with every page. A Client Island that most visitors never touch (a menu, a dialog, an editor) can wait until it is about to be used:
+
+```html
+<!-- src/components/menu.html -->
+<x-menu> … </x-menu>
+<script type="module" for="x-menu" load="hover">
+customElements.define("x-menu", class extends HTMLElement { /* … */ });
+</script>
+```
+
+- `for` names the custom element the script defines (several names are separated by spaces: `for="x-menu x-menu-item"`). `load="hover"` loads the file the first time the pointer comes over such an element or the keyboard focus enters it, once. On a touch screen that is the first touch.
+- **Until then the element is plain HTML, so make its first use work without the JS.** The first click or tap can arrive before the file has loaded, and Hermet does not replay it: a replayed click is not a click the user made, so the browser would refuse what needs one (the clipboard, playing audio, opening a window), and a form would have been held back. Use a link or a form that works as it is, to which the JS adds behavior; or leave `load` out for a Client Island whose first tap must be handled by the JS. On a desktop the pointer reaches the element before the click, so the file is usually there in time; on a touch screen the first tap is the first signal.
+- The element may arrive later (in a Server Island's fragment) or be inside another element's open shadow root: the loader listens on the window.
+- **How it reaches the browser.** The file is served like any Client Island's JS, but it is not a `<script>` of the page. `{hermet:head}` gets a small inline loader (allowed by its hash) and the import map gets the file's `integrity`, so the loader's `import()` passes the policy in every browser, as a module does. A site without `load="hover"` gets no loader.
+- An element name is on one `<script>` only. `load="hover"` cannot be used with Client Island bundling (`experimental-island-bundle`): the bundle is one file, loaded with the page.
+- The build does not check that the script defines the element it names: a misspelled `for` gives an element that never starts.
 
 #### Serving the JS: one file per Client Island (default) or a single bundle
 
@@ -1635,6 +1654,7 @@ The build fails on mistakes like these:
 - `<script>` in a page's HTML (`src/pages/`), more than one `<script>` in a component, HTML outside `src/pages/` and `src/components/`, an old role suffix in a file name, a template that is not a `.html` file, and two components whose `<script>` would be served under the same name
 - APIs that build HTML from strings in Client Island JS (`innerHTML`, `outerHTML`, `insertAdjacentHTML`, `setHTMLUnsafe`, `DOMParser`, `document.write`, `eval`, and so on). This is a plain text search (`eval(` and `Function(` count only as those names, not as the end of a longer one such as `isFunction(`), so it also triggers on comments and can be evaded by writing the code differently. The real defense is Trusted Types in the CSP
 - A static `import` or `export … from` in a Client Island's `<script>` or in a module (`html.client_import`, `module.static_import`: Safari would stop the imported file); in `src/modules/`, anything that is not a `.js` file directly in the folder, a name that is not lowercase letters, digits, `-` and `_`, and the name of a Client Island's file
+- On a Client Island's `<script>` (`html.client_load`): a `load` that is not `hover`, `load="hover"` without `for`, a `for` that is not a list of custom element names, an element named by two scripts, and `load="hover"` with Client Island bundling
 - `disable_ctx_exports` in `compatibility_flags`, or a compatibility date before 2025-11-17 (checked for every mode)
 - Two bindings (D1, KV, R2) in the same mode that point to the same storage. Hermet's protections (what a Load may read, the session KV, webhook secrets) are keyed by binding name, so an alias would bypass them. What is caught is **an alias within one mode that can be determined from the configuration**.
 - A value in `form_redirects` that is not an HTTPS origin
@@ -1775,7 +1795,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 |---|---|---|---|---|
 | `examples/prerender-worker` | `Page::prerender` with the render program in the site's own package: one page with a Client Island (JS and CSP), and 404 for URLs that were not generated | `src/pages/note.rs`, `src/bin/render.rs`, `src/components/greet.html` | `tests/prerender.cjs` (`hermet build`, then `hermet dev`); `crates/hermet-build/tests/generate.rs` (the generator called as a function) | CI, manual and PR; local |
 | `examples/prerender-refusals` | Pages that cannot be prerendered (a Server Island, `only_for`) stop the build | `src/lib.rs`, `src/pages/note.rs` | `tests/prerender.cjs` of `examples/prerender-worker` | CI, manual and PR; local |
-| `examples/client-loading` | A library in `src/modules/` (uPlot) loaded by a Client Island with `import()`, under the policy every site has | `src/components/chart.html`, `src/modules/uplot.js` | `tests/loading.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
+| `examples/client-loading` | A library in `src/modules/` (uPlot) loaded by a Client Island with `import()`, and JS loaded on the first hover, keyboard focus or touch (`load="hover"`), under the policy every site has | `src/components/chart.html`, `src/modules/uplot.js`, `src/components/reveal.html` | `tests/loading.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
 | `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
 
 ### Local vs. production

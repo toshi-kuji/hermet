@@ -3,7 +3,7 @@ name = "hermet-client-loading"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Test site for tests/loading.cjs: how a Client Island's JS reaches the browser. A library in src/modules/ loaded with import() (uPlot). Not a sample; not deployed."
+description = "Test site for tests/loading.cjs: how a Client Island's JS reaches the browser. A library in src/modules/ loaded with import() (uPlot), and JS loaded on hover (load=hover). Not a sample; not deployed."
 
 [lib]
 crate-type = ["cdylib"]

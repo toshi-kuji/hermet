@@ -9,3 +9,11 @@ pub struct ChartView {
     pub y: &'static str,
 }
 hermet::template!(ChartView, "components/chart.html");
+
+/// Client Island "reveal": a button that shows and hides a text. Its JS is loaded when the pointer or the keyboard
+/// focus first reaches it (`load="hover"` on its `<script>`).
+pub struct RevealView {
+    pub label: &'static str,
+    pub text: &'static str,
+}
+hermet::template!(RevealView, "components/reveal.html");

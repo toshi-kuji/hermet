@@ -1138,6 +1138,10 @@ pub fn extract_scripts(src: &str) -> (String, Vec<String>) {
 pub struct Extracted {
     pub html: String,
     pub scripts: Vec<String>,
+    /// The attributes of each script's start tag, in the order of `scripts`: the name in lowercase, and the value as
+    /// written (`None` for an attribute without one). The build reads what a Client Island's `<script>` declares from
+    /// them (`for`, `load`); they never reach a browser, because the build takes the element out
+    pub attrs: Vec<Vec<(String, Option<String>)>>,
     /// Where each removal happened (position in the stripped HTML) and how many newlines were removed there
     removed: Vec<(usize, usize)>,
 }
@@ -1163,6 +1167,7 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
     let b = lower.as_bytes();
     let mut out = String::new();
     let mut scripts = Vec::new();
+    let mut attrs = Vec::new();
     let mut removed = Vec::new();
     let mut depth = 0usize;
     let mut last = 0;
@@ -1192,6 +1197,7 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
                 if let Some(close) = html::find_end_tag(&lower, "script", tag.end) {
                     out.push_str(&src[last..i]);
                     scripts.push(src[tag.end..close].to_string());
+                    attrs.push(tag.attrs.iter().map(|a| (a.name.to_string(), a.value.map(|(from, to)| src[from..to].to_string()))).collect());
                     let end = html::end_tag_end(&lower, close);
                     removed.push((out.len(), src[i..end].matches('\n').count()));
                     i = end;
@@ -1204,7 +1210,7 @@ pub fn extract_scripts_mapped(src: &str) -> Extracted {
         i = tag.end;
     }
     out.push_str(&src[last..]);
-    Extracted { html: out, scripts, removed }
+    Extracted { html: out, scripts, attrs, removed }
 }
 
 /// The content of every `<style>` (including inside `<template>`). These are hashed for CSP.

@@ -4,6 +4,9 @@
 //     policy is the one every Hermet site has (scripts by hash only, Trusted Types), and nothing is reported against it.
 //     The import map names the library's URL and its integrity; the library is fetched only where it is imported.
 //     A same-site script the import map does not name is still refused
+//  2. load="hover": the Client Island's JS is not fetched with the page. It is fetched once, when the pointer first comes
+//     over its element, when the keyboard focus first enters it, or on the first touch; the first tap itself is not
+//     replayed (the second one is handled)
 const { chromium } = require("playwright");
 const crypto = require("crypto");
 const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
@@ -12,8 +15,8 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   let ng = 0;
   const check = (name, ok, extra = "") => { if (!ok) ng++; console.log(`${ok ? "OK  " : "NG  "} ${name}${extra ? " | " + extra : ""}`); };
   // A page of its own for each visit: what it fetched, and what the browser reported (console errors, uncaught errors)
-  const visit = async (path) => {
-    const page = await (await browser.newContext()).newPage();
+  const visit = async (path, context = {}) => {
+    const page = await (await browser.newContext(context)).newPage();
     const errors = [], fetched = [];
     page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
     page.on("pageerror", (e) => errors.push(String(e)));
@@ -51,6 +54,42 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   // Last on this page: the refusal is reported in the console
   const refused = await chart.page.evaluate((u) => import(u + "?other").then(() => "loaded", () => "refused"), url);
   check("a same-site script the import map does not name is refused", refused === "refused", refused);
+
+  // 2. load="hover"
+  const revealJs = (v) => v.fetched.filter((p) => p.startsWith("/assets/reveal."));
+  const reveal = (v) => v.page.evaluate(() => {
+    const el = document.querySelector("x-reveal");
+    return { defined: !!customElements.get("x-reveal"), state: el.dataset.state || "", shown: !el.querySelector("p").hidden };
+  });
+  const ready = (v) => v.page.waitForSelector('x-reveal[data-state="ready"]', { timeout: 10000 }).catch(() => {});
+  const loaderAt = home.html.indexOf("pointerover"), mapAt = home.html.indexOf('<script type="importmap">');
+  check("the page has the loader, after the import map", mapAt >= 0 && loaderAt > mapAt, `${mapAt} ${loaderAt}`);
+  check("the JS is not a <script> of the page, and is not fetched with it", !/src="\/assets\/reveal\./.test(home.html) && revealJs(home).length === 0 && !(await reveal(home)).defined, JSON.stringify(await reveal(home)));
+  const homeSources = scriptSrc(home.csp);
+  check("script-src is still hashes only", homeSources.length > 0 && homeSources.every((s) => /^'sha256-[A-Za-z0-9+/]{43}='$/.test(s)), homeSources.join(" "));
+  await home.page.hover("x-reveal button");
+  await ready(home);
+  check("hovering the element fetches its JS, and the element starts", revealJs(home).length === 1 && (await reveal(home)).state === "ready", revealJs(home).join(" "));
+  await home.page.click("x-reveal button");
+  await home.page.hover("h1");
+  await home.page.hover("x-reveal button");
+  check("a click then shows the text, and hovering again fetches nothing more", (await reveal(home)).shown && revealJs(home).length === 1, JSON.stringify(await reveal(home)));
+  check("the browser reported nothing", home.errors.length === 0, home.errors.join(" / "));
+  // The keyboard: Tab moves the focus to the link, then to the button
+  const keys = await visit("/");
+  await keys.page.keyboard.press("Tab");
+  check("the focus on another element fetches nothing", revealJs(keys).length === 0, revealJs(keys).join(" "));
+  await keys.page.keyboard.press("Tab");
+  await ready(keys);
+  await keys.page.keyboard.press("Enter");
+  check("the keyboard focus entering the element fetches its JS, and Enter then shows the text", revealJs(keys).length === 1 && (await reveal(keys)).shown && keys.errors.length === 0, JSON.stringify(await reveal(keys)) + keys.errors.join(" / "));
+  // A touch screen: the first tap starts the load and is not replayed
+  const touch = await visit("/", { hasTouch: true, isMobile: true, viewport: { width: 390, height: 800 } });
+  await touch.page.tap("x-reveal button");
+  await ready(touch);
+  check("the first tap fetches the JS; the tap itself is not replayed", revealJs(touch).length === 1 && (await reveal(touch)).state === "ready" && !(await reveal(touch)).shown, JSON.stringify(await reveal(touch)));
+  await touch.page.tap("x-reveal button");
+  check("the second tap shows the text", (await reveal(touch)).shown && touch.errors.length === 0, JSON.stringify(await reveal(touch)) + touch.errors.join(" / "));
 
   await browser.close();
   console.log(ng === 0 ? "All checks passed" : `${ng} check(s) failed`);
