@@ -6,7 +6,6 @@
 const http = require("http"), { spawn } = require("child_process");
 const UP = new URL((process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, ""));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const EL = "element-6066-11e4-a52e-4f735466cecd";
 
 (async () => {
   // In front of hermet dev: the same answers, and a record of what the browser asked for
@@ -52,9 +51,10 @@ const EL = "element-6066-11e4-a52e-4f735466cecd";
       goto: (url) => call("POST", `${S}/url`, { url }),
       run: (script, ...args) => call("POST", `${S}/execute/sync`, { script, args }),
       size: (width, height) => call("POST", `${S}/window/rect`, { x: 20, y: 20, width, height }),
+      // The pointer is moved to the middle of the element, by its place in the window
       over: async (selector) => {
-        const found = await call("POST", `${S}/element`, { using: "css selector", value: selector });
-        await mouse([{ type: "pointerMove", duration: 200, origin: { [EL]: found[EL] }, x: 0, y: 0 }]);
+        const at = await call("POST", `${S}/execute/sync`, { script: `const r = document.querySelector(arguments[0]).getBoundingClientRect(); return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];`, args: [selector] });
+        await mouse([{ type: "pointerMove", duration: 200, origin: "viewport", x: at[0], y: at[1] }]);
       },
       click: () => mouse([{ type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
       away: () => mouse([{ type: "pointerMove", duration: 100, origin: "viewport", x: 5, y: 5 }]),
