@@ -315,7 +315,7 @@ npx wrangler@4.162.0 dev --config .hermet/wrangler/default.json    # run in the 
 ```
 
 - Wrangler runs the build command in that file (`hermet build --mode default`) when it starts, and again when the sources or `cloudflare.rs` change.
-- Each sample's README covers its port, variables, and local D1 setup ([examples/law/README.md](examples/law/README.md)). The shop runs on `hermet dev` ([examples/shop/README.md](examples/shop/README.md)).
+- The samples' READMEs describe the local run with `hermet dev` (workflow B), with its port, variables and local data ([examples/law/README.md](examples/law/README.md), [examples/shop/README.md](examples/shop/README.md)); none of them is set up for `wrangler dev`.
 - The checks and tests from A work here too. Deploy the same way as in A (`hermet deploy`, from CI or by hand).
 
 ### Four roles
@@ -402,13 +402,16 @@ You write two entrypoints, the manifest, and the Rust and HTML for each page and
       search.html, next_field.html     Client Islands
       header.rs                        a Server Island
       header/                          its parts
-        guest.html, signed_in.html, new_post.html
+        guest.html, signed_in.html, new_post.html, review.html
       tag_listing.rs, tag_listing.html     rendered by the Renderer and by a Server Island
       tag_listing/
         pager_link.html, empty.html, empty_back.html
       post_form.rs, post_form.html         rendered by the Renderer and by a Server Island
       post_form/
-        notice.html, error.html, nothing.html
+        notice.html, error.html
+      review.rs, review.html               a Server Island
+      review/
+        note.html, submitted.html
   ```
 
   `src/pages/` and `src/components/` then list the pages and the main components, and the one-line parts are under their owner's name. The shop and the law sample are arranged the same way (685115d): for example `shop/src/components/cart_detail/{empty,guest,row,table}.html`, `law/src/pages/article/{item,nav,paragraph}.html`; the parts that several pages or components use (the shop's `badge.html` and `product_link.html`, which two Islands list; the law sample's `link_row.html`) stay directly in `components/`. What the build checks, and what is only how the samples are written:
@@ -705,7 +708,7 @@ public/
 - Text that is built in code or read from D1 (a sitemap of the articles) is still `Download::bundled` or `Download::public` ([Forms, APIs, and cache purge](#forms-apis-and-cache-purge)). `public/` is for files that are the same until the next deploy.
 - In a site whose pages are rendered natively by a package of its own, `public/` belongs to the site (beside `cloudflare.rs`), not to the render package. The render package cannot see it, so the pages it renders still declare `images = ["self"]` or `manifest = ["self"]` in its Cargo.toml ([Web app manifest and icons](#web-app-manifest-and-icons)).
 - After creating or removing `public/` or `static/` itself, build with `hermet build`, `hermet dev` or `hermet deploy` (`hermet check --full` notices too): they tell the build which of the two folders are there (`HERMET_PUBLIC_FOLDERS`), and cargo runs the site's build script again when that changes. Cargo is told to watch only the folders that are there (a missing one would recompile the site on every build), so a build started with cargo directly (`cargo build`, `cargo test`, `worker-build`) may pick up a new folder only at the next change to the sources, and each switch from one way of building to the other (the commands, then an editor's `cargo check` of the same target and profile, and back) runs the build script again. Changes inside a folder that is already there are seen either way. A render package of its own (`run_static`) watches both names always, as it may have neither.
-- The sample is `examples/min-form` (`public/favicon.svg`, `public/robots.txt`, `public/.well-known/security.txt`).
+- The samples are `examples/min-form` (`public/favicon.svg`, `public/robots.txt`, `public/.well-known/security.txt`) and `examples/guide` (`public/favicon.svg`, `public/icons/`, `public/manifest.webmanifest`, on a site with static generation).
 
 ### Audio and video
 
@@ -841,7 +844,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
       vec!["/notes/hello/".into(), "/notes/second/".into()]
   }
   pub async fn load(params: RouteParams) -> Result<Option<Note>> {   // called at build time, once per URL of paths()
-      Ok(find(params.get("slug").unwrap_or_default()))
+      Ok(find(params.require("slug")?))
   }
 
   // my-site/src/bin/render.rs: the whole file
@@ -914,7 +917,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - `hermet::write_prerendered` writes the same HTML and the same header rules (CSP and so on) as the Worker would answer the page with.
   - Static Assets serves the generated URLs; for any other URL the Gate returns 404 because no route matches.
   - `{hermet:head}` and the CSP are built from the render package's templates and CSS (`hermet_build::run_static()`; the package has no Cloudflare configuration). Server Island placeholders (`data-island`) are not allowed, since the Gate does not run. Client Islands do run on generated pages, but emitting their JS from the render package and `static/` files are not supported yet (the build fails).
-  - Files served at fixed URLs that `public/` does not take (`/sw.js`), or that the generation itself produces, are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Any CSP directives the pages need for them (`img-src 'self'` for icons, `manifest-src 'self'` for the manifest, `worker-src 'self'` for a Service Worker) are also added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). `render/src/main.rs` in `examples/guide` is an example.
+  - Files served at fixed URLs that `public/` does not take (`/sw.js`), or that the generation itself produces, are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Hermet adds `img-src 'self'` and `manifest-src 'self'` from the declarations in Cargo.toml (see [Web app manifest and icons](#web-app-manifest-and-icons)). Any other CSP directive the pages need for such a file (`worker-src 'self'` for a Service Worker) is added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). `render/src/main.rs` in `examples/guide` is an example.
   - In `examples/guide`, the production Wasm went from 703,467 to 678,510 bytes (241,315 to 234,523 bytes gzipped), and the template markers, the template's `<meta>`, and the CSS disappeared from the Wasm.
   - The sample is `examples/guide` (the `render/` package renders the templates and inserts body content converted from Markdown with fhl; the content is three pages copied from the learn-workers-rs guide; no Node.js involved). It is configured in `cloudflare.rs`: generate it with `hermet build`.
 - **Place HTML your site has finished itself**: without `prerender`, HTML that your own build has finished can go to the same destination (`.hermet/public`). In static generation's post-processing step, write the HTML to `HERMET_PRERENDER_OUT` and add a rule for its URL (including `content-security-policy`) to `HERMET_PRERENDER_OUT/_headers`. Only output that passes the same checks as prerendered pages is applied. This path does not require conversion to `TrustedHtml`.
@@ -922,7 +925,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
 - **Render on request**: pages and Server Islands that Hermet renders on request use the site's templates and escape interpolated values according to context. Rendered output of shareable pages is cached as configured.
 - **HTML fragments from external sources**: to insert externally sourced data into a template as an HTML fragment, use the `TrustedHtml` check, for example when rendering article bodies imported into D1 as HTML (see [Trusted HTML](#trusted-html) below).
 - **What trust is based on**: who controls the input and the generation process, not where the output is stored. Markdown that the site maintains, and what its converter produces, need no check, because the site is responsible for that process. If you pass through raw HTML from external input, a check is required even at build time. A CSP can restrict script execution, but it does not guarantee that HTML contains only the links and forms you intended.
-- **What goes in the Wasm**: the Wasm holds logic such as rendering and checks; files to be served stay outside it as a rule (Client Island JS is also served by Static Assets). The exception is small fixed text such as `robots.txt` (read with `include_str!` and served with `Download::bundled` or similar).
+- **What goes in the Wasm**: the Wasm holds logic such as rendering and checks; files to be served stay outside it as a rule (Client Island JS is also served by Static Assets). A fixed file at a fixed URL (`/robots.txt`, `/favicon.ico`) goes in `public/`, which Static Assets serves too. The exception is small text the code builds, such as a `robots.txt` that names the site's URL: `Download::bundled` serves it from the Wasm (`examples/law/src/feeds.rs`).
 
 ### Trusted HTML
 
@@ -1009,8 +1012,8 @@ pub async fn render(deps: GetDeps, _session: Option<Session>, params: RouteParam
 
 A Client Island is a component (a file under `src/components/`) with HTML and a single `<script type="module">`. The JS is extracted as an asset and its hash is added to the CSP. Cloudflare Static Assets serves the JS ahead of the Gate, and Hermet adds the public directory to the configuration of a site with Client Islands (see [Serving the JS](#serving-the-js-one-file-per-client-island-default-or-a-single-bundle) below).
 
-- **Shadow DOM** (`<template shadowrootmode="open">`): styles inside do not leak into the page (example: `counter.html`).
-- **Light DOM** (no DSD): for Islands that work with other elements on the page, such as body headings or the selection. Styles apply page-wide, so scope them with the Island's element name (example: `toc.html`).
+- **Shadow DOM** (`<template shadowrootmode="open">`): styles inside do not leak into the page. (No sample uses it now.)
+- **Light DOM** (no DSD): for Islands that work with other elements on the page, such as body headings or the selection, or that send a value with the form around them. Styles apply page-wide, so scope them with the Island's element name (examples in the shop: `toc.html`, and `counter.html`, a form-associated custom element).
 
 **Placing a Client Island on a page**
 
@@ -1407,7 +1410,7 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
   - The Gate renders it for this one response: status 422, `Cache-Control: private, no-store`, the site's CSP. The Renderer and its cache are not involved, so the HTML may hold what this visitor sent. The view is an ordinary template: the input is escaped like any other value. The checks a page from the Renderer gets run here too (placeholders against the wired Islands, the place of `{hermet:head}`).
   - The form is in the HTML as rendered, so it is there **without JS**: forms already worked without JS on the way in (PRG), and this is the same on the way back. The document's Server Islands (a header that shows who is signed in) run and arrive as on any page: they still need JS, so with JS off the header of a 422 page is the guest's.
   - **This is the only place the Gate renders a page**, and it is closed by the types: only the `Err` side of a form's handler reaches it, the status is always 422, and nothing of it is a route of the manifest (no GET, nothing cached). Saving something and then returning it would let a reload save twice: return it only for an input that changed nothing. Hermet cannot check that; the 303 on success is still the rule.
-  - **The page's Islands get no path values.** A form's path is fixed (no `{param}`), so `RouteParams` is empty for the Islands of the page shown. That fits the form's own page, or a page whose Islands read no `{param}`. It does not fit a page of another path whose Islands read its values: a product page (`/products/{id}`) shown by a form at `/cart/add` would have Islands that do not know the product. The shop's form does not use it for that reason, and because there is no typed text to keep there: when a product turns out to be sold out it purges the stale pages and answers the usual 303 (`examples/shop/src/api/cart.rs`).
+  - **The page's Islands get no path values.** A form's path is fixed (no `{param}`), so `RouteParams` is empty for the Islands of the page shown. That fits the form's own page, or a page whose Islands read no `{param}`. It does not fit a page of another path whose Islands read its values: a product page (`/products/{id}`) shown by a form at `/cart/add` would have Islands that do not know the product. The shop's form does not use it for that reason, and because there is no typed text to keep there: when a product turns out to be sold out it adds nothing and answers the usual 303, without purging (`examples/shop/src/api/cart.rs` says why).
   - From an API it is a bare 422 (an API answers data, not pages; `tests/only-for.py` of the knowledge base checks it). A site can still show errors in place with a Client Island and `Api::post`; the two do not exclude each other.
   - `examples/min-form` (no login) and the knowledge base's posting form (in the layout, with the header Island) use it. The knowledge base first kept a refused input in a table and showed it on a second page through a Server Island, because a form could answer only 303: 184 lines of the sample went away with this.
 - **Only some member types (`.only_for([…])`).** `Form::at(…)`, `Api::post(…)` and `Api::get(…)` take the same `.only_for([…])` as a page: the Gate decides right after the Origin check, before it looks at the body's size or type or at the query, and the handler is not called for anyone else. Another member type gets 403 (logged with the member type). A guest who sends a form is sent to the login page with a 303, `?next=` being the page the form was sent from (its Referer, when that is this site; otherwise `/`): this also covers a session that ended between opening the page and sending, and a Client Island that falls back to submitting the form. What was typed is not kept. On a site without `App::login`, and for an API, a guest gets 401. Without `only_for`, the handler is called for everyone, guests included, and the session is an `Option` it decides on. An `only_for` that can let no one in (no `App::sessions`, an empty list, or member types that are not in `Sessions::members`) answers 500 with the reason in the log, on a page, a form, an API or a private download alike (2026-11-28; before, a form could only refuse inside its handler, and with no 403 it answered 404).
@@ -1509,7 +1512,7 @@ pub async fn article(deps: GetDeps, _session: Session, params: RouteParams) -> R
 A webhook is an entry point where another service (a payment provider, for example) reports events by POST. The sender is not a user, so it is authenticated by **signature**, not by Origin and session.
 
 ```rust
-// Manifest. The secret is passed by the name of a Workers secret (wrangler secret put STRIPE_WEBHOOK_SECRET)
+// Manifest. The secret is passed by the name of a Workers secret (hermet secret put STRIPE_WEBHOOK_SECRET)
 .webhook(Webhook::at("/webhooks/stripe", Verify::stripe("STRIPE_WEBHOOK_SECRET"), billing::stripe))
 
 pub async fn stripe(deps: WebhookDeps, body: WebhookBody) -> Result<(), Reject> {
@@ -1735,7 +1738,7 @@ Each sample's README explains how to run, test, and deploy it. The tables below 
 
 - **CI, every push**: the `test` job of `.github/workflows/ci.yml`, when the workflow starts: a push that changes only documentation (`*.md`, such as this README) does not start it. `cargo test` there covers `crates/*` and the CLI.
 - **CI, manual and PR**: the `shop` and `guide` jobs of the same workflow, on manual runs (`workflow_dispatch`) and pull requests only (not on pushes, to save Actions minutes).
-- **Deploy workflow**: the manual `deploy-*.yml` of that sample, which runs the sample's tests and build before deploying.
+- **Deploy workflow**: `docs/ci-examples/deploy-<sample>.yml`, the manual workflow that sample is deployed with. It runs the sample's tests and build before deploying. It is kept in this repository as an example to copy and is not run from it ([docs/ci-examples](docs/ci-examples/README.md)).
 - **Local**: by hand on your machine (`cargo test`, or Node.js and Playwright against `hermet dev` or `wrangler dev`). Browser tests of the shop and the law sample also take a deployed URL.
 - **Production, by hand**: run once against the deployed Worker (dates are when it was done).
 
@@ -1751,7 +1754,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 | Product list and product pages from the `products` table of the shop's D1, cached | `src/catalog.rs`, `src/pages/product_list.rs`, `src/pages/product.rs`, `src/manifest.rs` | `tests/shop.cjs`, `tests/pages.cjs` | Local |
 | Server Islands (header, cart count, recommendations, recently viewed), each once per page | `src/components/{header,cart,recommend,recent}.rs`, `islands { … }` in `src/components/mod.rs` | `tests/islands.cjs` | CI, manual and PR (`hermet dev` with local D1); local |
 | A slow Island shows "Could not load." and the rest of the page arrives | `src/pages/island_timeout.rs` | `tests/island-timeout.cjs` | Local |
-| Client Islands (quantity counter in DSD, contents in light DOM), CSP, Trusted Types | `src/components/counter.html`, `src/components/toc.html` | `tests/browser.cjs` | Local |
+| Client Islands (quantity counter and contents, both in light DOM), CSP, Trusted Types | `src/components/counter.html`, `src/components/toc.html` | `tests/browser.cjs` | Local |
 | Cart: forms (PRG), the JSON API, "Add to cart" without reloading, Origin checks, the body limit, HEAD | `src/api/cart.rs`, `src/components/buy.html`, `src/components/cart.html` | `tests/forms.cjs`, `tests/body-limit.cjs`, `tests/head.cjs` | Local |
 | Login and sessions (forged cookies, ID rotation, logout, revoking, TTL, returning to the page) | `src/session.rs`, `src/api/auth.rs`, `src/pages/login.rs` | `tests/session.cjs`, `tests/session-race.cjs`, `tests/session-ttl.cjs`, `tests/relogin.cjs`, `tests/login-next.cjs` | Local |
 | Members-only pages (`only_for`) | `src/members.rs`, `src/pages/members.rs` | `tests/members.cjs` | Local |
@@ -1781,7 +1784,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
-| Pages rendered at build time by the site's render program (Markdown bodies converted with fhl), Service Worker, web app manifest | `render/src/main.rs`, `src/manifest.rs`, `content/` | `cargo test -p hermet-guide-render`, `hermet check --deploy`, `hermet build`, `hermet-check-public` | CI, manual and PR (`guide` job); deploy workflow (`deploy-guide.yml`) |
+| Pages rendered at build time by the site's render program (Markdown bodies converted with fhl), Service Worker, web app manifest | `render/src/main.rs`, `src/manifest.rs`, `content/`, `public/` | `cargo test -p hermet-guide-render`, `hermet check --deploy`, `hermet build`, `hermet-check-public` | CI, manual and PR (`guide` job); deploy workflow (`deploy-guide.yml`) |
 
 #### `examples/min-form`: the smallest form site, the step after `hermet new`
 
@@ -1811,7 +1814,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
-| Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), and the checks of a post as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs` | `cargo test -p hermet-knowledge-base` (17 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
+| Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), the checks of a post, and the editor's label and name check as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs`, `src/session.rs` | `cargo test -p hermet-knowledge-base` (21 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
 | Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/http.py` | Production, by hand (2026-11-28) |
 | Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/http.py` | Production, by hand (2026-11-28) |
 | The search Island: results, `?q=` kept across a reload, typed markup as text, a failed search leaving no earlier results, hidden without JS | `src/components/search.html` | `tests/browser.cjs` (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
@@ -1955,8 +1958,8 @@ What the site can say per page, with `Page::canonical`:
 - A response on another host than the public origin (the `workers.dev` address, a second domain) carries the same canonical URL. It is not redirected: `hermet dev` and a preview address keep working.
 - With a public origin, a template must not write `<link rel="canonical">` itself: the page would name two. Rendering such a page fails (static generation stops; the Worker answers 500 and logs the reason, without caching). Name another URL with `Page::canonical` instead.
 - The origin is `https://` and a host name in lower case, with nothing after it. When the Worker lists `domains`, the origin's host must be one of them. It is per mode; a mode for development usually has none, and then nothing is written, as before.
-- Not written yet: `og:url` (write it in the template), a sitemap for pages the Worker renders (a route with `{param}` has URLs only the site's data knows: write it with `Download::public("/sitemap.xml", …)`, as `examples/law` does, and say so with `App::own_sitemap()`: static generation then writes none, and the canonical URLs stay. Without that call, a route that answers `/sitemap.xml` stops static generation, because the generated file would be served in its place), `<lastmod>` (the only date Hermet knows is the build's, the same for every page), and a sitemap index (more than 50,000 generated pages stop the build).
-- `robots.txt` is the site's file (`public/robots.txt`). A line `Sitemap: https://example.com/sitemap.xml` in it tells crawlers where the sitemap is; Hermet does not write that file.
+- Not written yet: `og:url` (write it in the template), a sitemap for pages the Worker renders (a route with `{param}` has URLs only the site's data knows: write it with `Download::public("/sitemap.xml", …)`, as `examples/law` does. On a site that also has static generation and a public origin, say so with `App::own_sitemap()`: static generation then writes none, and the canonical URLs stay. Without that call, a route that answers `/sitemap.xml` stops static generation, because the generated file would be served in its place), `<lastmod>` (the only date Hermet knows is the build's, the same for every page), and a sitemap index (more than 50,000 generated pages stop the build).
+- `robots.txt` is the site's file (`public/robots.txt`, or a `Download::bundled` route when code builds its text). A line `Sitemap: https://example.com/sitemap.xml` in it tells crawlers where the sitemap is; Hermet does not write that file.
 - A `public/sitemap.xml` and a public origin together stop static generation: there would be two sources for one list (unless the manifest says `App::own_sitemap()`).
 - A render package of its own (`hermet_build::run_static`, as `examples/guide`) reads no configuration when it is built. Static generation passes it the mode's origin (`HERMET_PUBLIC_ORIGIN`): `hermet::write_prerendered` writes the canonical URL of the page it is given, and the program calls `hermet::write_sitemap(out, generated, &paths)` once for the sitemap.
 

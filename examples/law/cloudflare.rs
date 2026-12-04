@@ -29,7 +29,7 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
     ))
 }
 
-/// For the local tests only (`hermet build --mode local-checks`, then wrangler dev with the file it writes): built with the local-checks feature, on storage that exists only locally.
+/// For the local tests only (`hermet dev --mode local-checks`): built with the local-checks feature, on storage that exists only locally.
 /// The IDs are names for the local simulation, not real storage.
 fn local_checks(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().build(Build::worker_build().release().features(["local-checks"])).worker(

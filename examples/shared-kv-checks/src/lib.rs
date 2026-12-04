@@ -19,10 +19,8 @@ pub mod bindings {
     hermet::bindings!();
 }
 
-#[cfg(target_arch = "wasm32")]
 mod gate;
 
-#[cfg(target_arch = "wasm32")]
 mod manifest {
     use hermet::{Api, App, Cache, Form, Page, Sessions};
 
@@ -46,7 +44,7 @@ mod manifest {
             .page(Page::at("/kv/{kind}/{key}", pages::kv::load).cache(Cache::Ttl(300)))
             .page(Page::at("/html/{key}", pages::kv::load_html).cache(Cache::Ttl(300)))
             .page(Page::at("/undeclared", pages::kv::load_undeclared).cache(Cache::Ttl(300)))
-            .page(Page::at("/island", pages::kv::island_page()).until_deploy())
+            .page(Page::at("/island", pages::kv::load_island).until_deploy())
             .page(Page::at("/form-done", pages::kv::load_done).until_deploy())
             .form(Form::at("/form/probe", gate::form))
             .api(Api::post("/api/probe", gate::api))
@@ -55,7 +53,6 @@ mod manifest {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 mod worker_entry {
     use worker::*;
 

@@ -12,8 +12,8 @@ pub async fn private_default(_deps: GetDeps, session: Session, _params: RoutePar
 /// `GET /audio-shared/{slug}/{num}`: the same read-aloud for everyone (`Download::public_file`; cached by the Renderer, which also handles Range).
 /// Reads the public audio (`shared/{slug}/{num}.mp3`), separate from the members-only audio (`{slug}/{num}.mp3`). 404 for articles that do not exist.
 pub async fn shared(shared: Shared, params: RouteParams) -> Result<Option<File>> {
-    let slug = params.get("slug").unwrap_or_default();
-    let num = params.get("num").unwrap_or_default();
+    let slug = params.require("slug")?;
+    let num = params.require("num")?;
     if !crate::laws::exists(&shared, slug, num).await? {
         return Ok(None);
     }
@@ -35,8 +35,8 @@ pub async fn outside(_shared: Shared, _params: RouteParams) -> Result<Option<Fil
 
 /// `GET /audio/{slug}/{num}`: the read-aloud for the article. 404 for articles that do not exist (checked against the shared data). If there is no audio yet, Hermet returns 404.
 pub async fn article(deps: GetDeps, _session: Session, params: RouteParams) -> std::result::Result<Option<File>, Reject> {
-    let slug = params.get("slug").unwrap_or_default();
-    let num = params.get("num").unwrap_or_default();
+    let slug = params.require("slug")?;
+    let num = params.require("num")?;
     if !crate::laws::exists(&deps.shared(), slug, num).await? {
         return Ok(None);
     }

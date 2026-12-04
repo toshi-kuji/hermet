@@ -77,7 +77,7 @@ const sameBody = async (res, file) => Buffer.compare(Buffer.from(await res.array
   check("the service worker is among the public files", assets.includes("/sw.js"));
   for (const hidden of ["/_headers", "/_redirects"]) { const res = await ask(hidden); check(`${hidden} is not served`, res.status === 404, res.status); }
 
-  // 4. URLs that were not generated: the Worker answers 404 (the route is declared with prerender, so Load is not called)
+  // 4. URLs that were not generated: the Worker answers 404 (the guide pages are not routes of the Worker's manifest, so no route matches)
   const guidePage = pages.find((p) => p.url.startsWith("/guide/"));
   const sibling = guidePage.url.replace(/[^/]+\/$/, "not-generated/");
   for (const url of [sibling.slice(0, -1), "/guide", "/not-there", "/__hermet/prerender"]) {

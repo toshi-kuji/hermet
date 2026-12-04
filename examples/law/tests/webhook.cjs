@@ -15,7 +15,7 @@
 //     The one-row-per-user version (/webhooks/check-per-user) goes back to free after the resubscription in 8 (both reproduce the hole)
 //
 // Usage: WEBHOOK_SECRET=… node tests/webhook.cjs [http://127.0.0.1:8789]
-//   Locally, DEMO_WEBHOOK_SECRET=whsec_local_test from .dev.vars (the default). In production, pass the value set with wrangler secret put as WEBHOOK_SECRET
+//   Locally, DEMO_WEBHOOK_SECRET=whsec_local_test from .dev.vars (the default). In production, pass the value set with hermet secret put as WEBHOOK_SECRET
 const { execFileSync, execFile } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs"), os = require("os"), path = require("path");

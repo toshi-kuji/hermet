@@ -10,8 +10,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 hermet = { path = "../../crates/hermet" }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
 worker = { workspace = true }
 
 [build-dependencies]

@@ -3,7 +3,7 @@ name = "hermet-knowledge-base"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "A knowledge base (stage 1): published articles rendered on the server, a keyword search through a GET API, and each signed-in user's posts as a CSV download"
+description = "A knowledge base: published articles rendered on the server, tag pages, a keyword search through a GET API, each signed-in user's posts as a CSV download, and posting with the editor's review"
 
 [lib]
 crate-type = ["cdylib"]
@@ -12,7 +12,8 @@ crate-type = ["cdylib"]
 hermet = { path = "../../crates/hermet" }
 serde = { version = "1", features = ["derive"] }
 
-# Only the Worker build uses worker (the tests of src/search.rs and src/csv.rs run natively)
+# Only the Worker build uses worker (the unit tests of src/search.rs, src/csv.rs, src/tags.rs, src/post.rs and
+# src/session.rs run natively)
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 worker = { workspace = true }
 

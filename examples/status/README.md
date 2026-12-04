@@ -71,4 +71,9 @@ each remained. That first deployment ran the job on the production Worker and D1
 snapshots it left were deleted afterwards. There is no such mode in `cloudflare.rs` any more: a check of the job's timing
 would need its own Worker, D1 and KV.
 
-There is no local run: Hermet has no local server of its own yet, and this demo does not use `wrangler dev`.
+## Local run
+
+`hermet dev` serves the site on workerd with local D1 and KV (no Wrangler). At start it applies
+`db/migrations/STATUS_DB/` to the local D1, so the status pages say there is no snapshot yet. The cron trigger is not
+fired on its schedule: `hermet dev cron`, from another terminal, runs the weekly job once. It reads the live status JSON
+from cloudflarestatus.com and writes the local D1 and KV, never Cloudflare's.

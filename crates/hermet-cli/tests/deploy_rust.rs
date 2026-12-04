@@ -542,10 +542,6 @@ fn prerender_site(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("hermet-deploy-rust-prerender-{tag}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     copy(&from.join("src"), &dir.join("src"));
-    // wrangler, for the test that runs the site locally with the file the build writes (generation does not need it)
-    if from.join("node_modules").exists() {
-        std::os::unix::fs::symlink(from.join("node_modules"), dir.join("node_modules")).unwrap();
-    }
     fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
     // The sample's Cargo.toml as a workspace of its own, with hermet-config for the build script
     let root_toml = fs::read_to_string(repo.join("Cargo.toml")).unwrap();
@@ -598,15 +594,28 @@ fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountde
     (dir, repo, page)
 }
 
-/// Whether the tests that need the real tools run (worker-build 0.9.0 and the wasm32-unknown-unknown target; wrangler from
-/// `npm ci` in examples/prerender-worker for the one test that runs `wrangler dev`): only when HERMET_DEPLOY_MOCK_TEST=1 is
-/// set, as in tests/deploy_mock.rs.
+/// Whether the tests that need the real tools run (worker-build and the wasm32-unknown-unknown target): only when
+/// HERMET_DEPLOY_MOCK_TEST=1 is set, as in tests/deploy_mock.rs. The two tests that run `wrangler dev` also need
+/// [`wrangler_modules`].
 fn real_tools() -> bool {
     if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
-        eprintln!("skipped: set HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build, the wasm32 target and wrangler)");
+        eprintln!("skipped: set HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
         return false;
     }
     true
+}
+
+/// The `node_modules` folder that holds wrangler, for the two tests that run `wrangler dev`: the folder
+/// HERMET_WRANGLER_MODULES names. No sample has a `package.json`, so the folder is made outside the repository
+/// (`npm install wrangler` in an empty folder, then its `node_modules`). `None` when the variable is not set: the test
+/// is skipped.
+fn wrangler_modules() -> Option<PathBuf> {
+    let Some(dir) = std::env::var_os("HERMET_WRANGLER_MODULES").map(PathBuf::from) else {
+        eprintln!("skipped: set HERMET_WRANGLER_MODULES to a node_modules folder that holds wrangler (this test runs wrangler dev)");
+        return None;
+    };
+    assert!(dir.join(".bin/wrangler").exists(), "HERMET_WRANGLER_MODULES: no .bin/wrangler in {}", dir.display());
+    Some(dir)
 }
 
 /// One GET to a local server: the status line and the body. `None` if nothing answers.
@@ -633,8 +642,9 @@ fn the_written_file_runs_the_site_with_wrangler_dev() {
         return;
     }
     use std::os::unix::process::CommandExt;
+    let Some(modules) = wrangler_modules() else { return };
     let (dir, repo, _) = prerender_site("wrangler");
-    assert!(dir.join("node_modules/.bin/wrangler").exists(), "test setup: run npm ci in examples/prerender-worker (this test runs wrangler dev)");
+    std::os::unix::fs::symlink(modules, dir.join("node_modules")).unwrap();
     let free_port = || TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     // `hermet` on PATH, as on a machine where it is installed (the build command in the file is `hermet build ...`)
     let hermet_dir = Path::new(env!("CARGO_BIN_EXE_hermet")).parent().unwrap().to_path_buf();
@@ -870,9 +880,8 @@ fn files_replaced_during_the_deploy_are_not_sent() {
 }
 
 /// `hermet new <name>` in a temporary folder, as a person runs it; what it printed, and the new site's folder.
-/// Two things are put in place that a person's machine supplies itself: the repository's Cargo.lock (the versions this
-/// repository is tested with, so nothing is resolved anew) and the sample's node_modules (so `npx wrangler` finds the
-/// wrangler already installed instead of downloading one).
+/// One thing is put in place that a person's machine supplies itself: the repository's Cargo.lock (the versions this
+/// repository is tested with, so nothing is resolved anew).
 fn new_site(name: &str) -> (String, PathBuf, PathBuf) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let base = std::env::temp_dir().join(format!("hermet-deploy-rust-new-{name}-{}", std::process::id()));
@@ -882,9 +891,6 @@ fn new_site(name: &str) -> (String, PathBuf, PathBuf) {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let site = base.join(name);
     fs::copy(repo.join("Cargo.lock"), site.join("Cargo.lock")).unwrap();
-    let modules = repo.join("examples/prerender-worker/node_modules");
-    assert!(modules.exists(), "test setup: run npm ci in examples/prerender-worker (wrangler is needed to run the site locally)");
-    std::os::unix::fs::symlink(modules, site.join("node_modules")).unwrap();
     (String::from_utf8_lossy(&out.stdout).to_string(), base, repo)
 }
 
@@ -971,8 +977,11 @@ fn a_var_changed_in_cloudflare_rs_reaches_the_running_worker() {
     if !real_tools() {
         return;
     }
+    // wrangler from the folder the variable names, so that `npx wrangler` finds it instead of downloading one
+    let Some(modules) = wrangler_modules() else { return };
     let (_, base, repo) = new_site("watch");
     let site = base.join("watch");
+    std::os::unix::fs::symlink(modules, site.join("node_modules")).unwrap();
     let config = site.join("cloudflare.rs");
     let text = fs::read_to_string(&config).unwrap();
     assert!(text.contains("Worker::new(\"watch\")"));
@@ -1007,7 +1016,7 @@ fn a_var_changed_in_cloudflare_rs_reaches_the_running_worker() {
 /// A copy of examples/guide (the natively rendered static generation sample, configured in cloudflare.rs) in a temporary
 /// folder, as a checkout of its own: the sources only, nothing built.
 fn guide_checkout(tag: &str) -> (PathBuf, PathBuf) {
-    sample_checkout("guide", tag, &["content", "render"], Some("render"))
+    sample_checkout("guide", tag, &["content", "public", "render"], Some("render"))
 }
 
 /// A copy of `examples/<sample>` (configured in cloudflare.rs) in a temporary folder, as a checkout of its own: its build

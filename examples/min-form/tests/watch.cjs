@@ -2,7 +2,7 @@
 // still served, a build that passes takes its place, a build that fails leaves the version from before in place, and a build
 // with the same output as what is served restarts nothing.
 // The test edits this sample's own files (src/pages/home.html, src/lib.rs) and puts them back as they were.
-// Usage (in examples/min-form; hermet, worker-build and hermet-check-public on PATH): node tests/watch.cjs
+// Usage (in examples/min-form; hermet on PATH, which installs the worker-build it needs on the first build): node tests/watch.cjs
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");

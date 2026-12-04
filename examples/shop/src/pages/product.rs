@@ -44,7 +44,7 @@ pub fn page() -> PageBody {
 }
 
 pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ProductView>> {
-    let Some((p, details)) = catalog::find_with_details(&shared, params.get("id").unwrap_or_default()).await? else {
+    let Some((p, details)) = catalog::find_with_details(&shared, params.require("id")?).await? else {
         return Ok(None);
     };
     // Show the form only when in stock (branching is written in Rust; option A in plan 10.2)

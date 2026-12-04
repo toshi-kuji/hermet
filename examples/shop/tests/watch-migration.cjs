@@ -2,7 +2,7 @@
 // stopped, and then a migration file fails. Nothing is served, hermet dev says so and keeps running; the next change
 // (the file made right) is built, migrated and served, and stopping leaves nothing behind.
 // The test adds db/migrations/DB/9999_watch_test.sql and removes it at the end; the local storage is --fresh.
-// Usage (in examples/shop; hermet, worker-build and hermet-check-public on PATH): node tests/watch-migration.cjs
+// Usage (in examples/shop; hermet on PATH): node tests/watch-migration.cjs
 const { spawn, spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");

@@ -16,8 +16,8 @@ struct Guest {
 hermet::template!(Guest, "components/favorite/guest.html");
 
 pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<Markup> {
-    let slug = params.get("slug").unwrap_or_default().to_string();
-    let num = params.get("num").unwrap_or_default().to_string();
+    let slug = params.require("slug")?.to_string();
+    let num = params.require("num")?.to_string();
     let Some(s) = session else {
         let login = deps.login_url().cloned().unwrap_or_else(|| Url::local("/login").expect("a same-site path"));
         return Ok(Markup::of(&Guest { login }));

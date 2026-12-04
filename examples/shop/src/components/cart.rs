@@ -15,7 +15,9 @@ hermet::template!(CartView, "components/cart.html");
 pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<CartView> {
     // Sample: waits on purpose so you can see the Island arrive later
     // Only product 1, which the tests use, waits. Products 7 to 106, used for measurement (V12), do not
-    if params.get("id") == Some("1") {
+    // Wired only on the product page, whose routes all have {id}
+    let id = params.require("id")?;
+    if id == "1" {
         worker::Delay::from(Duration::from_millis(400)).await;
     }
     let greeting = match &session {
@@ -23,5 +25,5 @@ pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams
         None => "Guest cart".to_string(),
     };
     let count = crate::api::cart::items(deps.bindings(), session.as_ref()).await?.len();
-    Ok(CartView { greeting, count, product_id: params.get("id").unwrap_or_default().to_string() })
+    Ok(CartView { greeting, count, product_id: id.to_string() })
 }

@@ -852,7 +852,7 @@ enum Site {
 }
 
 /// Called from the build.rs of a package that renders static generation pages natively (a program on the local machine, not Wasm) at build time
-/// (plan 5.8; 2026-11-22, the form being tried in examples/guide).
+/// (plan 5.8; examples/guide/render is such a package).
 /// With the same checks as [`run_site`], builds `{hermet:head}` and the CSP from the templates and CSS and writes them to `$OUT_DIR/hermet_gen.rs`.
 /// It is not a Worker, so it has no Cloudflare configuration and does not write to `.hermet/public`.
 ///

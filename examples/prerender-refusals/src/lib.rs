@@ -8,7 +8,6 @@
 pub mod components;
 pub mod pages;
 
-#[cfg(target_arch = "wasm32")]
 mod manifest {
     use hermet::{App, Member, Page};
 
@@ -27,7 +26,6 @@ mod manifest {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 mod worker_entry {
     use worker::*;
 

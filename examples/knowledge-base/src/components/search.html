@@ -10,7 +10,7 @@
   <ol class="rows" data-results hidden></ol>
   <template data-row><li class="row"><a class="row-title" href="/"></a><p class="row-summary"></p></li></template>
 </x-search>
-<script type="module">
+<script type="module" for="x-search">
 // The keyword search (a Client Island). The list of articles above is the same for everyone and cached; what a visitor
 // types goes only to GET /api/search?q=…, which is never cached. Results are written with textContent and setAttribute
 // into clones of the <template> (no HTML from strings). The words are kept in the page's ?q= so a reload or Back shows

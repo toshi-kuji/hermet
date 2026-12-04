@@ -16,7 +16,7 @@ pub fn paths() -> Vec<String> {
 }
 
 pub async fn load(params: RouteParams) -> Result<Option<Generated>> {
-    Ok(match params.get("name").unwrap_or_default().as_ref() {
+    Ok(match params.require("name")? {
         "chart" => Some(Generated { title: "A generated page with the chart", body: Markup::of(&ChartView::sample()) }),
         "plain" => Some(Generated { title: "A generated page without the chart", body: Markup::empty() }),
         _ => None,

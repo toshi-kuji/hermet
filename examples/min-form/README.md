@@ -55,13 +55,14 @@ a form could answer only with a redirect.)
 ```sh
 cargo test --locked -p hermet-min-form   # the checks: blank and missing fields, over the limits, at the limits, valid input
 hermet build                             # the Worker
-sh ../../scripts/with-hermet-dev.sh 8791 / default python3 tests/refused.py   # the 422 answer, with curl (11 checks), on hermet dev
+sh ../../scripts/with-hermet-dev.sh 8791 / default python3 tests/refused.py   # the 422 answer and the files of public/, with curl (16 checks), on hermet dev
 ```
 
 `tests/refused.py`: a name of spaces is answered 422 with the contact page (the same `<head>` as its GET, `private,
 no-store`, the CSP), the note, the reason, the field marked, the message kept; markup and quotes typed into either field
 come back as text; 2,001 characters come back whole with the reason; an accepted input is a 303; another site gets 403
-before the input is looked at. In Chromium by hand (2026-11-28, local): with JS off the 422 page shows the reason and
+before the input is looked at; the files of `public/` are served under their own names with `nosniff` and no long cache
+(`/favicon.svg` with the SVG rule), and the page's CSP allows the icon. In Chromium by hand (2026-11-28, local): with JS off the 422 page shows the reason and
 the text, and the form goes through once the name is fixed; with JS on, the review step runs on the 422 page too.
 
 Deploy with `docs/ci-examples/deploy-min-form.yml` (manual; `hermet deploy --no-build`; the artifact carries the

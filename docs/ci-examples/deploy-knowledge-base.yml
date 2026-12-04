@@ -1,4 +1,4 @@
-# Deploys the knowledge base (examples/knowledge-base, stage 1) to the Worker hermet-knowledge-base (manual runs only):
+# Deploys the knowledge base (examples/knowledge-base) to the Worker hermet-knowledge-base (manual runs only):
 # https://hermet-knowledge-base.zushi323.workers.dev. Uses neither Node.js nor Wrangler:
 #   1. build: the sample's tests, then hermet build (no API token, no API calls): the checks of hermet check --deploy ->
 #      worker-build -> the build record (.hermet/build-record.json) -> save the outputs

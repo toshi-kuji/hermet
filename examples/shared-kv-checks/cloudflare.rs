@@ -1,4 +1,4 @@
-// Cloudflare configuration of this test site (there is no wrangler.toml). Only for local and CI checks; never deployed:
+// Cloudflare configuration of this test site (Hermet reads it from this file only). Only for local and CI checks; never deployed:
 // the namespace IDs name nothing on Cloudflare (hermet dev keeps each binding in local storage).
 use hermet_config::*;
 
