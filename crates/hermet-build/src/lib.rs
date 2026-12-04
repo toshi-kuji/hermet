@@ -3540,13 +3540,15 @@ type = "worker"
         assert!(code.contains(&format!("'sha256-{}'", base64(&sha256(loader.as_bytes())))), "{code}");
         assert!(code.contains("style-src 'self'"), "{code}");
         // A site whose only JS is loaded later (one Client Island with load, nothing loaded with the page): the head has the import map
-        // and the loader, so the font CSS is deferred the same way
-        let mut later_only = font.to_vec();
-        later_only.push(("src/pages/C.html", b"<!doctype html><html><head>{hermet:head}</head><body><x-menu></x-menu></body></html>"));
-        later_only.push(("src/components/menu.html", b"<button>Menu</button>\n<script type=\"module\" for=\"x-menu\" load=\"hover\">customElements.define(\"x-menu\", class extends HTMLElement {});</script>"));
-        let code = generate_root("deferred-later", &later_only);
-        assert!(code.contains("<script type=\\\"importmap\\\">"), "{code}");
-        assert!(code.contains("<link rel=\\\"preload\\\" as=\\\"style\\\" href=\\\"/static/fonts.") && code.contains("<noscript><link rel=\\\"stylesheet\\\""), "{code}");
+        // and the loader, so the font CSS is deferred the same way. (With experimental-island-bundle there is no load: the bundle is one file)
+        if cfg!(not(feature = "experimental-island-bundle")) {
+            let mut later_only = font.to_vec();
+            later_only.push(("src/pages/C.html", b"<!doctype html><html><head>{hermet:head}</head><body><x-menu></x-menu></body></html>"));
+            later_only.push(("src/components/menu.html", b"<button>Menu</button>\n<script type=\"module\" for=\"x-menu\" load=\"hover\">customElements.define(\"x-menu\", class extends HTMLElement {});</script>"));
+            let code = generate_root("deferred-later", &later_only);
+            assert!(code.contains("<script type=\\\"importmap\\\">"), "{code}");
+            assert!(code.contains("<link rel=\\\"preload\\\" as=\\\"style\\\" href=\\\"/static/fonts.") && code.contains("<noscript><link rel=\\\"stylesheet\\\""), "{code}");
+        }
         // The same for a site whose only JS is a module in src/modules/ (the head has its import map)
         let mut module_only = font.to_vec();
         module_only.push(("src/pages/B.html", b"<!doctype html><html><head>{hermet:head}</head><body><p>{x}</p></body></html>"));
