@@ -1409,6 +1409,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // small inline script, allowed by its hash, written after the import map; a site without load gets none
     let import_map = (!modules.is_empty() || !later.is_empty()).then(|| import_map(&modules, &later));
     let loader = (!later.is_empty()).then(|| loader(&later));
+    // Whether the head carries any script: JS loaded with the page, or the import map (and the loader) of modules and of Client Island JS loaded later
+    let has_js = assets.iter().any(|a| a.kind != Kind::Style) || import_map.is_some();
     let mut import_map_written = false;
     let mut write_import_map = |head: &mut String, script_src: &mut Vec<String>| {
         if let (Some(map), false) = (&import_map, import_map_written) {
@@ -1432,7 +1434,6 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
             Kind::Style => {
                 if let Some(url) = &font_link {
                     // Even with deferred, on a site where Hermet emits no JS (script-src is 'none'), load it normally without adding a script
-                    let has_js = assets.iter().any(|a| a.kind != Kind::Style);
                     if font_css == FontCss::Deferred && has_js {
                         let loader = font_css_loader(url);
                         head.push_str(&format!("<link rel=\"preload\" as=\"style\" href=\"{url}\"><script>{loader}</script><noscript><link rel=\"stylesheet\" href=\"{url}\"></noscript>"));
@@ -1557,6 +1558,10 @@ fn collect_modules(root: &Path) -> Result<Vec<ModuleFile>, Vec<Diagnostic>> {
     for (path, kind) in entries {
         let file_name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
         let rel = format!("{MODULES_DIR}/{file_name}");
+        // Hidden entries (.DS_Store, .gitkeep) are not modules and are never served: an OS or an editor puts them there, not the site
+        if file_name.starts_with('.') {
+            continue;
+        }
         if kind.is_symlink() {
             problems.push(Diagnostic::new("module.invalid", rel, "symbolic links are not allowed. Put the file itself in src/modules/ (the link's target would be served to everyone)"));
             continue;
@@ -3316,6 +3321,12 @@ type = "worker"
         put("src/components/part.html", "<script type=\"module\">await import(\"chart\");</script>");
         put("src/modules/chart.js", "export default 1;\n");
         assert_eq!(found(), []);
+        // Hidden entries are left alone: a file, a folder, and one whose name ends in .js (it is not a module either)
+        for rel in ["src/modules/.DS_Store", "src/modules/.gitkeep", "src/modules/.cache/a.js", "src/modules/.hidden.js"] {
+            put(rel, "x");
+        }
+        assert_eq!(found(), []);
+        assert_eq!(collect_modules(&root).unwrap().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["chart"]);
         for (rel, text) in [("src/modules/chart.mjs", "export default 1;"), ("src/modules/README.md", "x"), ("src/modules/vendor/a.js", "export default 1;"), ("src/modules/Chart.js", "export default 1;"), ("src/modules/a.b.js", "export default 1;")] {
             put(rel, text);
             let top = rel.split('/').take(3).collect::<Vec<_>>().join("/");
@@ -3528,6 +3539,22 @@ type = "worker"
         assert!(code.contains("<noscript><link rel=\\\"stylesheet\\\""), "{code}");
         assert!(code.contains(&format!("'sha256-{}'", base64(&sha256(loader.as_bytes())))), "{code}");
         assert!(code.contains("style-src 'self'"), "{code}");
+        // A site whose only JS is loaded later (one Client Island with load, nothing loaded with the page): the head has the import map
+        // and the loader, so the font CSS is deferred the same way. (With experimental-island-bundle there is no load: the bundle is one file)
+        if cfg!(not(feature = "experimental-island-bundle")) {
+            let mut later_only = font.to_vec();
+            later_only.push(("src/pages/C.html", b"<!doctype html><html><head>{hermet:head}</head><body><x-menu></x-menu></body></html>"));
+            later_only.push(("src/components/menu.html", b"<button>Menu</button>\n<script type=\"module\" for=\"x-menu\" load=\"hover\">customElements.define(\"x-menu\", class extends HTMLElement {});</script>"));
+            let code = generate_root("deferred-later", &later_only);
+            assert!(code.contains("<script type=\\\"importmap\\\">"), "{code}");
+            assert!(code.contains("<link rel=\\\"preload\\\" as=\\\"style\\\" href=\\\"/static/fonts.") && code.contains("<noscript><link rel=\\\"stylesheet\\\""), "{code}");
+        }
+        // The same for a site whose only JS is a module in src/modules/ (the head has its import map)
+        let mut module_only = font.to_vec();
+        module_only.push(("src/pages/B.html", b"<!doctype html><html><head>{hermet:head}</head><body><p>{x}</p></body></html>"));
+        module_only.push(("src/modules/chart.js", b"export default 1;\n"));
+        let code = generate_root("deferred-module", &module_only);
+        assert!(code.contains("<script type=\\\"importmap\\\">") && code.contains("<link rel=\\\"preload\\\" as=\\\"style\\\""), "{code}");
         // A site without JS: no script added, a plain <link>. script-src stays 'none'
         let mut no_js = font.to_vec();
         no_js.push(("src/pages/B.html", b"<!doctype html><html><head>{hermet:head}</head><body><p>{x}</p></body></html>"));

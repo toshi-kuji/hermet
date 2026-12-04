@@ -179,6 +179,11 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
     if !problems.is_empty() {
         return Err(problems.into_iter().map(|p| Failure::new(Step::Config, p)).collect());
     }
+    // The canonical URLs and the sitemap name each page by its `.prerender(…)` path. Static Assets serves that address without a redirect only under the
+    // default html_handling; under another value the address written would redirect (or not be served), so the two settings are refused together
+    if let Some(problem) = origin_handling_problem(resolved) {
+        return Err(at(Step::Config)(problem));
+    }
 
     // If worker-build is a known-incompatible one (installed from crates.io; 0.9.0 does not emit the Renderer entry point even with the same version number), stop
     // before touching the previous output (2026-11-22, fixed in review. Previously it cleaned up the previous pages before stopping). The build runs with the
@@ -229,6 +234,21 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
             Err(failures)
         }
     }
+}
+
+/// The default of `[assets] html_handling`: a page at `/a/` is served at `/a/`, without a redirect.
+const DEFAULT_HTML_HANDLING: &str = "auto-trailing-slash";
+
+/// The problem with a public origin declared together with an `[assets] html_handling` other than the default, if the environment has both.
+fn origin_handling_problem(resolved: &crate::target::Resolved) -> Option<String> {
+    resolved.public_origin.as_ref()?;
+    let handling = resolved.table.get("assets")?.get("html_handling")?.as_str()?;
+    (handling != DEFAULT_HTML_HANDLING).then(|| {
+        format!(
+            "the site declares its public origin, and [assets] html_handling is \"{handling}\". The canonical URLs and sitemap.xml are written with each page's path as generated, \
+             which is the address served without a redirect only under the default html_handling (\"{DEFAULT_HTML_HANDLING}\"). Remove html_handling, or the public origin"
+        )
+    })
 }
 
 /// The generation steps ([`generate_inner`] calls this after copying the state before the run).
@@ -287,7 +307,7 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     }
 
     // 5-6. Check the finished HTML as it will be served, and publish
-    let report = reflect_with(&out, public, fold)?;
+    let report = reflect_inner(&out, public, fold, resolved.public_origin.is_some())?;
     // Record the files and header rules published this time so the next run can remove them (inside .hermet; not served)
     write_manifest(hermet, &report).map_err(at(Step::Reflect))?;
     (opts.progress)(&format!("5-6. checks passed. Applied {} HTML files ({} bytes) and {} _headers rules to .hermet/public", report.html, report.bytes, report.rules));
@@ -472,6 +492,12 @@ pub fn reflect(out: &Path, public: &Path) -> Result<Report, Vec<Failure>> {
 /// are merged into `/parent/:p/` before checking ([`hermet_syntax::prerender::fold_page_rules`]). The generation core calls it with `fold`
 /// except for sites whose `[assets] not_found_handling` is something other than `none`.
 pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec<Failure>> {
+    reflect_inner(out, public, fold, false)
+}
+
+/// [`reflect_with`], told whether the site declares its public origin (`origin`): then a `sitemap.xml` in `out` is the one written from the generated pages,
+/// and the message for a second `sitemap.xml` says so. Without it, the file came from the site's own render program or `assemble` step.
+fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<Report, Vec<Failure>> {
     let mut files = Vec::new();
     walk(out, out, &mut files).map_err(|e| vec![Failure::new(Step::Check, e)])?;
     let mut staged_headers = fs::read_to_string(out.join("_headers")).unwrap_or_default();
@@ -522,7 +548,7 @@ pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec
     // Paths relative to the public directory (as resolved by check_page against the page URL)
     let exists = |rel: &str| !rel.is_empty() && (out.join(rel).is_file() || public.join(rel).is_file());
     for rel in &files {
-        if rel == "sitemap.xml" && public.join(rel).exists() {
+        if origin && rel == "sitemap.xml" && public.join(rel).exists() {
             // Two sources for one list: the site's own file (public/sitemap.xml) and the one written from the manifest
             problems.push(Failure { step: Step::Check, url: Some("/sitemap.xml".to_string()), message: "sitemap.xml is already in .hermet/public (from public/sitemap.xml?), and the site declares its public origin, so static generation writes one from the generated pages. Remove the file, or the public origin".to_string() });
         } else if rel != "_headers" && public.join(rel).exists() {
@@ -1029,6 +1055,16 @@ mod tests {
         write(&public.join("sitemap.xml"), "<urlset/>");
         reflect(&out, &public).unwrap();
         assert_eq!(fs::read_to_string(public.join("_headers")).unwrap().matches("/*.xml").count(), 1);
+        // A second sitemap.xml. Without a public origin the one in the output is the site's own (its render program or assemble step wrote it),
+        // so the message does not name the public origin; with one, it is the file static generation wrote from the generated pages
+        let (out, public, _) = setup("xml-twice", "<p>b</p>");
+        write(&out.join("sitemap.xml"), "<urlset/>");
+        write(&public.join("sitemap.xml"), "<urlset/>");
+        let problems = reflect(&out, &public).unwrap_err();
+        assert!(problems.iter().any(|f| f.message.contains("sitemap.xml already exists in .hermet/public")), "{problems:?}");
+        assert!(!problems.iter().any(|f| f.message.contains("public origin")), "{problems:?}");
+        let problems = reflect_inner(&out, &public, false, true).unwrap_err();
+        assert!(problems.iter().any(|f| f.url.as_deref() == Some("/sitemap.xml") && f.message.contains("the site declares its public origin")), "{problems:?}");
         // A generated page at /robots.txt while public/ placed robots.txt: nothing is published
         let (out, public, _) = setup("fixed-page", "<p>b</p>");
         write(&public.join("robots.txt"), "User-agent: *\n");
@@ -1260,6 +1296,61 @@ mod tests {
         assert!(matches!(failures[0].step, Step::Build), "{failures:?}");
         assert_eq!(fs::read_to_string(site.join("built-with-mode")).unwrap(), "dev");
 
+    }
+
+    /// The build command is started with worker-build's stack backtrace turned off (RUST_LIB_BACKTRACE=0, unless the caller's environment sets
+    /// the variable itself). The render program and the assemble command are the site's own code and are not given it.
+    #[test]
+    fn only_the_build_step_is_started_with_the_backtrace_off() {
+        let quiet = |_: &str| {};
+        let opts = Options { progress: &quiet };
+        let record = |step: &str| format!(r#"["sh", "-c", "printf %s \"${{RUST_LIB_BACKTRACE-unset}}\" > backtrace-{step}"]"#);
+        let site = previous_site("backtrace-env", &record("build"));
+        let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
+        write(&site.join("Cargo.toml"), &format!("{toml}assemble = {}\n", record("assemble")));
+        // The render program: a package without dependencies that records the variable and writes no page
+        write(&site.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = \"x\"\nversion = \"0.0.0\"\n");
+        write(&site.join("src/main.rs"), "fn main() {\n    let v = std::env::var(\"RUST_LIB_BACKTRACE\").unwrap_or_else(|_| \"unset\".to_string());\n    std::fs::write(\"backtrace-render\", v).unwrap();\n}\n");
+        // What happens after the assembly does not matter here: all three steps have run by then
+        let _ = generate_resolved(&site, &opts, None, &resolved_dev());
+        let read = |step: &str| fs::read_to_string(site.join(format!("backtrace-{step}"))).unwrap_or_else(|e| panic!("the {step} step did not run: {e}"));
+        // A value set by the caller of the tests is left as it is, in every step
+        let callers = std::env::var(crate::LIB_BACKTRACE_ENV).ok();
+        assert_eq!(read("build"), callers.clone().unwrap_or_else(|| "0".to_string()));
+        assert_eq!(read("render"), callers.clone().unwrap_or_else(|| "unset".to_string()));
+        assert_eq!(read("assemble"), callers.unwrap_or_else(|| "unset".to_string()));
+    }
+
+    /// A public origin together with an html_handling other than the default is refused before anything is built: the canonical URLs and
+    /// the sitemap would name addresses that redirect (drop-trailing-slash serves /guide/a/ at /guide/a).
+    #[test]
+    fn a_public_origin_with_a_non_default_html_handling_is_refused() {
+        let quiet = |_: &str| {};
+        let opts = Options { progress: &quiet };
+        let resolved = |origin: bool, handling: Option<&str>| {
+            let origin = if origin { r#","public_origin":"https://example.com""# } else { "" };
+            let handling = handling.map(|h| format!(r#""html_handling":"{h}""#)).unwrap_or_default();
+            let text = format!(r#"{{"mode":"dev","wrangler":{{"name":"x-dev","main":"build/index.js","compatibility_date":"2026-11-13","build":{{"command":"hermet-prerender"}}}},"assets":{{{handling}}}{origin}}}"#);
+            crate::target::Resolved::from_config_json(&text, true).unwrap()
+        };
+        // The build records that it ran and stops
+        let build = r#"["sh", "-c", "touch built; exit 3"]"#;
+        for handling in ["drop-trailing-slash", "force-trailing-slash", "none"] {
+            let site = previous_site(&format!("origin-{handling}"), build);
+            let before = site_state(&site);
+            let failures = generate_resolved(&site, &opts, None, &resolved(true, Some(handling))).unwrap_err();
+            assert!(matches!(failures[0].step, Step::Config), "{failures:?}");
+            assert!(failures[0].message.contains(&format!("html_handling is \"{handling}\"")) && failures[0].message.contains("public origin"), "{failures:?}");
+            assert!(!site.join("built").exists(), "the build is not started");
+            assert_eq!(site_state(&site), before);
+        }
+        // Each one alone, and the default written out, go on to the build
+        for (name, origin, handling) in [("origin-alone", true, None), ("origin-default", true, Some("auto-trailing-slash")), ("handling-alone", false, Some("drop-trailing-slash"))] {
+            let site = previous_site(name, build);
+            let failures = generate_resolved(&site, &opts, None, &resolved(origin, handling)).unwrap_err();
+            assert!(matches!(failures[0].step, Step::Build), "{name}: {failures:?}");
+            assert!(site.join("built").exists(), "{name}");
+        }
     }
 
     #[test]
