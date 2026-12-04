@@ -1,6 +1,6 @@
 # Sample shop (the first Hermet sample)
 
-A sample shop with a product list, product pages, a cart, members-only pages, offers by member type, and login. It exercises most of Hermet's features: shared HTML rendered on request and cached, Server Islands, Client Islands, forms and APIs, members-only pages, purge, middleware, and more. For prerequisites (Rust, worker-build), see "Getting started" in the repository README. Running the shop needs neither Node.js nor Wrangler; the tests under `tests/` are Node.js scripts.
+A sample shop with a product list, product pages, a cart, members-only pages, offers by member type, and login. It exercises most of Hermet's features: shared HTML rendered on request and cached, Server Islands, Client Islands, forms and APIs, members-only pages, purge, middleware, and more. For prerequisites (Rust and the `hermet` command; `hermet` installs the worker-build it needs), see "Getting started" in the repository README. Running the shop needs neither Node.js nor Wrangler; the tests under `tests/` are Node.js scripts.
 
 ## Running it
 
@@ -26,7 +26,7 @@ Browser tests (require Playwright and Chromium). `hermet dev` does not compress,
 ENCODING=identity node tests/shop.cjs      # list → product → cart → decrease → empty
 ENCODING=identity node tests/members.cjs   # members-only pages, login, logout
 ENCODING=identity node tests/forms.cjs     # forms, Origin checks, the JSON API
-ENCODING=identity node tests/browser.cjs   # shared HTML, Server Islands, Client Islands (DSD and light DOM), CSP, Trusted Types
+ENCODING=identity node tests/browser.cjs   # shared HTML, Server Islands, Client Islands (light DOM), CSP, Trusted Types
 ADMIN_NAME=<admin name> node tests/offers.cjs   # shared HTML per member type (against a production URL, also caching and purge)
 ADMIN_NAME=<admin name> node tests/session.cjs  # sessions (forged cookies, cookie format, ID rotation, logout, revoking all sessions)
 ADMIN_NAME=<admin name> node tests/pages.cjs    # every page renders; path normalization (in production, also purging a path containing ,)
@@ -60,7 +60,7 @@ The shop serves its Client Island JS from Static Assets (Hermet adds the public 
 
 The required settings are the same as for the law sample: the secret `CLOUDFLARE_API_TOKEN` (an API token that can edit Workers scripts) and the variable `CLOUDFLARE_ACCOUNT_ID` (repository Settings → Secrets and variables → Actions).
 
-To switch a database that already holds the earlier Japanese product data to the English data, run `db/translate-catalog-2026-11-23.sql` instead of `catalog.sql`. It updates only the product text by ID (prices, stock, and the products 7–106 used by the measurement scripts are kept) and queues a purge of the `catalog` tag, which the scheduled job runs within a minute.
+To switch a database that already holds the earlier Japanese product data to the English data, run `db/translate-catalog-2026-11-23.sql` (a new database gets the English data from `db/migrations/DB/`). It updates only the product text by ID (prices, stock, and the products 7–106 used by the measurement scripts are kept) and queues a purge of the `catalog` tag, which the scheduled job runs within a minute.
 
 You can also run `hermet deploy` from your machine. Behind a proxy that rewrites the Authorization header in transit, however, the static file upload fails with 401 (the Claude Code working environment was one such case; production then stays on the previous version).
 

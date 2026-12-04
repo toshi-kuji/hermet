@@ -15,8 +15,8 @@ hermet::template!(DirectView, "pages/direct_check.html");
 
 /// `load(RouteParams) -> Result<Option<View>>`: only id 1 exists; anything else is `None`, a 404.
 pub async fn by_id(params: RouteParams) -> Result<Option<DirectView>> {
-    Ok(match params.get("id").as_deref() {
-        Some("1") => Some(DirectView { check: "by-id", text: "direct page 1".to_string() }),
+    Ok(match params.require("id")? {
+        "1" => Some(DirectView { check: "by-id", text: "direct page 1".to_string() }),
         _ => None,
     })
 }

@@ -51,8 +51,8 @@ pub fn page() -> PageBody {
 }
 
 pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ArticleView>> {
-    let slug = params.get("slug").unwrap_or_default();
-    let num = params.get("num").unwrap_or_default();
+    let slug = params.require("slug")?;
+    let num = params.require("num")?;
     // Read the statute, the article, and the previous and next ones in one round trip to D1
     let Some(a) = laws::article_page(&shared, slug, num).await? else { return Ok(None) };
     let link = |n: &str| Url::local(&format!("/law/{slug}/{n}")).expect("a same-site path");

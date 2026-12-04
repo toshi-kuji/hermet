@@ -1,4 +1,4 @@
-//! A knowledge base, stage 1: one site that uses three different Hermet entry points for three kinds of data.
+//! A knowledge base: one site that uses a different Hermet entry point for each kind of data.
 //!
 //! - Published articles are the same for everyone: the list (`/`) and each article (`/articles/{slug}`) are rendered by
 //!   the Renderer from the `articles` table of the site's database and cached (`src/pages/`, `src/articles.rs`).

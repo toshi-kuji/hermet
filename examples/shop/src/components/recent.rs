@@ -21,7 +21,8 @@ struct Row {
 
 pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<Markup> {
     let Some(s) = session else { return Ok(Markup::of(&Guest)) };
-    let current = params.get("id").unwrap_or_default().to_string();
+    // Wired on the product page and on /checks/island-twice/{id}: every route it runs on has {id}
+    let current = params.require("id")?.to_string();
     let db = deps.bindings().d1(crate::api::cart::DB)?;
     let user = JsValue::from(s.user.id.as_str());
     // Islands start at the same time as the Renderer, so this runs even when the page is a 404 (Hermet discards the result).

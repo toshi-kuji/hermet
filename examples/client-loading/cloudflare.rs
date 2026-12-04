@@ -1,4 +1,4 @@
-// Cloudflare configuration of this test site (there is no wrangler.toml). Only for local and CI checks; never deployed.
+// Cloudflare configuration of this test site (Hermet reads it from this file only). Only for local and CI checks; never deployed.
 // Two of its pages are generated at build time (Build::prerender()); the others are rendered on request.
 // No storage. The public directory (the Client Islands' JS and the modules) is not written here: Hermet adds it.
 use hermet_config::*;

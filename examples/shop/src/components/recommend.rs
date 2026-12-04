@@ -17,7 +17,8 @@ fn kind(id: &str) -> u32 {
 }
 
 pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<RecommendView> {
-    let current = params.get("id").unwrap_or_default().to_string();
+    // Wired only on the product page, whose routes all have {id}
+    let current = params.require("id")?.to_string();
     let cart = crate::api::cart::items(deps.bindings(), session.as_ref()).await?;
     let (heading, mut kinds): (&str, Vec<u32>) = if cart.is_empty() {
         ("Products of the same kind", vec![kind(&current)])

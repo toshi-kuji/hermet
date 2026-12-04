@@ -7,8 +7,8 @@
 //! - `src/pages/`: the views and their HTML
 //! - `src/components/contact_form.html`: the form, and a Client Island that adds a review step in the browser (nothing is
 //!   sent before "Send"). Its HTML has `required` and `maxlength`, so the browser shows the usual mistakes itself; input
-//!   that gets past it anyway (another client, a page without JS that sends spaces alone) is refused by the handler with a
-//!   400.
+//!   that gets past it anyway (another client, a page without JS that sends spaces alone) is refused by the handler: it
+//!   answers 422 with the contact page again, holding what was sent and the reason (`Reject::Invalid`).
 //!
 //! Hermet checks that a form's POST comes from this site (its Origin) before the handler runs.
 

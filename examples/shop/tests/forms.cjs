@@ -3,7 +3,7 @@
 //  2. An automatic submit from a page on another site (localhost:9100) is refused with 403, and the cart does not grow
 //  3. A submit from another origin on the same site (127.0.0.1:9100) is also refused with 403 (same-site is refused too)
 //  4. fetch() on the site's own page can call the JSON API
-//  5. The quantity counter's value (inside Shadow DOM) is sent (ElementInternals). Anything other than 1 to 9 is 400
+//  5. The quantity counter's value (a form-associated custom element in Light DOM) is sent (ElementInternals). Anything other than 1 to 9 is 400
 //  6. With JS, "Add to cart" sends through the JSON API without reloading, and the cart and header counts update in place (plan 9.1)
 // The PRG in 1 and 2 is checked in a browser with JS off (with JS, the request takes the path in 6).
 //

@@ -4,8 +4,10 @@
 //! not part of the production Worker Wasm. No Node.js (same approach as site-render in learn-workers-rs, 2026-11-22).
 //!
 //! 1. Build the list of pages from the Markdown body files (`../content/guide/**/*.md`). The URL is `/<path without .md>/`
-//! 2. Render the template for each page and for the index page (`/`) (`hermet::write_prerendered`: Hermet's head and CSP).
-//!    The title and body slots hold fixed markers (uppercase ASCII letters and _ only)
+//! 2. Render the template for each page and for the index page (`/`) (`hermet::write_prerendered`: Hermet's head and CSP,
+//!    and the canonical URL when the mode declares a public origin). The title and body slots hold fixed markers
+//!    (uppercase ASCII letters and _ only). Write `sitemap.xml` with the same URLs (`hermet::write_sitemap`; it writes
+//!    nothing when the mode declares no public origin, as mode default does)
 //! 3. Call fhl (a Markdown-to-HTML CLI that also highlights code) once to convert all the Markdown
 //! 4. Replace the markers with fhl's title and body. Relative links between Markdown files become the served URLs. Links to
 //!    pages not copied into the sample (other chapters of learn-workers-rs) are unlinked, keeping only the text
@@ -86,9 +88,12 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
         return Err(format!("no Markdown in {}", content.display()));
     }
     let frame = GuideFrame { title: TITLE_MARK, body: BODY_MARK, build: "hermet-guide" };
-    for url in std::iter::once("/".to_string()).chain(mds.iter().map(|m| url_of(m))) {
-        hermet::write_prerendered(out, hermet::generated!(), &url, &frame)?;
+    let urls: Vec<String> = std::iter::once("/".to_string()).chain(mds.iter().map(|m| url_of(m))).collect();
+    for url in &urls {
+        hermet::write_prerendered(out, hermet::generated!(), url, &frame)?;
     }
+    // Static generation passes the mode's public origin (HERMET_PUBLIC_ORIGIN). Without one, this writes nothing
+    hermet::write_sitemap(out, hermet::generated!(), &urls.iter().map(String::as_str).collect::<Vec<_>>())?;
 
     let tmp = std::env::temp_dir().join(format!("hermet-guide-fhl-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);

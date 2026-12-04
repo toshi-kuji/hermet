@@ -1,4 +1,4 @@
-//! Hermet step 1 sample: a small shop. The site writes only these two entrypoints (plan 5.3).
+//! Hermet sample: a small shop. The site writes only these entry points: the Gate, the Renderer, and the scheduled job (plan 5.3).
 
 use worker::*;
 

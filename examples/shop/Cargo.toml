@@ -3,7 +3,7 @@ name = "hermet-shop"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Hermet step 1: one page, one Server Island, and one Client Island, end to end"
+description = "Hermet sample shop: product list, product pages, cart, members-only pages, offers by member type, login"
 
 [lib]
 crate-type = ["cdylib"]

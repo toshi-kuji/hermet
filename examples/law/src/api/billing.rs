@@ -16,10 +16,10 @@ use worker::{D1Database, Delay};
 
 use super::favorites::DB;
 
-/// Secret name of the signing secret (wrangler secret put DEMO_WEBHOOK_SECRET).
+/// Secret name of the signing secret (`hermet secret put DEMO_WEBHOOK_SECRET` in production; `.dev.vars` locally).
 pub const SECRET: &str = "DEMO_WEBHOOK_SECRET";
 /// For checks: a name registered only in `.or()` (/webhooks/or-only). Its value is given only to the Worker for local tests,
-/// with `wrangler dev --var` (never set in production; tests/webhook-or-only.cjs)
+/// in `.dev.vars` for `hermet dev --mode local-checks` (never set in production; tests/webhook-or-only.cjs)
 pub const OR_ONLY: &str = "DEMO_OR_ONLY";
 /// For checks: a variable registered nowhere (control). Its value is given only to the Worker for local tests
 pub const PLAIN: &str = "DEMO_PLAIN_VAR";

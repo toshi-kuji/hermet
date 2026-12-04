@@ -141,7 +141,7 @@ purge were seen on a deployed Worker (the second Worker, d3b4d57 and 79880f4, th
 ## Build and test
 
 ```sh
-cargo test --locked -p hermet-knowledge-base   # 17 tests: src/search.rs (words, SQL), src/csv.rs, src/tags.rs (tags, the query, links), src/post.rs (a post's checks, the slug)
+cargo test --locked -p hermet-knowledge-base   # 21 tests: src/search.rs (words, SQL), src/csv.rs, src/tags.rs (tags, the query, links), src/post.rs (a post's checks, the slug), src/session.rs (the editor's label and name check)
 hermet build                                   # the Worker
 hermet-check-public                            # its public files (the Client Islands' JS)
 ```
@@ -154,8 +154,9 @@ node tests/browser.cjs [base URL]     # Chromium (Playwright): the search Island
 ```
 
 The checks that write (posts, articles) run against `hermet dev` with local storage, so nothing of them
-reaches the demo's review list or its articles. No Node.js and no Wrangler: `hermet dev` serves the build with workerd
-(downloaded once), with local D1 and KV and a local stand-in for the Renderer's cache and purge. The editor's name is a
+reaches the demo's review list or its articles. `hermet dev` needs neither Node.js nor Wrangler: it serves the build with
+workerd (downloaded once), with local D1 and KV and a local stand-in for the Renderer's cache and purge. (Of the checks
+themselves, `tests/posting-browser.cjs` runs on Node.js with Playwright; the others are Python.) The editor's name is a
 local value in `.dev.vars` (the script writes it; it is not committed):
 
 ```sh
@@ -183,7 +184,8 @@ CI runs the first two of the writing checks and `tests/only-for.py` in its manua
 
 Checked on https://hermet-knowledge-base.zushi323.workers.dev (2026-11-28, after d3b4d57 was deployed, the build with one
 database; `tests/http.py` 42 checks, `tests/browser.cjs` 13, all passed; first after 36f8bd3). The
-posting pages are not in this build (`/posts/new` is 404, for GET and for POST). The pages do carry the posting form's
+posting pages were not in that build (`/posts/new` was 404, for GET and for POST); they are in the demo's build now
+(see stage 2 above), and these two read-only scripts do not open them. The pages do carry the posting form's
 13 lines of `global.css` (854 bytes a page; the build takes `global.css` whatever the mode): they came in with the
 deploy of 13a129f, when six pages were compared before and after and differed by those lines alone.
 

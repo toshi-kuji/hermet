@@ -1,4 +1,4 @@
-// Cloudflare configuration of this test site (there is no wrangler.toml). Only for local and CI checks; never deployed.
+// Cloudflare configuration of this test site (Hermet reads it from this file only). Only for local and CI checks; never deployed.
 use hermet_config::*;
 
 pub fn site() -> Site {

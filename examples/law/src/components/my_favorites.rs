@@ -17,7 +17,7 @@ pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams
     let Some(s) = session else {
         return Ok(Markup::of(&Note { text: "Log in to see your favorite articles here." }));
     };
-    let slug = params.get("slug").unwrap_or_default();
+    let slug = params.require("slug")?;
     let nums = crate::api::favorites::nums(deps.bindings(), &s.user.id, slug).await?;
     let titles = crate::laws::titles(&deps.shared(), slug, &nums).await?;
     if titles.is_empty() {

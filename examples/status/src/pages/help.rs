@@ -35,6 +35,6 @@ pub fn paths() -> Vec<String> {
 /// once for each URL of [`paths`]; it takes no `Shared`, so it uses only what is deployed with the code. In production a
 /// URL of this pattern that reaches the Gate was not generated, and gets a 404 without calling this
 pub async fn load(params: RouteParams) -> Result<Option<Help>> {
-    let topic = params.get("topic").unwrap_or_default();
+    let topic = params.require("topic")?;
     Ok(TOPICS.iter().find(|t| t.0 == topic).map(|t| Help { title: t.1, lead: t.2, body: t.3 }))
 }

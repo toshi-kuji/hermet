@@ -4,7 +4,8 @@
 -- The last statement queues a purge of the "catalog" tag; the shop's scheduled job (every minute) runs it,
 -- so cached product pages are rendered again with the new text.
 -- To apply: npx wrangler d1 execute hermet-shop-catalog --remote --file db/translate-catalog-2026-11-23.sql
--- (or the D1 query API). New databases are created from catalog.sql and catalog-large.sql instead.
+-- (or the D1 query API). A new database gets its tables and the six sample products from db/migrations/DB/
+-- (hermet d1 migrate DB), and the products 7 to 106 from catalog-large.sql.
 UPDATE products SET name = 'Roasted coffee beans 200g', description = 'Dark roast. Roasted after you order.', details_html = '<h2 id="c-taste">Taste</h2><p>A bold, bitter dark roast that <strong>goes well with milk</strong>.</p><ul><li>Origin: Brazil, Colombia</li><li>Roast: dark (full city)</li></ul><p>Also available as <a href="/products/3">decaf</a>.</p>' WHERE id = '1';
 UPDATE products SET name = 'Drip bags <pack of 10>', description = 'Just add hot water. "Easy" & aromatic.', details_html = '<p>Single-cup <em>drip bags</em>.</p><table><thead><tr><th scope="col">Cups</th><th scope="col">Hot water</th></tr></thead><tbody><tr><td>1 cup</td><td>140 ml</td></tr></tbody></table>' WHERE id = '2';
 UPDATE products SET name = 'Decaf 200g', description = 'A gentle medium roast you can drink at night.', details_html = '<p>Beans with 97% of the caffeine removed.<br>Safe to drink at night.</p>' WHERE id = '3';

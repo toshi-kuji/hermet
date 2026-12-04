@@ -43,7 +43,7 @@ pub fn page() -> PageBody {
 }
 
 pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<LawIndexView>> {
-    let slug = params.get("slug").unwrap_or_default();
+    let slug = params.require("slug")?;
     let Some(law) = laws::find(&shared, slug).await? else { return Ok(None) };
     let toc = laws::toc(&shared, slug).await?;
     let link = |num: &str| Url::local(&format!("/law/{slug}/{num}")).expect("a same-site path");

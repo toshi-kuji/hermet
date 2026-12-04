@@ -54,5 +54,5 @@ pub async fn xml_script_check(_params: RouteParams) -> Result<Option<Text>> {
 /// Public text for checks (tests/text.cjs): `/checks/{name}`. Fixed paths at the same depth
 /// (the page `/checks/route-page`, and `/checks/xml-script.xml`) win regardless of registration order.
 pub async fn route_check(params: RouteParams) -> Result<Option<Text>> {
-    Ok(Some(Text::plain(format!("checks/{{name}}: {}\n", params.get("name").unwrap_or_default()))))
+    Ok(Some(Text::plain(format!("checks/{{name}}: {}\n", params.require("name")?))))
 }
