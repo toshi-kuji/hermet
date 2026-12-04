@@ -85,7 +85,7 @@ pub fn paths() -&gt; Vec&lt;String&gt; {
     vec!["/notes/hello/".into(), "/notes/second/".into()]
 }
 pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {   // called at build time, once per URL of paths()
-    Ok(find(params.get("slug").unwrap_or_default()))
+    Ok(find(params.require("slug")?))
 }</code></pre></x-code><p><code>src/bin/render.rs</code> is just the one line below. It walks the manifest. For each page with <code>.prerender(…)</code>, it calls that page's <code>load</code> for each URL and writes the HTML (<code>my_site</code> is the package name <code>my-site</code> with <code>-</code> replaced by <code>_</code>).</p><x-code class="doc-code" data-file><span class="doc-file">src/bin/render.rs</span><pre><code>hermet::render_main!(my_site::manifest::app);</code></pre></x-code><ul>
 <li>The same package is built twice: for the Worker and for your machine. Even so, you write the manifest, the pages' <code>load</code> and the Worker's entry point (<code>#[event(fetch)]</code>) only once, and you do not need to split them with <code>#[cfg(target_arch = "wasm32")]</code>. Keep the <code>worker</code> dependency in <code>[dependencies]</code> too.</li>
 <li>In <code>src/lib.rs</code>, change <code>mod manifest;</code> to <code>pub mod manifest;</code> so that the render program can use it.</li>
