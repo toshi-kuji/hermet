@@ -367,6 +367,18 @@ mod tests {
         let own_dir = out_dir("own-sitemap");
         assert_eq!(hybrid().own_sitemap().write_prerendered(&own_dir), Ok(1));
         assert!(!own_dir.join("sitemap.xml").exists() && page_in(&own_dir, "index.html").contains("rel=\"canonical\" href=\"https://example.com/\""));
+        // A route with a {param} that also accepts /sitemap.xml is not a second sitemap (Issue #74): a generated page at
+        // the top level, and a page the Worker renders there beside a generated /. The sitemap is written
+        async fn any(_params: crate::RouteParams) -> crate::Result<Option<Doc>> {
+            Ok(Some(Doc("<!doctype html><html><head></head><body>any</body></html>")))
+        }
+        let top = out_dir("top-param");
+        assert_eq!(crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/{slug}", any).prerender(|| vec!["/a".into()])).write_prerendered(&top), Ok(1));
+        assert_eq!(page_in(&top, "sitemap.xml"), hermet_syntax::sitemap_xml(&["https://example.com/a".to_string()]));
+        let beside = out_dir("beside-param");
+        let app = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender(|| vec!["/".into()])).page(crate::Page::at("/{slug}", any).until_deploy());
+        assert_eq!(app.write_prerendered(&beside), Ok(1));
+        assert_eq!(page_in(&beside, "sitemap.xml"), hermet_syntax::sitemap_xml(&["https://example.com/".to_string()]));
         // The origin passed by static generation wins; passed empty (the mode declares none), the package's own is not used
         assert_eq!(origin_from(Some("https://other.example".into()), &WITH_ORIGIN).as_deref(), Some("https://other.example"));
         assert_eq!(origin_from(Some(String::new()), &WITH_ORIGIN), None);
