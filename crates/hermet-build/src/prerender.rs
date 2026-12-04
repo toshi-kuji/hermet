@@ -179,9 +179,9 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
     if !problems.is_empty() {
         return Err(problems.into_iter().map(|p| Failure::new(Step::Config, p)).collect());
     }
-    // The canonical URLs and the sitemap name each page by its `.prerender(…)` path. Static Assets serves that address without a redirect only under the
-    // default html_handling; under another value the address written would redirect (or not be served), so the two settings are refused together
-    if let Some(problem) = origin_handling_problem(resolved) {
+    // The header rules, canonical URLs and sitemap of generated pages are written with each page's `.prerender(…)` path, which is where Static Assets serves
+    // the page only under the default html_handling; under another value the page would go out without its headers, so static generation refuses it
+    if let Some(problem) = html_handling_problem(resolved) {
         return Err(at(Step::Config)(problem));
     }
 
@@ -239,14 +239,21 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
 /// The default of `[assets] html_handling`: a page at `/a/` is served at `/a/`, without a redirect.
 const DEFAULT_HTML_HANDLING: &str = "auto-trailing-slash";
 
-/// The problem with a public origin declared together with an `[assets] html_handling` other than the default, if the environment has both.
-fn origin_handling_problem(resolved: &crate::target::Resolved) -> Option<String> {
-    resolved.public_origin.as_ref()?;
+/// The problem with static generation under an `[assets] html_handling` other than the default, if the environment sets one.
+///
+/// A generated page's `_headers` rule (its Content-Security-Policy and the other headers), its canonical URL and its line in
+/// `sitemap.xml` are written with the page's `.prerender(…)` path. Static Assets serves the page at that address only under the
+/// default: under `drop-trailing-slash` a page generated at `/a/` is served at `/a`, where no rule matches, so the HTML went out
+/// without its headers (2026-12-04, seen with Wrangler 4.162.0; the same under `force-trailing-slash` for a page at `/a`, and under
+/// `none` the page is served only at `/a/index.html`). The default already gives both forms: `/a/` or `/a`, as the path is written.
+fn html_handling_problem(resolved: &crate::target::Resolved) -> Option<String> {
     let handling = resolved.table.get("assets")?.get("html_handling")?.as_str()?;
     (handling != DEFAULT_HTML_HANDLING).then(|| {
         format!(
-            "the site declares its public origin, and [assets] html_handling is \"{handling}\". The canonical URLs and sitemap.xml are written with each page's path as generated, \
-             which is the address served without a redirect only under the default html_handling (\"{DEFAULT_HTML_HANDLING}\"). Remove html_handling, or the public origin"
+            "html_handling is \"{handling}\" (Assets::html_handling in cloudflare.rs), and the site uses static generation. A generated page's header rules \
+             (its Content-Security-Policy), canonical URL and sitemap.xml entry are written with the page's path as generated, which is the address the page is served at \
+             only under the default html_handling (\"{DEFAULT_HTML_HANDLING}\"); under another value the page would be served without those headers. Remove html_handling: \
+             with the default, a page generated at /a/ is served at /a/ and one generated at /a at /a, and the other form redirects"
         )
     })
 }
@@ -1321,10 +1328,10 @@ mod tests {
         assert_eq!(read("assemble"), callers.unwrap_or_else(|| "unset".to_string()));
     }
 
-    /// A public origin together with an html_handling other than the default is refused before anything is built: the canonical URLs and
-    /// the sitemap would name addresses that redirect (drop-trailing-slash serves /guide/a/ at /guide/a).
+    /// An html_handling other than the default is refused before anything is built, with or without a public origin: the pages' header
+    /// rules are written for the path as generated, and under another value the page is served at another address, without them.
     #[test]
-    fn a_public_origin_with_a_non_default_html_handling_is_refused() {
+    fn a_non_default_html_handling_is_refused() {
         let quiet = |_: &str| {};
         let opts = Options { progress: &quiet };
         let resolved = |origin: bool, handling: Option<&str>| {
@@ -1336,16 +1343,18 @@ mod tests {
         // The build records that it ran and stops
         let build = r#"["sh", "-c", "touch built; exit 3"]"#;
         for handling in ["drop-trailing-slash", "force-trailing-slash", "none"] {
-            let site = previous_site(&format!("origin-{handling}"), build);
-            let before = site_state(&site);
-            let failures = generate_resolved(&site, &opts, None, &resolved(true, Some(handling))).unwrap_err();
-            assert!(matches!(failures[0].step, Step::Config), "{failures:?}");
-            assert!(failures[0].message.contains(&format!("html_handling is \"{handling}\"")) && failures[0].message.contains("public origin"), "{failures:?}");
-            assert!(!site.join("built").exists(), "the build is not started");
-            assert_eq!(site_state(&site), before);
+            for origin in [false, true] {
+                let site = previous_site(&format!("handling-{handling}-{origin}"), build);
+                let before = site_state(&site);
+                let failures = generate_resolved(&site, &opts, None, &resolved(origin, Some(handling))).unwrap_err();
+                assert!(matches!(failures[0].step, Step::Config), "{failures:?}");
+                assert!(failures[0].message.contains(&format!("html_handling is \"{handling}\"")) && failures[0].message.contains("Remove html_handling"), "{failures:?}");
+                assert!(!site.join("built").exists(), "the build is not started");
+                assert_eq!(site_state(&site), before);
+            }
         }
-        // Each one alone, and the default written out, go on to the build
-        for (name, origin, handling) in [("origin-alone", true, None), ("origin-default", true, Some("auto-trailing-slash")), ("handling-alone", false, Some("drop-trailing-slash"))] {
+        // No html_handling, and the default written out, go on to the build
+        for (name, origin, handling) in [("handling-unset", false, None), ("handling-unset-origin", true, None), ("handling-default", false, Some("auto-trailing-slash")), ("handling-default-origin", true, Some("auto-trailing-slash"))] {
             let site = previous_site(name, build);
             let failures = generate_resolved(&site, &opts, None, &resolved(origin, handling)).unwrap_err();
             assert!(matches!(failures[0].step, Step::Build), "{name}: {failures:?}");
