@@ -11,7 +11,7 @@ hermet = { path = "../../../crates/hermet" }
 hermet-syntax = { path = "../../../crates/hermet-syntax" }
 
 # The pages load icons (/favicon.svg, /icons/...) and a web app manifest (/manifest.webmanifest), so the CSP gets img-src and manifest-src.
-# This program (src/main.rs) places the files and writes the <link> tags
+# The files are in the site's public/ (../public/); this program (src/main.rs) writes the <link> tags
 [package.metadata.hermet]
 manifest = ["self"]
 images = ["self"]

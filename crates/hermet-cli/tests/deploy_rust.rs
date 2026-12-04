@@ -1016,7 +1016,7 @@ fn a_var_changed_in_cloudflare_rs_reaches_the_running_worker() {
 /// A copy of examples/guide (the natively rendered static generation sample, configured in cloudflare.rs) in a temporary
 /// folder, as a checkout of its own: the sources only, nothing built.
 fn guide_checkout(tag: &str) -> (PathBuf, PathBuf) {
-    sample_checkout("guide", tag, &["content", "render"], Some("render"))
+    sample_checkout("guide", tag, &["content", "public", "render"], Some("render"))
 }
 
 /// A copy of `examples/<sample>` (configured in cloudflare.rs) in a temporary folder, as a checkout of its own: its build

@@ -12,7 +12,8 @@
 //! 4. Replace the markers with fhl's title and body. Relative links between Markdown files become the served URLs. Links to
 //!    pages not copied into the sample (other chapters of learn-workers-rs) are unlinked, keeping only the text
 //! 5. Add the icon and manifest links and the Service Worker registration (`pwa/sw-register.js`) to each page's head,
-//!    and fix that page's CSP (`_headers`) (Hermet adds the icon and manifest parts from the declaration in Cargo.toml). Place `/sw.js` and the icons and manifest (`pwa/`)
+//!    and fix that page's CSP (`_headers`) (Hermet adds the icon and manifest parts from the declaration in Cargo.toml). Place `/sw.js`.
+//!    The icons and the manifest are files of the site's `public/` (`../public/`): Hermet serves them under their own names
 //!
 //! Static generation then checks the finished HTML and `_headers` and applies them to `.hermet/public` (if a check fails, no
 //! page is applied). The body is output of Markdown and a converter that the site controls, so it does not go through Hermet's D29.
@@ -41,15 +42,6 @@ const PWA_HEAD: &str = concat!(
     "<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"><link rel=\"apple-touch-icon\" href=\"/icons/apple-touch-icon.png\">\n",
     "<link rel=\"manifest\" href=\"/manifest.webmanifest\" crossorigin=\"use-credentials\">\n",
 );
-/// Icons and manifest (public path, content)
-const PWA_FILES: [(&str, &[u8]); 6] = [
-    ("manifest.webmanifest", include_bytes!("../pwa/manifest.webmanifest")),
-    ("favicon.svg", include_bytes!("../pwa/favicon.svg")),
-    ("icons/apple-touch-icon.png", include_bytes!("../pwa/icons/apple-touch-icon.png")),
-    ("icons/icon-192.png", include_bytes!("../pwa/icons/icon-192.png")),
-    ("icons/icon-512.png", include_bytes!("../pwa/icons/icon-512.png")),
-    ("icons/icon-maskable-512.png", include_bytes!("../pwa/icons/icon-maskable-512.png")),
-];
 /// Where the Markdown body files live (paths under it become the URLs as is)
 const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../content");
 
@@ -117,11 +109,6 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
 
     let version = write_sw(out, &built)?;
     fix_headers(out, &built)?;
-    for (rel, bytes) in PWA_FILES {
-        let file = out.join(rel);
-        fs::create_dir_all(file.parent().unwrap_or(out)).map_err(|e| format!("cannot create {}: {e}", file.display()))?;
-        fs::write(&file, bytes).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    }
     Ok(format!("wrote {} pages (including the index) and placed /sw.js (version {version}); unlinked {unlinked} links to pages not copied", built.len()))
 }
 
