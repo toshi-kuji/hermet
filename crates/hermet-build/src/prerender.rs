@@ -1298,6 +1298,29 @@ mod tests {
 
     }
 
+    /// The build command is started with worker-build's stack backtrace turned off (RUST_LIB_BACKTRACE=0, unless the caller's environment sets
+    /// the variable itself). The render program and the assemble command are the site's own code and are not given it.
+    #[test]
+    fn only_the_build_step_is_started_with_the_backtrace_off() {
+        let quiet = |_: &str| {};
+        let opts = Options { progress: &quiet };
+        let record = |step: &str| format!(r#"["sh", "-c", "printf %s \"${{RUST_LIB_BACKTRACE-unset}}\" > backtrace-{step}"]"#);
+        let site = previous_site("backtrace-env", &record("build"));
+        let toml = fs::read_to_string(site.join("Cargo.toml")).unwrap();
+        write(&site.join("Cargo.toml"), &format!("{toml}assemble = {}\n", record("assemble")));
+        // The render program: a package without dependencies that records the variable and writes no page
+        write(&site.join("Cargo.lock"), "version = 4\n\n[[package]]\nname = \"x\"\nversion = \"0.0.0\"\n");
+        write(&site.join("src/main.rs"), "fn main() {\n    let v = std::env::var(\"RUST_LIB_BACKTRACE\").unwrap_or_else(|_| \"unset\".to_string());\n    std::fs::write(\"backtrace-render\", v).unwrap();\n}\n");
+        // What happens after the assembly does not matter here: all three steps have run by then
+        let _ = generate_resolved(&site, &opts, None, &resolved_dev());
+        let read = |step: &str| fs::read_to_string(site.join(format!("backtrace-{step}"))).unwrap_or_else(|e| panic!("the {step} step did not run: {e}"));
+        // A value set by the caller of the tests is left as it is, in every step
+        let callers = std::env::var(crate::LIB_BACKTRACE_ENV).ok();
+        assert_eq!(read("build"), callers.clone().unwrap_or_else(|| "0".to_string()));
+        assert_eq!(read("render"), callers.clone().unwrap_or_else(|| "unset".to_string()));
+        assert_eq!(read("assemble"), callers.unwrap_or_else(|| "unset".to_string()));
+    }
+
     /// A public origin together with an html_handling other than the default is refused before anything is built: the canonical URLs and
     /// the sitemap would name addresses that redirect (drop-trailing-slash serves /guide/a/ at /guide/a).
     #[test]

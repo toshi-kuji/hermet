@@ -241,7 +241,9 @@ cargo test                    # the parts of the site that run natively
 hermet check-public           # checks all of .hermet/public before it is served
 ```
 
-When the site does not compile, the error is the compiler's (`error[E…]`, with the file and the line). worker-build then ends with a few lines of its own ("Compiling your crate to WebAssembly failed", and the command it ran), and `hermet` with `Failed: build`. worker-build's stack backtrace is not printed, even with `RUST_BACKTRACE` set: it says nothing about the site. `RUST_LIB_BACKTRACE=1 hermet build` shows it.
+When the site does not compile, the error is the compiler's (`error[E…]`, with the file and the line). worker-build then ends with a few lines of its own ("Compiling your crate to WebAssembly failed", and the command it ran), and `hermet` with `Failed: build` (for a site with static generation, `Failed: static generation. The new HTML and _headers were not applied.`). worker-build's stack backtrace is not printed, even with `RUST_BACKTRACE` set: it says nothing about the site. `RUST_LIB_BACKTRACE=1 hermet build` shows it.
+
+`hermet` does this by starting the build command with `RUST_LIB_BACKTRACE=0`, unless that variable is already set. The variable reaches what the command starts, so with `RUST_BACKTRACE` set, an error that the site's own `build.rs` or a proc-macro reports with a captured backtrace (anyhow, `std::backtrace::Backtrace::capture()`) loses the backtrace as well; a panic keeps it. `RUST_LIB_BACKTRACE=1` brings it back. In static generation the variable goes to the command of the build step, including one the site names in place of worker-build (`[package.metadata.hermet.prerender] build`), and not to the render program or the `assemble` command.
 
 `examples/guide` renders natively, but it still uses fhl (v0.7.2) to convert the Markdown body. Put it on your PATH or point the `FHL` environment variable at the executable. (For CI, see `.github/actions/hermet-tools/action.yml`, which downloads the release binary and verifies its SHA-256.)
 
