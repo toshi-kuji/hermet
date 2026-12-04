@@ -95,3 +95,10 @@ SOFTWARE.
 - Used: the website serves the font. `website/static/fonts/ibm-plex-mono-latin-400-normal.woff2` and
   `ibm-plex-mono-latin-500-normal.woff2` are the latin subsets of two weights, taken from the
   `@fontsource/ibm-plex-mono` 5.3.0 package, unchanged.
+
+## uPlot
+
+- https://github.com/leeoniya/uPlot
+- License: MIT (`examples/client-loading/licenses/uplot.txt`)
+- Used: the test site `examples/client-loading` draws a chart with it. `examples/client-loading/src/modules/uplot.js`
+  is the library's ES module build, v1.6.32.
