@@ -267,13 +267,23 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     // 2-3. Native rendering (the site's program writes the HTML and _headers rules to the temporary directory)
     (opts.progress)(&format!("2-3. rendering natively (cargo run --locked -p {package})"));
     let argv = ["cargo", "run", "--locked", "-p", package, "--"].map(String::from).into_iter().chain([out.to_string_lossy().to_string()]).collect::<Vec<_>>();
-    command(root, &argv, &mode, Some(lock)).map_err(at(Step::Render))?;
+    // The render program leaves every Client Island script in the pages and writes the list of the ones that are for
+    // certain elements (<script for="x-…">) to this file: the unused ones are taken out after the assembly, below
+    let scripts_list = staging.join("page-scripts");
+    let render_env: Vec<(&str, &std::ffi::OsStr)> = mode.iter().copied().chain([(hermet_syntax::PAGE_SCRIPTS_ENV, scripts_list.as_os_str())]).collect();
+    command(root, &argv, &render_env, Some(lock)).map_err(at(Step::Render))?;
 
     // 4. Assemble the site
     if let Some(assemble) = &cfg.assemble {
         (opts.progress)(&format!("4. {} (HERMET_PRERENDER_OUT={})", assemble.join(" "), out.display()));
         let env: Vec<(&str, &std::ffi::OsStr)> = mode.iter().copied().chain([("HERMET_PRERENDER_OUT", out.as_os_str())]).collect();
         command(root, assemble, &env, Some(lock)).map_err(at(Step::Assemble))?;
+    }
+
+    // The pages are finished: each keeps the scripts of the elements it has now, the ones the assembly put in included
+    // (Issue #75). No file: the render program is built with a hermet that does not write one, and took them out itself
+    if let Ok(list) = fs::read_to_string(&scripts_list) {
+        drop_unused_scripts(&out, &list).map_err(at(Step::Assemble))?;
     }
 
     // 5-6. Check the finished HTML as it will be served, and publish
@@ -283,6 +293,27 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     (opts.progress)(&format!("5-6. checks passed. Applied {} HTML files ({} bytes) and {} _headers rules to .hermet/public", report.html, report.bytes, report.rules));
     let _ = fs::remove_dir_all(staging);
     Ok(Outcome { removed, report })
+}
+
+/// Takes out of every HTML file under `out` the scripts of `list` ([`hermet_syntax::page_scripts_list`]) whose elements
+/// the page does not have. A file that is not UTF-8 is left for the checks to report.
+fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
+    if list.is_empty() {
+        return Ok(());
+    }
+    // What walk refuses (a symbolic link) is reported by the checks that follow, with their step
+    let mut files = Vec::new();
+    if walk(out, out, &mut files).is_err() {
+        return Ok(());
+    }
+    for rel in files.iter().filter(|rel| rel.ends_with(".html")) {
+        let file = out.join(rel);
+        let Ok(html) = fs::read_to_string(&file) else { continue };
+        if let Some(page) = hermet_syntax::drop_listed_scripts(&html, list) {
+            fs::write(&file, page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Copy of the public directory and record from before generation (`.hermet/previous`, containing `public/` and the record; no `public/` if there was no public directory).

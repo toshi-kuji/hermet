@@ -381,6 +381,40 @@ pub fn drop_unused_scripts(html: &str, head: &str, scripts: &[ElementScript]) ->
     format!("{}{page_head}{}", &html[..at], &html[at + head.len()..])
 }
 
+/// The environment variable static generation gives the render program: the file to write the site's [`ElementScript`]s
+/// to ([`page_scripts_list`]). With it set, the render program leaves every script in the pages it writes, and static
+/// generation takes out the unused ones after the `assemble` step ([`drop_listed_scripts`]): an element that step puts
+/// into a page counts (Issue #75). Without it (a render program run by hand), the render program takes them out itself.
+pub const PAGE_SCRIPTS_ENV: &str = "HERMET_PRERENDER_SCRIPTS";
+
+/// The [`ElementScript`]s as text, one a line: the URL, the integrity and the element names, separated by tabs (the
+/// names by spaces). None of them can hold a tab or a newline. Read back by [`drop_listed_scripts`].
+pub fn page_scripts_list(scripts: &[ElementScript]) -> String {
+    scripts.iter().map(|s| format!("{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
+}
+
+/// [`drop_unused_scripts`] for a finished page and a list written by [`page_scripts_list`]: takes out the `<script>` of
+/// each listed file whose elements the page does not have. The tag is the one the build wrote into `{hermet:head}`
+/// ([`module_script`]), found by its text: it names a hashed URL and the file's integrity. `None` when nothing is taken
+/// out. A line that does not have the three fields is skipped.
+pub fn drop_listed_scripts(html: &str, list: &str) -> Option<String> {
+    let mut lower = None;
+    let mut page = None::<String>;
+    for line in list.lines() {
+        let mut fields = line.split('\t');
+        let (Some(src), Some(integrity), Some(elements)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let tag = module_script(src, integrity);
+        if !page.as_deref().unwrap_or(html).contains(&tag) {
+            continue;
+        }
+        let lower = lower.get_or_insert_with(|| elements_copy(html));
+        if !elements.split(' ').any(|name| !name.is_empty() && find_tag(lower, &format!("<{name}"), 0).is_some()) {
+            page = Some(page.as_deref().unwrap_or(html).replacen(&tag, "", 1));
+        }
+    }
+    page
+}
+
 /// The scripts a Server Island's fragment needs: the [`ElementScript`]s whose elements are in `html`, as `<script>` tags to
 /// send ahead of it. The page's `<head>` was written before the fragment existed, so it may not have them. A script the
 /// page already has is loaded once all the same (a browser loads a module's URL once).
@@ -1415,6 +1449,23 @@ mod tests {
         assert!(check_rendered_html(&out, &[], &now).is_ok());
         // A site that declares none: the page as it is
         assert_eq!(drop_unused_scripts(&html, &head, &[]), html);
+
+        // The same choice for a finished page, from the list static generation is given (Issue #75): the same result as
+        // drop_unused_scripts for every body above, and None when nothing is taken out
+        use super::{drop_listed_scripts, page_scripts_list};
+        let list = page_scripts_list(&scripts);
+        assert_eq!(list, "/assets/chart.1.js\tAAA=\tx-chart\n/assets/menu.2.js\tBBB=\tx-menu x-menu-item\n");
+        for body in ["<p>plain</p>", "<x-chart data-x=\"1\"></x-chart>", "<ul><x-menu-item>a</x-menu-item></ul>", "<template><x-chart></x-chart></template>", "<p>&lt;x-chart&gt;</p><!-- <x-menu> -->"] {
+            let html = page(body);
+            assert_eq!(drop_listed_scripts(&html, &list).unwrap(), drop_unused_scripts(&html, &head, &scripts), "{body}");
+        }
+        let both = page("<x-chart></x-chart><x-menu></x-menu>");
+        assert_eq!(drop_listed_scripts(&both, &list), None);
+        assert_eq!(drop_listed_scripts(&both, ""), None);
+        // A page whose head no longer has the tag (taken out before) is left as it is; a line that is not three fields is skipped
+        let trimmed_once = drop_listed_scripts(&page("<p>plain</p>"), &list).unwrap();
+        assert_eq!(drop_listed_scripts(&trimmed_once, &list), None);
+        assert_eq!(drop_listed_scripts(&both, "broken line\n"), None);
 
         // A Server Island's fragment brings the scripts of its elements, async
         assert_eq!(fragment_scripts("<p>3 items</p>", &scripts), "");

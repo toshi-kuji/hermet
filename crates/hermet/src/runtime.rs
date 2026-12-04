@@ -2495,11 +2495,13 @@ impl App {
                 written += 1;
             }
         }
-        // sitemap.xml is a generated file too: a route that answers /sitemap.xml would be replaced by it without a word
+        // sitemap.xml is a generated file too: a route written at /sitemap.xml would be replaced by it without a word.
+        // Only a route written exactly there is a second sitemap. A route with a {param} that also accepts the path
+        // (/{slug}) is not: the generated file answers its own URL, as a file in public/ does (fixed_file_refusal)
         if self.own_sitemap || listed.is_empty() {
             return Ok(written);
         }
-        if let Some((kind, pattern)) = self.get_owner("/sitemap.xml", None) {
+        if let Some((kind, pattern)) = self.get_route_at("/sitemap.xml") {
             return Err(format!("/sitemap.xml: the site declares its public origin, so static generation writes sitemap.xml, and {kind} at {pattern} answers that URL. The generated file would be served in its place (Static Assets answers before the Gate). Keep one: take the route out, or say that the site writes its sitemap itself with App::own_sitemap()"));
         }
         crate::prerender::write_sitemap_file(out, &listed)?;
@@ -2519,6 +2521,17 @@ impl App {
             None => None,
         }
         .or_else(|| self.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
+    }
+
+    /// The GET route written exactly at `path` (no `{param}`), as (what it is, its path).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn get_route_at(&self, path: &str) -> Option<(&'static str, String)> {
+        let pages = self.pages.iter().map(|p| ("the page", &p.pattern));
+        let downloads = self.downloads.iter().map(|d| ("the public text", &d.pattern));
+        let files = self.files.iter().map(|f| ("the private file", &f.pattern));
+        let public_files = self.public_files.iter().map(|f| ("the public file", &f.pattern));
+        let apis = self.apis.iter().filter(|a| a.is_get()).map(|a| ("the GET API", &a.pattern));
+        pages.chain(downloads).chain(files).chain(public_files).chain(apis).find(|(_, pattern)| pattern.is_path(path)).map(|(kind, pattern)| (kind, pattern.source()))
     }
 
     /// Declares the R2 location that files the same for everyone (`Download::public_file`) may read: a bucket (binding name) and a key prefix.
