@@ -5,7 +5,8 @@
 #   2. deploy: upload the outputs of 1 with hermet deploy --no-build (the API token is passed to this job only). It sends
 #      only what the build record describes
 #
-# The sample connects to no storage (cloudflare.rs). Its one public file is the JS of its Client Island (the review step). The commit used and the result of hermet
+# The sample connects to no storage (cloudflare.rs). Its public files are the JS of its Client Island (the review step)
+# and the files of public/ (favicon.svg, robots.txt, .well-known/security.txt). The commit used and the result of hermet
 # deploy are recorded in the run's Summary.
 #
 # Required settings (same as the other samples): Secret CLOUDFLARE_API_TOKEN, Variable CLOUDFLARE_ACCOUNT_ID

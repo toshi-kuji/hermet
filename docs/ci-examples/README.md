@@ -16,4 +16,4 @@ the composite action `.github/actions/hermet-tools` of this repository to instal
 | `deploy-shop.yml` | `examples/shop`: two modes, D1 and KV |
 | `deploy-law.yml` | `examples/law`: D1, KV and R2 |
 | `deploy-status.yml` | `examples/status`: a scheduled job, migrations applied before the deploy |
-| `deploy-knowledge-base.yml` | `examples/knowledge-base`: two D1 databases |
+| `deploy-knowledge-base.yml` | `examples/knowledge-base`: one D1 database and KV, migrations checked before the deploy |

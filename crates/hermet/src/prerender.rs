@@ -40,7 +40,7 @@ pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_memb
 }
 
 /// Renders a static generation page natively at build time (a program on the local machine, not Wasm) and writes it to `out`
-/// (plan 5.8. As of 2026-11-22 this is being tried on one page of examples/guide. The shape is not settled yet).
+/// (plan 5.8; `render/src/main.rs` of examples/guide calls it for every page).
 /// - The HTML goes to the file derived from `path` (`<path>/index.html` if it ends with `/`, otherwise `<path>.html`)
 /// - A rule for this URL is added to `out/_headers`. The headers are the ones the Gate adds to pages, except
 ///   `Cache-Control`: `public, max-age=0, must-revalidate`, since a generated page is the same for everyone
