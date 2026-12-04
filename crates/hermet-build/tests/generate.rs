@@ -13,6 +13,8 @@
 //! 3. Assembly adds a <script> not covered by the CSP (in a copy of the sample): fails at the check step and reports the failing page's URL and the reason.
 //!    .hermet/public and the record are byte-for-byte identical to after the previous success. The next success makes both HTML and _headers the new version
 //!    (2026-11-23. lw2 item 6. Previously the previous HTML was deleted)
+//! 3b. A page keeps the script of an element the assembly puts into it (a copy of examples/client-loading, whose chart script
+//!    has for="x-chart"; Issue #75)
 //! 4. Pass the site as a relative path (relative to the caller's working directory): for both the same-package form (with assembly) and the separate render package
 //!    (a copy of examples/guide; assembly only checks that the page exists in HERMET_PRERENDER_OUT), render, assemble, and publish all succeed
 //!    (2026-11-22, added in review. Previously the child processes' working directory was also the site, so the relative path was applied twice)
@@ -79,6 +81,8 @@ fn headers(root: &Path) -> String {
 /// The samples' configurations, as the Rust they are.
 #[path = "../../../examples/prerender-worker/cloudflare.rs"]
 mod prerender_worker;
+#[path = "../../../examples/client-loading/cloudflare.rs"]
+mod client_loading;
 #[path = "../../../examples/guide/cloudflare.rs"]
 mod guide;
 
@@ -91,11 +95,19 @@ fn generate_site(root: &Path, opts: &Options) -> Result<hermet_build::prerender:
         guide::site()
     } else if name == "prerender-worker" || name.contains("-prerender-worker-") {
         prerender_worker::site()
+    } else if name.contains("-client-loading-") {
+        client_loading::site()
     } else {
         panic!("no configuration known for {name}");
     };
     // What the folder holds is that sample's cloudflare.rs (the copy is not a different configuration)
-    let sample = if name.contains("guide") { "guide" } else { "prerender-worker" };
+    let sample = if name.contains("guide") {
+        "guide"
+    } else if name.contains("client-loading") {
+        "client-loading"
+    } else {
+        "prerender-worker"
+    };
     assert_eq!(fs::read_to_string(root.join("cloudflare.rs")).unwrap(), fs::read_to_string(repo().join("examples").join(sample).join("cloudflare.rs")).unwrap());
     let evaluated = hermet_config::evaluate(&hermet_config::Ctx::with_env("default", []), &site).unwrap();
     // A static generation site has public files
@@ -236,6 +248,22 @@ fn generate_is_callable_as_a_library() {
     assert!(rules.contains("X-Mark: hermet-m2") && !rules.contains("hermet-m1"), "a successful run makes _headers the new version too: {rules}");
     assert_eq!(rules.lines().filter(|l| *l == URL).count(), 1, "the page's rules are not duplicated");
     assert!(!copy.join(".hermet/previous").exists(), "no copy is left behind");
+    let _ = fs::remove_dir_all(&copy);
+
+    // 3b. A page keeps the script of an element the assembly puts into it (Issue #75). examples/client-loading: the chart's
+    //     <script> has for="x-chart"; /generated/chart/ has the element, /generated/plain/ does not. With `chart` in the
+    //     site folder, the assembly puts an <x-chart> into the plain page
+    let assemble = r#"["sh", "-c", "if [ -f chart ]; then f=\"$HERMET_PRERENDER_OUT/generated/plain/index.html\"; sed 's#</main>#<x-chart data-x=\"1\" data-y=\"2\"></x-chart></main>#' \"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"; fi"]"#;
+    let copy = copy_sample(&std::env::temp_dir(), "client-loading", "for-assemble", assemble, None);
+    let generated = |name: &str| fs::read_to_string(copy.join(".hermet/public/generated").join(name).join("index.html")).unwrap();
+    let has_chart_script = |html: &str| html.contains("<script type=\"module\" src=\"/assets/chart.");
+    generate_site(&copy, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("client-loading: {f:?}"));
+    assert!(has_chart_script(&generated("chart")) && !has_chart_script(&generated("plain")), "without the element the plain page has no chart script");
+    fs::write(copy.join("chart"), "").unwrap();
+    generate_site(&copy, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("client-loading, with the element put in: {f:?}"));
+    let plain = generated("plain");
+    assert!(plain.contains("<x-chart data-x=\"1\"") && has_chart_script(&plain), "the page has the element and its script: {plain}");
+    assert!(has_chart_script(&generated("chart")));
     let _ = fs::remove_dir_all(&copy);
 
     // 4. Pass the site as a relative path. The assembly only checks that the page exists in HERMET_PRERENDER_OUT (the temporary directory the generator passes)

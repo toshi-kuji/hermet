@@ -111,6 +111,13 @@ pub(crate) fn write_sitemap_file(out: &std::path::Path, urls: &[String]) -> Resu
 /// [`write_prerendered`] for HTML that is already rendered (a page's `load`, called by `App::write_prerendered`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, path: &str, html: &str, canonical: Option<&str>) -> Result<(), String> {
+    let list = std::env::var_os(hermet_syntax::PAGE_SCRIPTS_ENV).filter(|file| !file.is_empty()).map(std::path::PathBuf::from);
+    write_html_with(out, generated, path, html, canonical, list.as_deref())
+}
+
+/// [`write_html`], with the file static generation asked the scripts list to be written to (`scripts_list`), if it did.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_html_with(out: &std::path::Path, generated: &crate::Generated, path: &str, html: &str, canonical: Option<&str>, scripts_list: Option<&std::path::Path>) -> Result<(), String> {
     use hermet_syntax::prerender::{format_rule, output_file};
     let file = out.join(output_file(path).map_err(|why| format!("generated URL {why}"))?);
     if file.exists() {
@@ -119,8 +126,16 @@ pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, pa
     // Same shape as rendering in the Worker: run the Renderer checks (no Server Island placeholders, placement of {hermet:head}),
     // cut everything after the last </body>, and append the closing tags the Gate streams
     let body = hermet_syntax::check_rendered_html(html, &[], crate::head()).map_err(|why| format!("{path}: {why}"))?;
-    // As the Renderer does: only the JS of the elements this page has (<script for="x-…">)
-    let body = hermet_syntax::drop_unused_scripts(body, crate::head(), generated.page_scripts);
+    // As the Renderer does: only the JS of the elements this page has (<script for="x-…">). Under static generation
+    // the page is not finished yet (the assemble step may put an element into it), so every script stays, and the
+    // list goes to the file static generation named: it takes the unused ones out after that step
+    let body = match scripts_list {
+        Some(file) => {
+            std::fs::write(file, hermet_syntax::page_scripts_list(generated.page_scripts)).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            body.to_string()
+        }
+        None => hermet_syntax::drop_unused_scripts(body, crate::head(), generated.page_scripts),
+    };
     // The canonical URL, as the Renderer writes it into a page it renders
     let body = match canonical {
         Some(url) => hermet_syntax::insert_canonical(&body, url).map_err(|why| format!("{path}: {why}"))?,
@@ -241,6 +256,14 @@ mod tests {
         let island = write_prerendered(&out, &generated, "/island", &Doc("<html><head></head><body><div data-island=\"cart\"></div></body></html>")).unwrap_err();
         assert!(island.contains("Server Island"), "{island}");
         assert!(!out.join("island.html").exists() && !out.join("assets").exists());
+        // Under static generation (Issue #75): the list of the scripts that are for certain elements goes to the file it
+        // named, for the step after the assembly, and the page is written whole
+        static SCRIPTS: [crate::ElementScript<'static>; 1] = [crate::ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" }];
+        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS };
+        let list = out.join("page-scripts");
+        write_html_with(&out, &with_scripts, "/listed", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n");
+        assert_eq!(std::fs::read_to_string(out.join("listed.html")).unwrap(), "<!doctype html><html><head></head><body>c</body></html>\n");
         let _ = std::fs::remove_dir_all(&out);
     }
 
