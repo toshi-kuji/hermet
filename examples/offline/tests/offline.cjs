@@ -212,7 +212,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     net.down = true;
     const still = await open("/docs/b/");
     const b2 = still.response ? await shown(still.page) : {};
-    check("the previous version keeps working offline", whole(b2, "edition one", "#1f6feb", "ready one"), still.error || b2);
+    check("the previous version keeps working offline", whole(b2, "edition one", "#1f6feb", "ready one"), still.error ? { error: still.error, held: await held(keeper.page), stored: await keeper.page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), `hermet-sw / ${v1}`) } : b2);
     net.down = false;
     await still.page.close();
     errors.length = 0;
