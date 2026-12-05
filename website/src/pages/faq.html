@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Questions and answers · Hermet</title>
-<meta name="description" content="Short answers about Hermet: what it is for, how the cache and the Islands work, the tools it needs, and how it differs from other frameworks.">
+<meta name="description" content="Short answers about Hermet: what it is for, how the cache and the Islands work, and the tools it needs.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Hermet">
 <meta property="og:title" content="Questions and answers · Hermet">
-<meta property="og:description" content="Short answers about Hermet: what it is for, how the cache and the Islands work, the tools it needs, and how it differs from other frameworks.">
+<meta property="og:description" content="Short answers about Hermet: what it is for, how the cache and the Islands work, and the tools it needs.">
 <meta property="og:url" content="https://hermet.build/faq">
 <meta property="og:image" content="https://hermet.build/og.png">
 <meta property="og:image:width" content="1200">
@@ -34,6 +34,7 @@
         <li><a href="#fit">What kind of site is Hermet for?</a></li>
         <li><a href="#workers-only">Why does Hermet run only on Cloudflare Workers?</a></li>
         <li><a href="#javascript">Does Hermet replace JavaScript?</a></li>
+        <li><a href="#wasm">Does Hermet send WebAssembly to the browser?</a></li>
         <li><a href="#production">Can I use Hermet in production?</a></li>
       </ul>
       <h2 class="q-group">How it works</h2>
@@ -42,6 +43,7 @@
         <li><a href="#query">Why does a page not receive the query string (<code>?q=…</code>)? How do I build search or filters?</a></li>
         <li><a href="#cache-update">When does the cache change after I update an article?</a></li>
         <li><a href="#island-failure">What happens when a Server Island is slow or fails?</a></li>
+        <li><a href="#astro">How is this different from Astro's server islands?</a></li>
         <li><a href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></li>
         <li><a href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></li>
         <li><a href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></li>
@@ -57,10 +59,7 @@
         <li><a href="#build-time">Is the build slow, with Rust?</a></li>
         <li><a href="#workers-rs">Why does Hermet depend on workers-rs changes that are not merged yet?</a></li>
       </ul>
-      <h2 class="q-group">Hermet and other frameworks</h2>
       <ul class="q-list">
-        <li><a href="#astro">How is this different from Astro's server islands?</a></li>
-        <li><a href="#rust-frameworks">How is this different from Leptos, Dioxus and Yew?</a></li>
       </ul>
     </nav>
     <div class="answers">
@@ -83,6 +82,12 @@
         <p>No. Rust runs on the server (the Worker), and the browser receives HTML. A part that has to run in the browser, such as a button that changes a quantity, is a Client Island: a small Custom Element written in JavaScript.</p>
         <p>What Hermet reduces is the state kept in the browser. There is no hydration and no client-side store. Hermet itself adds about 1 KB of inline JavaScript, which puts each Server Island in its place.</p>
         <p class="more">More: <a href="/guide/state">Where state lives</a>, <a href="/guide/client">Client Islands</a>.</p>
+      </section>
+      <section class="qa" id="wasm">
+        <h3><a class="anchor" href="#wasm">Does Hermet send WebAssembly to the browser?</a></h3>
+        <p>No. Rust is compiled to WebAssembly for the Worker, and it runs only there. A page is HTML, and the browser receives no WebAssembly and does no hydration.</p>
+        <p>The parts per person are made on the server too: a Server Island is HTML, streamed after the cached shared HTML in the same response.</p>
+        <p class="more">More: <a href="/guide/what">What Hermet is</a>.</p>
       </section>
       <section class="qa" id="production">
         <h3><a class="anchor" href="#production">Can I use Hermet in production?</a></h3>
@@ -114,6 +119,11 @@
         <p>The shared HTML and the other Islands arrive as usual. An Island that returns an error or does not finish in time shows "Could not load." in its place. The limit is 5 seconds by default, and you can change it for the whole app.</p>
         <p>If the cart cannot be read, the product description can still be read.</p>
         <p class="more">More: <a href="/guide/server">Server Islands</a>.</p>
+      </section>
+      <section class="qa" id="astro">
+        <h3><a class="anchor" href="#astro">How is this different from Astro's server islands?</a></h3>
+        <p>The idea is close. In Astro, the page is first shown with fallback content, and after it loads, the browser makes a separate request for each island (<a href="https://docs.astro.build/en/guides/server-islands/">Astro's Server Islands guide</a>).</p>
+        <p>In Hermet, the server sends the shared HTML first and then streams the Server Islands in the same response. The browser makes no second request.</p>
       </section>
       <section class="qa" id="routes">
         <h3><a class="anchor" href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></h3>
@@ -186,17 +196,6 @@
         <p>Hermet splits a Worker into two entry points: the default one in front of the cache (the Gate) and a named one behind it (the Renderer).</p>
         <p>Writing a named entry point in Rust and calling it through <code>ctx.exports</code> needs two workers-rs pull requests that are not merged yet (<a href="https://github.com/cloudflare/workers-rs/pull/1078">#1078</a>, <a href="https://github.com/cloudflare/workers-rs/pull/1079">#1079</a>). Hermet is pinned to a commit that has both, and the <code>hermet</code> command installs the worker-build that fits it. When they are merged and released, Hermet moves to the release.</p>
         <p class="more">More: <a href="/guide/changes">What will change</a>.</p>
-      </section>
-      <h2 class="a-group">Hermet and other frameworks</h2>
-      <section class="qa" id="astro">
-        <h3><a class="anchor" href="#astro">How is this different from Astro's server islands?</a></h3>
-        <p>The idea is close. In Astro, the page is first shown with fallback content, and after it loads, the browser makes a separate request for each island (<a href="https://docs.astro.build/en/guides/server-islands/">Astro's Server Islands guide</a>).</p>
-        <p>In Hermet, the server sends the shared HTML first and then streams the Server Islands in the same response. The browser makes no second request.</p>
-      </section>
-      <section class="qa" id="rust-frameworks">
-        <h3><a class="anchor" href="#rust-frameworks">How is this different from Leptos, Dioxus and Yew?</a></h3>
-        <p>They let you write the screen that runs in the browser in Rust, compiled to WebAssembly, and they can also render on the server and hydrate in the browser. Leptos has islands too, and sends only the islands to the browser as WebAssembly.</p>
-        <p>Hermet runs Rust only on the server, and a page is HTML. What you can observe is one response: Hermet streams the HTML made for one person after the cached shared HTML, and a Server Island needs no WebAssembly and no hydration in the browser.</p>
       </section>
     </div>
   </main>
