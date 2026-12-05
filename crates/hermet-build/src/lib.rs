@@ -570,6 +570,14 @@ pub fn collect_fixed(root: &Path) -> Result<Vec<FixedFile>, String> {
             continue;
         };
         let bytes = fs::read(&path).map_err(|e| format!("cannot read {FIXED_DIR}/{rel}: {e}"))?;
+        // A .txt is served as text/plain; charset=utf-8 (fixed_rule), so it must be UTF-8: in another encoding
+        // (Shift_JIS, Windows-1252) every reader would be told the wrong one
+        if kind == FixedKind::Text {
+            if let Err(e) = std::str::from_utf8(&bytes) {
+                problems.push(format!("{FIXED_DIR}/{rel}: the file is not UTF-8 (the first byte that is not is at offset {}). It is served as text/plain; charset=utf-8, so save it as UTF-8", e.valid_up_to()));
+                continue;
+            }
+        }
         files.push(FixedFile { url: format!("/{rel}"), rel, kind, bytes });
     }
     if files.len() > FIXED_MAX_FILES {
@@ -2604,6 +2612,14 @@ type = "worker"
         assert_eq!(fixed.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), ["/.well-known/security.txt", "/app.webmanifest", "/favicon.ico", "/icons/app-192.png", "/robots.txt"]);
         // The configuration must serve the public directory, as for static/
         assert!(!check_wrangler_assets(GOOD, !fixed.is_empty()).is_empty());
+
+        // A .txt that is not UTF-8 stops, with its path: it would be served as UTF-8. UTF-8 with text outside ASCII passes
+        fs::write(root.join("public/notes.txt"), [b'a', b'b', 0x83, 0x65]).unwrap();
+        let why = collect_fixed(&root).unwrap_err();
+        assert_eq!(why, "public/notes.txt: the file is not UTF-8 (the first byte that is not is at offset 2). It is served as text/plain; charset=utf-8, so save it as UTF-8");
+        fs::write(root.join("public/notes.txt"), "テキスト\n").unwrap();
+        assert!(collect_fixed(&root).unwrap().iter().any(|f| f.url == "/notes.txt"));
+        fs::remove_file(root.join("public/notes.txt")).unwrap();
 
         // Written under their own names; one nosniff rule per file, no cache line, no SVG or XML rule
         write_static(&root, &[], &fixed).unwrap();
