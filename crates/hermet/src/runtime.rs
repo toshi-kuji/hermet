@@ -3342,7 +3342,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
         Kind::Api(_, _, limits) => limits,
     };
     // For a limit counted per client (a guest is counted by the connecting IP). Only this header is read for it
-    let ip = if limits.is_empty() { None } else { headers.get("cf-connecting-ip")? };
+    let ip = if limits_by_client(limits) { headers.get("cf-connecting-ip")? } else { None };
     let mut loaded = None;
     if only_for.is_some() {
         let (id, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
@@ -3375,13 +3375,23 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     if content_type.split(';').next().map(str::trim) != Some(want) {
         return plain(415, "Unsupported Media Type");
     }
+    // The declared limits: after who may send it and what the headers say of the body, before the body is read.
+    // Limits that are all per route need no session, so they are applied before the session is read: past such a brake
+    // a flood costs no KV reads, whatever session cookies it carries
+    let by_client = limits_by_client(limits);
+    if !by_client {
+        if let Some(refused) = refuse_by_limit(&env, "POST", path, limits, None, None).await? {
+            return Ok(refused);
+        }
+    }
     let (session_id, session) = match loaded {
         Some(pair) => pair,
         None => load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?,
     };
-    // The declared limits: after who may send it and what the headers say of the body, before the body is read
-    if let Some(refused) = refuse_by_limit(&env, "POST", path, limits, session.as_ref(), ip.as_deref()).await? {
-        return Ok(refused);
+    if by_client {
+        if let Some(refused) = refuse_by_limit(&env, "POST", path, limits, session.as_ref(), ip.as_deref()).await? {
+            return Ok(refused);
+        }
     }
     // Count while reading and cut off beyond the limit, so the limit also applies to transfers without Content-Length (chunked)
     let Some(body) = read_limited(&mut req, BODY_LIMIT).await? else {
@@ -3917,6 +3927,11 @@ async fn brake_passes(env: &Env, binding: &str, key: &str) -> Result<bool> {
     }
 }
 
+/// Whether any of a route's limits is counted per client, and so needs the session (the user's ID) and the connecting IP.
+fn limits_by_client(limits: &[crate::Limit]) -> bool {
+    limits.iter().any(|l| l.kept_for() == crate::LimitFor::Client)
+}
+
 /// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with
 /// the 429 to answer; or the limit names a binding the Worker does not have, with a 500 (the reason goes to the log).
 /// `method` is the route's (`GET` for a HEAD too).
@@ -4041,14 +4056,23 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
     let Some(query) = FormData::parse(url.query().unwrap_or("")) else {
         return plain(400, "Bad Request");
     };
+    // The declared limits: after who may call it, before the handler. A HEAD is counted as the GET it stands for.
+    // Limits that are all per route are applied before the session is read, as for a POST
+    let by_client = limits_by_client(limits);
+    if !by_client {
+        if let Some(refused) = refuse_by_limit(&env, "GET", path, limits, None, None).await? {
+            return Ok(refused);
+        }
+    }
     let session = match loaded {
         Some(session) => session,
         None => load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?.1,
     };
-    // The declared limits: after who may call it, before the handler. A HEAD is counted as the GET it stands for
-    let ip = if limits.is_empty() { None } else { headers.get("cf-connecting-ip")? };
-    if let Some(refused) = refuse_by_limit(&env, "GET", path, limits, session.as_ref(), ip.as_deref()).await? {
-        return Ok(refused);
+    if by_client {
+        let ip = headers.get("cf-connecting-ip")?;
+        if let Some(refused) = refuse_by_limit(&env, "GET", path, limits, session.as_ref(), ip.as_deref()).await? {
+            return Ok(refused);
+        }
     }
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
     match handle(deps, session, Query(query)).await {
