@@ -95,6 +95,9 @@ SOFTWARE.
 - Used: the website serves the font. `website/static/fonts/ibm-plex-mono-latin-400-normal.woff2` and
   `ibm-plex-mono-latin-500-normal.woff2` are the latin subsets of two weights, taken from the
   `@fontsource/ibm-plex-mono` 5.3.0 package, unchanged.
+- Also used: the test site `examples/offline` serves the 400 weight
+  (`examples/offline/static/fonts/ibm-plex-mono-latin-400-normal.woff2`, the same file; license in
+  `examples/offline/licenses/IBM-Plex-Mono-OFL.txt`).
 
 ## uPlot
 

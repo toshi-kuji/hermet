@@ -154,6 +154,12 @@ fn config_text(me: &Resolved) -> String {
     if let Some(origin) = &me.public_origin {
         text.push_str(&format!("\npublic_origin={origin}"));
     }
+    // The Service Worker is written into every page (its registration and the policy) and into /sw.js at build time
+    match &me.service_worker {
+        None => {}
+        Some(hermet_build::target::ServiceWorker::Scope(scope)) => text.push_str(&format!("\nservice_worker={scope}")),
+        Some(hermet_build::target::ServiceWorker::Removed) => text.push_str("\nservice_worker removed"),
+    }
     text
 }
 

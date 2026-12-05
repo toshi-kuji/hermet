@@ -1,0 +1,121 @@
+// Hermet's Service Worker (/sw.js). Static generation writes this file from the finished pages; a site does not write
+// or change it. It stores the generated pages under its scope and the files of the site they need, and answers with
+// them when the network cannot be reached.
+//
+// - VERSION: made from the scope, this file, every stored file's contents and the headers the pages are served with.
+// - SCOPE: the scope the site declares, or null when the site removes its Service Worker.
+// - PAGES: the generated pages under the scope. HASHED: files whose URL carries a hash of their contents, with the
+//   SHA-256 of each. FIXED: the other files (a fixed URL), with the SHA-256 of each.
+//
+// A registration whose scope is not SCOPE (the site changed its scope, or removes its Service Worker) stores nothing,
+// answers nothing, and when it becomes active deletes its own caches and unregisters itself.
+const VERSION = "__HERMET_SW_VERSION__";
+const SCOPE = __HERMET_SW_SCOPE__;
+const PAGES = new Set(__HERMET_SW_PAGES__);
+const HASHED = new Map(__HERMET_SW_HASHED__);
+const FIXED = new Map(__HERMET_SW_FIXED__);
+// The response header a generated page carries its version in (written by static generation into _headers)
+const HEADER = "hermet-sw-version";
+// Cache names: "hermet-sw <scope> <version>". Cache Storage is shared by the whole origin: only these are touched
+const PREFIX = "hermet-sw ";
+const HERE = new URL(self.registration.scope).pathname;
+const MINE = HERE === SCOPE;
+const CACHE = `${PREFIX}${SCOPE} ${VERSION}`;
+// How many files are fetched at a time while a version is installed
+const AT_A_TIME = 6;
+
+// The URL a stored path is fetched and kept under (paths are kept decoded; each segment is encoded here)
+const href = (path) => new URL(path.split("/").map(encodeURIComponent).join("/"), self.location.origin).href;
+const decoded = (pathname) => {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+};
+const hex = (buffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, "0")).join("");
+
+// install: store every page and file of this version. A page must carry this version in its header (its contents are
+// not compared: Cloudflare can change HTML on its way out); every other file must have the contents the build recorded.
+// If one cannot be stored, the partly built cache is deleted and this version is not installed: the current one keeps
+// answering. No skipWaiting(): a new version takes over after the pages opened under the current one are closed.
+self.addEventListener("install", (event) => {
+  if (MINE) event.waitUntil(store());
+});
+
+async function store() {
+  const cache = await caches.open(CACHE);
+  const wanted = [...[...PAGES].map((path) => [path, null]), ...HASHED, ...FIXED];
+  let next = 0;
+  const worker = async () => {
+    while (next < wanted.length) {
+      const [path, hash] = wanted[next++];
+      await keep(cache, path, hash);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: AT_A_TIME }, worker));
+  } catch (error) {
+    await caches.delete(CACHE);
+    throw error;
+  }
+}
+
+async function keep(cache, path, hash) {
+  const response = await fetch(href(path), { cache: "no-cache" });
+  if (response.status !== 200 || response.redirected || response.type !== "basic") throw new Error(`${path}: not stored (status ${response.status})`);
+  if (/(^|[\s,])(private|no-store)($|[\s,=])/i.test(response.headers.get("cache-control") || "")) throw new Error(`${path}: not stored (private or no-store)`);
+  if (hash === null) {
+    if (response.headers.get(HEADER) !== VERSION) throw new Error(`${path}: not of version ${VERSION}`);
+  } else if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== hash) {
+    throw new Error(`${path}: not of version ${VERSION} (other contents)`);
+  }
+  await cache.put(href(path), response);
+}
+
+// activate: delete the caches of this registration's scope that are not this version's. A registration of another
+// scope deletes all of its caches and unregisters itself. Caches of other scopes and of other programs are left alone.
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    (async () => {
+      const mine = `${PREFIX}${HERE} `;
+      for (const name of await caches.keys()) {
+        if (name.startsWith(mine) && !(MINE && name === CACHE)) await caches.delete(name);
+      }
+      if (!MINE) await self.registration.unregister();
+    })(),
+  );
+});
+
+// fetch: a file with a hash in its URL comes from the cache, and from the network when it is not there (a new page
+// names files this version does not have). A page or a file at a fixed URL comes from the network, and from the cache
+// only when the network cannot be reached. Everything else is not answered here: it goes to the network untouched.
+// Nothing is stored here.
+self.addEventListener("fetch", (event) => {
+  if (!MINE) return;
+  const request = event.request;
+  if (request.method !== "GET" || request.headers.has("range")) return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  const path = decoded(url.pathname);
+  if (path === null) return;
+  if (HASHED.has(path)) event.respondWith(fromCache(request, path));
+  else if (PAGES.has(path) || FIXED.has(path)) event.respondWith(fromNetwork(request, path));
+});
+
+async function stored(path) {
+  return (await caches.open(CACHE)).match(href(path));
+}
+
+async function fromCache(request, path) {
+  return (await stored(path)) || fetch(request);
+}
+
+// The request goes to the network with its own URL; the query string is left out only in the lookup of the stored copy
+async function fromNetwork(request, path) {
+  try {
+    return await fetch(request);
+  } catch {
+    return (await stored(path)) || Response.error();
+  }
+}

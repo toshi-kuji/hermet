@@ -1,0 +1,32 @@
+[package]
+name = "hermet-offline"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Test site for tests/offline.cjs: the site's Service Worker (Config::service_worker). Generated pages with an external font, images, and a Client Island whose JS is loaded later open offline; a page rendered on request registers it too"
+
+[lib]
+# cdylib: the Worker (worker-build). rlib: the render program below uses the same manifest natively
+crate-type = ["cdylib", "rlib"]
+
+# The render program static generation runs natively (`cargo run --locked -p hermet-offline -- <dir>`)
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+
+# @font-face in a file of its own (/static/fonts.<hash>.css): the Service Worker stores that file and the font it names
+[package.metadata.hermet]
+font_css = "external"
+
+# Static generation (cloudflare.rs chooses it with Build::prerender()): the pages are rendered by this package's render program
+[package.metadata.hermet.prerender]
+native = "hermet-offline"
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

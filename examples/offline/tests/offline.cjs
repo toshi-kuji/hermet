@@ -1,0 +1,301 @@
+// Chromium checks of the site's Service Worker (Config::service_worker; Issue #39) on hermet dev. Needs Playwright.
+// Usage (in examples/offline; hermet on PATH, which installs the worker-build it needs on the first build): node tests/offline.cjs
+//
+// The test starts hermet dev itself and makes six deploys of this test site by editing its files (hermet dev builds and
+// serves each change); the files are put back as they were. The browser reaches hermet dev through a small proxy of
+// this test, which can cut the network (every connection is closed), and can answer one URL with other contents or
+// other headers, as an answer from another deploy would be.
+//
+//  1. After registration, offline, a page that was never opened shows its text, styles, an external font and images,
+//     and a Client Island that loads later works. A page rendered on request registers the Service Worker and is not stored
+//  2. Offline, a page of the list opens with a query string in its URL
+//  3. A URL that is no longer generated is answered by the network while online
+//  4. A deploy that changes only an image at a fixed URL: when a file of the new version has other contents, or a page
+//     is of another version, the new version is not installed and the previous one keeps working; online the new image
+//     is shown at once; then the new version is installed, waits, and takes over once the pages are closed
+//  5. A deploy that changes only the pages' policy is a new version
+//  6. With a tab left open across a deploy: a Client Island of the old page still loads later (its file is gone from
+//     the server); a page opened meanwhile, online, is the new one and gets its new JS from the network; a page opened
+//     again offline gets the installed version, whole
+//  7. A deploy with another scope: the registration of the scope from before removes itself and its caches
+//  8. ServiceWorker::removed(): no registration is left and none of the caches Hermet made; another cache is left alone
+const { spawn } = require("child_process");
+const fs = require("fs");
+const http = require("http");
+const path = require("path");
+const { chromium } = require("playwright");
+
+const root = path.join(__dirname, "..");
+const DEV = 8795, PORT = 8796;
+const upstream = `http://127.0.0.1:${DEV}`, base = `http://127.0.0.1:${PORT}`;
+const files = { config: "cloudflare.rs", logo: "public/logo.svg", note: "src/components/note.html", doc: "src/pages/doc.rs" };
+const original = Object.fromEntries(Object.entries(files).map(([k, f]) => [k, fs.readFileSync(path.join(root, f), "utf8")]));
+const write = (key, text) => fs.writeFileSync(path.join(root, files[key]), text);
+const edit = (key, from, to) => {
+  const text = fs.readFileSync(path.join(root, files[key]), "utf8");
+  if (!text.includes(from)) throw new Error(`${files[key]} has no ${from} to edit`);
+  write(key, text.replace(from, to));
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + (typeof detail === "string" ? detail : JSON.stringify(detail))}`); };
+
+// The proxy. down: every connection is closed without an answer (the network cannot be reached).
+// tamper: path -> (status, headers, body) => [status, headers, body], applied to the answer of that path
+const net = { down: false, tamper: new Map(), seen: [] };
+const proxy = http.createServer((req, res) => {
+  if (net.down) return req.socket.destroy();
+  const pathname = new URL(req.url, base).pathname;
+  net.seen.push(pathname);
+  const headers = { ...req.headers, "accept-encoding": "identity" };
+  const out = http.request(upstream + req.url, { method: req.method, headers }, (answer) => {
+    const chunks = [];
+    answer.on("data", (c) => chunks.push(c));
+    answer.on("end", () => {
+      let status = answer.statusCode, answered = { ...answer.headers }, body = Buffer.concat(chunks);
+      const change = net.tamper.get(pathname);
+      if (change) [status, answered, body] = change(status, answered, body);
+      delete answered["transfer-encoding"];
+      answered["content-length"] = String(body.length);
+      res.writeHead(status, answered);
+      res.end(body);
+    });
+  });
+  out.on("error", () => res.socket && res.socket.destroy());
+  req.pipe(out);
+});
+
+const direct = async (p) => { try { const res = await fetch(upstream + p); return { status: res.status, body: await res.text() }; } catch { return { status: 0, body: "" }; } };
+const versionOf = (sw) => (sw.match(/const VERSION = "([0-9a-f]{16}|removed)";/) || [])[1] || "";
+const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
+
+(async () => {
+  const dev = spawn(process.env.HERMET || "hermet", ["dev", "--fresh", "--port", String(DEV)], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+  let log = "";
+  dev.stdout.on("data", (d) => (log += d));
+  dev.stderr.on("data", (d) => (log += d));
+  const until = async (what, test, seconds = 30) => {
+    for (let i = 0; i < seconds * 4; i++) { if (await test()) return true; if (dev.exitCode !== null) break; await wait(250); }
+    console.log(`timed out: ${what}`);
+    return false;
+  };
+  // A deploy: hermet dev serves a /sw.js that is not the one from before and that `ready` accepts
+  let served = "";
+  const deployed = async (what, ready = () => true) => {
+    let now = "";
+    const ok = await until(what, async () => { const sw = await direct("/sw.js"); now = sw.body; return sw.status === 200 && sw.body !== served && ready(sw.body); }, 900);
+    if (!ok) return "";
+    // The exchange (one workerd stops, the next starts) is over when the same file answers four times in a row
+    for (let same = 0; same < 4; await wait(250)) {
+      const sw = await direct("/sw.js");
+      if (sw.status === 200 && sw.body === now) same++;
+      else { same = 0; if (sw.status === 200 && ready(sw.body)) now = sw.body; }
+    }
+    served = now;
+    return versionOf(now);
+  };
+  await new Promise((r) => proxy.listen(PORT, "127.0.0.1", r));
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext();
+    const errors = [];
+    const open = async (p) => {
+      const page = await context.newPage();
+      page.on("console", (m) => { if (m.type() === "error") errors.push(`${p}: ${m.text()}`); });
+      page.on("pageerror", (e) => errors.push(`${p}: ${e}`));
+      let response = null, error = "";
+      try { response = await page.goto(base + p); } catch (e) { error = String(e).split("\n")[0]; }
+      return { page, response, error, csp: response ? response.headers()["content-security-policy"] || "" : "" };
+    };
+    const closeAll = async () => { for (const page of context.pages()) await page.close(); await wait(1000); };
+    // What the browser holds for this origin: asked from a page of the site
+    const held = (page) => page.evaluate(async () => {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      return { regs: regs.map((r) => ({ scope: new URL(r.scope).pathname, active: !!r.active, waiting: !!r.waiting, installing: !!r.installing })), caches: (await caches.keys()).sort(), controlled: !!navigator.serviceWorker.controller };
+    });
+    const update = (page, scope) => page.evaluate(async (scope) => { const r = await navigator.serviceWorker.getRegistration(scope); if (r) await r.update().catch(() => {}); }, scope);
+    // What a document page shows: its text, the font, both images, and the Client Island after the pointer reaches it
+    const shown = async (page) => {
+      await page.hover("x-note button").catch(() => {});
+      await page.waitForFunction(() => (document.querySelector("x-note") || {}).dataset?.state, null, { timeout: 5000 }).catch(() => {});
+      return page.evaluate(async () => {
+        await document.fonts.ready;
+        const img = (id) => { const el = document.getElementById(id); return !!el && el.complete && el.naturalWidth > 0; };
+        const logo = await fetch("/logo.svg").then((r) => r.text()).catch(() => "");
+        return {
+          edition: (document.getElementById("edition") || {}).textContent || "",
+          font: document.fonts.check('16px "IBM Plex Mono"') && [...document.fonts].some((f) => f.family.includes("IBM Plex Mono") && f.status === "loaded"),
+          styled: getComputedStyle(document.querySelector("main")).maxWidth === "720px",
+          hashed: img("hashed"), fixed: img("fixed"),
+          logo: (logo.match(/fill="(#[0-9a-f]+)"/) || [])[1] || "",
+          note: (document.querySelector("x-note") || {}).dataset?.state || "",
+        };
+      });
+    };
+    const whole = (s, edition, logo, note) => s.edition === edition && s.font && s.styled && s.hashed && s.fixed && s.logo === logo && s.note === note;
+    // The new version takes over once no page of the site is open: asked again from a fresh page until it has
+    const takenOver = async (what, test) => until(what, async () => { await closeAll(); const { page } = await open("/now"); const got = await held(page).catch(() => null); return !!got && test(got); }, 60);
+
+    // Deploy 1: the site as it is
+    const v1 = await deployed("hermet dev serves the site");
+    check("hermet dev serves /sw.js with a version, for the scope /", /^[0-9a-f]{16}$/.test(v1) && scopeOf(served) === '"/"', { version: v1, scope: scopeOf(served) });
+    const sw = await fetch(upstream + "/sw.js");
+    check("/sw.js is JavaScript, looked up again at every check (no-cache), with its own policy", /javascript/.test(sw.headers.get("content-type") || "") && sw.headers.get("cache-control") === "no-cache" && sw.headers.get("content-security-policy") === "default-src 'none'; connect-src 'self'" && sw.headers.get("x-content-type-options") === "nosniff", { type: sw.headers.get("content-type"), cache: sw.headers.get("cache-control"), csp: sw.headers.get("content-security-policy") });
+
+    // 1. Registration from a page rendered on request, then offline
+    const now = await open("/now");
+    check("a page rendered on request has the policy that lets it register (one Trusted Types policy, worker-src 'self')", now.csp.includes("require-trusted-types-for 'script'; trusted-types hermet-sw; worker-src 'self'"), now.csp);
+    await until("the first version is installed", async () => { const h = await held(now.page); return h.regs.length === 1 && h.regs[0].active && !h.regs[0].installing; });
+    const first = await held(now.page);
+    check("the Service Worker is registered for / and its one cache is of this version", first.regs.length === 1 && first.regs[0].scope === "/" && first.regs[0].active && JSON.stringify(first.caches) === JSON.stringify([`hermet-sw / ${v1}`]), first);
+    await now.page.evaluate(() => caches.open("someone-else").then((c) => c.put("/kept", new Response("kept"))));
+    const kept = await now.page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), `hermet-sw / ${v1}`);
+    check("it stores the generated pages and the files they need (the font CSS and its font, the images, the srcset image, the Client Island JS), and not the rendered page", kept.length === 9 && ["/", "/docs/a/", "/docs/b/", "/logo.svg", "/logo-2x.svg"].every((p) => kept.includes(p)) && ["/static/fonts.", ".woff2", "/static/img/mark.", "/assets/note."].every((part) => kept.some((p) => p.includes(part))) && !kept.includes("/now"), kept);
+    check("the browser reported nothing (no CSP or Trusted Types violation, no error)", errors.length === 0, errors.join(" / "));
+
+    net.down = true;
+    const offline = await open("/docs/b/");
+    const b1 = offline.response ? await shown(offline.page) : {};
+    check("offline, a page that was never opened shows its text, styles, the font, both images, and its Client Island works", offline.response?.status() === 200 && whole(b1, "edition one", "#1f6feb", "ready one"), offline.error || b1);
+    check("the browser reported nothing offline", errors.length === 0, errors.join(" / "));
+    // 2. A query string
+    const query = await open("/docs/b/?utm_source=test");
+    check("offline, a stored page opens with a query string in its URL", query.response?.status() === 200 && (await query.page.title()) === "Document B", query.error);
+    const rendered = await open("/now");
+    check("offline, the page rendered on request does not open (it is not stored)", rendered.response === null, rendered.error);
+    errors.length = 0;
+    net.down = false;
+
+    // 3. Online, a page comes from the network: an answer without the version header (as the Worker's, for a URL that is
+    //    no longer generated) is shown, and is not stored
+    net.tamper.set("/docs/a/", (status, headers, body) => { const h = { ...headers }; delete h["hermet-sw-version"]; return [status, h, Buffer.from(body.toString().replace("edition one", "from the network"))]; });
+    const online = await open("/docs/a/");
+    check("online, a stored page is answered by the network, not by the stored copy", (await online.page.textContent("#edition")) === "from the network");
+    net.tamper.clear();
+    net.down = true;
+    const again = await open("/docs/a/");
+    check("that answer was not stored: offline the page is the one of the installed version", again.response?.status() === 200 && (await again.page.textContent("#edition")) === "edition one", again.error);
+    net.down = false;
+    await closeAll();
+    errors.length = 0;
+
+    // 4. Deploy 2: only an image at a fixed URL
+    write("logo", original.logo.replace("#1f6feb", "#d1242f"));
+    const v2 = await deployed("deploy 2 (the image at a fixed URL)");
+    check("a deploy that changes only an image at a fixed URL is a new version", /^[0-9a-f]{16}$/.test(v2) && v2 !== v1, { v1, v2 });
+    const keeper = await open("/docs/a/");
+    // A file with other contents than the build recorded
+    net.tamper.set("/logo-2x.svg", (status, headers) => [status, headers, Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")]);
+    net.seen.length = 0;
+    await update(keeper.page, "/");
+    await until("the new version asked for the file", () => net.seen.includes("/logo-2x.svg"));
+    await until("the installation ended", async () => !(await held(keeper.page)).regs[0].installing);
+    let after = await held(keeper.page);
+    check("a file with other contents: the new version is not installed, and its cache is gone", after.regs.length === 1 && !after.regs[0].waiting && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v1}`, "someone-else"]), after);
+    // A page of another version (the answer of another deploy)
+    net.tamper.clear();
+    net.tamper.set("/docs/b/", (status, headers, body) => [status, { ...headers, "hermet-sw-version": v1 }, body]);
+    net.seen.length = 0;
+    await update(keeper.page, "/");
+    await until("the new version asked for the page", () => net.seen.includes("/docs/b/"));
+    await until("the installation ended", async () => !(await held(keeper.page)).regs[0].installing);
+    after = await held(keeper.page);
+    check("a page of another version: the new version is not installed", after.regs.length === 1 && !after.regs[0].waiting && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v1}`, "someone-else"]), after);
+    net.tamper.clear();
+    net.down = true;
+    const still = await open("/docs/b/");
+    const b2 = still.response ? await shown(still.page) : {};
+    check("the previous version keeps working offline", whole(b2, "edition one", "#1f6feb", "ready one"), still.error || b2);
+    net.down = false;
+    await still.page.close();
+    errors.length = 0;
+    const fresh = await open("/docs/b/");
+    const b3 = await shown(fresh.page);
+    check("online the new image is shown at once, before the new version is installed", b3.logo === "#d1242f" && b3.fixed, b3);
+    await update(keeper.page, "/");
+    await until("the new version is installed", async () => (await held(keeper.page)).regs[0].waiting);
+    after = await held(keeper.page);
+    check("the new version is installed and waits while pages of the site are open (both caches are there)", after.regs[0].waiting && after.regs[0].active && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v1}`, `hermet-sw / ${v2}`, "someone-else"].sort()), after);
+    check("the new version took over once the pages were closed, and deleted the cache of the one before", await takenOver("the new version takes over", (h) => JSON.stringify(h.caches) === JSON.stringify([`hermet-sw / ${v2}`, "someone-else"]) && !h.regs[0].waiting));
+    check("the browser reported nothing", errors.length === 0, errors.join(" / "));
+
+    // 5. Deploy 3: only the pages' policy (Config::web_analytics() adds one host to script-src)
+    edit("config", "Config::new()", "Config::new().web_analytics()");
+    const before = served;
+    const v3 = await deployed("deploy 3 (the policy)");
+    const lists = (text) => text.split("\n").filter((l) => /^const (PAGES|HASHED|FIXED) /.test(l)).join("\n");
+    check("a deploy that changes only the pages' policy is a new version (the same pages and files)", /^[0-9a-f]{16}$/.test(v3) && v3 !== v2 && lists(before) === lists(served), { v2, v3 });
+    const policy = await open("/docs/a/");
+    check("the page is served with the new policy", policy.csp.includes("https://static.cloudflareinsights.com") && policy.csp.includes("trusted-types hermet-sw; worker-src 'self'"), policy.csp);
+    await update(policy.page, "/");
+    await until("version 3 is installed", async () => (await held(policy.page)).regs[0].waiting);
+    check("it took over once the pages were closed", await takenOver("version 3 takes over", (h) => JSON.stringify(h.caches) === JSON.stringify([`hermet-sw / ${v3}`, "someone-else"])));
+    await closeAll();
+    errors.length = 0;
+
+    // 6. Deploy 4: the pages' text and the Client Island's JS, with a tab left open
+    const old = await open("/docs/a/");
+    const oldJs = (await old.page.content()).match(/\/assets\/note\.[0-9a-f]{16}\.js/)[0];
+    edit("doc", "edition one", "edition two");
+    edit("note", "ready one", "ready two");
+    const v4 = await deployed("deploy 4 (the text and the Client Island)", (text) => !text.includes(oldJs));
+    check("deploy 4 is a new version, and the Client Island's file from before is gone from the server", v4 !== v3 && (await direct(oldJs)).status === 404, { v4, old: (await direct(oldJs)).status });
+    const meanwhile = await open("/docs/a/");
+    const m = await shown(meanwhile.page);
+    check("a page opened meanwhile, online, is the new one and gets its new JS from the network", m.edition === "edition two" && m.note === "ready two", m);
+    await update(meanwhile.page, "/");
+    await until("version 4 is installed", async () => (await held(meanwhile.page)).regs[0].waiting);
+    const o = await shown(old.page);
+    check("in the tab left open, the Client Island of the old page still loads (from the version it was opened under)", o.edition === "edition one" && o.note === "ready one", o);
+    net.down = true;
+    const reopened = await open("/docs/b/");
+    const r = reopened.response ? await shown(reopened.page) : {};
+    check("a page opened offline meanwhile is of the installed version, whole (the old text, the old JS)", whole(r, "edition one", "#d1242f", "ready one"), reopened.error || r);
+    net.down = false;
+    check("version 4 took over once the pages were closed", await takenOver("version 4 takes over", (h) => JSON.stringify(h.caches) === JSON.stringify([`hermet-sw / ${v4}`, "someone-else"])));
+    net.down = true;
+    const four = await open("/docs/b/");
+    const f = four.response ? await shown(four.page) : {};
+    check("and offline the pages are then the new ones, whole", whole(f, "edition two", "#d1242f", "ready two"), four.error || f);
+    net.down = false;
+    await closeAll();
+    errors.length = 0;
+
+    // 7. Deploy 5: another scope
+    edit("config", 'ServiceWorker::scope("/")', 'ServiceWorker::scope("/docs/")');
+    const v5 = await deployed("deploy 5 (the scope /docs/)", (text) => scopeOf(text) === '"/docs/"');
+    check("deploy 5 serves a Service Worker for /docs/", /^[0-9a-f]{16}$/.test(v5) && v5 !== v4, v5);
+    const scoped = await open("/docs/a/");
+    await until("the registration for /docs/ is active", async () => (await held(scoped.page)).regs.some((r) => r.scope === "/docs/" && r.active));
+    await update(scoped.page, "/");
+    check("the registration of the scope from before removed itself and its caches once its pages were closed; the one for /docs/ has its cache", await takenOver("the registration for / is gone", (h) => h.regs.length === 1 && h.regs[0].scope === "/docs/" && JSON.stringify(h.caches) === JSON.stringify([`hermet-sw /docs/ ${v5}`, "someone-else"])), await held((await open("/now")).page));
+    net.down = true;
+    const inside = await open("/docs/b/"), outside = await open("/");
+    check("offline, a page under the scope opens and a generated page outside it does not", inside.response?.status() === 200 && outside.response === null, { inside: inside.error, outside: outside.error });
+    net.down = false;
+    await closeAll();
+    errors.length = 0;
+
+    // 8. Deploy 6: the site removes its Service Worker
+    edit("config", 'ServiceWorker::scope("/docs/")', "ServiceWorker::removed()");
+    await deployed("deploy 6 (removed)", (text) => scopeOf(text) === "null");
+    const removed = await open("/docs/a/");
+    check("the pages no longer register a Service Worker, and their policy has no Trusted Types policy again", removed.csp.includes("trusted-types 'none'") && !removed.csp.includes("worker-src") && !(await removed.page.content()).includes("serviceWorker"), removed.csp);
+    await update(removed.page, "/docs/");
+    check("no registration is left and none of the caches Hermet made; another cache is left alone", await takenOver("the Service Worker is removed", (h) => h.regs.length === 0 && JSON.stringify(h.caches) === JSON.stringify(["someone-else"])), await held((await open("/now")).page));
+    check("the browser reported nothing", errors.length === 0, errors.join(" / "));
+  } catch (e) {
+    failed++;
+    console.log(`NG  the test stopped: ${e.stack || e}`);
+  } finally {
+    for (const key of Object.keys(files)) write(key, original[key]);
+    await browser.close();
+    proxy.close();
+    proxy.closeAllConnections?.();
+    dev.kill("SIGTERM");
+    await new Promise((r) => (dev.exitCode !== null ? r() : dev.on("exit", r)));
+    if (failed) console.log(`\nEnd of the hermet dev log:\n${log.slice(-3000)}`);
+  }
+  console.log(failed ? `\n${failed} check(s) failed` : "\nAll checks passed");
+  process.exit(failed ? 1 : 0);
+})();

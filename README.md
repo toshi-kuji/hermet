@@ -13,7 +13,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
 - [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
-- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, deployment settings
+- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
 - Verification records and edge-case rules live in a separate document: [docs/verification.md](docs/verification.md)
@@ -175,7 +175,7 @@ Where it differs, and why:
 
 - **Storage and the email binding are named by a typed constant** (`DB`, `SESSIONS`, `MAIL: Email`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
-- **The build is in the same file** (`Config::build`); Cloudflare keeps it in `wrangler.config.ts`. **`Config::web_analytics`** and **`Config::public_origin`** (canonical URLs and `sitemap.xml`) are Hermet's own.
+- **The build is in the same file** (`Config::build`); Cloudflare keeps it in `wrangler.config.ts`. **`Config::web_analytics`**, **`Config::public_origin`** (canonical URLs and `sitemap.xml`) and **`Config::service_worker`** ([offline pages](#offline-pages-a-service-worker)) are Hermet's own.
 - An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage.
 - Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email). Rate Limiting is: see [Limiting requests](#limiting-requests).
 
@@ -741,9 +741,9 @@ images = ["self"]
 ```
 
 - The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without the declarations, the build still adds `img-src 'self'` whenever `static/` or `public/` contains images, and `manifest-src 'self'` whenever `public/` contains a `.webmanifest`; otherwise neither directive is added.
-- Both declarations apply to pages rendered by the Worker and to statically generated pages. (For other directives, a site using static generation can edit `_headers` itself, as in the Service Worker case below.) When static generation renders natively, write the declarations in the render package's Cargo.toml (`examples/guide/render/Cargo.toml`).
+- Both declarations apply to pages rendered by the Worker and to statically generated pages. (For other directives, a site using static generation can edit `_headers` itself.) When static generation renders natively, write the declarations in the render package's Cargo.toml (`examples/guide/render/Cargo.toml`).
 - Placing the files and writing the `<link>` are your job. Any site can place them in `public/`; a site that uses static generation can also place files at fixed URLs during generation.
-- A page that registers a Service Worker also needs `worker-src` and a Trusted Types policy allowance. Hermet has no declaration for these yet; `examples/guide` edits `_headers` during generation.
+- A page that registers a Service Worker also needs `worker-src` and a Trusted Types policy. `Config::service_worker` declares the site's Service Worker, and Hermet writes it and both ([Offline pages](#offline-pages-a-service-worker)). `examples/guide`, written before the declaration, still places its own `/sw.js` and edits `_headers` during generation.
 
 ### Shared data
 
@@ -826,7 +826,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - Generations of the same site run one at a time. A second run waits for the first (up to 30 minutes).
     - `previous`, `rebuild-stamp`, `prerender.lock`, and `prerender-manifest` under `.hermet/` are Hermet's working files for this. Do not touch them.
   - `_headers` is limited to 100 rules (a Cloudflare Static Assets limit). Static generation writes one rule per page, so a site with around 100 pages hits it. Only when the total exceeds 100, rules for pages that share a parent folder and have identical headers are collapsed into a single `/parent-folder/:p/` rule. At 100 or fewer, nothing is collapsed and responses are unchanged.
-    - Only rules for pages whose URL ends with `/`, carrying just the four headers Hermet adds to pages, are collapsed. Pages that overlap with rules you added to `_headers` or `_redirects` are not.
+    - Only rules for pages whose URL ends with `/`, carrying just the four headers Hermet adds to pages (and the version header of the site's [Service Worker](#offline-pages-a-service-worker), when it has one), are collapsed. Pages that overlap with rules you added to `_headers` or `_redirects` are not.
     - **Collapsing changes exactly one thing**: the 307 redirect from a differently percent-encoded URL for a page (`/x/%61/`) to the canonical URL (`/x/a/`) also carries the four page headers.
     - If the total still exceeds 100, generation stops and reports the rule count and the limit (nothing is applied).
   - The exact rules of the checks, how restore works, the details of collapsing, and the production verification records are in [docs/verification.md](docs/verification.md).
@@ -924,7 +924,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - `hermet::write_prerendered` writes the same HTML and the same header rules (CSP and so on) as the Worker would answer the page with.
   - Static Assets serves the generated URLs; for any other URL the Gate returns 404 because no route matches.
   - `{hermet:head}` and the CSP are built from the render package's templates and CSS (`hermet_build::run_static()`; the package has no Cloudflare configuration). Server Island placeholders (`data-island`) are not allowed, since the Gate does not run. Client Islands do run on generated pages, but emitting their JS from the render package and `static/` files are not supported yet (the build fails).
-  - Files served at fixed URLs that `public/` does not take (`/sw.js`), or that the generation itself produces, are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Hermet adds `img-src 'self'` and `manifest-src 'self'` from the declarations in Cargo.toml (see [Web app manifest and icons](#web-app-manifest-and-icons)). Any other CSP directive the pages need for such a file (`worker-src 'self'` for a Service Worker) is added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). `render/src/main.rs` in `examples/guide` is an example.
+  - Files served at fixed URLs that `public/` does not take (`/sw.js`), or that the generation itself produces, are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Hermet adds `img-src 'self'` and `manifest-src 'self'` from the declarations in Cargo.toml (see [Web app manifest and icons](#web-app-manifest-and-icons)). Any other CSP directive the pages need for such a file is added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). For a Service Worker, declare it instead: Hermet then writes the file and the directives ([Offline pages](#offline-pages-a-service-worker)). `render/src/main.rs` in `examples/guide` is an example.
   - In `examples/guide`, the production Wasm went from 703,467 to 678,510 bytes (241,315 to 234,523 bytes gzipped), and the template markers, the template's `<meta>`, and the CSS disappeared from the Wasm.
   - The sample is `examples/guide` (the `render/` package renders the templates and inserts body content converted from Markdown with fhl; the content is three pages copied from the learn-workers-rs guide; no Node.js involved). It is configured in `cloudflare.rs`: generate it with `hermet build`.
 - **Place HTML your site has finished itself**: without `prerender`, HTML that your own build has finished can go to the same destination (`.hermet/public`). In static generation's post-processing step, write the HTML to `HERMET_PRERENDER_OUT` and add a rule for its URL (including `content-security-policy`) to `HERMET_PRERENDER_OUT/_headers`. Only output that passes the same checks as prerendered pages is applied. This path does not require conversion to `TrustedHtml`.
@@ -1927,6 +1927,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | `examples/prerender-worker` | `Page::prerender` with the render program in the site's own package: one page with a Client Island (JS and CSP), and 404 for URLs that were not generated | `src/pages/note.rs`, `src/bin/render.rs`, `src/components/greet.html` | `tests/prerender.cjs` (`hermet build`, then `hermet dev`); `crates/hermet-build/tests/generate.rs` (the generator called as a function) | CI, manual and PR; local |
 | `examples/prerender-refusals` | Pages that cannot be prerendered (a Server Island, `only_for`) stop the build | `src/lib.rs`, `src/pages/note.rs` | `tests/prerender.cjs` of `examples/prerender-worker` | CI, manual and PR; local |
 | `examples/client-loading` | A library in `src/modules/` (uPlot) loaded by a Client Island with `import()`; JS loaded on the first hover, keyboard focus or touch (`load="hover"`), when its element comes on screen (`load="visible"`), and when a media query matches (`load="media …"`); JS only on the pages that have its element (`for`: rendered on request, generated at build time, and from a Server Island), under the policy every site has | `src/components/chart.html`, `src/modules/uplot.js`, `src/components/reveal.html`, `src/components/seen.html`, `src/components/narrow.html`, `src/pages/late.rs`, `src/pages/generated.rs` | `tests/loading.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
+| `examples/offline` | The site's Service Worker (`Config::service_worker`): generated pages open offline with an external font, images and a Client Island loaded later; a failed installation keeps the version before; a new version waits for open tabs; another scope and `ServiceWorker::removed()` remove the earlier registration | `cloudflare.rs`, `src/pages/doc.rs`, `src/components/note.html` | `tests/offline.cjs` (Chromium, on `hermet dev`; six deploys) | CI, manual and PR; local |
 | `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
 
 ### Local vs. production
@@ -2076,11 +2077,67 @@ Config::new().web_analytics().worker(Worker::new("my-site").compatibility_date("
 - It does not turn Web Analytics on or off. That is a setting of the domain at Cloudflare. To keep the script off a site that does not want it, turn it off there (a Configuration Rule with "Disable Real User Monitoring (RUM)" takes precedence over the other settings).
 - A static generation package rendered apart from the Worker (`hermet_build::run_static`, as `examples/guide`) has no mode to read, and its pages keep the policy without the host.
 
+### Offline pages (a Service Worker)
+
+A site with static generation can let its generated pages open offline. Say so in the mode's configuration:
+
+```rust
+// cloudflare.rs
+Config::new().build(Build::prerender()).service_worker(ServiceWorker::scope("/")).worker(Worker::new("my-site").compatibility_date("2026-11-13"))
+```
+
+After a visitor's first visit, every generated page under the scope opens offline as it does online, a page the visitor has not opened included: its text, styles, fonts, images and Client Islands. Only what talks to the server (a form, an API call) does not work offline.
+
+Hermet writes `/sw.js` itself, during static generation; a site does not write one. A Service Worker can answer any request in its scope with a response it makes, headers included: one of the site's own would be the one place where site code could change a page's Content Security Policy, or keep on the device a page sent with `private, no-store`.
+
+**What is stored** is decided at build time, from the finished pages (after the render program and `assemble`, before the checks):
+
+- the generated pages under the scope;
+- the same-site files they name: the font CSS file (`font_css = "external"` or `"deferred"`) and the fonts of `@font-face`, images (`<img src>`, `srcset`, `<video poster>`), Client Island JS, the modules and the JS loaded later that the import map names, icons, and the web app manifest with its icons.
+- Not stored: a page the Worker renders on request, a page outside the scope, audio and video, and a file a page only links to (`<a href="/report.pdf">`).
+
+`hermet build` says what it wrote: `Service Worker: /sw.js (scope /, version 2a4fb80b52ab28dc) stores 3 generated pages and 6 files they need`.
+
+**How a request is answered** once the Service Worker is installed:
+
+| Request | Answer |
+|---|---|
+| A file whose URL carries a hash of its contents (a file of `static/`, Client Island JS, the font CSS file) | From the stored copy; from the network when there is none (a new page names new files) |
+| A stored page, or a stored file at a fixed URL (a file of `public/`, a file the render program placed) | From the network; from the stored copy only when the network cannot be reached |
+| Everything else | The network, untouched |
+
+So online, everything except files that cannot change comes from the server as it is now, and offline everything comes from one version. Nothing is stored after installation: a response fetched later is never kept.
+
+**Versions.** Each build has a version, made from the scope, the stored pages and files (their contents) and the headers they are served with.
+
+- A deploy that changes one image under an unchanged URL, or only the pages' policy, is a new version.
+- A version is installed only when every file is of that version: a page by the `hermet-sw-version` header that static generation writes into its `_headers` rule (a page's contents are not compared, because Cloudflare can change HTML on its way out, as Web Analytics does), every other file by the SHA-256 of its contents. If one is not, or cannot be fetched, the version is not installed and the one before keeps answering.
+- A new version does not take over at once. It waits until the pages opened under the version before are closed (what a browser does when a Service Worker does not ask otherwise). A tab left open across a deploy can therefore still load its Client Island JS later; without a Service Worker that file is gone after the deploy ([Deployment settings](#deployment-settings)).
+- `/sw.js` is served with `Cache-Control: no-cache`, so the browser sees a new version at its next check.
+
+**Registration and the policy.** Every page registers the Service Worker when it has loaded, generated or rendered on request, in the scope or not; being registered does not mean a page is stored. The policy of every page gets what registering needs: the hash of the registration script in `script-src`, `worker-src 'self'`, and `trusted-types hermet-sw` in place of `trusted-types 'none'` (one Trusted Types policy, which passes `/sw.js` and nothing else). A render package of its own (`hermet_build::run_static`) needs nothing: static generation adds the script and the policy to the pages it wrote.
+
+**The scope** is `"/"` or a folder that starts and ends with `/` (`"/guide/"`). The browser keeps the Service Worker away from every URL outside it. Installation fetches every stored page and file, so the scope also decides how much a visitor downloads on the first visit.
+
+**Changing or removing it.**
+
+- Another scope: the registration of the scope from before removes itself and its caches once its pages are closed. Nothing else is needed.
+- A site that stops using a Service Worker writes `ServiceWorker::removed()` and keeps it for as long as visitors may come back with the earlier one. `/sw.js` is then a Service Worker that unregisters itself and deletes the caches Hermet's Service Worker made; the pages no longer register one. Deleting the `service_worker(…)` call instead leaves the earlier Service Worker in the visitors' browsers.
+- Only caches whose name starts with `hermet-sw ` are deleted. Caches of the site's own, or of a Service Worker the site had before Hermet's, are left alone.
+
+Limits and what was checked:
+
+- The build must be static generation (`Build::prerender()`); only generated pages are stored. A route at `/sw.js`, or a `sw.js` placed by the render program, `assemble` or `public/`, stops the build.
+- Offline, a stored page opens at its own URL, with or without a query string (`/docs/a/?utm_source=x`). The URL that redirects to it online (`/docs/a`) does not open offline.
+- It is per mode. `hermet dev` serves it as production does (`http://127.0.0.1` is enough for a Service Worker).
+- Not there: push notifications, writing while offline, and removing the caches of an earlier Service Worker of the site's own.
+- Checked in Chromium on `hermet dev` (`examples/offline`, `tests/offline.cjs`: six deploys, with the network cut and with answers from another deploy). Not checked yet: Firefox and Safari, and Cloudflare itself. A Cloudflare feature that rewrites a file other than HTML on its way out would keep a version from being installed.
+
 ### Deployment settings
 
 Run `hermet deploy` (above) in the site's folder (where `cloudflare.rs` is). Where you run it from (CI or by hand) is up to you.
 
-A browser that received HTML just before a deploy may request the JS right after it; the new version does not have that JS, so the request can return 404. Only that page's Client Islands stop working (forms still work), and reloading the page fixes it, so Hermet has no mechanism to prevent this. Whether the previous version's JS remains available for a while after the next deploy has not been verified yet.
+A browser that received HTML just before a deploy may request the JS right after it; the new version does not have that JS, so the request can return 404. Only that page's Client Islands stop working (forms still work), and reloading the page fixes it. A site with a [Service Worker](#offline-pages-a-service-worker) does not have this for its generated pages: the tab keeps the files of the version it was opened under. Otherwise Hermet has no mechanism to prevent it. Whether the previous version's JS remains available for a while after the next deploy has not been verified yet.
 
 Hermet writes the settings it needs into every mode's configuration: the cache disabled for the Gate and enabled for the Renderer, `main`, and (with public files) `.hermet/public`. A mode's function returns the rest of its configuration (Worker name, compatibility date, storage, vars, cron); nothing is inherited between modes, so what modes share is ordinary Rust (a function that more than one mode calls).
 
@@ -2102,6 +2159,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
+| `examples/offline` | Test site for the site's Service Worker (`tests/offline.cjs`; never deployed) |
 | `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` (https://hermet.build) |
 | `docs/verification.md` | Verification records and edge-case rules |
 | `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand with the version, and publishes the crates and the website (the steps, and where the version is written, are at the top of the file) |

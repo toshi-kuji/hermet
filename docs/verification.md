@@ -188,6 +188,22 @@ The accounts visible to a token are those in `/accounts` that are also in `/memb
 
 worker-build 0.9.0 from crates.io does not write the Renderer entrypoint (named `Shell` until 2026-11-25), even though the version number is the same. It is told apart by linking the `worker-build` that actually runs (the first one found on PATH) to cargo's install records (`cargo install --list --root <that root>`) and looking at where it was installed from (since 2026-11-22). When they cannot be linked (for example, it was placed by something other than `cargo install`), only a warning is printed.
 
+## The site's Service Worker
+
+On 2026-12-05, `tests/offline.cjs` of `examples/offline` ran in Chromium (Chrome for Testing 158.0.8127.36, headless) against `hermet dev`, which the test starts. The browser reaches it through a proxy of the test that can close every connection (the network cannot be reached) and can answer one URL with other contents or other headers (an answer from another deploy). The test makes six deploys by editing the site's files; `hermet dev` builds and serves each. 35 checks, all passed:
+
+- **Registration**: a page rendered on request has `trusted-types hermet-sw; worker-src 'self'` and registers the Service Worker for `/`; the browser reports no CSP or Trusted Types violation. The one cache (`hermet-sw / <version>`) holds the three generated pages, the font CSS file and its font, the image of `static/`, both images of `public/` (one is only in a `srcset`) and the Client Island's JS; not the rendered page.
+- **Offline**: a page that was never opened shows its text, styles, the font and the images, and its Client Island (`load="hover"`) works; it also opens with a query string. The rendered page does not open.
+- **Online**: a stored page is answered by the network, and that answer is not stored.
+- **A version that is not whole**: a file with other contents than the build recorded, or a page with another version in `hermet-sw-version`, and the new version is not installed; its cache is deleted and the version before keeps working offline.
+- **A deploy that changes only an image at a fixed URL**: the new image is shown at once online; the new version is installed, waits while pages are open, and takes over once they are closed, deleting the cache of the version before.
+- **A deploy that changes only the pages' policy** (`Config::web_analytics()`): a new version, with the same pages and files.
+- **A tab left open across a deploy**: the Client Island's file from before answers 404 on the server, and the open tab still loads it; a page opened meanwhile is the new one and gets the new file from the network; a page opened offline meanwhile is of the installed version, whole.
+- **Another scope** (`/` to `/docs/`): the registration for `/` removes itself and its cache once its pages are closed; a generated page outside the new scope does not open offline.
+- **`ServiceWorker::removed()`**: no registration and no `hermet-sw ` cache is left; a cache with another name is left alone; the pages have `trusted-types 'none'` again.
+
+Not checked: Firefox and Safari; real Cloudflare delivery (`/sw.js` and its headers, the version header on a proxied domain with Web Analytics on, and whether any Cloudflare feature changes a file other than HTML on its way out, which would keep a version from being installed); a render package of its own in a browser (the build's part is covered by `service_worker::tests` in hermet-build).
+
 ## When things took their current form
 
 The list of "since when" items left out of the README.

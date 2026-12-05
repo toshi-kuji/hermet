@@ -304,6 +304,13 @@ jobs:
           hermet build
           hermet-check-public
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8793 / default node tests/loading.cjs http://127.0.0.1:8793
+      # The site's Service Worker (examples/offline, Issue #39), in Chromium against hermet dev, which the test starts
+      # itself: it makes six deploys by editing the site's files and puts them back. Generated pages open offline with
+      # their font, images and a Client Island loaded later; a version whose files are not all of it is not installed;
+      # a new version waits for the open pages; another scope and ServiceWorker::removed() remove the earlier registration
+      - name: Offline - the site's Service Worker in Chromium, across six deploys (tests/offline.cjs)
+        working-directory: examples/offline
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
       # The smallest form site (examples/min-form): the checks of its input, the build, and its HTTP answers against
       # hermet dev (tests/refused.py: the 303 to /thanks, the 422 with the page for an input that is not accepted, Hermet's
       # refusal of a POST from another site). It stores nothing. No Node.js and no Wrangler (2026-11-29; before, wrangler dev)

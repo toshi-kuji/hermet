@@ -775,6 +775,50 @@ pub struct Config {
     assets: Assets,
     web_analytics: bool,
     public_origin: Option<String>,
+    service_worker: Option<ServiceWorker>,
+}
+
+/// The site's Service Worker ([`Config::service_worker`]): the pages generated at build time open offline.
+///
+/// Hermet writes `/sw.js`; a site does not write one. It stores the generated pages under the scope and the files of the
+/// site they need (fonts, images, Client Island JS), and answers with them when the network cannot be reached.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceWorker(ServiceWorkerKind);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ServiceWorkerKind {
+    Scope(String),
+    Removed,
+}
+
+impl ServiceWorker {
+    /// A Service Worker for the pages under `scope`: `"/"` for the whole site, or a folder such as `"/guide/"` (it
+    /// starts and ends with `/`). The browser keeps it away from every URL outside the scope.
+    pub fn scope(scope: impl Into<String>) -> ServiceWorker {
+        ServiceWorker(ServiceWorkerKind::Scope(scope.into()))
+    }
+    /// For a site that had a Service Worker and stops using one: `/sw.js` becomes a Service Worker that removes its own
+    /// registration and the caches Hermet's Service Worker made, and the pages no longer register one. Leaving
+    /// [`Config::service_worker`] out instead would leave the earlier one in the visitors' browsers.
+    pub fn removed() -> ServiceWorker {
+        ServiceWorker(ServiceWorkerKind::Removed)
+    }
+    /// The scope, or `None` for [`ServiceWorker::removed`].
+    pub fn scope_path(&self) -> Option<&str> {
+        match &self.0 {
+            ServiceWorkerKind::Scope(scope) => Some(scope),
+            ServiceWorkerKind::Removed => None,
+        }
+    }
+}
+
+/// Whether `scope` is a path a Service Worker's scope can be written as: `/`, or folders in the characters of a plain
+/// URL path, starting and ending with `/`.
+fn scope_ok(scope: &str) -> bool {
+    scope.starts_with('/')
+        && scope.ends_with('/')
+        && !scope.contains("//")
+        && scope.split('/').all(|part| part != "." && part != ".." && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')))
 }
 
 /// Settings of the public files (Static Assets): how a request for one is answered. The name the Worker reads them by is
@@ -814,6 +858,7 @@ impl Config {
             assets: Assets::default(),
             web_analytics: false,
             public_origin: None,
+            service_worker: None,
         }
     }
     pub fn build(mut self, build: impl Into<Build>) -> Self {
@@ -858,6 +903,20 @@ impl Config {
     /// end). When the Worker lists custom domains ([`Worker::domains`]), the host is one of them.
     pub fn public_origin(mut self, origin: impl Into<String>) -> Self {
         self.public_origin = Some(origin.into());
+        self
+    }
+    /// Gives the site a Service Worker: after a visitor's first visit, the pages generated at build time under the scope
+    /// open offline, a page the visitor has not opened included, with their styles, fonts, images and Client Islands.
+    ///
+    /// ```ignore
+    /// Config::new().build(Build::prerender()).service_worker(ServiceWorker::scope("/"))
+    /// ```
+    ///
+    /// Hermet writes `/sw.js` and registers it from every page, generated or rendered, and adds what the registration
+    /// needs to the pages' Content Security Policy. Only generated pages are stored, so the build is static generation
+    /// ([`Build::prerender`]). A site that stops using one writes [`ServiceWorker::removed`].
+    pub fn service_worker(mut self, service_worker: ServiceWorker) -> Self {
+        self.service_worker = Some(service_worker);
         self
     }
 }
@@ -1098,6 +1157,28 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
                 "the public origin {origin:?} is not one of the Worker's domains ({}). The pages would name an address this Worker is not published at",
                 worker.domains.join(", ")
             )));
+        }
+    }
+    // The Service Worker: its scope is written into /sw.js and into every page, and what it stores is what static generation wrote
+    if let Some(service_worker) = &config.service_worker {
+        if let Some(scope) = service_worker.scope_path() {
+            if is_placeholder(scope) {
+                return Err(ConfigError::Placeholder(format!("the Service Worker's scope \"{scope}\" is still a placeholder (<…>)")));
+            }
+            if !scope_ok(scope) {
+                return Err(ConfigError::Invalid(format!(
+                    "the Service Worker's scope {scope:?} is not a folder of the site. Write \"/\" for the whole site, or a path that starts and ends with / (\"/guide/\")"
+                )));
+            }
+            if config.build != Build::prerender() {
+                return Err(ConfigError::Invalid(
+                    "the site has a Service Worker (Config::service_worker) and its build is not static generation. The Service Worker stores the pages generated at build time: use Build::prerender()".to_string(),
+                ));
+            }
+        } else if config.build != Build::prerender() {
+            return Err(ConfigError::Invalid(
+                "the site removes its Service Worker (ServiceWorker::removed) and its build is not static generation. /sw.js is written by static generation: use Build::prerender()".to_string(),
+            ));
         }
     }
     // The account ID goes into the API path: the same rule as today's deploy.account_id_invalid (alphanumeric only)
@@ -1347,6 +1428,10 @@ impl Resolved {
     pub fn public_origin(&self) -> Option<&str> {
         self.config.public_origin.as_deref()
     }
+    /// The site's Service Worker, as written in [`Config::service_worker`].
+    pub fn service_worker(&self) -> Option<&ServiceWorker> {
+        self.config.service_worker.as_ref()
+    }
 
     /// `workers.dev` is on unless the site turns it off or the Worker has a custom domain (Wrangler's rule: on when
     /// there are no routes, and a custom domain is a route).
@@ -1473,7 +1558,13 @@ impl Resolved {
         let web_analytics = if self.config.web_analytics { ",\"web_analytics\":true" } else { "" };
         // "public_origin" likewise: only when the site declared one
         let public_origin = self.config.public_origin.as_ref().map(|o| format!(",\"public_origin\":{}", json_string(o))).unwrap_or_default();
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        // "service_worker" likewise: {"scope":"/"} for a Service Worker, {"removed":true} for its removal
+        let service_worker = match self.config.service_worker.as_ref().map(ServiceWorker::scope_path) {
+            None => String::new(),
+            Some(Some(scope)) => format!(",\"service_worker\":{{\"scope\":{}}}", json_string(scope)),
+            Some(None) => ",\"service_worker\":{\"removed\":true}".to_string(),
+        };
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -2229,6 +2320,47 @@ mod tests {
         assert_eq!(check_same_bindings(&all).unwrap_err().to_string(), "the binding ASSETS (the assets binding) is in mode dev and not in mode default. Every mode must have the same bindings (the site's code uses one constant for each)");
         let same: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, [("DEV_DB_ID", "x")]), &site()).unwrap()).collect();
         assert_eq!(check_same_bindings(&same), Ok(()));
+    }
+
+    #[test]
+    fn service_worker() {
+        thread_local! { static CASE: RefCell<(Option<ServiceWorker>, bool)> = const { RefCell::new((None, true)) }; }
+        fn from_case(_: &Ctx) -> Result<Config, ConfigError> {
+            let (service_worker, prerender) = CASE.with(|c| c.borrow().clone());
+            let config = if prerender { base().build(Build::prerender()) } else { base() };
+            let config = config.worker(Worker::new("w").compatibility_date("2026-11-13"));
+            Ok(match service_worker {
+                Some(s) => config.service_worker(s),
+                None => config,
+            })
+        }
+        let eval = |service_worker: Option<ServiceWorker>, prerender: bool| {
+            CASE.with(|c| *c.borrow_mut() = (service_worker, prerender));
+            evaluate(&Ctx::with_env("default", []), &Site::new(from_case))
+        };
+        // Written beside Wrangler's settings, not among them; a site without one writes nothing
+        let r = eval(Some(ServiceWorker::scope("/guide/")), true).unwrap();
+        assert_eq!(r.service_worker().and_then(ServiceWorker::scope_path), Some("/guide/"));
+        assert!(r.to_json().ends_with(",\"service_worker\":{\"scope\":\"/guide/\"}}") && !r.wrangler_json().contains("service_worker"), "{}", r.to_json());
+        let removed = eval(Some(ServiceWorker::removed()), true).unwrap();
+        assert!(removed.to_json().ends_with(",\"service_worker\":{\"removed\":true}}"), "{}", removed.to_json());
+        let none = eval(None, true).unwrap();
+        assert!(none.service_worker().is_none() && !none.to_json().contains("service_worker"));
+        // The scope is a folder of the site
+        for ok in ["/", "/guide/", "/a/b-c/d_e.f/"] {
+            assert!(eval(Some(ServiceWorker::scope(ok)), true).is_ok(), "{ok:?}");
+        }
+        for bad in ["", "guide/", "/guide", "//", "/a//b/", "/a/../b/", "/./", "/a b/", "/a?x/", "/a#/", "/%61/", "https://example.com/", "/ガイド/"] {
+            let e = eval(Some(ServiceWorker::scope(bad)), true).unwrap_err();
+            assert_eq!(e.code(), "config.invalid", "{bad:?}");
+            assert!(e.to_string().contains("is not a folder of the site"), "{e}");
+        }
+        assert_eq!(eval(Some(ServiceWorker::scope("/<folder>/")), true).unwrap_err().code(), "deploy.placeholder");
+        // Only generated pages are stored, and static generation writes /sw.js
+        let e = eval(Some(ServiceWorker::scope("/")), false).unwrap_err();
+        assert!(e.to_string().contains("its build is not static generation") && e.to_string().contains("Build::prerender()"), "{e}");
+        let e = eval(Some(ServiceWorker::removed()), false).unwrap_err();
+        assert!(e.to_string().contains("removes its Service Worker") && e.to_string().contains("Build::prerender()"), "{e}");
     }
 
     #[test]

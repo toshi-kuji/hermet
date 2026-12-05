@@ -23,6 +23,7 @@ pub mod json;
 mod island_bundle;
 pub mod target;
 pub mod prerender;
+pub mod service_worker;
 
 pub use diag::{Diagnostic, Severity};
 /// The environment variable a build script takes the mode from (`HERMET_MODE`). The CLI sets it for the builds it starts.
@@ -1084,6 +1085,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let mut web_analytics = false;
     // Config::public_origin(…) of the mode being built; none when there is no configuration to read
     let mut public_origin: Option<String> = None;
+    // Config::service_worker(…) of the mode being built; none when there is no configuration to read
+    let mut service_worker: Option<target::ServiceWorker> = None;
     // The font_css value is checked up front regardless of whether global.css exists (2026-11-20, fixed in review. Previously it was checked only when global.css
     // existed, so a typo passed on sites without one and stopped only once global.css was added)
     let font_css = match font_css_mode(root) {
@@ -1353,6 +1356,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                         problems.extend(found.map(|d| rust_config_diagnostic(in_mode(d, &env))));
                         web_analytics = env.web_analytics;
                         public_origin = env.public_origin.clone();
+                        service_worker = env.service_worker.clone();
                         *resolved_out = Some(env);
                     }
                 }
@@ -1488,6 +1492,18 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     }
     // A site whose modules no Client Island of its own loads yet (or whose Client Island JS is one bundle, written above)
     write_import_map(&mut head, &mut script_src);
+    // A site with a Service Worker (Config::service_worker; Issue #39): every page the Worker renders registers it, with
+    // the same inline script as the generated pages (static generation adds it to the ones that do not have it), allowed
+    // by its hash. Registering needs two more things from the policy, below: worker-src 'self', and one Trusted Types
+    // policy in place of 'none' (register() takes a TrustedScriptURL; the policy passes /sw.js and nothing else)
+    let registers = match &service_worker {
+        Some(target::ServiceWorker::Scope(scope)) => {
+            head.push_str(&format!("<script>{}</script>", service_worker::registration_script(scope)));
+            script_src.push(service_worker::registration_hash(scope));
+            true
+        }
+        Some(target::ServiceWorker::Removed) | None => false,
+    };
     let or_none = |v: &[String]| if v.is_empty() { "'none'".to_string() } else { v.join(" ") };
     // If the public files include images, allow img-src, and if they include fonts, font-src, for the same site only (plan 11.2).
     // img-src is also added when the site declares images in Cargo.toml (icons placed at fixed URLs outside static/, etc.)
@@ -1517,16 +1533,18 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         // connect-src 'self': lets Client Islands call their own site's API with fetch() (plan chapter 12)
         // require-trusted-types-for 'script': the browser rejects assigning strings to innerHTML and similar sinks (D36)
         // trusted-types 'none': also closes the loophole of the site's JS creating its own policy to pass strings through
-        "default-src 'none'; script-src {}; style-src {}; connect-src 'self'{media}; base-uri 'none'; form-action {form_action}; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'",
+        "default-src 'none'; script-src {}; style-src {}; connect-src 'self'{media}; base-uri 'none'; form-action {form_action}; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types {}",
         or_none(&script_src),
-        or_none(&style_src)
+        or_none(&style_src),
+        if registers { format!("{}; worker-src 'self'", service_worker::TRUSTED_TYPES_POLICY) } else { "'none'".to_string() }
     );
     if let Err(problem) = check_csp_size(&csp) {
         return Err(vec![Diagnostic::new("csp.too_large", "src", problem)]);
     }
 
     // The URLs of the files in public/: the manifest stops a route written at one of them (Static Assets answers first)
-    let fixed_files: Vec<&str> = fixed.iter().map(|f| f.url.as_str()).collect();
+    // /sw.js of a site that declares a Service Worker (or its removal) is one more: static generation writes that file
+    let fixed_files: Vec<&str> = fixed.iter().map(|f| f.url.as_str()).chain(service_worker.is_some().then_some(service_worker::SCRIPT_URL)).collect();
     // The Client Island JS a page gets only when it has the element (for="x-…"): the Renderer takes the others out of the
     // page's head, and the Gate sends one ahead of a Server Island's fragment that needs it. The policy does not change
     // with the page: it allows every script of the site, as before
@@ -2958,6 +2976,45 @@ type = "worker"
             assert!(diagnose(&root).iter().any(|d| d.code == format!("site.{key}")), "{bad}");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Config::service_worker(): the Worker's pages register the Service Worker (one inline script, allowed by its hash),
+    /// the policy has the one Trusted Types policy and worker-src 'self', and no route can be written at /sw.js.
+    /// ServiceWorker::removed() keeps /sw.js for the build and leaves the pages as a site without one has them.
+    #[test]
+    fn a_service_worker_is_registered_by_the_pages_the_worker_renders() {
+        use hermet_config::{Build, Config, ConfigError, Ctx, ServiceWorker, Worker};
+        fn config(declared: Option<ServiceWorker>) -> String {
+            thread_local! { static DECLARED: std::cell::RefCell<Option<ServiceWorker>> = const { std::cell::RefCell::new(None) }; }
+            fn mode(_: &Ctx) -> Result<Config, ConfigError> {
+                let config = Config::new().build(Build::prerender()).worker(Worker::new("x").compatibility_date("2026-11-13"));
+                Ok(match DECLARED.with(|d| d.borrow().clone()) {
+                    Some(service_worker) => config.service_worker(service_worker),
+                    None => config,
+                })
+            }
+            DECLARED.with(|d| *d.borrow_mut() = declared);
+            hermet_config::evaluate(&Ctx::with_env("default", []), &hermet_config::Site::new(mode)).unwrap().to_json()
+        }
+        let root = std::env::temp_dir().join(format!("hermet-service-worker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src/pages")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n[package.metadata.hermet.prerender]\nnative = \"x\"\n").unwrap();
+        fs::write(root.join("src/pages/A.html"), "<!doctype html><html><head><title>a</title>{hermet:head}</head><body><p>x</p></body></html>").unwrap();
+        let code = |declared: Option<ServiceWorker>| try_generate_parts(&root, Site::Worker, ConfigSource::Resolved(&config(declared))).unwrap_or_else(|p| panic!("{p:?}")).0;
+        let without = code(None);
+        assert!(without.contains("script-src 'none';") && without.contains("trusted-types 'none'\"") && !without.contains("worker-src") && !without.contains("/sw.js"), "{without}");
+
+        let with = code(Some(ServiceWorker::scope("/guide/")));
+        let script = service_worker::registration_script("/guide/");
+        assert!(with.contains(&format!("<script>{script}</script>").replace('"', "\\\"")), "{with}");
+        assert!(with.contains(&format!("script-src {};", service_worker::registration_hash("/guide/"))), "{with}");
+        assert!(with.contains("require-trusted-types-for 'script'; trusted-types hermet-sw; worker-src 'self'\""), "{with}");
+        assert!(with.contains("fixed_files: &[\"/sw.js\"]"), "{with}");
+
+        let removed = code(Some(ServiceWorker::removed()));
+        assert!(removed.contains("script-src 'none';") && removed.contains("trusted-types 'none'\"") && !removed.contains("serviceWorker"), "{removed}");
+        assert!(removed.contains("fixed_files: &[\"/sw.js\"]"), "{removed}");
     }
 
     /// Config::web_analytics(): the one host of Cloudflare Web Analytics' script joins script-src, and nothing else changes.

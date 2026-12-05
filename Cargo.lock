@@ -321,6 +321,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-offline"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "worker",
+]
+
+[[package]]
 name = "hermet-prerender-refusals"
 version = "0.0.0"
 dependencies = [

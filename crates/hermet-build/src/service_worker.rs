@@ -1,0 +1,667 @@
+//! The site's Service Worker (`Config::service_worker` in cloudflare.rs; Issue #39).
+//!
+//! Hermet writes `/sw.js` itself, in static generation, from the finished pages: after the render program and the
+//! assembly, before the checks and the publication ([`apply`]). A site does not write one. What the Service Worker
+//! stores is decided here, at build time:
+//!
+//! - the generated pages under the scope;
+//! - the same-site files those pages need: the font CSS file and the fonts of `@font-face`, images (`srcset` included),
+//!   Client Island JS, the modules and the JS loaded later that the import map names, icons and the web app manifest.
+//!   Audio and video are not stored.
+//!
+//! Every page, generated or rendered, registers the Service Worker ([`registration_script`]) and its Content Security
+//! Policy allows that ([`page_csp`]): the Worker's pages get both from the build (`crate::generate`), and the generated
+//! pages get them here when they do not have them yet (a render program in a package of its own has no configuration).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+
+use hermet_syntax::{
+    base64, hex,
+    prerender::{resolve, rule_matches, scan, served_url},
+    sha256,
+};
+
+use crate::{json::Json, target::ServiceWorker};
+
+/// The URL the Service Worker is served at. Its place decides the widest scope it can have (`/`).
+pub const SCRIPT_URL: &str = "/sw.js";
+/// The file static generation writes it to, in the public directory.
+pub const SCRIPT_FILE: &str = "sw.js";
+/// The response header a stored page carries the Service Worker's version in.
+pub const VERSION_HEADER: &str = "hermet-sw-version";
+/// The one Trusted Types policy of a site with a Service Worker: it passes only [`SCRIPT_URL`].
+pub const TRUSTED_TYPES_POLICY: &str = "hermet-sw";
+
+const WORKER_JS: &str = include_str!("service_worker/sw.js");
+const REGISTER_JS: &str = include_str!("service_worker/register.js");
+
+/// The inline script that registers the Service Worker with `scope`, once the page has loaded. One form for every page
+/// of the site, so one hash in the policy.
+pub fn registration_script(scope: &str) -> String {
+    let script = REGISTER_JS.trim().replace("__HERMET_SW_SCOPE__", &json_string(scope));
+    assert!(!script.contains("</"), "the registration script containing </ cannot be written directly inside <script>");
+    script
+}
+
+/// The hash of [`registration_script`] as `script-src` lists it (`'sha256-…'`).
+pub fn registration_hash(scope: &str) -> String {
+    format!("'sha256-{}'", base64(&sha256(registration_script(scope).as_bytes())))
+}
+
+/// `csp` with what a page that registers the Service Worker needs: the registration script's hash in `script-src`,
+/// the Trusted Types policy [`TRUSTED_TYPES_POLICY`] in place of `'none'`, and `worker-src 'self'`. A policy that has
+/// them already comes back unchanged.
+pub fn page_csp(csp: &str, script_hash: &str) -> String {
+    csp.split(',').map(|policy| one_policy(policy.trim(), script_hash)).collect::<Vec<_>>().join(", ")
+}
+
+fn one_policy(policy: &str, script_hash: &str) -> String {
+    let mut directives: Vec<String> = policy.split(';').map(|d| d.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|d| !d.is_empty()).collect();
+    let name = |d: &str| d.split(' ').next().unwrap_or("").to_ascii_lowercase();
+    // Only a policy of pages: one that restricts scripts. A policy with neither directive (frame-ancestors alone, say) is left as it is
+    if !directives.iter().any(|d| matches!(name(d).as_str(), "script-src" | "default-src")) {
+        return policy.to_string();
+    }
+    let mut worker_src = false;
+    for d in directives.iter_mut() {
+        let mut words: Vec<&str> = d.split(' ').collect();
+        match name(d).as_str() {
+            "script-src" | "script-src-elem" => {
+                words.retain(|w| !w.eq_ignore_ascii_case("'none'"));
+                if !words.contains(&script_hash) {
+                    words.push(script_hash);
+                }
+            }
+            "trusted-types" => {
+                words.retain(|w| !w.eq_ignore_ascii_case("'none'"));
+                if !words.contains(&TRUSTED_TYPES_POLICY) {
+                    words.push(TRUSTED_TYPES_POLICY);
+                }
+            }
+            "worker-src" => {
+                worker_src = true;
+                continue;
+            }
+            _ => continue,
+        }
+        *d = words.join(" ");
+    }
+    if !worker_src {
+        directives.push("worker-src 'self'".to_string());
+    }
+    directives.join("; ")
+}
+
+/// `html` with the registration script at the end of its `<head>`. `None` when the page has it already, `Err` when
+/// the page has no `</head>` to put it before.
+fn with_registration(html: &str, script: &str) -> Result<Option<String>, String> {
+    if html.contains(script) {
+        return Ok(None);
+    }
+    let Some(at) = html.to_ascii_lowercase().find("</head>") else { return Err("the page has no </head>, so the script that registers the Service Worker cannot be added".to_string()) };
+    Ok(Some(format!("{}<script>{script}</script>{}", &html[..at], &html[at..])))
+}
+
+/// A string as JSON (and as a JavaScript string literal).
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\u003c"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// What one page needs besides its HTML: the paths (relative to the public directory, decoded) its elements name.
+/// Only what a page shows or runs: stylesheets, preloads, icons, the manifest, scripts, the import map's files, images.
+/// Audio and video (`<video src>`, `<audio src>`, `<source src>`) are left out. A path may name no file: the caller
+/// keeps the ones that exist.
+pub fn page_files(url: &str, html: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut add = |value: &str| {
+        if let Some(rel) = resolve(url, value) {
+            found.push(rel);
+        }
+    };
+    for el in scan(html) {
+        let attr = |name: &str| el.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        match el.name.as_str() {
+            "link" => {
+                const RELS: [&str; 7] = ["stylesheet", "preload", "modulepreload", "icon", "apple-touch-icon", "mask-icon", "manifest"];
+                let wanted = attr("rel").is_some_and(|rel| rel.split_ascii_whitespace().any(|r| RELS.iter().any(|w| r.eq_ignore_ascii_case(w))));
+                // A preload of audio or video is not stored, like the file itself
+                let media = attr("as").is_some_and(|a| ["audio", "video", "track"].iter().any(|m| a.trim().eq_ignore_ascii_case(m)));
+                if let (true, false, Some(href)) = (wanted, media, attr("href")) {
+                    add(href);
+                }
+            }
+            "script" => {
+                if let Some(src) = attr("src") {
+                    add(src);
+                } else if attr("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("importmap")) {
+                    for value in el.content.as_deref().map(import_map_urls).unwrap_or_default() {
+                        add(&value);
+                    }
+                }
+            }
+            "style" => {
+                for value in el.content.as_deref().map(css_urls).unwrap_or_default() {
+                    add(&value);
+                }
+            }
+            "img" => {
+                if let Some(src) = attr("src") {
+                    add(src);
+                }
+                for value in attr("srcset").map(srcset_urls).unwrap_or_default() {
+                    add(&value);
+                }
+            }
+            // <source srcset> is an image of <picture>; <source src> is audio or video
+            "source" => {
+                for value in attr("srcset").map(srcset_urls).unwrap_or_default() {
+                    add(&value);
+                }
+            }
+            "video" => {
+                if let Some(poster) = attr("poster") {
+                    add(poster);
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The URLs of a `srcset`: the first word of each candidate (`a.png 1x, b.png 2x`).
+fn srcset_urls(srcset: &str) -> Vec<String> {
+    srcset.split(',').filter_map(|candidate| candidate.split_ascii_whitespace().next()).map(str::to_string).collect()
+}
+
+/// The URLs an import map names: the values of `imports` and the keys of `integrity` (Client Island JS that is loaded
+/// later is there by its integrity alone).
+fn import_map_urls(map: &str) -> Vec<String> {
+    let Some(json) = Json::parse(map) else { return Vec::new() };
+    let fields = |key: &str| match json.get(key) {
+        Some(Json::Obj(fields)) => fields.clone(),
+        _ => Vec::new(),
+    };
+    fields("imports").into_iter().filter_map(|(_, v)| v.str().map(str::to_string)).chain(fields("integrity").into_iter().map(|(k, _)| k)).collect()
+}
+
+/// The arguments of every `url(…)` in a stylesheet, quoted or not. Hermet's CSS has them only in `@font-face`.
+fn css_urls(css: &str) -> Vec<String> {
+    let lower = css.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("url(") {
+        let start = from + at + 4;
+        let Some(len) = css[start..].find(')') else { break };
+        let value = css[start..start + len].trim().trim_matches(|c| c == '"' || c == '\'');
+        if !value.is_empty() && !value.to_ascii_lowercase().starts_with("data:") {
+            out.push(value.to_string());
+        }
+        from = start + len;
+    }
+    out
+}
+
+/// The icons a web app manifest names (`icons[].src`).
+fn manifest_urls(manifest: &str) -> Vec<String> {
+    let Some(json) = Json::parse(manifest) else { return Vec::new() };
+    json.get("icons").map(|icons| icons.list().iter().filter_map(|icon| icon.get("src").and_then(Json::str).map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// Whether the file at `rel` was written by the build under a name that carries a hash of its contents
+/// (`static/img/logo.0123456789abcdef.png`, `assets/menu.0123456789abcdef.js`): its contents never change under that URL.
+fn hashed_name(rel: &str) -> bool {
+    if !(rel.starts_with("static/") || rel.starts_with("assets/")) {
+        return false;
+    }
+    let name = rel.rsplit('/').next().unwrap_or("");
+    let mut parts = name.rsplitn(3, '.');
+    let (Some(ext), Some(hash), Some(stem)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    !ext.is_empty() && !stem.is_empty() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What the Service Worker of one build stores.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Stored {
+    /// The generated pages under the scope: their URLs
+    pub pages: Vec<String>,
+    /// Files whose URL carries a hash of their contents: URL and SHA-256 (hex)
+    pub hashed: Vec<(String, String)>,
+    /// Files at a fixed URL: URL and SHA-256 (hex)
+    pub fixed: Vec<(String, String)>,
+}
+
+/// What [`apply`] did, for the progress line.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// A Service Worker of `scope` and `version` that stores this many pages and files
+    Stores { scope: String, version: String, pages: usize, files: usize },
+    /// The Service Worker that removes itself
+    Removes,
+}
+
+impl Applied {
+    pub fn line(&self) -> String {
+        match self {
+            Applied::Stores { scope, version, pages, files } => format!("Service Worker: /sw.js (scope {scope}, version {version}) stores {pages} generated pages and {files} files they need"),
+            Applied::Removes => "Service Worker: /sw.js removes the Service Worker registered before (ServiceWorker::removed)".to_string(),
+        }
+    }
+}
+
+/// Writes the Service Worker into the output of static generation (`out`, the temporary directory of the finished
+/// pages), before the checks and the publication. `public` is the public directory the build wrote (`static/`,
+/// `public/`, Client Island JS).
+///
+/// With a scope: every page gets the registration script and its `_headers` rule the policy that allows it, when they
+/// are not there yet; the pages under the scope and the files they need are listed; `/sw.js` is written with the list;
+/// the listed pages' `_headers` rules get the version header; and `/sw.js` gets its own rule.
+/// Removed: `/sw.js` is the Service Worker that removes itself, with its rule; the pages are left as they are.
+pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Applied, String> {
+    if out.join(SCRIPT_FILE).exists() || public.join(SCRIPT_FILE).exists() {
+        return Err(format!("{SCRIPT_URL} is already there (written by the render program, the assembly or public/). The site declares a Service Worker (Config::service_worker), and Hermet writes {SCRIPT_URL} itself: remove that file"));
+    }
+    let headers_file = out.join("_headers");
+    let mut headers = fs::read_to_string(&headers_file).unwrap_or_default();
+    let current_headers = fs::read_to_string(public.join("_headers")).unwrap_or_default();
+    let ServiceWorker::Scope(scope) = declared else {
+        fs::write(out.join(SCRIPT_FILE), worker_js("removed", None, &Stored::default())).map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
+        push_rule(&mut headers, &script_rule());
+        fs::write(&headers_file, headers).map_err(|e| format!("cannot write _headers: {e}"))?;
+        return Ok(Applied::Removes);
+    };
+
+    let mut files = Vec::new();
+    crate::prerender::walk(out, out, &mut files)?;
+    // Every generated page registers the Service Worker, in the scope or not
+    let script = registration_script(scope);
+    let mut pages: BTreeMap<String, String> = BTreeMap::new();
+    for rel in &files {
+        let Some(url) = served_url(rel) else { continue };
+        let file = out.join(rel);
+        // A file that is not UTF-8 is left for the checks to report
+        let Ok(html) = fs::read_to_string(&file) else { continue };
+        let html = match with_registration(&html, &script).map_err(|e| format!("{url}: {e}"))? {
+            Some(page) => {
+                fs::write(&file, &page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+                page
+            }
+            None => html,
+        };
+        pages.insert(url, html);
+    }
+    let all: Vec<&str> = pages.keys().map(String::as_str).collect();
+    headers = map_page_rules(&headers, &all, &|name, value| name.eq_ignore_ascii_case("content-security-policy").then(|| page_csp(value, &registration_hash(scope))));
+
+    // The pages under the scope, and the files they need that are in the output or in the public directory
+    let read = |rel: &str| fs::read(out.join(rel)).or_else(|_| fs::read(public.join(rel))).ok();
+    let mut stored = Stored::default();
+    let mut needed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut hash_input = String::new();
+    for (url, html) in pages.iter().filter(|(url, _)| url.starts_with(scope.as_str())) {
+        stored.pages.push(url.clone());
+        hash_input.push_str(&format!("page {url} {}\n", hex(&sha256(html.as_bytes()))));
+        let mut wanted = page_files(url, html);
+        while let Some(rel) = wanted.pop() {
+            // A page is stored as a page (or not at all, outside the scope), never as a file of another page
+            if needed.contains_key(&rel) || rel == SCRIPT_FILE || served_url(&rel).is_some() {
+                continue;
+            }
+            let Some(bytes) = read(&rel) else { continue };
+            let file_url = format!("/{rel}");
+            let lower = rel.to_ascii_lowercase();
+            let text = || String::from_utf8_lossy(&bytes).into_owned();
+            // What a stored file names in turn: the fonts of a stylesheet, the icons of a web app manifest
+            let more = if lower.ends_with(".css") {
+                css_urls(&text())
+            } else if lower.ends_with(".webmanifest") {
+                manifest_urls(&text())
+            } else {
+                Vec::new()
+            };
+            wanted.extend(more.iter().filter_map(|value| resolve(&file_url, value)));
+            needed.insert(rel, bytes);
+        }
+    }
+    for (rel, bytes) in &needed {
+        let sum = hex(&sha256(bytes));
+        // A hash in the name counts only for a file the build wrote: one the render program or the assembly placed is in the output
+        let hashed = hashed_name(rel) && !out.join(rel).exists();
+        hash_input.push_str(&format!("{} /{rel} {sum}\n", if hashed { "hashed" } else { "fixed" }));
+        if hashed { &mut stored.hashed } else { &mut stored.fixed }.push((format!("/{rel}"), sum));
+    }
+    // The version: the scope, the Service Worker's code, every stored page and file, and the headers they are served
+    // with (the pages' policy among them), before the version header is written into them
+    let version = hex(&sha256(format!("{WORKER_JS}\n{scope}\n{hash_input}\n{current_headers}\n{headers}").as_bytes()))[..16].to_string();
+    fs::write(out.join(SCRIPT_FILE), worker_js(&version, Some(scope), &stored)).map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
+
+    let listed: Vec<&str> = stored.pages.iter().map(String::as_str).collect();
+    headers = with_version_header(&headers, &listed, &version);
+    push_rule(&mut headers, &script_rule());
+    fs::write(&headers_file, headers).map_err(|e| format!("cannot write _headers: {e}"))?;
+    Ok(Applied::Stores { scope: scope.clone(), version, pages: stored.pages.len(), files: stored.hashed.len() + stored.fixed.len() })
+}
+
+/// The `_headers` rule of `/sw.js`: looked up again at every check for an update (so a new version and the removal
+/// reach the browser), never taken for another type, and allowed to fetch from its own site only.
+pub fn script_rule() -> String {
+    format!("{SCRIPT_URL}\n  Cache-Control: no-cache\n  X-Content-Type-Options: nosniff\n  Content-Security-Policy: default-src 'none'; connect-src 'self'\n")
+}
+
+fn push_rule(headers: &mut String, rule: &str) {
+    if !headers.is_empty() && !headers.ends_with('\n') {
+        headers.push('\n');
+    }
+    headers.push_str(rule);
+}
+
+/// The Service Worker's code for one build. `scope` is `None` for the one that removes itself.
+fn worker_js(version: &str, scope: Option<&str>, stored: &Stored) -> String {
+    let list = |items: &[String]| format!("[{}]", items.iter().map(|i| json_string(i)).collect::<Vec<_>>().join(","));
+    let pairs = |items: &[(String, String)]| format!("[{}]", items.iter().map(|(url, sum)| format!("[{},{}]", json_string(url), json_string(sum))).collect::<Vec<_>>().join(","));
+    let filled = [
+        ("\"__HERMET_SW_VERSION__\"", json_string(version)),
+        ("__HERMET_SW_SCOPE__", scope.map(json_string).unwrap_or_else(|| "null".to_string())),
+        ("__HERMET_SW_PAGES__", list(&stored.pages)),
+        ("__HERMET_SW_HASHED__", pairs(&stored.hashed)),
+        ("__HERMET_SW_FIXED__", pairs(&stored.fixed)),
+    ];
+    let mut js = WORKER_JS.to_string();
+    for (mark, value) in filled {
+        assert_eq!(js.matches(mark).count(), 1, "the Service Worker's code has {mark} once");
+        js = js.replace(mark, &value);
+    }
+    js
+}
+
+/// Whether a `_headers` line starts a rule (a URL line), as Wrangler reads it: the line without surrounding whitespace
+/// starts with `/` or is a full URL.
+fn rule_line(line: &str) -> Option<&str> {
+    let line = line.trim();
+    (line.starts_with('/') || line.contains("://")).then_some(line)
+}
+
+/// `headers` with the header lines of the rules that apply to one of `pages` rewritten: `change(name, value)` gives the
+/// new value, or `None` to keep the line.
+fn map_page_rules(headers: &str, pages: &[&str], change: &dyn Fn(&str, &str) -> Option<String>) -> String {
+    let mut applies = false;
+    let mut out = String::new();
+    for line in headers.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        if let Some(url) = rule_line(body) {
+            applies = pages.iter().any(|page| url == *page || rule_matches(url, page));
+        } else if applies && !body.trim().starts_with(['#', '!']) {
+            if let Some((name, value)) = body.split_once(':') {
+                if let Some(new) = change(name.trim(), value.trim()) {
+                    let indent = &body[..body.len() - body.trim_start().len()];
+                    out.push_str(&format!("{indent}{}: {new}{}", name.trim(), &line[body.len()..]));
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// `headers` with the version header in the rule of each of `pages`: at the end of the rule written for exactly that
+/// URL, or in a new rule when the page has none of its own (its headers come from a pattern).
+fn with_version_header(headers: &str, pages: &[&str], version: &str) -> String {
+    let header = format!("  {VERSION_HEADER}: {version}\n");
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut out = String::new();
+    // The rule being read is one of the pages' own, and the header has not been written into it yet
+    let mut open = false;
+    let close = |out: &mut String, open: &mut bool| {
+        if *open {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&header);
+            *open = false;
+        }
+    };
+    for line in headers.split_inclusive('\n') {
+        if let Some(url) = rule_line(line) {
+            close(&mut out, &mut open);
+            if let Some(page) = pages.iter().find(|page| **page == url) {
+                // Two rules for one URL: the header goes into the first
+                open = seen.insert(*page);
+            }
+        }
+        out.push_str(line);
+    }
+    close(&mut out, &mut open);
+    for page in pages.iter().filter(|page| !seen.contains(**page)) {
+        push_rule(&mut out, &format!("{page}\n{header}"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "'sha256-X'";
+
+    #[test]
+    fn the_policy_of_a_page_that_registers() {
+        // Hermet's policy: the hash joins script-src, the policy replaces 'none', worker-src is added
+        let csp = "default-src 'none'; script-src 'sha256-A'; style-src 'sha256-B'; connect-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'";
+        let with = page_csp(csp, HASH);
+        assert_eq!(with, "default-src 'none'; script-src 'sha256-A' 'sha256-X'; style-src 'sha256-B'; connect-src 'self'; require-trusted-types-for 'script'; trusted-types hermet-sw; worker-src 'self'");
+        // Unchanged when it is there already
+        assert_eq!(page_csp(&with, HASH), with);
+        // A page without scripts until now
+        assert_eq!(page_csp("default-src 'none'; script-src 'none'; trusted-types 'none'", HASH), "default-src 'none'; script-src 'sha256-X'; trusted-types hermet-sw; worker-src 'self'");
+        // A policy of the site's own beside it that does not restrict scripts is left alone; a worker-src the site wrote is kept
+        assert_eq!(page_csp("frame-ancestors 'none', default-src 'none'; script-src 'none'; worker-src 'none'", HASH), "frame-ancestors 'none', default-src 'none'; script-src 'sha256-X'; worker-src 'none'");
+    }
+
+    #[test]
+    fn the_registration_script() {
+        let script = registration_script("/guide/");
+        assert!(script.contains("{scope:\"/guide/\"}") && script.contains("createPolicy(\"hermet-sw\"") && !script.contains('\n'), "{script}");
+        assert_eq!(registration_hash("/guide/"), format!("'sha256-{}'", base64(&sha256(script.as_bytes()))));
+        assert_ne!(registration_hash("/guide/"), registration_hash("/"));
+        let page = "<!doctype html><html><head><title>x</title></HEAD><body></body></html>";
+        let with = with_registration(page, &script).unwrap().unwrap();
+        assert_eq!(with, format!("<!doctype html><html><head><title>x</title><script>{script}</script></HEAD><body></body></html>"));
+        // Not twice
+        assert_eq!(with_registration(&with, &script), Ok(None));
+        assert!(with_registration("<p>no head</p>", &script).unwrap_err().contains("no </head>"));
+    }
+
+    #[test]
+    fn what_a_page_needs() {
+        let html = r#"<!doctype html><html><head>
+<link rel="stylesheet" href="/static/fonts.0123456789abcdef.css">
+<link rel="preload" as="style" href="/static/other.css">
+<link rel="preload" as="video" href="/static/film.mp4">
+<link rel="icon" href="/favicon.svg"><link rel="manifest" href="/manifest.webmanifest">
+<link rel="canonical" href="/guide/a/"><link rel="alternate" href="/feed.xml">
+<script type="importmap">{"imports":{"uplot":"/assets/uplot.0123456789abcdef.js"},"integrity":{"/assets/uplot.0123456789abcdef.js":"sha256-a","/assets/later.0123456789abcdef.js":"sha256-b"}}</script>
+<script type="module" src="/assets/menu.0123456789abcdef.js"></script>
+<style>@font-face{font-family:x;src:url("/static/fonts/x.0123456789abcdef.woff2") format("woff2")}</style>
+</head><body>
+<img src="/static/img/a.0123456789abcdef.png" srcset="/static/img/a.0123456789abcdef.png 1x, b.png 2x">
+<picture><source srcset="/c.avif"><img src="../d.png"></picture>
+<video poster="/poster.png" src="/static/film.mp4"><source src="/static/film.webm"></video>
+<audio src="/static/sound.mp3"></audio>
+<img src="https://example.com/e.png"><a href="/guide/b/">b</a>
+</body></html>"#;
+        let mut found = page_files("/guide/a/", html);
+        found.sort();
+        found.dedup();
+        assert_eq!(
+            found,
+            [
+                "assets/later.0123456789abcdef.js",
+                "assets/menu.0123456789abcdef.js",
+                "assets/uplot.0123456789abcdef.js",
+                "c.avif",
+                "favicon.svg",
+                "guide/a/b.png",
+                "guide/d.png",
+                "manifest.webmanifest",
+                "poster.png",
+                "static/fonts.0123456789abcdef.css",
+                "static/fonts/x.0123456789abcdef.woff2",
+                "static/img/a.0123456789abcdef.png",
+                "static/other.css",
+            ]
+        );
+        assert_eq!(css_urls("@font-face{src:url(\"a.woff2\"),url('b.woff'),URL( c.woff2 ),url(data:font/woff2;base64,AA)}"), ["a.woff2", "b.woff", "c.woff2"]);
+        assert_eq!(manifest_urls(r#"{"name":"x","icons":[{"src":"/icons/a.png","sizes":"192x192"},{"src":"icons/b.png"},{"sizes":"1x1"}]}"#), ["/icons/a.png", "icons/b.png"]);
+        assert!(manifest_urls("not json").is_empty() && import_map_urls("not json").is_empty());
+    }
+
+    #[test]
+    fn names_with_a_hash() {
+        for yes in ["static/img/logo.0123456789abcdef.png", "assets/menu.0123456789abcdef.js", "static/fonts.0123456789abcdef.css", "static/a.b.0123456789abcdef.woff2"] {
+            assert!(hashed_name(yes), "{yes}");
+        }
+        for no in ["logo.0123456789abcdef.png", "static/logo.png", "static/logo.0123456789abcdeg.png", "static/logo.0123456789abcde.png", "static/.0123456789abcdef.png", "assets/0123456789abcdef.js"] {
+            assert!(!hashed_name(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn page_rules_get_the_policy_and_the_version() {
+        let headers = "/assets/*\n  Cache-Control: immutable\n/a/\n  content-security-policy: default-src 'none'; script-src 'none'\n  x-content-type-options: nosniff\n/blog/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'\n/*.svg\n  Content-Security-Policy: default-src 'none'; sandbox\n";
+        let change = |name: &str, value: &str| name.eq_ignore_ascii_case("content-security-policy").then(|| page_csp(value, HASH));
+        let with = map_page_rules(headers, &["/a/", "/blog/x/"], &change);
+        // The page's own rule and the pattern that applies to a page; not the rules of other files
+        assert_eq!(
+            with,
+            "/assets/*\n  Cache-Control: immutable\n/a/\n  content-security-policy: default-src 'none'; script-src 'sha256-X'; worker-src 'self'\n  x-content-type-options: nosniff\n/blog/*\n  Content-Security-Policy: default-src 'none'; script-src 'sha256-X'; worker-src 'self'\n/*.svg\n  Content-Security-Policy: default-src 'none'; sandbox\n"
+        );
+        // The version goes to the end of the page's own rule; a page without one gets a rule
+        let versioned = with_version_header("/a/\n  x: 1\n/b/\n  x: 2", &["/a/", "/b/", "/c/"], "v1");
+        assert_eq!(versioned, "/a/\n  x: 1\n  hermet-sw-version: v1\n/b/\n  x: 2\n  hermet-sw-version: v1\n/c/\n  hermet-sw-version: v1\n");
+        assert_eq!(with_version_header("/a/\n  x: 1\n/a/\n  y: 1\n", &["/a/"], "v1"), "/a/\n  x: 1\n  hermet-sw-version: v1\n/a/\n  y: 1\n");
+    }
+
+    /// A finished output and a public directory: two pages under /docs/, one outside, a rule for each (as
+    /// `write_prerendered` writes them), a font CSS file with its font, an image of static/ and one of public/.
+    fn site(name: &str, csp: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("hermet-sw-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (out, public) = (root.join("out"), root.join("public"));
+        let put = |dir: &Path, rel: &str, text: &str| {
+            let file = dir.join(rel);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        };
+        let page = |title: &str| format!("<!doctype html><html><head><title>{title}</title><link rel=\"stylesheet\" href=\"/static/fonts.0123456789abcdef.css\"></head><body><img src=\"/static/img/a.0123456789abcdef.png\"><img src=\"/logo.svg\"><img src=\"/missing.png\"><a href=\"/docs/b/\">b</a></body></html>");
+        put(&out, "index.html", &page("home"));
+        put(&out, "docs/a/index.html", &page("a"));
+        put(&out, "docs/b/index.html", &page("b"));
+        put(&out, "_headers", &["/", "/docs/a/", "/docs/b/"].map(|url| format!("{url}\n  content-security-policy: {csp}\n  x-content-type-options: nosniff\n")).concat());
+        put(&public, "static/fonts.0123456789abcdef.css", "@font-face{font-family:x;src:url(\"/static/fonts/x.0123456789abcdef.woff2\")}");
+        put(&public, "static/fonts/x.0123456789abcdef.woff2", "font");
+        put(&public, "static/img/a.0123456789abcdef.png", "image");
+        put(&public, "logo.svg", "<svg/>");
+        put(&public, "_headers", "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+        (out, public)
+    }
+
+    const CSP: &str = "default-src 'none'; script-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
+
+    #[test]
+    fn static_generation_writes_the_service_worker() {
+        let (out, public) = site("scope", CSP);
+        let applied = apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let Applied::Stores { scope, version, pages, files } = &applied else { panic!("{applied:?}") };
+        assert_eq!((scope.as_str(), *pages, *files), ("/docs/", 2, 4), "{applied:?}");
+        assert!(applied.line().contains("scope /docs/") && applied.line().contains("2 generated pages and 4 files"), "{}", applied.line());
+        // /sw.js: the pages under the scope, the files they need (the font through the CSS file), by kind; not the page outside, not the missing file
+        let js = fs::read_to_string(out.join("sw.js")).unwrap();
+        assert!(js.contains(&format!("const VERSION = \"{version}\";")) && js.contains("const SCOPE = \"/docs/\";") && js.contains(r#"const PAGES = new Set(["/docs/a/","/docs/b/"]);"#), "{js}");
+        let hashed = js.lines().find(|l| l.starts_with("const HASHED")).unwrap();
+        assert!(["/static/fonts.0123456789abcdef.css", "/static/fonts/x.0123456789abcdef.woff2", "/static/img/a.0123456789abcdef.png"].iter().all(|f| hashed.contains(f)) && !hashed.contains("logo"), "{hashed}");
+        let fixed = js.lines().find(|l| l.starts_with("const FIXED")).unwrap();
+        assert_eq!(fixed, format!("const FIXED = new Map([[\"/logo.svg\",\"{}\"]]);", hex(&sha256(b"<svg/>"))));
+        // Every page registers, in the scope or not, and its rule's policy allows it
+        let script = registration_script("/docs/");
+        for file in ["index.html", "docs/a/index.html", "docs/b/index.html"] {
+            assert_eq!(fs::read_to_string(out.join(file)).unwrap().matches(&format!("<script>{script}</script></head>")).count(), 1, "{file}");
+        }
+        let headers = fs::read_to_string(out.join("_headers")).unwrap();
+        let policy = format!("content-security-policy: default-src 'none'; script-src {}; require-trusted-types-for 'script'; trusted-types hermet-sw; worker-src 'self'", registration_hash("/docs/"));
+        assert_eq!(headers.matches(&policy).count(), 3, "{headers}");
+        // The version header: in the rules of the stored pages only. /sw.js has its rule
+        let stored_rule = |url: &str| format!("{url}\n  {policy}\n  x-content-type-options: nosniff\n  hermet-sw-version: {version}\n");
+        assert!(headers.contains(&stored_rule("/docs/a/")) && headers.contains(&stored_rule("/docs/b/")) && headers.matches("hermet-sw-version").count() == 2, "{headers}");
+        assert!(headers.ends_with(&script_rule()) && script_rule().starts_with("/sw.js\n  Cache-Control: no-cache\n"), "{headers}");
+
+        // The same site again is the same version; another policy, another image at the same URL or another scope is another
+        let again = |name: &str, csp: &str, scope: &str, change: &dyn Fn(&Path)| {
+            let (out, public) = site(name, csp);
+            change(&public);
+            match apply(&out, &public, &ServiceWorker::Scope(scope.to_string())).unwrap() {
+                Applied::Stores { version, .. } => version,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(&again("same", CSP, "/docs/", &|_| {}), version);
+        assert_ne!(&again("policy", &format!("{CSP}; img-src 'self'"), "/docs/", &|_| {}), version);
+        assert_ne!(&again("image", CSP, "/docs/", &|public| fs::write(public.join("logo.svg"), "<svg></svg>").unwrap()), version);
+        assert_ne!(&again("whole", CSP, "/", &|_| {}), version);
+
+        // A page that has the script already (rendered by the site's own package, whose head carries it) is not given a second one
+        let (out, public) = site("twice", CSP);
+        let with = fs::read_to_string(out.join("docs/a/index.html")).unwrap().replace("</head>", &format!("<script>{script}</script></head>"));
+        fs::write(out.join("docs/a/index.html"), &with).unwrap();
+        apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        assert_eq!(fs::read_to_string(out.join("docs/a/index.html")).unwrap(), with);
+    }
+
+    #[test]
+    fn the_removal_and_a_file_already_there() {
+        let (out, public) = site("removed", CSP);
+        let pages = fs::read_to_string(out.join("docs/a/index.html")).unwrap();
+        let headers = fs::read_to_string(out.join("_headers")).unwrap();
+        assert_eq!(apply(&out, &public, &ServiceWorker::Removed), Ok(Applied::Removes));
+        // /sw.js stores nothing and has no scope; the pages and their rules are as they were
+        let js = fs::read_to_string(out.join("sw.js")).unwrap();
+        assert!(js.contains("const SCOPE = null;") && js.contains("const PAGES = new Set([]);"), "{js}");
+        assert_eq!(fs::read_to_string(out.join("docs/a/index.html")).unwrap(), pages);
+        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), format!("{headers}{}", script_rule()));
+        // A /sw.js of the site's own stops the build, wherever it is
+        let e = apply(&out, &public, &ServiceWorker::Removed).unwrap_err();
+        assert!(e.contains("/sw.js is already there") && e.contains("Hermet writes /sw.js itself"), "{e}");
+        let (out, public) = site("own", CSP);
+        fs::write(public.join("sw.js"), "").unwrap();
+        assert!(apply(&out, &public, &ServiceWorker::Scope("/".to_string())).unwrap_err().contains("/sw.js is already there"));
+    }
+
+    #[test]
+    fn the_worker_s_code() {
+        let stored = Stored { pages: vec!["/".into(), "/a \"b\"/".into()], hashed: vec![("/assets/x.0123456789abcdef.js".into(), "aa".into())], fixed: vec![("/logo.png".into(), "bb".into())] };
+        let js = worker_js("0123456789abcdef", Some("/"), &stored);
+        assert!(js.contains("const VERSION = \"0123456789abcdef\";") && js.contains("const SCOPE = \"/\";"), "{js}");
+        assert!(js.contains(r#"const PAGES = new Set(["/","/a \"b\"/"]);"#), "{js}");
+        assert!(js.contains(r#"const HASHED = new Map([["/assets/x.0123456789abcdef.js","aa"]]);"#) && js.contains(r#"const FIXED = new Map([["/logo.png","bb"]]);"#), "{js}");
+        assert!(!js.contains("__HERMET_SW_") && !js.contains("self.skipWaiting") && !js.contains("clients.claim"), "{js}");
+        let removal = worker_js("removed", None, &Stored::default());
+        assert!(removal.contains("const SCOPE = null;") && removal.contains("new Set([])"), "{removal}");
+    }
+}

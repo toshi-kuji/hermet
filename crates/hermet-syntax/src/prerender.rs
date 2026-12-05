@@ -477,9 +477,10 @@ fn answered_urls(rel: &str) -> (Vec<String>, Option<String>) {
     (v, Some(url))
 }
 
-/// Headers allowed in folded rules: only the 4 Hermet adds to page responses (same as the Gate and `write_prerendered`). Rules with headers the site
-/// added in middleware (`permissions-policy` etc.) are not folded (to limit headers that can be attached to redirects to these 4).
-pub const FOLDABLE_HEADERS: [&str; 4] = ["content-security-policy", "x-content-type-options", "referrer-policy", "cache-control"];
+/// Headers allowed in folded rules: only the ones Hermet adds to page responses (the 4 of the Gate and `write_prerendered`, and the version of
+/// the site's Service Worker that static generation writes into the rules of the pages it stores). Rules with headers the site
+/// added in middleware (`permissions-policy` etc.) are not folded (to limit headers that can be attached to redirects to these).
+pub const FOLDABLE_HEADERS: [&str; 5] = ["content-security-policy", "x-content-type-options", "referrer-policy", "cache-control", "hermet-sw-version"];
 
 /// Redirect sources in `_redirects` (fixed URLs only; in the form matched against rules when serving = the normalized, still-encoded path). As in Wrangler 4.162.0's parseRedirects, a trailing ` # …`
 /// is dropped, `/` is prepended if missing, and the same normalization as `_headers` URLs is applied (drop from `?` and `#`, collapse `.` and `..`)
