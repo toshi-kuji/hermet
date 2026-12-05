@@ -68,7 +68,7 @@
       <section class="qa" id="fit">
         <h3><a class="anchor" href="#fit">What kind of site is Hermet for?</a></h3>
         <p>A site whose pages hold text that is the same for everyone and parts that differ per person: a product description and a cart, an article and a signed-in name.</p>
-        <p>On a product page, the description is shared HTML and is cached. The cart is a Server Island: it is rendered for the person who asked and arrives in the same response. The text arrives fast, and nothing about one person goes into the cache.</p>
+        <p>On a product page, the description is shared HTML and is cached. The cart is a Server Island: it is rendered for the person who asked and arrives in the same response. The text arrives fast, and the cart stays out of the shared cache.</p>
         <p class="more">More: <a href="/guide/what">What Hermet is</a>.</p>
       </section>
       <section class="qa" id="workers-only">
@@ -105,7 +105,7 @@
       </section>
       <section class="qa" id="cache-update">
         <h3><a class="anchor" href="#cache-update">When does the cache change after I update an article?</a></h3>
-        <p>You choose per page, in the manifest. <code>.cache(Cache::Ttl(seconds))</code> states how stale the page may be. To show a change at once, the form handler that changed the data purges the cached pages the change affects.</p>
+        <p>You choose per page, in the manifest. <code>.cache(Cache::Ttl(seconds))</code> states how stale the page may be. To show a change before that time is up, the form handler that changed the data purges the cached pages the change affects. A purge can take several seconds to reach every data center, and one that is rate-limited is done later, so a visitor may still get the earlier HTML for a short while.</p>
         <p>A page that may never be stale uses <code>.cache(Cache::None)</code> and is rendered every time. A page that changes only when you deploy uses <code>.until_deploy()</code>.</p>
         <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/forms">Forms and APIs</a>.</p>
       </section>
@@ -118,7 +118,7 @@
       <section class="qa" id="routes">
         <h3><a class="anchor" href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></h3>
         <p>In Hermet, writing a route also decides who may share that page's HTML. The manifest (<code>src/manifest.rs</code>) holds, in one place and beside the URL, the kind of entry point (page, form, API), the cache setting (<code>.cache(…)</code>; a page without one stops the build), whether the page is for members only (<code>only_for</code>), and whether it is generated at build time (<code>.prerender(…)</code>). The place of a file cannot say these.</p>
-        <p>Because they are in one place, the build can check them together: two routes of the same shape, reserved paths such as <code>/assets/</code>, a route at the URL of a file in <code>public/</code>, static generation of a page with a Server Island, and the arguments of <code>load</code> against the member types. Middleware cannot return a body, so no content leaves without going through the manifest. The list of generated pages and <code>sitemap.xml</code> come from the manifest too.</p>
+        <p>Because they are in one place, Hermet can check them together, when the site is compiled, at static generation, or when the Worker starts: two routes of the same shape, reserved paths such as <code>/assets/</code>, a route at the URL of a file in <code>public/</code>, static generation of a page with a Server Island, and the arguments of <code>load</code> against the member types. Middleware cannot return a body, so no content leaves without going through the manifest. The list of generated pages and <code>sitemap.xml</code> come from the manifest too.</p>
         <p>The order between routes that match the same path is a written rule, not a naming convention: <code>/docs/search</code> wins over <code>/docs/&#123;slug}</code>.</p>
         <p>A page's Rust and HTML are in <code>src/pages/</code>, but the URL does not come from the file name. Moving a file does not change a URL; one line of the manifest does.</p>
         <p class="more">More: <a href="/guide/pages">Writing pages</a>.</p>
@@ -127,7 +127,7 @@
         <h3><a class="anchor" href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></h3>
         <p>Cloudflare is moving to configuration written as code (<code>cloudflare.config.ts</code> of the Cloudflare CLI), and <code>cloudflare.rs</code> follows that shape: the same settings, in the same places, under the same names in Rust's spelling. Someone who has read Cloudflare's documentation finds each setting where it says. What is sent to Cloudflare is the same either way.</p>
         <p>It is Rust and not TypeScript because the site is Rust: the configuration does not need Node.js.</p>
-        <p>Being code, it can also be checked by the build. D1, KV and R2 are named by typed constants, so passing a KV binding to the name of a D1 database does not compile. Cloudflare generates TypeScript types from its configuration for the same purpose.</p>
+        <p>Being code, it can also be checked by the build. Bindings such as D1, KV, R2, email and Rate Limiting are named by typed constants, so passing a KV binding to the name of a D1 database does not compile. Cloudflare generates TypeScript types from its configuration for the same purpose.</p>
         <p class="more">More: <a href="/guide/deploy">Deploying</a>.</p>
       </section>
       <section class="qa" id="no-orm">
@@ -172,7 +172,7 @@
       <section class="qa" id="libraries">
         <h3><a class="anchor" href="#libraries">There is no npm. Can I use a JavaScript library, such as a chart or an editor?</a></h3>
         <p>Yes. Put the library's <code>.js</code> file in <code>src/modules/</code>: each file there is one ES module, and a Client Island loads it with <code>import("uplot")</code>. Hermet's Content-Security-Policy allows scripts by hash only, so the build writes the file's hash (<code>integrity</code>) into the import map.</p>
-        <p>Write <code>import("name")</code>. A static <code>import … from</code> is stopped by Safari under that policy, so the build refuses it. For a heavy library, <code>load="hover"</code> or <code>load="visible"</code> on the Client Island keeps the file from loading until it is needed.</p>
+        <p>Write <code>import("name")</code>. A static <code>import … from</code> is stopped by Safari under that policy, so the build refuses it. For a heavy library, a <code>load</code> attribute on the Client Island, such as <code>load="hover"</code> or <code>load="visible"</code>, keeps the file from loading until it is needed.</p>
         <p class="more">More: <a href="/guide/client">Client Islands</a>.</p>
       </section>
       <section class="qa" id="build-time">
@@ -190,13 +190,13 @@
       <h2 class="a-group">Hermet and other frameworks</h2>
       <section class="qa" id="astro">
         <h3><a class="anchor" href="#astro">How is this different from Astro's server islands?</a></h3>
-        <p>The idea is close. In Astro, the page is first shown with fallback content, and after it loads, a script in the browser fetches each island from a URL of its own with a GET request.</p>
-        <p>In Hermet, the server sends the shared HTML first and then streams the Server Islands in the same response. There is no second request.</p>
+        <p>The idea is close. In Astro, the page is first shown with fallback content, and after it loads, the browser makes a separate request for each island (<a href="https://docs.astro.build/en/guides/server-islands/">Astro's Server Islands guide</a>).</p>
+        <p>In Hermet, the server sends the shared HTML first and then streams the Server Islands in the same response. The browser makes no second request.</p>
       </section>
       <section class="qa" id="rust-frameworks">
         <h3><a class="anchor" href="#rust-frameworks">How is this different from Leptos, Dioxus and Yew?</a></h3>
         <p>They let you write the screen that runs in the browser in Rust, compiled to WebAssembly, and they can also render on the server and hydrate in the browser. Leptos has islands too, and sends only the islands to the browser as WebAssembly.</p>
-        <p>Hermet runs Rust only on the server. A page is HTML, and no WebAssembly is sent to the browser. The main difference is where the parts per person are made: Hermet makes them on the server, apart from the shared cache.</p>
+        <p>Hermet runs Rust only on the server, and a page is HTML. What you can observe is one response: Hermet streams the HTML made for one person after the cached shared HTML, and a Server Island needs no WebAssembly and no hydration in the browser.</p>
       </section>
     </div>
   </main>
