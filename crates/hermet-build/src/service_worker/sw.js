@@ -68,11 +68,18 @@ async function store() {
     }
   };
   await Promise.all(Array.from({ length: AT_A_TIME }, worker));
+  // The mark is written last, and a mark that cannot be written (no room left, say) is a failure like a file's
+  if (failure === null) {
+    try {
+      await cache.put(COMPLETE, new Response(VERSION));
+    } catch (error) {
+      failure = error;
+    }
+  }
   if (failure !== null) {
     await caches.delete(CACHE);
     throw failure;
   }
-  await cache.put(COMPLETE, new Response(VERSION));
 }
 
 async function keep(cache, path, hash, signal) {

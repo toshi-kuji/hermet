@@ -701,6 +701,9 @@ mod tests {
         assert!(!js.contains("__HERMET_SW_") && !js.contains("self.skipWaiting") && !js.contains("clients.claim"), "{js}");
         // A complete cache of the version is left as it is; the mark is written after every page and file
         assert!(js.contains("match(COMPLETE))) return;") && js.find("await Promise.all").unwrap() < js.find("cache.put(COMPLETE").unwrap(), "{js}");
+        // A mark that cannot be written deletes the cache as a file that cannot be stored does (review of f7a6b80)
+        let (mark, cleanup) = (js.find("cache.put(COMPLETE").unwrap(), js.rfind("await caches.delete(CACHE);\n    throw failure;").unwrap());
+        assert!(mark < cleanup && js[mark..cleanup].contains("failure = error;"), "{js}");
         let removal = worker_js("removed", None, &Stored::default());
         assert!(removal.contains("const SCOPE = null;") && removal.contains("new Set([])"), "{removal}");
     }
