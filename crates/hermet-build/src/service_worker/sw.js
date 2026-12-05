@@ -39,8 +39,8 @@ const hex = (buffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16)
 
 // install: store every page and file of this version. A page must carry this version in its header (its contents are
 // not compared: Cloudflare can change HTML on its way out); every other file must have the contents the build recorded.
-// If one cannot be stored, the partly built cache is deleted and this version is not installed: the current one keeps
-// answering. A complete cache of this version that is already there (a deploy went back to a version that is still
+// If one cannot be stored, the others stop, the partly built cache is deleted and this version is not installed: the
+// current one keeps answering. A complete cache of this version that is already there (a deploy went back to a version that is still
 // active, or still waiting) is left as it is: it is not written to, and not deleted when this installation fails.
 // No skipWaiting(): a new version takes over after the pages opened under the current one are closed.
 self.addEventListener("install", (event) => {
@@ -51,24 +51,39 @@ async function store() {
   if ((await caches.has(CACHE)) && (await (await caches.open(CACHE)).match(COMPLETE))) return;
   const cache = await caches.open(CACHE);
   const wanted = [...[...PAGES].map((path) => [path, null]), ...HASHED, ...FIXED];
+  // When one file cannot be stored, the others stop: no new file is fetched, and the ones under way are given up.
+  // The cache is deleted only after all of them have ended, so nothing is written to it after it is deleted
+  const stop = new AbortController();
   let next = 0;
+  let failure = null;
   const worker = async () => {
-    while (next < wanted.length) {
-      const [path, hash] = wanted[next++];
-      await keep(cache, path, hash);
+    try {
+      while (next < wanted.length && !stop.signal.aborted) {
+        const [path, hash] = wanted[next++];
+        await keep(cache, path, hash, stop.signal);
+      }
+    } catch (error) {
+      if (failure === null) failure = error;
+      stop.abort();
     }
   };
-  try {
-    await Promise.all(Array.from({ length: AT_A_TIME }, worker));
-    await cache.put(COMPLETE, new Response(VERSION));
-  } catch (error) {
+  await Promise.all(Array.from({ length: AT_A_TIME }, worker));
+  // The mark is written last, and a mark that cannot be written (no room left, say) is a failure like a file's
+  if (failure === null) {
+    try {
+      await cache.put(COMPLETE, new Response(VERSION));
+    } catch (error) {
+      failure = error;
+    }
+  }
+  if (failure !== null) {
     await caches.delete(CACHE);
-    throw error;
+    throw failure;
   }
 }
 
-async function keep(cache, path, hash) {
-  const response = await fetch(href(path), { cache: "no-cache" });
+async function keep(cache, path, hash, signal) {
+  const response = await fetch(href(path), { cache: "no-cache", signal });
   if (response.status !== 200 || response.redirected || response.type !== "basic") throw new Error(`${path}: not stored (status ${response.status})`);
   if (/(^|[\s,])(private|no-store)($|[\s,=])/i.test(response.headers.get("cache-control") || "")) throw new Error(`${path}: not stored (private or no-store)`);
   if (hash === null) {
@@ -76,6 +91,7 @@ async function keep(cache, path, hash) {
   } else if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== hash) {
     throw new Error(`${path}: not of version ${VERSION} (other contents)`);
   }
+  if (signal.aborted) throw new Error(`${path}: not stored (another file failed)`);
   await cache.put(href(path), response);
 }
 

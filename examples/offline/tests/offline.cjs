@@ -1,5 +1,8 @@
-// Chromium checks of the site's Service Worker (Config::service_worker; Issue #39) on hermet dev. Needs Playwright.
+// Browser checks of the site's Service Worker (Config::service_worker; Issue #39) on hermet dev. Needs Playwright.
 // Usage (in examples/offline; hermet on PATH, which installs the worker-build it needs on the first build): node tests/offline.cjs
+// The browser is Chromium; BROWSER=firefox or BROWSER=webkit runs the same checks in Playwright's Firefox or WebKit
+// (.github/workflows/offline-browsers.yml). PROFILE=1 gives the browser a profile folder (kept on disk for the run), as
+// a browser a person uses has; without it the pages are in a context that keeps nothing on disk.
 //
 // The test starts hermet dev itself and makes eight deploys of this test site by editing its files (hermet dev builds and
 // serves each change); the files are put back as they were. The browser reaches hermet dev through a small proxy of
@@ -25,7 +28,9 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const { chromium } = require("playwright");
+const playwright = require("playwright");
+const engine = process.env.BROWSER || "chromium";
+if (!["chromium", "firefox", "webkit"].includes(engine)) throw new Error(`BROWSER is ${engine}: chromium, firefox or webkit`);
 
 const root = path.join(__dirname, "..");
 const DEV = 8795, PORT = 8796;
@@ -97,7 +102,10 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     return versionOf(now);
   };
   await new Promise((r) => proxy.listen(PORT, "127.0.0.1", r));
-  const browser = await chromium.launch();
+  const profile = process.env.PROFILE ? fs.mkdtempSync(path.join(require("os").tmpdir(), "offline-profile-")) : "";
+  const kept = profile ? await playwright[engine].launchPersistentContext(profile) : null;
+  const browser = kept ? { newContext: async () => kept, close: () => kept.close(), version: () => `${kept.browser()?.version() || ""} (with a profile folder)` } : await playwright[engine].launch();
+  console.log(`${engine} ${browser.version()}\n`);
   try {
     const context = await browser.newContext();
     const errors = [];
@@ -115,6 +123,17 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
       const regs = await navigator.serviceWorker.getRegistrations();
       return { regs: regs.map((r) => ({ scope: new URL(r.scope).pathname, active: !!r.active, waiting: !!r.waiting, installing: !!r.installing })), caches: (await caches.keys()).sort(), controlled: !!navigator.serviceWorker.controller };
     });
+    // What is in each cache, printed when DEBUG_CACHES is set (to follow a cache across the steps in a browser that fails)
+    const snap = async (label, page) => {
+      if (!process.env.DEBUG_CACHES) return;
+      const got = await page.evaluate(async () => {
+        const out = {};
+        for (const name of await caches.keys()) out[name] = (await (await caches.open(name)).keys()).length;
+        const r = await navigator.serviceWorker.getRegistration("/");
+        return { caches: out, active: r?.active?.state, waiting: r?.waiting?.state, installing: r?.installing?.state };
+      }).catch((e) => String(e));
+      console.log(`..  ${label}  ${JSON.stringify(got)}`);
+    };
     const update = (page, scope) => page.evaluate(async (scope) => { const r = await navigator.serviceWorker.getRegistration(scope); if (r) await r.update().catch(() => {}); }, scope);
     // What a document page shows: its text, the font, both images, and the Client Island after the pointer reaches it
     const shown = async (page) => {
@@ -178,6 +197,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     const again = await open("/docs/a/");
     check("that answer was not stored: offline the page is the one of the installed version", again.response?.status() === 200 && (await again.page.textContent("#edition")) === "edition one", again.error);
     net.down = false;
+    await snap("after step 3, before the pages are closed", again.page);
     await closeAll();
     errors.length = 0;
 
@@ -186,6 +206,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     const v2 = await deployed("deploy 2 (the image at a fixed URL)");
     check("a deploy that changes only an image at a fixed URL is a new version", /^[0-9a-f]{16}$/.test(v2) && v2 !== v1, { v1, v2 });
     const keeper = await open("/docs/a/");
+    await snap("deploy 2 is served, a page is open, no update yet", keeper.page);
     // A file with other contents than the build recorded
     net.tamper.set("/logo-2x.svg", (status, headers) => [status, headers, Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")]);
     net.seen.length = 0;
@@ -193,6 +214,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     await until("the new version asked for the file", () => net.seen.includes("/logo-2x.svg"));
     await until("the installation ended", async () => !(await held(keeper.page)).regs[0].installing);
     let after = await held(keeper.page);
+    await snap("after the first failed installation", keeper.page);
     check("a file with other contents: the new version is not installed, and its cache is gone", after.regs.length === 1 && !after.regs[0].waiting && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v1}`, "someone-else"]), after);
     // A page of another version (the answer of another deploy)
     net.tamper.clear();
@@ -202,12 +224,13 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     await until("the new version asked for the page", () => net.seen.includes("/docs/b/"));
     await until("the installation ended", async () => !(await held(keeper.page)).regs[0].installing);
     after = await held(keeper.page);
+    await snap("after the second failed installation", keeper.page);
     check("a page of another version: the new version is not installed", after.regs.length === 1 && !after.regs[0].waiting && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v1}`, "someone-else"]), after);
     net.tamper.clear();
     net.down = true;
     const still = await open("/docs/b/");
     const b2 = still.response ? await shown(still.page) : {};
-    check("the previous version keeps working offline", whole(b2, "edition one", "#1f6feb", "ready one"), still.error || b2);
+    check("the previous version keeps working offline", whole(b2, "edition one", "#1f6feb", "ready one"), still.error ? { error: still.error, held: await held(keeper.page), entries: await keeper.page.evaluate(async () => { const out = {}; for (const name of await caches.keys()) out[name] = (await (await caches.open(name)).keys()).length; return out; }) } : b2);
     net.down = false;
     await still.page.close();
     errors.length = 0;
@@ -321,6 +344,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
   } finally {
     for (const key of Object.keys(files)) write(key, original[key]);
     await browser.close();
+    if (profile) fs.rmSync(profile, { recursive: true, force: true });
     proxy.close();
     proxy.closeAllConnections?.();
     dev.kill("SIGTERM");

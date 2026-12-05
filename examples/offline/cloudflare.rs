@@ -1,4 +1,4 @@
-// Cloudflare configuration of this test site (Hermet reads it from this file only). Only for local and CI checks; never deployed.
+// Cloudflare configuration of this test site (Hermet reads it from this file only). Only for checks: locally, in CI, and deployed to check it on Cloudflare.
 // Three of its pages are generated at build time (Build::prerender()); /now is rendered on request.
 // The site has a Service Worker for the whole site: the generated pages open offline. tests/offline.cjs rewrites the
 // service_worker(…) call below (another scope, then ServiceWorker::removed()) and puts it back.
