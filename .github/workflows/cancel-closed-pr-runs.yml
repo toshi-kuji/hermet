@@ -1,0 +1,58 @@
+name: Cancel the runs of a closed pull request
+
+# When a pull request is closed (merged, or closed without a merge), the runs that were started for it and are not
+# finished are cancelled: nobody reads their results any more.
+#
+# A newer push to a pull request cancels the run before it (ci.yml's concurrency group), but a merge is not a push to
+# the pull request, so a pull request merged while its CI was running left that run going to the end: test, guide and
+# shop, about ten minutes, beside the run that the merge started on main (2026-12-05).
+#
+# What is cancelled: runs of the event `pull_request` on the pull request's last commit that are not completed, of any
+# workflow (CI, Website and the others), except this run. Runs on main are not touched: the one the merge starts is the
+# check of main. A cancelled run can be run again by hand.
+#
+# `actions: write` is what cancelling needs, and it is given to this workflow only. A pull request from a fork gets a
+# read-only token whatever is written here, so the job is skipped for one; this repository takes its changes from
+# branches of its own.
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+jobs:
+  cancel:
+    name: Cancel what is still running for the pull request
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel the unfinished runs on the pull request's last commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          THIS_RUN: ${{ github.run_id }}
+        run: |
+          # The values come in through the environment, not written into this script: a branch name is text a
+          # contributor chooses
+          runs=$(gh api "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=100" \
+            --jq ".workflow_runs[] | select(.status != \"completed\" and .id != $THIS_RUN) | \"\(.id) \(.name)\"")
+          if [ -z "$runs" ]; then
+            echo "Nothing is running for $HEAD_SHA."
+            exit 0
+          fi
+          failed=0
+          while read -r id name; do
+            # A run that finished between the two calls answers 409: that is not a failure of this job
+            if gh api -X POST "repos/$REPO/actions/runs/$id/cancel" > /dev/null 2> err.txt; then
+              echo "Cancelled: $name ($id)"
+            elif grep -q "409" err.txt; then
+              echo "Already finished: $name ($id)"
+            else
+              echo "Could not cancel $name ($id): $(cat err.txt)" >&2
+              failed=1
+            fi
+          done <<< "$runs"
+          exit "$failed"
