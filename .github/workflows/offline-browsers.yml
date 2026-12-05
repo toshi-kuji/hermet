@@ -24,20 +24,18 @@ env:
 
 jobs:
   offline:
-    name: ${{ matrix.browser }} on ${{ matrix.os }} ${{ matrix.again }}
+    name: ${{ matrix.browser }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - { os: ubuntu-latest, browser: firefox }
           - { os: ubuntu-latest, browser: webkit }
-          - { os: macos-latest, browser: webkit }
-          # For this pull request only: the same job twice more, to see a failure that depends on timing
-          - { os: macos-latest, browser: webkit, again: 2 }
-          - { os: macos-latest, browser: webkit, again: 3 }
-          - { os: macos-latest, browser: webkit, again: "with a profile folder", profile: "1" }
-          - { os: macos-latest, browser: webkit, again: "with a profile folder 2", profile: "1" }
-          - { os: macos-latest, browser: webkit, again: "with a profile folder 3", profile: "1" }
+          # With a profile folder (PROFILE=1), as a browser a person uses has. Without one, in a context that keeps
+          # nothing on disk, WebKit on macOS lost every entry of every cache of the site after a failed
+          # installation (also of a cache the Service Worker never touches), three runs out of three; with a
+          # profile folder three out of three passed (2026-12-05)
+          - { os: macos-latest, browser: webkit, profile: "1" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
