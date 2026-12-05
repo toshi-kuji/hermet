@@ -16,6 +16,10 @@
 <td data-label="When to read it">The smallest form site: the step after <code>hermet new</code>. It has only a contact page, the form that receives the message, and a page shown after sending. It uses no storage. It also shows examples of files in <code>public/</code> (<code>favicon.svg</code>, <code>robots.txt</code>).</td>
 </tr>
 <tr>
+<td><code>examples/contact</code></td>
+<td data-label="When to read it">A contact form that notifies the owner by email. Read it when your site sends email: the binding restricted to one inbox, the visitor's text kept in the body, and a count in D1 that limits how many emails go out (429 with <code>Retry-After</code> at the limit).</td>
+</tr>
+<tr>
 <td><code>examples/knowledge-base</code></td>
 <td data-label="When to read it">A knowledge base: articles (cached pages), search (a Client Island and <code>Api::get</code>), your own posts as CSV (a download that needs login), a Server Island that receives the query, and posting with the editor's review (a form that shows the page again when the input is not accepted). Read it when you want an example of a different entry point for each kind of data. It also shows components placed in separate folders.</td>
 </tr>

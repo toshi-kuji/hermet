@@ -209,6 +209,13 @@ impl Bindings {
         Ok(self.env.secret(name)?.to_string())
     }
 
+    /// Reached through `Deps::email` and `CronDeps::email` only: `GetDeps` holds the same `Bindings`, and a page or a
+    /// Server Island must not send.
+    fn email(&self, name: &str) -> Result<SendEmail> {
+        self.check(name)?;
+        self.env.send_email(name)
+    }
+
     pub fn var(&self, name: &str) -> Result<String> {
         self.check(name)?;
         Ok(self.env.var(name)?.to_string())
@@ -647,6 +654,19 @@ impl Deps {
         &self.sessions
     }
 
+    /// The binding that sends email (Cloudflare Email Service), declared in `cloudflare.rs` with `bindings::send_email()`.
+    /// `name`: the typed constant (`hermet::bindings!()`) or a plain name. A constant of another kind does not compile.
+    ///
+    /// The message is built and sent with the workers-rs types as they are:
+    /// `SendEmailBuilder::builder(from, to, subject).text(..).build()`, then `send_with_builder(&message).await`.
+    /// A refused message is an error with Cloudflare's `code` (`E_RECIPIENT_NOT_ALLOWED`, `E_VALIDATION_ERROR`, ...).
+    ///
+    /// Here, on `WebhookDeps` and on `CronDeps` only. `GetDeps` (pages, Server Islands, `Api::get`) has no `email`: a cached page is rendered
+    /// once and served many times, and a GET arrives when someone merely follows a link.
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
+        self.bindings.email(name.binding_name())
+    }
+
     /// Reads shared data (read-only). For a Server Island showing product names, a handler checking stock, and so on.
     pub fn shared(&self) -> Shared {
         self.bindings.shared()
@@ -928,6 +948,18 @@ impl CronDeps {
         &self.bindings
     }
 
+    /// The binding that sends email (Cloudflare Email Service), declared in `cloudflare.rs` with `bindings::send_email()`.
+    /// `name`: the typed constant (`hermet::bindings!()`) or a plain name. A constant of another kind does not compile.
+    ///
+    /// The message is built and sent with the workers-rs types as they are:
+    /// `SendEmailBuilder::builder(from, to, subject).text(..).build()`, then `send_with_builder(&message).await`.
+    /// A refused message is an error with Cloudflare's `code` (`E_RECIPIENT_NOT_ALLOWED`, `E_VALIDATION_ERROR`, ...).
+    ///
+    /// The same binding `Deps::email` gives: a scheduled job sends a report or a reminder with it.
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
+        self.bindings.email(name.binding_name())
+    }
+
     /// Queues things to purge. After the job, the same scheduled run processes the queue.
     pub async fn purge_later(&self, items: &[Purge]) -> Result<()> {
         let db = self.queue.ok_or_else(|| Error::RustError("App::purge_queue is not declared".into()))?;
@@ -970,6 +1002,9 @@ pub enum Reject {
     NotFound,
     /// 429: rate limit (the session store refused writes in a short period, etc.)
     TooManyRequests,
+    /// 429 with `Retry-After`: the limit is the site's own (a count it keeps), and it knows in how many seconds a new
+    /// request can pass
+    RetryAfter(u32),
     /// 500: error during processing. Details go only to the log
     Internal(Error),
     /// 422, from a form: the input was not accepted and nothing was saved, and this page is shown in answer, with the
@@ -1058,7 +1093,7 @@ impl Reject {
             Reject::Login => 401,
             Reject::Forbidden => 403,
             Reject::NotFound => 404,
-            Reject::TooManyRequests => 429,
+            Reject::TooManyRequests | Reject::RetryAfter(_) => 429,
             Reject::Internal(_) => 500,
             Reject::Invalid(_) => 422,
         }
@@ -2332,6 +2367,11 @@ impl WebhookDeps {
     /// Purges the Renderer cache (same as `Deps::purge`).
     pub async fn purge(&self, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
         self.inner.purge(items).await
+    }
+
+    /// The binding that sends email (same as `Deps::email`): a receipt after a payment, say.
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
+        self.inner.email(name)
     }
 
     /// Revokes all of a user's sessions (cancellation, revoked permissions; same as `SessionCtl::revoke_user`).
@@ -3821,7 +3861,12 @@ fn reject_response(path: &str, reject: Reject) -> Result<Response> {
         429 => "Too Many Requests",
         _ => "Internal Server Error",
     };
-    plain(reject.status(), message)
+    let headers = write_headers()?;
+    headers.set("content-type", "text/plain; charset=utf-8")?;
+    if let Reject::RetryAfter(seconds) = reject {
+        headers.set("retry-after", &seconds.to_string())?;
+    }
+    Ok(Response::ok(message)?.with_status(reject.status()).with_headers(headers))
 }
 
 /// `only_for` on a form or an API: a guest gets 401 and a member type not in the list 403, status codes only (as

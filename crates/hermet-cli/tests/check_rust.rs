@@ -453,7 +453,7 @@ fn dev(ctx: &Ctx) -> Result<Config, ConfigError> { Ok(base().worker(Worker::new(
     // are named, and the rule to follow
     let (code, out) = text(&[], Some("x"));
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("error [config.bindings_differ] cloudflare.rs: the binding STORE is a KV namespace in mode default and a D1 database in mode dev. A binding name must be the same kind of storage in every mode"), "{out}");
+    assert!(out.contains("error [config.bindings_differ] cloudflare.rs: the binding STORE is a KV namespace in mode default and a D1 database in mode dev. A binding name must be the same kind in every mode"), "{out}");
 }
 
 fn copy(from: &Path, to: &Path) {

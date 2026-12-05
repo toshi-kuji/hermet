@@ -1,7 +1,7 @@
 //! Typed binding names: which storage a name is, in its type.
 //!
 //! A site configured in Rust (`cloudflare.rs`) gets one constant per storage binding from its build
-//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`. The places that take a binding of one kind
+//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, and `MAIL: Email` for a binding that sends email. The places that take a binding of one kind
 //! (`App::shared_d1`, `Sessions::kv`, `App::shared_r2`, `Bindings::d1`, ...) take that kind's type, so a KV constant passed
 //! where a D1 is expected does not compile.
 //!
@@ -38,7 +38,7 @@ macro_rules! binding {
     };
 }
 
-/// What names a binding of kind `K` (`D1`, `Kv`, `R2`) where one is used at run time: the typed constant of that kind,
+/// What names a binding of kind `K` (`D1`, `Kv`, `R2`, `Email`) where one is used at run time: the typed constant of that kind,
 /// or a plain string of any lifetime (`&str`, `&String`, `String`). A typed constant of another kind is not one, so it
 /// does not compile.
 pub trait BindingName<K> {
@@ -85,8 +85,13 @@ binding!(
     /// The name of an R2 bucket binding.
     R2
 );
+binding!(
+    /// The name of a binding that sends email (Cloudflare Email Service).
+    Email
+);
+names!(Email);
 
-/// The typed constants of the site's storage bindings, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
+/// The typed constants of the site's storage and email bindings, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
 /// Use it inside a module of the site:
 ///
 /// ```ignore
@@ -118,7 +123,7 @@ mod tests {
         const CATALOG: D1 = D1::binding("CATALOG");
         assert_eq!(takes_d1(CATALOG), "CATALOG");
         assert_eq!(takes_d1("SHOP_DB"), "SHOP_DB");
-        assert_eq!((Kv::binding("S").name(), R2::binding("F").name()), ("S", "F"));
+        assert_eq!((Kv::binding("S").name(), R2::binding("F").name(), Email::binding("M").name()), ("S", "F", "M"));
     }
 
     /// Where a binding is used at run time, a name of any lifetime is accepted as it was before the typed constants:

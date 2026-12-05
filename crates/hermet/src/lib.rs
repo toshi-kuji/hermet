@@ -37,7 +37,7 @@ pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Cl
 mod runtime;
 pub use runtime::*;
 
-pub use binding::{BindingName, Kv, D1, R2};
+pub use binding::{BindingName, Email, Kv, D1, R2};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.
 pub struct Generated {

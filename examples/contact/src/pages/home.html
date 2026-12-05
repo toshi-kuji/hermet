@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Contact</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+{hermet:head}
+</head>
+<body>
+<header class="top-app-bar"><h1>Hermet contact sample</h1></header>
+<main>
+<h2>Contact</h2>
+<p class="supporting">Send a message to the owner of this site. It is sent to the owner by email and stored nowhere else.</p>
+<form method="post" action="/">
+{notice}
+<div class="text-field">
+<input id="name" name="name" value="{name}" required maxlength="100" autocomplete="name" placeholder=" " aria-invalid="{name_invalid}" aria-describedby="name-error">
+<label for="name">Name</label>
+</div>
+{name_error}
+<div class="text-field">
+<textarea id="message" name="message" required maxlength="2000" rows="6" placeholder=" " aria-invalid="{message_invalid}" aria-describedby="message-error">{message}</textarea>
+<label for="message">Message</label>
+</div>
+{message_error}
+<p class="actions"><button class="button filled" type="submit">Send</button></p>
+</form>
+</main>
+</body>
+</html>

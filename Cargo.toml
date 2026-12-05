@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/*", "examples/shop", "examples/law", "examples/guide", "examples/guide/render", "examples/prerender-worker", "examples/prerender-refusals", "examples/shared-kv-checks", "examples/status", "examples/min-form", "examples/knowledge-base", "examples/client-loading"]
+members = ["crates/*", "examples/shop", "examples/law", "examples/guide", "examples/guide/render", "examples/prerender-worker", "examples/prerender-refusals", "examples/shared-kv-checks", "examples/status", "examples/min-form", "examples/contact", "examples/knowledge-base", "examples/client-loading"]
 # Plain `cargo test` / `cargo build` cover only crates. The examples are Workers-only, so worker-build builds them
 default-members = ["crates/*"]
 # crates/hermet-cli is a separate workspace. If the CLI's local-only dependencies (HTTP and TLS) shared this Cargo.lock,
