@@ -344,6 +344,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
   } finally {
     for (const key of Object.keys(files)) write(key, original[key]);
     await browser.close();
+    if (profile) fs.rmSync(profile, { recursive: true, force: true });
     proxy.close();
     proxy.closeAllConnections?.();
     dev.kill("SIGTERM");
