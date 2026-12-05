@@ -58,4 +58,5 @@ jobs:
         working-directory: examples/offline
         env:
           BROWSER: ${{ matrix.browser }}
+          DEBUG_CACHES: "1"
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
