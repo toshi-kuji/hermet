@@ -100,8 +100,6 @@ jobs:
         run: cargo test --locked
       - name: The script that publishes the crates at a release (against a stand-in for crates.io and for cargo)
         run: bash .github/scripts/publish-crates.test.sh
-      - name: The script that starts a release after CI passes on main (against a stand-in for gh)
-        run: bash .github/scripts/release-on-merge.test.sh
       - name: cargo test (CLI, separate workspace)
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
       - name: cargo test (hermet-build with the experimental feature experimental-island-bundle; used by the shop in production; plan 9.2)

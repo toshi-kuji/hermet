@@ -1,10 +1,7 @@
 name: Release
 
-# Makes a release and its tag vX.Y.Z on main. It is started in one of two ways, with the version:
-#   - by itself: when the pull request that sets the version is merged and CI passes on main, release-on-merge.yml
-#     starts it for the version in the crates (no notes);
-#   - by hand on main (Actions → Release → Run workflow, or the API), with notes if wanted.
-# The tag is made here, on the commit the run started from, by this workflow's own token. Nobody
+# Makes a release and its tag vX.Y.Z on main. Run it by hand on main (Actions → Release → Run workflow, or the API)
+# with the version: the tag is made here, on the commit the run started from, by this workflow's own token. Nobody
 # pushes a tag: a release is made by running this workflow, not with `git push origin vX.Y.Z`.
 #
 # The version must be the one in the crates (crates/hermet-cli/Cargo.toml): `hermet new` writes a new site's dependency
