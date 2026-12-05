@@ -496,8 +496,9 @@ pub const FOLDABLE_HEADERS: [&str; 5] = ["content-security-policy", "x-content-t
 /// Redirect sources in `_redirects` (fixed URLs only; in the form matched against rules when serving = the normalized, still-encoded path). As in Wrangler 4.162.0's parseRedirects, a trailing ` # …`
 /// is dropped, `/` is prepended if missing, and the same normalization as `_headers` URLs is applied (drop from `?` and `#`, collapse `.` and `..`)
 /// (2026-11-23, fixed after review. Before, they were compared as written and `/g/extra/../old/` redirecting `/g/old/` was missed).
-/// `None` if any source is a wildcard (`*`), `:name`, or absolute URL (it cannot be determined which URLs redirect, so rules are not folded).
-fn redirect_sources(text: &str) -> Option<Vec<String>> {
+/// `Err` with the source as written if any source is a wildcard (`*`), `:name`, or absolute URL (it cannot be determined which URLs redirect,
+/// so rules are not folded).
+fn redirect_sources(text: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -507,16 +508,17 @@ fn redirect_sources(text: &str) -> Option<Vec<String>> {
         let line = line.find(" #").or_else(|| line.find("\t#")).map_or(line, |i| &line[..i]);
         let Some(from) = line.split_whitespace().next() else { continue };
         if from.contains("://") {
-            return None;
+            return Err(from.to_string());
         }
+        let written = from;
         let from = normalize_path(from);
         if from.contains(['*', ':']) {
-            return None;
+            return Err(written.to_string());
         }
         // Encoding is not undone (/g/old%2F/ is matched against rules as the single segment /g/old%2F/ when serving. 2026-11-23, fixed after review)
         out.push(from);
     }
-    Some(out)
+    Ok(out)
 }
 
 /// Returns `staged` (this run's `_headers`) with per-page static-generation rules that are in the same parent folder and attach the same headers
@@ -536,7 +538,20 @@ fn redirect_sources(text: &str) -> Option<Vec<String>> {
 ///   order (per host case). If any differ, that group keeps its individual rules. URLs with no static file are answered by the Worker, and
 ///   `_headers` does not apply (checked in production)
 pub fn fold_page_rules(current: &str, staged: &str, files: &[String], redirects: &str) -> String {
-    let Some(sources) = redirect_sources(redirects) else { return staged.to_string() };
+    fold_page_rules_why(current, staged, files, redirects).0
+}
+
+/// How many URLs a reason of [`fold_page_rules_why`] names before it counts the rest.
+const UNFOLDED_NAMED: usize = 3;
+
+/// [`fold_page_rules`], with what stood in the way where page rules were left as they were: one sentence for each folder that has two or
+/// more page rules and was not folded, the folder with the most rules first (and one sentence alone when `_redirects` stops all folding).
+/// The caller shows them when `_headers` still has more rules than it may: the count alone does not say which page to change.
+pub fn fold_page_rules_why(current: &str, staged: &str, files: &[String], redirects: &str) -> (String, Vec<String>) {
+    let sources = match redirect_sources(redirects) {
+        Ok(sources) => sources,
+        Err(from) => return (staged.to_string(), vec![format!("No page rules were folded: _redirects has the source {from}, a pattern or a URL with a host, so the URLs that redirect cannot be listed.")]),
+    };
     let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
     // URLs Static Assets answers (in the form matched against rules when serving = the encoded path), and which page URL each one belongs to
     let mut requests: Vec<(String, Option<String>)> = sources.into_iter().map(|s| (s, None)).collect();
@@ -551,6 +566,34 @@ pub fn fold_page_rules(current: &str, staged: &str, files: &[String], redirects:
     let before_text = join(current, staged);
     let before = read_blocks(&before_text, usize::MAX);
     let may_match = |key: &str, req: &str| rule_matches(host_rule_path(key).unwrap_or(key), req);
+    let parent_of = |url: &str| {
+        let trimmed = url.strip_suffix('/').unwrap_or(url);
+        trimmed[..=trimmed.rfind('/').unwrap_or(0)].to_string()
+    };
+    // What stood in the way, per folder: (what, the URLs it is said of; one empty URL when it is said of the folder), in the order found. `rules` counts the folder's page rules
+    struct Folder {
+        rules: usize,
+        notes: Vec<(String, Vec<String>)>,
+    }
+    let mut folders: Vec<(String, Folder)> = Vec::new();
+    fn folder<'a>(folders: &'a mut Vec<(String, Folder)>, parent: &str) -> &'a mut Folder {
+        if let Some(i) = folders.iter().position(|(d, _)| d == parent) {
+            return &mut folders[i].1;
+        }
+        folders.push((parent.to_string(), Folder { rules: 0, notes: Vec::new() }));
+        &mut folders.last_mut().unwrap().1
+    }
+    fn note(folders: &mut Vec<(String, Folder)>, parent: &str, what: String, url: &str) {
+        let f = folder(folders, parent);
+        match f.notes.iter_mut().find(|(w, _)| *w == what) {
+            Some((_, urls)) => {
+                if !urls.iter().any(|u| u == url) {
+                    urls.push(url.to_string());
+                }
+            }
+            None => f.notes.push((what, vec![url.to_string()])),
+        }
+    }
     // Group candidates by (parent folder, set of headers)
     type Headers = Vec<(String, String)>;
     let mut buckets: Vec<(String, Headers, Vec<String>)> = Vec::new();
@@ -558,38 +601,121 @@ pub fn fold_page_rules(current: &str, staged: &str, files: &[String], redirects:
     for b in &staged_blocks {
         let url = &b.url;
         let plain = b.key.as_deref() == Some(url.as_str()) && !url.contains(['*', ':']) && url.ends_with('/') && url != "/" && pages.contains(url);
+        if !plain {
+            continue;
+        }
+        let parent = parent_of(url);
+        folder(&mut folders, &parent).rules += 1;
         let foldable = !b.set.is_empty() && b.set.iter().all(|(k, _)| FOLDABLE_HEADERS.contains(&k.as_str())) && b.unset.is_empty() && b.detach_any.is_empty();
-        if !plain || !foldable || staged_blocks.iter().filter(|o| &o.url == url).count() > 1 {
+        if !foldable {
+            let other: Vec<&str> = b.set.iter().map(|(k, _)| k.as_str()).filter(|k| !FOLDABLE_HEADERS.contains(k)).collect();
+            let what = if !other.is_empty() {
+                format!("a header Hermet does not add to pages ({})", other.join(", "))
+            } else if !b.unset.is_empty() || !b.detach_any.is_empty() {
+                "a line that removes a header (! name)".to_string()
+            } else {
+                "no header".to_string()
+            };
+            note(&mut folders, &parent, format!("has {what}"), url);
+            continue;
+        }
+        if staged_blocks.iter().filter(|o| &o.url == url).count() > 1 {
+            note(&mut folders, &parent, "has more than one rule".to_string(), url);
             continue;
         }
         let variants: Vec<&String> = requests.iter().filter(|(_, p)| p.as_ref() == Some(url)).map(|(r, _)| r).collect();
-        if before.iter().filter(|o| o.key.as_deref().is_some_and(|k| variants.iter().any(|v| may_match(k, v)))).count() != 1 {
+        let matching: Vec<&str> = before.iter().filter_map(|o| o.key.as_deref()).filter(|k| variants.iter().any(|v| may_match(k, v))).collect();
+        if matching.len() != 1 {
+            match matching.iter().find(|k| **k != url.as_str()) {
+                Some(k) => note(&mut folders, &parent, format!("is also matched by the rule {k} (the page or a URL that redirects to it)"), url),
+                None => note(&mut folders, &parent, "is matched by no rule or by its own rule twice".to_string(), url),
+            }
             continue;
         }
-        let trimmed = url.strip_suffix('/').unwrap_or(url);
-        let parent = trimmed[..=trimmed.rfind('/').unwrap_or(0)].to_string();
         match buckets.iter_mut().find(|(d, set, _)| *d == parent && *set == b.set) {
             Some((_, _, us)) => us.push(url.clone()),
             None => buckets.push((parent, b.set.clone(), vec![url.clone()])),
         }
     }
+    // The header names in which two sets differ (a name one of them lacks included)
+    let differ = |a: &Headers, b: &Headers| -> String {
+        let mut names: Vec<&str> = a.iter().chain(b.iter()).map(|(k, _)| k.as_str()).filter(|k| a.iter().find(|(n, _)| n == k).map(|(_, v)| v) != b.iter().find(|(n, _)| n == k).map(|(_, v)| v)).collect();
+        names.sort_unstable();
+        names.dedup();
+        // Sets are compared as written, so the same headers in another order are another group
+        if names.is_empty() { "the order of the header lines".to_string() } else { names.join(", ") }
+    };
+    // In each folder, the group with the most pages (the first of equals): the other pages are said to differ from it, not it from them
+    let largest: Vec<bool> = buckets.iter().enumerate().map(|(i, (d, _, us))| !buckets.iter().enumerate().any(|(j, (e, _, vs))| e == d && (vs.len() > us.len() || (vs.len() == us.len() && j < i)))).collect();
     // Compare response headers for every URL Static Assets answers, before and after folding
     let scopes = host_scopes(&before);
     let served_all = |blocks: &[HeaderBlock]| -> Vec<Vec<(String, String)>> { requests.iter().flat_map(|(r, _)| scopes.iter().map(move |sc| (r, sc))).map(|(r, sc)| served_headers_at(blocks, r, sc)).collect() };
     let original = served_all(&before);
     let mut result = staged.to_string();
-    for (parent, set, urls) in buckets.into_iter().filter(|(_, _, us)| us.len() >= 2) {
-        let pattern = format!("{parent}:p/");
-        // The only URLs Static Assets answers that this wildcard matches are this group's pages
-        if !requests.iter().filter(|(r, _)| rule_matches(&pattern, r)).all(|(_, p)| p.as_ref().is_some_and(|p| urls.contains(p))) {
+    let mut folded: Vec<String> = Vec::new();
+    for (i, (parent, set, urls)) in buckets.iter().enumerate() {
+        if urls.len() < 2 {
+            // A page alone with its headers: said where the folder's largest group names it, or here when every page of the folder is alone
+            if largest[i] {
+                if let Some((_, other, _)) = buckets.iter().find(|(d, s, _)| d == parent && s != set) {
+                    note(&mut folders, parent, format!("No two of the pages carry the same headers ({} differs)", differ(set, other)), "");
+                }
+            }
             continue;
         }
-        let trial = join(&remove_blocks(&result, &urls), &format_rule(&pattern, &set));
+        let pattern = format!("{parent}:p/");
+        // The only URLs Static Assets answers that this wildcard matches are this group's pages
+        let outside: Vec<&(String, Option<String>)> = requests.iter().filter(|(r, _)| rule_matches(&pattern, r)).filter(|(_, p)| !p.as_ref().is_some_and(|p| urls.contains(p))).collect();
+        if !outside.is_empty() {
+            if largest[i] {
+                for (r, page) in outside {
+                    match page {
+                        Some(p) => match buckets.iter().find(|(d, s, us)| d == parent && s != set && us.contains(p)) {
+                            Some((_, other, _)) => note(&mut folders, parent, format!("differs from the other pages in {}", differ(set, other)), p),
+                            // A page left out above has its reason already
+                            None if folders.iter().any(|(_, f)| f.notes.iter().any(|(_, us)| us.contains(p))) => {}
+                            // A page from name.html: its rule, if it has one, is never folded, and the URL with / is a redirect to it
+                            None if !p.ends_with('/') => note(&mut folders, parent, format!("is a page whose URL does not end with / (a file name.html, not name/index.html), and {pattern} would also match the redirect to it"), p),
+                            None => note(&mut folders, parent, "is a page without a rule of this run".to_string(), p),
+                        },
+                        None => note(&mut folders, parent, "is a source in _redirects".to_string(), r),
+                    }
+                }
+            }
+            continue;
+        }
+        let trial = join(&remove_blocks(&result, urls), &format_rule(&pattern, set));
         if served_all(&read_blocks(&join(current, &trial), usize::MAX)) == original {
             result = trial;
+            folded.push(parent.clone());
+        } else {
+            note(&mut folders, parent, "would be answered with other headers after folding (another rule matches there)".to_string(), &pattern);
         }
     }
-    result
+    let mut left: Vec<(String, Folder)> = folders.into_iter().filter(|(d, f)| f.rules >= 2 && !f.notes.is_empty() && !folded.contains(d)).collect();
+    left.sort_by(|a, b| b.1.rules.cmp(&a.1.rules).then_with(|| a.0.cmp(&b.0)));
+    let why = left
+        .into_iter()
+        .map(|(parent, f)| {
+            let notes: Vec<String> = f
+                .notes
+                .iter()
+                .map(|(what, urls)| {
+                    let named = urls.iter().take(UNFOLDED_NAMED).cloned().collect::<Vec<_>>().join(", ");
+                    let more = urls.len().saturating_sub(UNFOLDED_NAMED);
+                    match (urls.len(), more) {
+                        // Said of the folder, not of a page
+                        (1, _) if urls[0].is_empty() => what.clone(),
+                        (1, _) => format!("{named} {what}"),
+                        (_, 0) => format!("{named}: each {what}"),
+                        _ => format!("{named} and {more} more: each {what}"),
+                    }
+                })
+                .collect();
+            format!("The {} page rules under {parent} were not folded into {parent}:p/. {}.", f.rules, notes.join("; "))
+        })
+        .collect();
+    (result, why)
 }
 
 /// Removes rules whose URL line is in `urls` from `text` (split by [`header_blocks`]; `#` lines are kept).
@@ -1191,6 +1317,52 @@ mod tests {
 
     /// Folds rules for pages in the same parent folder with the same headers into /parent/:p/. Served responses (page 200, redirect 307,
     /// other files, _redirects sources) stay the same as before folding (2026-11-23. lw2 step 5)
+    #[test]
+    fn unfolded_page_rules_say_what_stood_in_the_way() {
+        let h = "  Content-Security-Policy: default-src 'none'\n  Cache-Control: private, no-store\n";
+        let page = |u: &str| format!("{u}\n{h}");
+        let files = |names: &[&str]| names.iter().map(|n| format!("{n}/index.html")).collect::<Vec<String>>();
+        let why = |cur: &str, st: &str, f: &[String], r: &str| fold_page_rules_why(cur, st, f, r).1;
+        let abc = files(&["a", "b", "c", "search"]);
+        let same = format!("{}{}{}", page("/a/"), page("/b/"), page("/c/"));
+        // Nothing to say where the rules were folded, and where a folder has one page rule
+        assert_eq!(why("", &format!("{same}{}", page("/search/")), &abc, ""), [] as [String; 0]);
+        assert_eq!(why("", &page("/a/"), &files(&["a"]), ""), [] as [String; 0]);
+        // One page with another policy: it is named, with the header that differs
+        let other = format!("{same}/search/\n  Content-Security-Policy: default-src 'self'\n  Cache-Control: private, no-store\n");
+        assert_eq!(why("", &other, &abc, ""), ["The 4 page rules under / were not folded into /:p/. /search/ differs from the other pages in content-security-policy."]);
+        // A header Hermet does not add, a removal line, a page without a rule, a rule that also matches, a source in _redirects
+        let extra = format!("{same}/search/\n{h}  Permissions-Policy: camera=()\n");
+        assert_eq!(why("", &extra, &abc, ""), ["The 4 page rules under / were not folded into /:p/. /search/ has a header Hermet does not add to pages (permissions-policy)."]);
+        let detach = format!("{same}/search/\n{h}  ! X-Robots-Tag\n");
+        assert_eq!(why("", &detach, &abc, ""), ["The 4 page rules under / were not folded into /:p/. /search/ has a line that removes a header (! name)."]);
+        assert_eq!(why("", &same, &abc, ""), ["The 3 page rules under / were not folded into /:p/. /search/ is a page without a rule of this run."]);
+        let overlap = "/sea*\n  X-Extra: 1\n";
+        assert_eq!(why(overlap, &format!("{same}{}", page("/search/")), &abc, ""), ["The 4 page rules under / were not folded into /:p/. /search/ is also matched by the rule /sea* (the page or a URL that redirects to it)."]);
+        assert_eq!(why("", &same, &files(&["a", "b", "c"]), "/old/ /a/ 302\n"), ["The 3 page rules under / were not folded into /:p/. /old/ is a source in _redirects."]);
+        // A pattern in _redirects stops all folding: one sentence, with the source as written
+        assert_eq!(why("", &same, &files(&["a", "b", "c"]), "/blog/* /a/ 302\n"), ["No page rules were folded: _redirects has the source /blog/*, a pattern or a URL with a host, so the URLs that redirect cannot be listed."]);
+        // Many pages for one reason: the first three are named and the rest counted. Folders with more rules come first
+        let names: Vec<String> = (0..6).map(|i| format!("docs/p{i}")).collect();
+        let mut f = files(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        f.extend(files(&["a", "b"]));
+        let st: String = names.iter().map(|n| format!("/{n}/\n{h}  Permissions-Policy: camera=()\n")).chain([format!("/a/\n{h}  ! X-Robots-Tag\n"), format!("/b/\n{h}  ! X-Robots-Tag\n")]).collect();
+        assert_eq!(why("", &st, &f, ""), [
+            "The 6 page rules under /docs/ were not folded into /docs/:p/. /docs/p0/, /docs/p1/, /docs/p2/ and 3 more: each has a header Hermet does not add to pages (permissions-policy).",
+            "The 2 page rules under / were not folded into /:p/. /a/, /b/: each has a line that removes a header (! name).",
+        ]);
+        // The same headers in another order keep a page apart too: said as such, not as a header without a name
+        let order = format!("{same}/search/\n  Cache-Control: private, no-store\n  Content-Security-Policy: default-src 'none'\n");
+        assert_eq!(why("", &order, &abc, ""), ["The 4 page rules under / were not folded into /:p/. /search/ differs from the other pages in the order of the header lines."]);
+        // A page from name.html in the folder, with a rule of its own: not said to be without a rule
+        let mut flat = files(&["a", "b", "c"]);
+        flat.push("foo.html".into());
+        assert_eq!(why("", &format!("{same}{}", page("/foo")), &flat, ""), ["The 3 page rules under / were not folded into /:p/. /foo is a page whose URL does not end with / (a file name.html, not name/index.html), and /:p/ would also match the redirect to it."]);
+        // Every page with headers of its own
+        let each = "/a/\n  Cache-Control: max-age=1\n/b/\n  Cache-Control: max-age=2\n";
+        assert_eq!(why("", each, &files(&["a", "b"]), ""), ["The 2 page rules under / were not folded into /:p/. No two of the pages carry the same headers (cache-control differs)."]);
+    }
+
     #[test]
     fn page_rules_fold_into_a_folder_rule() {
         let h = "  Content-Security-Policy: default-src 'none'\n  Cache-Control: private, no-store\n";
