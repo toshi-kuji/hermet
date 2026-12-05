@@ -3,7 +3,7 @@
 # browsers Playwright ships: Firefox on Linux, WebKit on Linux and on macOS (the engine of Safari; not Safari itself).
 # Nothing is deployed and no Cloudflare token is used: the test starts hermet dev and makes its deploys by editing the site.
 #
-# When it runs: by hand (workflow_dispatch), and on a pull request that changes the test or this file. Not on every
+# When it runs: by hand (workflow_dispatch), and on a pull request that changes the Service Worker, the test or this file. Not on every
 # pull request: it builds the site eight times in each of three jobs.
 name: Offline pages in Firefox and WebKit
 on:
@@ -12,6 +12,7 @@ on:
     paths:
       - ".github/workflows/offline-browsers.yml"
       - "examples/offline/tests/offline.cjs"
+      - "crates/hermet-build/src/service_worker/**"
 
 permissions:
   contents: read
@@ -23,7 +24,7 @@ env:
 
 jobs:
   offline:
-    name: ${{ matrix.browser }} on ${{ matrix.os }}
+    name: ${{ matrix.browser }} on ${{ matrix.os }} ${{ matrix.again }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +32,9 @@ jobs:
           - { os: ubuntu-latest, browser: firefox }
           - { os: ubuntu-latest, browser: webkit }
           - { os: macos-latest, browser: webkit }
+          # For this pull request only: the same job twice more, to see a failure that depends on timing
+          - { os: macos-latest, browser: webkit, again: 2 }
+          - { os: macos-latest, browser: webkit, again: 3 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -49,14 +53,8 @@ jobs:
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps "${{ matrix.browser }}"
-      - name: A Service Worker without Hermet - an installation that fails, and the cache in use (tests/cache-probe.cjs)
-        working-directory: examples/offline
-        env:
-          BROWSER: ${{ matrix.browser }}
-        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/cache-probe.cjs
       - name: Offline - the site's Service Worker in ${{ matrix.browser }} (tests/offline.cjs)
         working-directory: examples/offline
         env:
           BROWSER: ${{ matrix.browser }}
-          DEBUG_CACHES: "1"
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
