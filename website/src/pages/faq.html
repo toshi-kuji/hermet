@@ -49,7 +49,7 @@
         <li><a href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></li>
         <li><a href="#strict-build">Why is the build so strict?</a></li>
         <li><a href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></li>
-        <li><a href="#service-worker">Why does a Service Worker need generated pages?</a></li>
+        <li><a href="#service-worker">Can a Hermet site open offline? Why only its generated pages?</a></li>
       </ul>
       <h2 class="q-group">Tools and setup</h2>
       <ul class="q-list">
@@ -58,8 +58,6 @@
         <li><a href="#libraries">There is no npm. Can I use a JavaScript library, such as a chart or an editor?</a></li>
         <li><a href="#build-time">Is the build slow, with Rust?</a></li>
         <li><a href="#workers-rs">Why does Hermet depend on workers-rs changes that are not merged yet?</a></li>
-      </ul>
-      <ul class="q-list">
       </ul>
     </nav>
     <div class="answers">
@@ -80,7 +78,7 @@
       <section class="qa" id="javascript">
         <h3><a class="anchor" href="#javascript">Does Hermet replace JavaScript?</a></h3>
         <p>No. Rust runs on the server (the Worker), and the browser receives HTML. A part that has to run in the browser, such as a button that changes a quantity, is a Client Island: a small Custom Element written in JavaScript.</p>
-        <p>What Hermet reduces is the state kept in the browser. There is no hydration and no client-side store. Hermet itself adds about 1 KB of inline JavaScript, which puts each Server Island in its place.</p>
+        <p>What Hermet reduces is the state kept in the browser. There is no hydration and no client-side store. On a site with Server Islands, Hermet adds about 1 KB of inline JavaScript, which puts each one in its place. A <code>load</code> attribute on a Client Island and a declared Service Worker each add a small inline script of their own.</p>
         <p class="more">More: <a href="/guide/state">Where state lives</a>, <a href="/guide/client">Client Islands</a>.</p>
       </section>
       <section class="qa" id="wasm">
@@ -110,7 +108,8 @@
       </section>
       <section class="qa" id="cache-update">
         <h3><a class="anchor" href="#cache-update">When does the cache change after I update an article?</a></h3>
-        <p>You choose per page, in the manifest. <code>.cache(Cache::Ttl(seconds))</code> states how stale the page may be. To show a change before that time is up, the form handler that changed the data purges the cached pages the change affects. A purge can take several seconds to reach every data center, and one that is rate-limited is done later, so a visitor may still get the earlier HTML for a short while.</p>
+        <p>You choose per page, in the manifest. <code>.cache(Cache::Ttl(seconds))</code> states how stale the page may be. To show a change before that time is up, the form handler that changed the data purges the cached pages the change affects. A purge can take several seconds to reach every data center, so a visitor may still get the earlier HTML for a short while.</p>
+        <p>Cloudflare limits how often a site may purge. A purge that is refused for that reason is done later only when the site declares a purge queue (<code>App::purge_queue</code>). Without one, the handler is told (<code>PurgeOutcome::RateLimited</code>) and the page stays as it was until its time is up.</p>
         <p>A page that may never be stale uses <code>.cache(Cache::None)</code> and is rendered every time. A page that changes only when you deploy uses <code>.until_deploy()</code>.</p>
         <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/forms">Forms and APIs</a>.</p>
       </section>
@@ -154,14 +153,14 @@
       </section>
       <section class="qa" id="canonical">
         <h3><a class="anchor" href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></h3>
-        <p>Declare the site's public origin once in <code>cloudflare.rs</code> (<code>public_origin</code>). Hermet then writes <code>&lt;link rel="canonical"&gt;</code> on the pages, and <code>sitemap.xml</code> from the list of generated pages. The <code>load</code> of shared HTML does not receive the query string, so the canonical URL is the origin and the path.</p>
+        <p>Yes, once the site's public origin is declared in <code>cloudflare.rs</code> (<code>public_origin</code>). Hermet then writes <code>&lt;link rel="canonical"&gt;</code> on the pages, and <code>sitemap.xml</code> from the list of generated pages. The <code>load</code> of shared HTML does not receive the query string, so the canonical URL is the origin and the path.</p>
         <p>A members-only page (<code>only_for</code>), an error page, and the page a form shows again after input it did not accept get no canonical URL. A page can name another URL, or none (<code>Page::canonical</code>). <code>sitemap.xml</code> lists the generated pages whose canonical URL is their own address.</p>
         <p>Without the declaration, Hermet writes neither.</p>
         <p class="more">More: <a href="/guide/deploy">Deploying</a>.</p>
       </section>
       <section class="qa" id="service-worker">
-        <h3><a class="anchor" href="#service-worker">Why does a Service Worker need generated pages?</a></h3>
-        <p>Hermet's Service Worker stores, on the visitor's device, the pages that change only when you deploy, so that they open offline. Hermet writes <code>/sw.js</code> itself. A site that declares it cannot place a <code>sw.js</code> of its own, because a Service Worker can answer any request with a response it makes, headers included: it could change a page's Content-Security-Policy. A site that does not declare it can place its own; what that Service Worker answers is outside Hermet's checks.</p>
+        <h3><a class="anchor" href="#service-worker">Can a Hermet site open offline? Why only its generated pages?</a></h3>
+        <p>Yes: a site with static generation can declare a Service Worker (<code>Config::service_worker</code>). It stores, on the visitor's device, the pages that change only when you deploy, so that they open offline. Hermet writes <code>/sw.js</code> itself. A site that declares it cannot place a <code>sw.js</code> of its own, because a Service Worker can answer any request with a response it makes, headers included: it could change a page's Content-Security-Policy. A site that does not declare it can place its own; what that Service Worker answers is outside Hermet's checks.</p>
         <p>A page that the Worker renders on request cannot be stored on the device either way. A page with content per person (a Server Island, <code>only_for</code>, <code>redirect_with</code>) would leave one person's screen on the device after logout. A page that is the same for everyone but cached for a time (<code>Cache::Ttl</code>) would stay as it was while its data changes.</p>
         <p>So only the pages generated at build time can be stored, and on a site without any, the Service Worker has nothing to do. The one exception is the Service Worker that removes an earlier one.</p>
         <p class="more">More: <a href="/guide/static">Static files and static generation</a>.</p>
