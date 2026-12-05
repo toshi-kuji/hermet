@@ -7,6 +7,9 @@
 //! same manifest and calls each page's own `load`.
 
 pub mod components;
+// llms-full.txt is written by the render program, which is built natively
+#[cfg(not(target_arch = "wasm32"))]
+pub mod llms;
 pub mod manifest;
 pub mod pages;
 

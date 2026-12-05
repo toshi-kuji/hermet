@@ -1,0 +1,438 @@
+//! `llms-full.txt`: the whole guide as one Markdown file, for AI agents (`public/llms.txt` is the index with one line
+//! per chapter). The render program writes it beside the generated pages (`src/bin/render.rs`).
+//!
+//! A chapter's text is its HTML template, so the Markdown is converted from the HTML the page shows. The conversion
+//! knows the tags the chapters use and stops at any other tag or attribute: a chapter that starts using a new one
+//! fails the build instead of losing text here.
+
+/// The site's address: links between chapters are written in full, since the file is read away from the site.
+pub const ORIGIN: &str = "https://hermet.build";
+
+/// One chapter to include: the heading of its page, its path (`/guide/pages`) and its body as HTML.
+pub struct Section {
+    pub title: &'static str,
+    pub path: String,
+    pub html: String,
+}
+
+/// The whole file: `intro` (the heading and the summary of `llms.txt`), then each chapter under a `##` heading with
+/// its URL. The chapters' own headings go one level lower than on the page (`<h2>` is `###`).
+pub fn full(intro: &str, sections: &[Section]) -> Result<String, String> {
+    let mut out = format!("{}\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n", intro.trim_end());
+    for section in sections {
+        let body = markdown(&section.html, &section.path).map_err(|why| format!("{}: {why}", section.path))?;
+        out.push_str(&format!("\n## {}\n\nSource: {ORIGIN}{}\n\n{body}\n", text(section.title), section.path));
+    }
+    Ok(out)
+}
+
+/// The part of `llms.txt` before its first list: the heading, the summary and the note on who the guide is for.
+pub fn intro(llms_txt: &str) -> &str {
+    llms_txt.split("\n## ").next().unwrap_or(llms_txt)
+}
+
+/// A chapter's HTML as Markdown. `path` is the chapter's own path, for links to a heading of the same chapter (`#id`).
+pub fn markdown(html: &str, path: &str) -> Result<String, String> {
+    let nodes = parse(html)?;
+    Ok(blocks(&nodes, path)?.join("\n\n"))
+}
+
+enum Node {
+    Text(String),
+    Element { tag: String, attrs: Vec<(String, String)>, children: Vec<Node> },
+}
+
+/// The tags of the chapters, each with the attributes it may carry. An attribute's value is not restricted here; the
+/// ones that change the output (`class` of `<div>`, `data-lang`, `href`) are read where they are used.
+const TAGS: [(&str, &[&str]); 20] = [
+    ("p", &[]),
+    ("h2", &["id"]),
+    ("h3", &["id"]),
+    ("ul", &[]),
+    ("ol", &["class"]),
+    ("li", &[]),
+    ("table", &[]),
+    ("thead", &[]),
+    ("tbody", &[]),
+    ("tr", &[]),
+    ("th", &[]),
+    ("td", &["data-label"]),
+    ("div", &["class", "id", "data-kind"]),
+    ("x-code", &["class", "data-file"]),
+    ("pre", &["class", "data-lang"]),
+    ("code", &["class"]),
+    ("span", &["class"]),
+    ("a", &["href"]),
+    ("strong", &[]),
+    ("b", &[]),
+];
+
+fn parse(html: &str) -> Result<Vec<Node>, String> {
+    // The open elements (name, attributes, children so far), innermost last; the first entry holds the top level
+    type Open = (String, Vec<(String, String)>, Vec<Node>);
+    let mut open: Vec<Open> = vec![(String::new(), Vec::new(), Vec::new())];
+    let mut rest = html;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let end = after.find("-->").ok_or("a comment is not closed")?;
+            rest = &after[end + 3..];
+        } else if let Some(after) = rest.strip_prefix("</") {
+            let end = after.find('>').ok_or("a closing tag is not closed")?;
+            let tag = &after[..end];
+            let (name, attrs, children) = open.pop().expect("the top level is always there");
+            if name != tag || open.is_empty() {
+                return Err(format!("</{tag}> closes <{name}>"));
+            }
+            open.last_mut().expect("checked above").2.push(Node::Element { tag: name, attrs, children });
+            rest = &after[end + 1..];
+        } else if let Some(after) = rest.strip_prefix('<') {
+            let end = after.find('>').ok_or("a tag is not closed")?;
+            let (tag, attrs) = start_tag(&after[..end])?;
+            open.push((tag, attrs, Vec::new()));
+            rest = &after[end + 1..];
+        } else {
+            let end = rest.find('<').unwrap_or(rest.len());
+            open.last_mut().expect("the top level is always there").2.push(Node::Text(decode(&rest[..end])?));
+            rest = &rest[end..];
+        }
+    }
+    let (name, _, nodes) = open.pop().expect("the top level is always there");
+    if !open.is_empty() {
+        return Err(format!("<{name}> is not closed"));
+    }
+    Ok(nodes)
+}
+
+/// `p`, `td data-label="Meaning"`, `x-code class="doc-code" data-file`: the name and the attributes.
+fn start_tag(inside: &str) -> Result<(String, Vec<(String, String)>), String> {
+    let (tag, mut rest) = inside.split_once(char::is_whitespace).unwrap_or((inside, ""));
+    let Some((_, allowed)) = TAGS.iter().find(|(name, _)| *name == tag) else {
+        return Err(format!("<{tag}> is not a tag the conversion to Markdown knows (src/llms.rs)"));
+    };
+    let mut attrs = Vec::new();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        let end = rest.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(rest.len());
+        let name = &rest[..end];
+        rest = &rest[end..];
+        let value = match rest.strip_prefix("=\"") {
+            Some(after) => {
+                let close = after.find('"').ok_or_else(|| format!("<{tag}>: the value of {name} is not closed"))?;
+                rest = &after[close + 1..];
+                decode(&after[..close])?
+            }
+            None if rest.starts_with('=') => return Err(format!("<{tag}>: the value of {name} is not in double quotes")),
+            None => String::new(),
+        };
+        if !allowed.contains(&name) {
+            return Err(format!("<{tag} {name}> is not an attribute the conversion to Markdown knows (src/llms.rs)"));
+        }
+        attrs.push((name.to_string(), value));
+    }
+    Ok((tag.to_string(), attrs))
+}
+
+/// The character references the templates and the highlighter write.
+fn decode(text: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at..];
+        let end = after.find(';').ok_or("a & that starts no character reference")?;
+        out.push(match &after[..=end] {
+            "&lt;" => '<',
+            "&gt;" => '>',
+            "&amp;" => '&',
+            "&quot;" | "&#34;" => '"',
+            "&#39;" => '\'',
+            "&#123;" => '{',
+            "&#125;" => '}',
+            other => return Err(format!("{other} is not a character reference the conversion to Markdown knows (src/llms.rs)")),
+        });
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs.iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str())
+}
+
+/// The blocks of a container (the chapter, a note, a list item), each as its Markdown without the blank lines around it.
+fn blocks(nodes: &[Node], path: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    // Text and inline elements directly in the container, up to the next block: one paragraph
+    let mut run: Vec<&Node> = Vec::new();
+    for node in nodes {
+        let Node::Element { tag, attrs, children } = node else {
+            run.push(node);
+            continue;
+        };
+        if matches!(tag.as_str(), "code" | "a" | "strong" | "b") {
+            run.push(node);
+            continue;
+        }
+        flush(&mut run, &mut out, path)?;
+        match tag.as_str() {
+            "p" => out.push(paragraph(&inline(children, path)?)),
+            "h2" => out.push(format!("### {}", inline(children, path)?)),
+            "h3" => out.push(format!("#### {}", inline(children, path)?)),
+            "ul" | "ol" => out.push(list(children, tag == "ol", path)?),
+            "table" => out.push(table(children, path)?),
+            "pre" => out.push(fence(attrs, children)?),
+            // <x-code> adds the Copy button; its content is the name of the file (if any) and the sample
+            "x-code" => out.extend(blocks(children, path)?),
+            // The name of the file a sample belongs to, or what the sample is
+            "span" if attr(attrs, "class") == Some("doc-file") => out.push(format!("{}:", inline(children, path)?)),
+            "div" => match attr(attrs, "class") {
+                // The wrapper that lets a wide table scroll
+                Some("doc-table") => out.extend(blocks(children, path)?),
+                Some("doc-note") => out.push(quote(&blocks(children, path)?.join("\n\n"))),
+                other => return Err(format!("<div class={other:?}> is not a block the conversion to Markdown knows (src/llms.rs)")),
+            },
+            other => return Err(format!("<{other}> is not expected here")),
+        }
+    }
+    flush(&mut run, &mut out, path)?;
+    Ok(out)
+}
+
+fn flush(run: &mut Vec<&Node>, out: &mut Vec<String>, path: &str) -> Result<(), String> {
+    let mut text = String::new();
+    for node in run.drain(..) {
+        inline_node(node, path, &mut text)?;
+    }
+    let text = collapse(&text);
+    if !text.is_empty() {
+        out.push(paragraph(&text));
+    }
+    Ok(())
+}
+
+/// A note (`<div class="doc-note">`) as a block quote.
+fn quote(body: &str) -> String {
+    body.lines().map(|line| if line.is_empty() { ">".to_string() } else { format!("> {line}") }).collect::<Vec<_>>().join("\n")
+}
+
+/// A paragraph whose first characters would start another kind of block in Markdown (`1. `, `- `, `# `, `> `) keeps
+/// them as text.
+fn paragraph(text: &str) -> String {
+    let digits = text.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && matches!(text[digits..].chars().next(), Some('.' | ')')) {
+        return format!("{}\\{}", &text[..digits], &text[digits..]);
+    }
+    if matches!(text.chars().next(), Some('#' | '>' | '-' | '+')) {
+        return format!("\\{text}");
+    }
+    text.to_string()
+}
+
+/// A list. An item is one line, or several blocks; the lines after the first are indented under the item's text.
+fn list(items: &[Node], ordered: bool, path: &str) -> Result<String, String> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            Node::Text(text) if text.trim().is_empty() => {}
+            Node::Element { tag, children, .. } if tag == "li" => {
+                let marker = if ordered { format!("{}. ", out.len() + 1) } else { "- ".to_string() };
+                let indent = " ".repeat(marker.len());
+                let body = blocks(children, path)?.join("\n\n");
+                let lines: Vec<String> = body.lines().enumerate().map(|(n, line)| if n == 0 || line.is_empty() { line.to_string() } else { format!("{indent}{line}") }).collect();
+                out.push(format!("{marker}{}", lines.join("\n")));
+            }
+            _ => return Err("a list holds something that is not <li>".to_string()),
+        }
+    }
+    Ok(out.join("\n"))
+}
+
+/// A table: the first row is the header (the chapters' tables all have `<thead>`).
+fn table(nodes: &[Node], path: &str) -> Result<String, String> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    collect_rows(nodes, path, &mut rows)?;
+    let Some(head) = rows.first() else { return Err("a table has no row".to_string()) };
+    let width = head.len();
+    if let Some(row) = rows.iter().find(|row| row.len() != width) {
+        return Err(format!("a table row has {} cells and the header has {width}: {}", row.len(), row.join(" / ")));
+    }
+    let line = |cells: &[String]| format!("| {} |", cells.join(" | "));
+    let mut out = vec![line(head), line(&vec!["---".to_string(); width])];
+    out.extend(rows[1..].iter().map(|row| line(row)));
+    Ok(out.join("\n"))
+}
+
+fn collect_rows(nodes: &[Node], path: &str, rows: &mut Vec<Vec<String>>) -> Result<(), String> {
+    for node in nodes {
+        match node {
+            Node::Text(text) if text.trim().is_empty() => {}
+            Node::Element { tag, children, .. } if tag == "thead" || tag == "tbody" => collect_rows(children, path, rows)?,
+            Node::Element { tag, children, .. } if tag == "tr" => {
+                let mut cells = Vec::new();
+                for cell in children {
+                    match cell {
+                        Node::Text(text) if text.trim().is_empty() => {}
+                        // A | inside a cell would end the cell, also inside a code span
+                        Node::Element { tag, children, .. } if tag == "th" || tag == "td" => cells.push(inline(children, path)?.replace('|', "\\|")),
+                        _ => return Err("a table row holds something that is not <th> or <td>".to_string()),
+                    }
+                }
+                rows.push(cells);
+            }
+            _ => return Err("a table holds something that is not a row".to_string()),
+        }
+    }
+    Ok(())
+}
+
+/// A code sample: the text of `<pre>` without the highlighter's `<span>`s, in a fence longer than any run of
+/// backticks in the sample.
+fn fence(attrs: &[(String, String)], children: &[Node]) -> Result<String, String> {
+    let mut code = String::new();
+    plain(children, &mut code)?;
+    let code = code.trim_end_matches('\n');
+    let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let ticks = "`".repeat(longest.max(2) + 1);
+    // "text" is the highlighter's name for a sample in no language: the fence names none then
+    let lang = attr(attrs, "data-lang").filter(|lang| *lang != "text").unwrap_or("");
+    Ok(format!("{ticks}{lang}\n{code}\n{ticks}"))
+}
+
+/// The text of a code sample or a code span, as written.
+fn plain(nodes: &[Node], out: &mut String) -> Result<(), String> {
+    for node in nodes {
+        match node {
+            Node::Text(text) => out.push_str(text),
+            Node::Element { tag, children, .. } if tag == "code" || tag == "span" => plain(children, out)?,
+            Node::Element { tag, .. } => return Err(format!("<{tag}> inside code")),
+        }
+    }
+    Ok(())
+}
+
+/// Text with code spans, links and bold, on one line.
+fn inline(nodes: &[Node], path: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for node in nodes {
+        inline_node(node, path, &mut out)?;
+    }
+    Ok(collapse(&out))
+}
+
+fn inline_node(node: &Node, path: &str, out: &mut String) -> Result<(), String> {
+    match node {
+        Node::Text(value) => out.push_str(&text(value)),
+        Node::Element { tag, attrs, children } => match tag.as_str() {
+            "code" => {
+                let mut code = String::new();
+                plain(children, &mut code)?;
+                out.push_str(&code_span(&code));
+            }
+            "strong" | "b" => out.push_str(&format!("**{}**", inline(children, path)?)),
+            "a" => {
+                let href = attr(attrs, "href").ok_or("<a> without href")?;
+                let url = match href {
+                    _ if href.starts_with('#') => format!("{ORIGIN}{path}{href}"),
+                    _ if href.starts_with('/') => format!("{ORIGIN}{href}"),
+                    _ if href.starts_with("https://") => href.to_string(),
+                    _ => return Err(format!("<a href=\"{href}\">: neither a path of this site, a #heading, nor an https:// URL")),
+                };
+                // < > around the URL: it may hold characters that would end a bare link target
+                out.push_str(&format!("[{}](<{url}>)", inline(children, path)?));
+            }
+            other => return Err(format!("<{other}> inside a line of text")),
+        },
+    }
+    Ok(())
+}
+
+/// A code span. The delimiter is longer than any run of backticks in the code, and a space keeps a backtick at
+/// either end apart from it.
+fn code_span(code: &str) -> String {
+    let code = collapse(code);
+    let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let ticks = "`".repeat(longest + 1);
+    let pad = if code.starts_with('`') || code.ends_with('`') { " " } else { "" };
+    format!("{ticks}{pad}{code}{pad}{ticks}")
+}
+
+/// Text outside code: the characters Markdown reads as markup are kept as text.
+fn text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Line breaks and runs of spaces in the HTML source are one space, as the browser shows them.
+fn collapse(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn md(html: &str) -> String {
+        markdown(html, "/guide/x").unwrap()
+    }
+
+    #[test]
+    fn paragraphs_headings_and_inline_markup() {
+        assert_eq!(md("<!-- note -->\n<p>Run <code>hermet check</code>, then\n  <strong>read</strong> it.</p><h2 id=\"a\">1. Build</h2><h3>More</h3>"), "Run `hermet check`, then **read** it.\n\n### 1. Build\n\n#### More");
+        // Markdown's own characters in text stay text; in code they are written as they are
+        assert_eq!(md("<p>a*b_c [d] &lt;e&gt; <code>&lt;x-a&gt; *b*</code></p>"), "a\\*b\\_c \\[d\\] \\<e> `<x-a> *b*`");
+        assert_eq!(md("<p><code>a `b` c</code> and <code>`</code></p>"), "``a `b` c`` and `` ` ``");
+        // A paragraph that would start a list or a heading
+        assert_eq!(md("<p>1. first</p><p># not a heading</p>"), "1\\. first\n\n\\# not a heading");
+    }
+
+    #[test]
+    fn links_are_written_in_full() {
+        assert_eq!(md("<p><a href=\"/guide/deploy#api-token\">Deploying</a>, <a href=\"#rules\">rules</a>, <a href=\"https://example.com/&lt;path&gt;\">there</a></p>"), "[Deploying](<https://hermet.build/guide/deploy#api-token>), [rules](<https://hermet.build/guide/x#rules>), [there](<https://example.com/<path>>)");
+        assert!(markdown("<p><a href=\"javascript:x\">a</a></p>", "/guide/x").is_err());
+    }
+
+    #[test]
+    fn code_samples_lose_the_highlighting_and_keep_the_text() {
+        let html = "<x-code class=\"doc-code\" data-file><span class=\"doc-file\">src/a.rs</span><pre class=\"highlight\" data-lang=\"rust\"><code class=\"language-rust\"><span class=\"k\">let</span> <span class=\"n\">a</span> = <span class=\"s\">&#34;&lt;b&gt; &amp; &#123;c}&#34;</span>;\n\n    <span class=\"c1\">// *kept*\n</span></code></pre></x-code>";
+        assert_eq!(md(html), "src/a.rs:\n\n```rust\nlet a = \"<b> & {c}\";\n\n    // *kept*\n```");
+        // No language, and a sample that holds a fence itself
+        assert_eq!(md("<pre>a\n```\nb</pre>"), "````\na\n```\nb\n````");
+        assert_eq!(md("<pre class=\"highlight\" data-lang=\"text\"><code>plain</code></pre>"), "```\nplain\n```");
+    }
+
+    #[test]
+    fn lists_tables_and_notes() {
+        assert_eq!(md("<ul>\n<li>One <code>a</code></li>\n<li><p>Two</p><p>More</p></li>\n</ul><ol class=\"doc-steps\"><li>First</li><li>Second</li></ol>"), "- One `a`\n- Two\n\n  More\n\n1. First\n2. Second");
+        assert_eq!(md("<div class=\"doc-table\"><table>\n<thead>\n<tr>\n<th>Item</th>\n<th>Status</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>A</td>\n<td data-label=\"Status\"><code>a | b</code></td>\n</tr>\n</tbody>\n</table></div>"), "| Item | Status |\n| --- | --- |\n| A | `a \\| b` |");
+        assert_eq!(md("<div class=\"doc-note\" data-kind=\"warn\"><b>Careful</b><p>One</p><ul><li>Two</li></ul></div>"), "> **Careful**\n>\n> One\n>\n> - Two");
+    }
+
+    #[test]
+    fn what_the_conversion_does_not_know_stops_it() {
+        for html in ["<p>a<br>b</p>", "<section>a</section>", "<p class=\"x\">a</p>", "<p>a &nbsp; b</p>", "<p>a</li>", "<p>a", "<div class=\"other\">a</div>", "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>"] {
+            assert!(markdown(html, "/guide/x").is_err(), "{html}");
+        }
+    }
+
+    #[test]
+    fn the_file_starts_with_the_summary_of_llms_txt() {
+        let intro = intro("# Site\n\n> Summary.\n\nNote.\n\n## Chapters\n\n- [A](https://example.com/a): a\n");
+        let sections = [Section { title: "First [one]", path: "/guide/a".to_string(), html: "<p>Text.</p>".to_string() }];
+        assert_eq!(
+            full(intro, &sections).unwrap(),
+            "# Site\n\n> Summary.\n\nNote.\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n\n## First \\[one\\]\n\nSource: https://hermet.build/guide/a\n\nText.\n"
+        );
+        let broken = [Section { title: "B", path: "/guide/b".to_string(), html: "<br>".to_string() }];
+        assert!(full(intro, &broken).unwrap_err().starts_with("/guide/b: <br>"));
+    }
+}

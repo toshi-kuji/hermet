@@ -110,3 +110,34 @@ pub async fn chapter(params: RouteParams) -> Result<Option<ChapterPage>> {
         next: pager("next", "Next", CHAPTERS.get(at + 1)),
     }))
 }
+
+/// `llms-full.txt`: every chapter in the order of [`CHAPTERS`], as one Markdown file (`crate::llms`). It starts with the
+/// heading and the summary of `public/llms.txt`, the index of the same chapters.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn llms_full() -> std::result::Result<String, String> {
+    use hermet::Template;
+    let sections: Vec<crate::llms::Section> = CHAPTERS.iter().map(|c| crate::llms::Section { title: c.title, path: format!("/guide/{}", c.slug), html: (c.body)().to_html() }).collect();
+    crate::llms::full(crate::llms::intro(include_str!("../../public/llms.txt")), &sections)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing of a chapter is lost on the way to llms-full.txt: every chapter is there once, and it has as many code
+    /// samples and tables as the chapters' HTML.
+    #[test]
+    fn llms_full_holds_every_chapter() {
+        use hermet::Template;
+        let full = llms_full().unwrap();
+        let html: String = CHAPTERS.iter().map(|c| (c.body)().to_html()).collect();
+        for c in &CHAPTERS {
+            assert_eq!(full.matches(&format!("\nSource: https://hermet.build/guide/{}\n", c.slug)).count(), 1, "{}", c.slug);
+        }
+        assert_eq!(full.lines().filter(|line| line.starts_with("## ")).count(), CHAPTERS.len());
+        // A fence opens and closes: two lines per sample (none of the samples holds a fence itself)
+        assert_eq!(full.lines().filter(|line| line.trim_start_matches(['>', ' ']).starts_with("```")).count(), 2 * html.matches("<pre").count());
+        assert_eq!(full.lines().filter(|line| line.starts_with("| --- |")).count(), html.matches("<table").count());
+        assert!(full.starts_with("# Hermet\n\n> Hermet is a Rust web framework"));
+    }
+}
