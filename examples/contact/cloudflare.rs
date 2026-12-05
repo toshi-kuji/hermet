@@ -1,5 +1,5 @@
 // Cloudflare configuration of this site (there is no wrangler.toml): the binding that sends email, the database that
-// holds the count of emails, and the two addresses.
+// holds the count of emails, the brake at the form's entrance, and the two addresses.
 // The Gate and Renderer cache settings, `main` and the public directory are not written here: Hermet adds them.
 use hermet_config::*;
 
@@ -8,6 +8,9 @@ use hermet_config::*;
 pub const MAIL: Email = Email::binding("MAIL");
 /// The count of emails sent per recipient and hour (db/migrations/LIMITS)
 pub const LIMITS: D1 = D1::binding("LIMITS");
+/// The brake at the form's entrance (Rate Limiting): slows down a client that floods the form, before the body is read
+/// and before D1 is asked. It does not hold a number: Cloudflare counts approximately, and the firm number is LIMITS
+pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");
 
 pub fn site() -> Site {
     Site::new(default).mode("local", local)
@@ -18,6 +21,8 @@ fn worker(name: &str, from: &str, to: &str, limits: bindings::D1Binding) -> Work
         .compatibility_date("2026-11-13")
         .env(MAIL, bindings::send_email().destination_address(to).allowed_sender_addresses([from]))
         .env(LIMITS, limits)
+        // 30 a minute for one client. The namespace is a number of the site's choosing, unique in the Cloudflare account
+        .env(BRAKE, bindings::rate_limit().namespace("1001").simple(30, 60))
         // The handler reads the two addresses from here (src/contact.rs)
         .env("MAIL_FROM", bindings::text(from))
         .env("MAIL_TO", bindings::text(to))

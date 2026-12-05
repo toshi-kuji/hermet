@@ -182,9 +182,11 @@ mod samples {
     #[test]
     fn contact() {
         // The public files are those of public/ (the icon, robots.txt). Both modes restrict the email binding to the two addresses
+        // and have the brake at the form's entrance
         let env = [("CONTACT_FROM", "contact@example.com"), ("CONTACT_TO", "owner@example.com"), ("CONTACT_LIMITS_ID", "limits-id")];
         modes("contact", contact::site(), env);
         let json = evaluate(&Ctx::with_env("default", env), &contact::site()).unwrap().wrangler_json();
         assert!(json.contains(r#""send_email":[{"name":"MAIL","destination_address":"owner@example.com","allowed_sender_addresses":["contact@example.com"]}]"#), "{json}");
+        assert!(json.contains(r#""ratelimits":[{"name":"BRAKE","namespace_id":"1001","simple":{"limit":30,"period":60}}]"#), "{json}");
     }
 }

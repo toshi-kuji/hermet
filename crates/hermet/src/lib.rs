@@ -34,10 +34,13 @@ pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, M
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
 pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
 
+mod limit;
+pub use limit::{limit_key, Brake, Limit, LimitFor};
+
 mod runtime;
 pub use runtime::*;
 
-pub use binding::{BindingName, Email, Kv, D1, R2};
+pub use binding::{BindingName, Email, Kv, RateLimit, D1, R2};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.
 pub struct Generated {

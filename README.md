@@ -146,6 +146,7 @@ Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from n
 | What the code reaches (`env.NAME`) | `env: { DB: bindings.d1({ id, name }) }` | `.env(DB, bindings::d1().id(…).name(…))` |
 | | `bindings.kv({ id })`, `bindings.r2({ name, jurisdiction })` | `bindings::kv().id(…)`, `bindings::r2().name(…).jurisdiction(…)` |
 | | `bindings.sendEmail(…)` | `bindings::send_email()`, restricted with `.destination_address(…)`, `.allowed_destination_addresses([…])`, `.allowed_sender_addresses([…])` (the keys of Wrangler's `[[send_email]]`) |
+| | `bindings.rateLimit({ namespace, simple: { limit, period } })` | `bindings::rate_limit().namespace(…).simple(limit, period)` |
 | | `bindings.text("…")`, `bindings.json(…)`, `bindings.assets()` | `bindings::text("…")`, `bindings::json(…)`, `bindings::assets()` |
 | What starts it | `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]` | `.triggers([triggers::scheduled("0 * * * *")])` |
 | Where it is published | `domains: ["example.com"]`, `workersDev`, `previewUrls` | `.domains(["example.com"])`, `.workers_dev(…)`, `.preview_urls(…)` |
@@ -176,7 +177,7 @@ Where it differs, and why:
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
 - **The build is in the same file** (`Config::build`); Cloudflare keeps it in `wrangler.config.ts`. **`Config::web_analytics`** and **`Config::public_origin`** (canonical URLs and `sitemap.xml`) are Hermet's own.
 - An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage.
-- Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email).
+- Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email). Rate Limiting is: see [Limiting requests](#limiting-requests).
 
 `bindings` here is the module of `hermet-config` that `cloudflare.rs` gets from `use hermet_config::*;` (`bindings::d1()` and the others). It is not the `bindings` module of the site's own library, which holds the typed constants that `hermet::bindings!()` generates from this file. A `cloudflare.rs` that declares a `bindings` module of its own writes `hermet_config::bindings::d1()`.
 
@@ -290,10 +291,11 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - **KV**: each binding is a namespace kept the same way (a write is read back at once). `get` (one key or a list of up to 100, by type), `getWithMetadata`, `put` (expiration, TTL, metadata), `delete` and `list` (prefix, limit, cursor) answer as Wrangler's local KV does, with the same limits and refusals (a TTL below 60 seconds, a key over 512 bytes, metadata over 1024 bytes, a value over 25 MiB): `crates/hermet-cli/tests/kv/run.sh` compares 136 answers with the ones that Wrangler gave.
   - **R2**: each binding is a bucket kept the same way (values in rows of 1 MiB). It has `head`, `get` (a range, a `Range` header, `onlyIf`), `put` (HTTP and custom metadata, checksums, `onlyIf`), `delete` and `list` (prefix, delimiter, limit, cursor), written after Wrangler's local R2: `crates/hermet-cli/tests/r2/run.sh` compares 92 answers with the ones that Wrangler gave. Multipart uploads are not there (refused).
   - **The Renderer's cache and purge**: kept in memory between the Gate and the Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-renderer-cache`), per member type where the page is, and `deps.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
-- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2 or email binding stops the start.
+- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2, email or Rate Limiting binding stops the start.
 - Until the migration files are applied, every request is answered 503: no page is rendered from a half-made database (or kept by the cache stand-in). `Ready:` is printed once requests reach the site.
 - What it does not serve stops it before anything is built: public-file options beyond the folder (the assets binding, `html_handling`, `not_found_handling`).
 - **A binding that sends email sends nothing.** Each message is written to the log and kept as a JSON file under `.hermet/dev/<mode>/mail/<BINDING>/` (from, to, subject, text, html and the rest; `"sent": false`), so a person or a test can read what the site would have sent. `--fresh` removes them with the rest of the local storage. The stand-in refuses what Cloudflare refuses whatever the account, with the same `code`: an address that is not one or a message with neither text nor html (`E_VALIDATION_ERROR`), more than 50 recipients (`E_TOO_MANY_RECIPIENTS`), a recipient or a sender outside the binding's restrictions (`E_RECIPIENT_NOT_ALLOWED`, `E_SENDER_NOT_VERIFIED`), and a message with no recipient (a `TypeError` without a code). What depends on the account passes locally: verified destination addresses, sending domains, the plan, and the limits.
+- **A Rate Limiting binding counts exactly, in memory.** With a limit of 30 a minute, 30 calls with one key pass in a minute of the clock and the 31st is refused; the counts are gone when `hermet dev` stops. Cloudflare counts approximately and lets more calls pass (see [Limiting requests](#limiting-requests)). Requests carry no `cf-connecting-ip` here, so every guest is one client for a limit counted per client.
 - These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV, R2 or Email Service: the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, and a path prefix purge matches by plain text prefix. Verify those after deploying.
 - **A change in the site folder is built and served.** While `hermet dev` runs it looks at the site folder (every 0.4 seconds; no file-watching library): every file except what a build writes directly under it (`.hermet`, `build`, `target`; a folder of that name deeper down, `src/pages/build` say, is looked at), and at any depth `node_modules`, names that start with a dot other than `.dev.vars`, and the files editors leave while saving. A link to a folder is followed. `--watch <path>` adds a folder or a file outside the site folder (repeatable), for example a crate the site depends on by path; a path that is not there stops the start. When something changed, it says which files and builds as at start:
   - While the build runs, the version from before keeps answering. (The public files are the folder `.hermet/public` itself, so a build that rewrites them shows through before the Worker is exchanged.)
@@ -1543,9 +1545,50 @@ pub async fn receive(deps: Deps, _session: Option<Session>, form: FormData) -> R
 - **The restrictions of the binding are the firm line.** `destination_address` (one recipient) or `allowed_destination_addresses` (a list; a binding has one or the other, and setting both stops the build), and `allowed_sender_addresses`, are enforced by Cloudflare, whatever the site's code does. A form that notifies one inbox should be restricted to that inbox. Each address is checked when the configuration is evaluated: one bare address (`name@example.com`), not empty and not a placeholder.
 - **Keep what a visitor writes out of the addresses and the subject.** Cloudflare refuses a line break in an address (`E_VALIDATION_ERROR`). It keeps a line break in a subject inside the subject, so a subject cannot add a header; Hermet does not refuse or change it. With the recipient, the sender and the subject the site's own, a visitor's text reaches the body only.
 - **A refused message is an error with Cloudflare's `code`**, read with `worker::js_sys::Reflect::get(&error, &"code".into())`. The ones a site is likely to meet: `E_VALIDATION_ERROR` (an address that is not one, neither text nor html), `E_RECIPIENT_NOT_ALLOWED` (outside the binding's restrictions, or not a verified address while no sending domain is onboarded), `E_RECIPIENT_PLAN_RESTRICTED` (not a verified destination address, on a plan that sends to those only), `E_SENDER_NOT_VERIFIED` (outside `allowed_sender_addresses`), `E_SENDER_DOMAIN_NOT_AVAILABLE` (the sender's domain is not the account's, or not onboarded), `E_RATE_LIMIT_EXCEEDED` and `E_DAILY_LIMIT_EXCEEDED`. A message with no recipient at all is a `TypeError` without a code.
-- **A public form that sends email needs a limit of its own**, or anyone can fill the inbox and use up the account's allowance. `examples/contact` keeps a count in D1 (one row per recipient and hour, reserved in one statement that writes nothing once the limit is reached) and answers 429 with `Retry-After` at the limit (`Reject::RetryAfter`).
+- **A public form that sends email needs a limit of its own**, or anyone can fill the inbox and use up the account's allowance. `examples/contact` keeps a count in D1 (one row per recipient and hour of the clock, reserved in one statement that writes nothing once the limit is reached) and answers 429 with `Retry-After` at the limit (`Reject::RetryAfter`). In front of it, a brake at the form's entrance cuts a flood before D1 is asked (see [Limiting requests](#limiting-requests)).
 - **What the owner sets up at Cloudflare** (dashboard, Email Service): verify the destination address the site sends to; onboard the sender's domain for Email Sending, which adds DNS records to the zone (MX and SPF on a `cf-bounce` name, a DKIM record, and a `_dmarc` record if the zone has none). On Workers Free a site sends to verified destination addresses only; Workers Paid sends to any recipient. `hermet deploy` uploads the binding and does not check any of this: a missing piece shows as one of the codes above at the first send.
 - **Locally nothing is sent**: `hermet dev` keeps each message as a file (see [`hermet dev`](#development-workflow-with-or-without-wrangler)).
+
+### Limiting requests
+
+A public form or API needs a brake: a contact form must not let one client flood the owner's inbox, and a login form must not be tried without end. Hermet uses Cloudflare's Rate Limiting binding for it.
+
+```rust
+// cloudflare.rs
+pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");
+pub const LOGIN: RateLimit = RateLimit::binding("LOGIN");
+
+Worker::new("my-site")
+    .compatibility_date("2026-11-13")
+    // namespace: a positive whole number of your choosing, unique in the Cloudflare account.
+    // simple(limit, period): how many calls with one key pass in each period; the period is 10 or 60 seconds
+    .env(BRAKE, bindings::rate_limit().namespace("1001").simple(30, 60))
+    .env(LOGIN, bindings::rate_limit().namespace("1002").simple(10, 60))
+```
+
+```rust
+// The manifest: a limit at the entrance of a form or an API (hermet::bindings!() gives bindings::BRAKE)
+.form(Form::at("/contact", contact::receive).limit(Limit::brake(bindings::BRAKE).per_client()))
+.api(Api::post("/api/vote", vote::cast).limit(Limit::brake(bindings::BRAKE).per_client()))
+
+// A handler: a key that comes from the body
+pub async fn login(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+    let email = /* … checked input … */;
+    deps.limit(bindings::LOGIN, &email).await?; // 429 when this account was tried too often
+    /* … check the password, start the session … */
+}
+```
+
+- **It is a brake, not a quota.** Cloudflare counts approximately and per location, and says itself that calls can exceed the limit. Measured on Cloudflare (2026-12-05, one key, every call answered by one location): with a limit of 3 per 60 seconds, 50 of 110 calls in 63 seconds passed; with a limit of 100 per 60 seconds, all of 520 calls in 7 seconds passed. So the binding slows a flood down, and a small number is not held by it. For a number that must hold ("20 emails in an hour"), count in D1, as `examples/contact` does.
+- **A limit on the route: `.limit(Limit::brake(BINDING).per_client())` or `.per_route()`**, on `Form`, `Api::post` and `Api::get`. The Gate applies it after the Origin check and `only_for`, and for a POST after the checks of the body's size and type from the headers, before the body is read. A request over the limit gets 429 (plain text, no `Retry-After`: the binding says only whether a call passes) and the handler is not called. Several limits on one route are applied in the order written.
+- **What the count is kept for is always written**; a `Limit::brake(…)` without it does not compile as a limit.
+  - `per_client()`: the user's ID when signed in, otherwise the connecting IP. The IP is read from `cf-connecting-ip`, which Cloudflare sets, and from no other header. Many people can share one IP, which is why this suits a loose brake and not a small number.
+  - `per_route()`: one count for the route, whoever sends. It protects what the route feeds; one sender who uses it up stops everyone until the period ends.
+  - The key carries the method and the route's path, so two routes that use one binding do not share a count.
+- **A call in the handler: `deps.limit(BINDING, key).await?`**, for a key that is known only once the body is read, such as the account typed into a login form. It answers `Reject::TooManyRequests` (429) when the binding refuses. The key is used as written: two routes that call one binding with the same key share a count. On `Deps` (forms and `Api::post`).
+- **When the binding itself fails, the request passes** and the error is logged. A brake is best effort; it does not close the form.
+- **Two bindings with the same namespace share their counts**, across Workers too. Give each binding its own namespace unless that is wanted. The namespace, the limit and the period are checked when the configuration is evaluated.
+- **Locally the count is exact**: `hermet dev` counts in memory (see [`hermet dev`](#development-workflow-with-or-without-wrangler)). A test of the site's own flow can rely on it; what Cloudflare lets pass is seen after deploying.
 
 ### Webhooks
 
@@ -1846,7 +1889,8 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | The email binding, restricted to the owner's address and the site's sender, and the D1 of the count | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
 | The checks of the input, the email's text (the visitor's text in the body only), the time window | `src/contact.rs` | `HERMET_MODE=local cargo test -p hermet-contact` (8 tests) | Local |
 | `Deps::email`: an accepted input sends one email and answers 303; a refused input (422) and a POST from another site (403) send none | `src/contact.rs` | `tests/local.py` | Local (`hermet dev`, which keeps each email as a file) |
-| The count in D1: 20 emails an hour, then 429 with `Retry-After` and no email (`Reject::RetryAfter`) | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | Local |
+| The count in D1: 20 emails in each hour of the clock, then 429 with `Retry-After` and no email (`Reject::RetryAfter`) | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | Local |
+| The brake at the form's entrance (`Form::limit`, `Limit::brake(BRAKE).per_client()`): past it, 429 without `Retry-After` before the body is read | `cloudflare.rs`, `src/manifest.rs` | `tests/local.py` | Local (`hermet dev`, which counts exactly) |
 
 #### `examples/status`: a Hermet demo on Cloudflare's public status data
 
@@ -1893,6 +1937,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 |---|---|---|---|
 | Workers Cache | A stand-in in memory (MISS, then HIT; no eviction, one place) | Not active (the Renderer entrypoint runs every time) | Active |
 | purge | Removes what it names from the stand-in at once; no rate limit | Does nothing | Works (rate limited; takes seconds to reach every data center) |
+| Rate Limiting | A stand-in that counts exactly, in memory | Miniflare's simulator (counts exactly) | Approximate, per location: more calls than the limit can pass |
 | D1, KV, R2 | Stand-ins on workerd's SQLite; limits and replication are not there, and R2 has no multipart uploads | Miniflare's simulators | The services |
 | Cron triggers | Not fired on their schedule; `hermet dev cron` runs the scheduled job once | Not fired on their schedule; a local URL runs the job once | Fired on their schedule |
 | Compression (gzip, br) | Not compressed | Island fragments are buffered until the end. Use `Accept-Encoding: identity` to see streaming | Streamed chunk by chunk |

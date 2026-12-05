@@ -19,9 +19,9 @@ use crate::{
 /// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
 /// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
-const SUPPORTED: [&str; 20] = [
+const SUPPORTED: [&str; 21] = [
     "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "vars",
-    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "triggers", "build", "route", "routes", "assets", "observability",
+    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "triggers", "build", "route", "routes", "assets", "observability",
 ];
 
 /// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
@@ -490,6 +490,11 @@ impl Resolved {
             fields.push('}');
             bindings.push(fields);
         }
+        // Rate Limiting: the namespace as text, and `simple` (limit and period) as written
+        for b in each("ratelimits") {
+            let simple = b.get("simple").map(to_json).unwrap_or_else(|| "{}".to_string());
+            bindings.push(format!("{{\"name\":{},\"type\":\"ratelimit\",\"namespace_id\":{},\"simple\":{simple}}}", json_string(&s(b, "name")), json_string(&s(b, "namespace_id"))));
+        }
         // [assets] binding (how the Worker reads the public files). Only when uploading
         if let (Some(_), Some(name)) = (assets, lookup(&self.table, &["assets", "binding"]).and_then(|v| v.as_str())) {
             bindings.push(format!("{{\"name\":{},\"type\":\"assets\"}}", json_string(name)));
@@ -687,6 +692,17 @@ id = "kv-alice"
         assert_eq!((r.workers_dev(), r.preview_urls()), (false, false));
         assert_eq!(resolved(&w.replace("routes =", "workers_dev = true\nroutes =")).subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
         assert_eq!((resolved(BASE).domains(), resolved(BASE).domains_json().as_str()), (Vec::new(), "[]"));
+    }
+
+    /// A Rate Limiting binding goes into the upload as `type: "ratelimit"`, with its namespace, limit and period
+    #[test]
+    fn rate_limiting_bindings_in_the_upload() {
+        let w = with("[[ratelimits]]\nname = \"BRAKE\"\nnamespace_id = \"1001\"\nsimple = { limit = 30, period = 60 }");
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let meta = resolved(&w).upload_metadata("index.js", None);
+        assert!(meta.contains(r#"{"name":"BRAKE","type":"ratelimit","namespace_id":"1001","simple":{"limit":30,"period":60}}"#), "{meta}");
+        let code = crate::bindings_code(&resolved(&w));
+        assert!(code.contains("pub const r#BRAKE: ::hermet::RateLimit = ::hermet::RateLimit::binding(\"BRAKE\");"), "{code}");
     }
 
     /// An email binding goes into the upload as `type: "send_email"`, with the restrictions that are set

@@ -667,6 +667,24 @@ impl Deps {
         self.bindings.email(name.binding_name())
     }
 
+    /// Counts this call against a Rate Limiting binding under `key`, and refuses with 429 (`Reject::TooManyRequests`)
+    /// when the binding says the key is over its limit: `deps.limit(LOGIN, &email).await?`. For a key that is known only
+    /// once the body is read, such as the account typed into a login form. A limit at the entrance of a form or an
+    /// API is declared on the route instead (`Form::limit`, `Api::limit`).
+    ///
+    /// The key is used as written: two routes that call the same binding with the same key share one count.
+    /// Cloudflare counts approximately and per location, so more calls than the limit can pass: this slows down
+    /// repeated tries, and does not hold a number. If the binding itself fails, the call passes and the error is logged.
+    pub async fn limit(&self, name: impl crate::BindingName<crate::RateLimit>, key: &str) -> std::result::Result<(), Reject> {
+        let name = name.binding_name();
+        self.bindings.check(name).map_err(Reject::Internal)?;
+        if brake_passes(&self.bindings.env, name, key).await {
+            Ok(())
+        } else {
+            Err(Reject::TooManyRequests)
+        }
+    }
+
     /// Reads shared data (read-only). For a Server Island showing product names, a handler checking stock, and so on.
     pub fn shared(&self) -> Shared {
         self.bindings.shared()
@@ -1159,6 +1177,7 @@ pub struct Form {
     pattern: Pattern,
     handle: WriteFn,
     only_for: Option<Vec<Member>>,
+    limits: Vec<crate::Limit>,
 }
 
 impl Form {
@@ -1173,7 +1192,18 @@ impl Form {
             let fut = FormData::parse(&body).map(|form| -> Boxed<std::result::Result<Redirect, Reject>> { Box::pin(handle(deps, session, form)) });
             form_response(fut)
         });
-        Form { pattern: fixed_write_path(pattern), handle, only_for: None }
+        Form { pattern: fixed_write_path(pattern), handle, only_for: None, limits: Vec::new() }
+    }
+
+    /// A limit at the form's entrance: `Limit::brake(BRAKE).per_client()` or `.per_route()`. The Gate applies it after
+    /// the Origin check, `only_for` and the checks of the body's size and type from the headers, before the body is read.
+    /// A request over the limit gets 429 and the handler is not called. Several limits are applied in the order written.
+    ///
+    /// A brake slows a flood down and does not hold a number (see [`crate::Limit::brake`]). For a key that is known only
+    /// once the body is read (the account typed into a login form), the handler calls [`Deps::limit`].
+    pub fn limit(mut self, limit: crate::Limit) -> Self {
+        self.limits.push(limit);
+        self
     }
 
     /// Only these member types can send it (the same list as a page's `only_for`). The Gate decides before the body is read
@@ -1213,6 +1243,7 @@ pub struct Api {
     pattern: Pattern,
     handle: ApiHandle,
     only_for: Option<Vec<Member>>,
+    limits: Vec<crate::Limit>,
 }
 
 /// Values from a URL's query. For a GET API, its whole query (`slug=kenpo` in `/api/favorites?slug=kenpo`). For a Server
@@ -1240,7 +1271,7 @@ impl Api {
                 json_reply(false, serde_json::to_string(&json.value), &json.cookies)
             })
         });
-        Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Post(handle), only_for: None }
+        Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Post(handle), only_for: None, limits: Vec::new() }
     }
 
     /// A read-only JSON API (GET; plan 12.1, stage 1 of D32). For per-user data read only when opened (9.1), and so on.
@@ -1265,7 +1296,7 @@ impl Api {
                 json_reply(true, serde_json::to_string(&fut.await?), &[])
             })
         });
-        Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Get(handle), only_for: None }
+        Api { pattern: fixed_write_path(pattern), handle: ApiHandle::Get(handle), only_for: None, limits: Vec::new() }
     }
 
     /// Only these member types can call it (`Api::post` and `Api::get`; the same list as a page's `only_for`). The Gate
@@ -1273,6 +1304,16 @@ impl Api {
     /// called for everyone, guests included, and decides itself.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
         self.only_for = Some(members.into_iter().collect());
+        self
+    }
+
+    /// A limit at the API's entrance (`Api::post` and `Api::get`): `Limit::brake(BRAKE).per_client()` or `.per_route()`.
+    /// The Gate applies it after the Origin check and `only_for`, and for `Api::post` after the checks of the body's size
+    /// and type from the headers, before the body is read. A call over the limit gets 429 and the handler is not called.
+    /// Several limits are applied in the order written. A brake slows a flood down and does not hold a number
+    /// (see [`crate::Limit::brake`]).
+    pub fn limit(mut self, limit: crate::Limit) -> Self {
+        self.limits.push(limit);
         self
     }
 
@@ -3011,11 +3052,11 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
         return write(&app, req, env, renderer, &url, &path).await;
     }
     // GET APIs (fixed paths). Checked before pages. No redirect (308) to the page path form either
-    if let Some((handle, only_for)) = app.apis.iter().find_map(|a| match &a.handle {
-        ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.only_for.as_deref())),
+    if let Some((handle, only_for, limits)) = app.apis.iter().find_map(|a| match &a.handle {
+        ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.only_for.as_deref(), a.limits.as_slice())),
         _ => None,
     }) {
-        return read(&app, req, env, &url, &path, handle, only_for).await;
+        return read(&app, req, env, &url, &path, handle, only_for, limits).await;
     }
     // Redirect paths of the same page to one form (plan 7.2). A trailing / and the %xx spelling are distinct in the cache key, so
     // if a page were stored both ways, purge would leave one behind. The normalization is the same function as the Purge::Page tag (page_path)
@@ -3250,11 +3291,11 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     }
     enum Kind<'a> {
         Form(&'a Form),
-        Api(&'a WriteFn, Option<&'a [Member]>),
+        Api(&'a WriteFn, Option<&'a [Member]>, &'a [crate::Limit]),
     }
     let route = app.forms.iter().find(|f| f.pattern.matches(path).is_some()).map(Kind::Form).or_else(|| {
         app.apis.iter().find_map(|a| match &a.handle {
-            ApiHandle::Post(h) if a.pattern.matches(path).is_some() => Some(Kind::Api(h, a.only_for.as_deref())),
+            ApiHandle::Post(h) if a.pattern.matches(path).is_some() => Some(Kind::Api(h, a.only_for.as_deref(), &a.limits)),
             _ => None,
         })
     });
@@ -3292,8 +3333,14 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     let referer = headers.get("referer")?;
     let only_for = match &route {
         Kind::Form(f) => f.only_for.as_deref(),
-        Kind::Api(_, only_for) => *only_for,
+        Kind::Api(_, only_for, _) => *only_for,
     };
+    let limits: &[crate::Limit] = match &route {
+        Kind::Form(f) => &f.limits,
+        Kind::Api(_, _, limits) => limits,
+    };
+    // For a limit counted per client (a guest is counted by the connecting IP). Only this header is read for it
+    let ip = if limits.is_empty() { None } else { headers.get("cf-connecting-ip")? };
     let mut loaded = None;
     if only_for.is_some() {
         let (id, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
@@ -3321,7 +3368,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     let is_form = matches!(route, Kind::Form(_));
     let (want, handle) = match route {
         Kind::Form(f) => ("application/x-www-form-urlencoded", &f.handle),
-        Kind::Api(h, _) => ("application/json", h),
+        Kind::Api(h, _, _) => ("application/json", h),
     };
     if content_type.split(';').next().map(str::trim) != Some(want) {
         return plain(415, "Unsupported Media Type");
@@ -3330,6 +3377,10 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
         Some(pair) => pair,
         None => load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?,
     };
+    // The declared limits: after who may send it and what the headers say of the body, before the body is read
+    if let Some(refused) = refuse_by_limit(&env, "POST", path, limits, session.as_ref(), ip.as_deref()).await? {
+        return Ok(refused);
+    }
     // Count while reading and cut off beyond the limit, so the limit also applies to transfers without Content-Length (chunked)
     let Some(body) = read_limited(&mut req, BODY_LIMIT).await? else {
         return plain(413, "Payload Too Large");
@@ -3847,6 +3898,36 @@ async fn public_file(req: &Request, ctx: &Context, path: &str) -> Result<Respons
     }
 }
 
+/// Asks a Rate Limiting binding whether a call under `key` passes. A brake is best effort: when the binding is missing
+/// or fails, the call passes and the error is logged.
+async fn brake_passes(env: &Env, binding: &str, key: &str) -> bool {
+    let answer = match env.rate_limiter(binding) {
+        Ok(limiter) => limiter.limit(key.to_string()).await,
+        Err(e) => Err(e),
+    };
+    match answer {
+        Ok(outcome) => outcome.success,
+        Err(e) => {
+            console_error!("the Rate Limiting binding {binding} did not answer, so the call passes: {e}");
+            true
+        }
+    }
+}
+
+/// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with
+/// the 429 to answer. `method` is the route's (`GET` for a HEAD too).
+async fn refuse_by_limit(env: &Env, method: &str, path: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
+    for limit in limits {
+        let key = crate::limit_key(method, path, limit.kept_for(), session.map(|s| s.user.id.as_str()), ip);
+        if !brake_passes(env, limit.binding().name(), &key).await {
+            // The key is not logged: it holds the user's ID or the IP
+            console_warn!("{method} {path}: over the limit of {}; 429", limit.binding().name());
+            return reject_response(path, Reject::TooManyRequests).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 /// The response when a handler refuses. Details go only to the log.
 fn reject_response(path: &str, reject: Reject) -> Result<Response> {
     if let Reject::Internal(e) = &reject {
@@ -3913,9 +3994,10 @@ fn only_for_mistake_response(app: &App, path: &str, only_for: Option<&[Member]>)
 
 /// GET APIs (`Api::get`; plan 12.1, stage 1 of D32). Runs only in the Gate and does not go through the Renderer (never enters the cache).
 /// Same origin is always checked before the handler is called. Site code cannot turn this off.
-async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>) -> Result<Response> {
+#[allow(clippy::too_many_arguments)]
+async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<Response> {
     let head = req.method() == Method::Head;
-    let mut res = read_inner(app, &req, env, url, path, handle, only_for).await?;
+    let mut res = read_inner(app, &req, env, url, path, handle, only_for, limits).await?;
     // Refusal responses get the same Cache-Control as success
     res.headers_mut().set("cache-control", "private, no-store")?;
     // HEAD gets the same checks and the same headers, just without a body
@@ -3925,7 +4007,8 @@ async fn read(app: &App, req: Request, env: Env, url: &worker::Url, path: &str, 
     Ok(res)
 }
 
-async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>) -> Result<Response> {
+#[allow(clippy::too_many_arguments)]
+async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path: &str, handle: &ReadFn, only_for: Option<&[Member]>, limits: &[crate::Limit]) -> Result<Response> {
     let headers = req.headers();
     let site = headers.get("sec-fetch-site")?;
     let origin = headers.get("origin")?;
@@ -3951,6 +4034,11 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
         Some(session) => session,
         None => load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?.1,
     };
+    // The declared limits: after who may call it, before the handler. A HEAD is counted as the GET it stands for
+    let ip = if limits.is_empty() { None } else { headers.get("cf-connecting-ip")? };
+    if let Some(refused) = refuse_by_limit(&env, "GET", path, limits, session.as_ref(), ip.as_deref()).await? {
+        return Ok(refused);
+    }
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
     match handle(deps, session, Query(query)).await {
         Ok(response) => Ok(response),

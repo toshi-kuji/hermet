@@ -1,7 +1,7 @@
 //! Typed binding names: which storage a name is, in its type.
 //!
 //! A site configured in Rust (`cloudflare.rs`) gets one constant per storage binding from its build
-//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, and `MAIL: Email` for a binding that sends email. The places that take a binding of one kind
+//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, `MAIL: Email` for a binding that sends email, and `BRAKE: RateLimit` for a Rate Limiting binding. The places that take a binding of one kind
 //! (`App::shared_d1`, `Sessions::kv`, `App::shared_r2`, `Bindings::d1`, ...) take that kind's type, so a KV constant passed
 //! where a D1 is expected does not compile.
 //!
@@ -38,7 +38,7 @@ macro_rules! binding {
     };
 }
 
-/// What names a binding of kind `K` (`D1`, `Kv`, `R2`, `Email`) where one is used at run time: the typed constant of that kind,
+/// What names a binding of kind `K` (`D1`, `Kv`, `R2`, `Email`, `RateLimit`) where one is used at run time: the typed constant of that kind,
 /// or a plain string of any lifetime (`&str`, `&String`, `String`). A typed constant of another kind is not one, so it
 /// does not compile.
 pub trait BindingName<K> {
@@ -90,8 +90,13 @@ binding!(
     Email
 );
 names!(Email);
+binding!(
+    /// The name of a Rate Limiting binding.
+    RateLimit
+);
+names!(RateLimit);
 
-/// The typed constants of the site's storage and email bindings, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
+/// The typed constants of the site's storage, email and Rate Limiting bindings, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
 /// Use it inside a module of the site:
 ///
 /// ```ignore

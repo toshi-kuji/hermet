@@ -64,6 +64,7 @@ const R2_JS: &str = include_str!("dev/r2.js");
 const ADMIN_JS: &str = include_str!("dev/admin.js");
 const EMAIL_JS: &str = include_str!("dev/email.js");
 const EMAIL_MESSAGE_JS: &str = include_str!("dev/email_message.js");
+const RATELIMIT_JS: &str = include_str!("dev/ratelimit.js");
 
 /// The compatibility date of the stand-ins (the pinned workerd's own date)
 const STAND_IN_DATE: &str = "2026-11-13";
@@ -191,6 +192,8 @@ pub(crate) struct Plan {
     pub(crate) r2: Vec<String>,
     /// The bindings that send email: the name, and the binding as the configuration writes it (JSON text, with its restrictions)
     pub(crate) email: Vec<(String, String)>,
+    /// The Rate Limiting bindings: the name, and the binding as the configuration writes it (JSON text: namespace, limit, period)
+    pub(crate) ratelimit: Vec<(String, String)>,
     /// The public folder as workerd is to open it, the `FILES` JSON and the `HEADERS` JSON; `None` without public files
     pub(crate) public: Option<(String, String, String)>,
     /// The text of `_redirects` among the public files ("" without one)
@@ -258,11 +261,23 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("R2_{name}")), q(&service)));
     }
     // Email: the binding is the stand-in itself (a wrapped binding), which keeps each message as a file under mail/
-    let mut extensions = String::new();
+    let mut extension_modules = String::new();
     if !plan.email.is_empty() {
         services.push_str("    (name = \"mail\", disk = (path = \"mail\", writable = true)),\n");
-        extensions = "  extensions = [(modules = [\n    (name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\"),\n    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n  ])],\n".to_string();
+        extension_modules.push_str("    (name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\"),\n    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n");
     }
+    // Rate Limiting: the binding is the stand-in itself too, which counts in memory
+    if !plan.ratelimit.is_empty() {
+        extension_modules.push_str("    (name = \"hermet-dev:ratelimit\", internal = true, esModule = embed \"ratelimit.js\"),\n");
+    }
+    for (name, rules) in &plan.ratelimit {
+        site_bindings.push_str(&format!(
+            "    (name = {0}, wrapped = (moduleName = \"hermet-dev:ratelimit\", innerBindings = [(name = \"NAME\", text = {0}), (name = \"RULES\", json = {1})])),\n",
+            q(name),
+            q(rules)
+        ));
+    }
+    let extensions = if extension_modules.is_empty() { String::new() } else { format!("  extensions = [(modules = [\n{extension_modules}  ])],\n") };
     for (name, rules) in &plan.email {
         site_bindings.push_str(&format!(
             "    (name = {0}, wrapped = (moduleName = \"hermet-dev:email\", innerBindings = [(name = \"NAME\", text = {0}), (name = \"RULES\", json = {1}), (name = \"STORE\", service = \"mail\")])),\n",
@@ -326,6 +341,13 @@ fn email_bound(me: &target::Resolved) -> Vec<(String, String)> {
     list.map(|a| a.iter().filter_map(|i| Some((i.as_table()?.get("name")?.as_str()?.to_string(), target::to_json(i)))).collect()).unwrap_or_default()
 }
 
+/// The Rate Limiting bindings in the resolved configuration (`ratelimits`, where the name is under `name`): the name,
+/// and the binding as written, as JSON text.
+fn ratelimit_bound(me: &target::Resolved) -> Vec<(String, String)> {
+    let list = me.table.get("ratelimits").and_then(|v| v.as_array());
+    list.map(|a| a.iter().filter_map(|i| Some((i.as_table()?.get("name")?.as_str()?.to_string(), target::to_json(i)))).collect()).unwrap_or_default()
+}
+
 /// What `hermet dev` cannot serve in this configuration (asked before anything is built), if anything.
 /// `local_names`: the names of `.dev.vars`.
 pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str]) -> Result<Option<String>, String> {
@@ -337,10 +359,10 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
             return Ok(Some(format!("mode {mode} sets public-file options ({}) that hermet dev does not follow yet", extra.join(", "))));
         }
     }
-    // A local secret named like a D1, KV, R2 or email binding would give the Worker two bindings of one name
-    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).collect();
+    // A local secret named like a D1, KV, R2, email or Rate Limiting binding would give the Worker two bindings of one name
+    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).collect();
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
-        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2 or email binding of mode {mode}; give the local value another name")));
+        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email or Rate Limiting binding of mode {mode}; give the local value another name")));
     }
     Ok(None)
 }
@@ -1026,6 +1048,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     let (d1_names, kv_names, r2_names) = (bound(&me, "d1_databases"), bound(&me, "kv_namespaces"), bound(&me, "r2_buckets"));
     let email = email_bound(&me);
+    let ratelimit = ratelimit_bound(&me);
 
     let bin = match workerd::binary() {
         Ok(bin) => bin,
@@ -1090,8 +1113,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
         fs::write(&path, &module.bytes).map_err(io(format!("cannot write {}", path.display())))?;
     }
-    let files: [(&str, String); 8] =
-        [("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
+    let files: [(&str, String); 9] =
+        [("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
     for (name, content) in &files {
         fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
     }
@@ -1109,6 +1132,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         kv: kv_names.clone(),
         r2: r2_names.clone(),
         email: email.clone(),
+        ratelimit: ratelimit.clone(),
         public,
         redirects: redirects_text.clone().unwrap_or_default(),
         crons: crons.clone(),
@@ -1185,6 +1209,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     for (binding, _) in &email {
         println!("  Email {binding}: not sent; each message is kept under {}", PathBuf::from(".hermet").join("dev").join(&mode).join("mail").join(binding).display());
+    }
+    for (binding, _) in &ratelimit {
+        println!("  Rate Limiting {binding}: counted exactly here, in memory; Cloudflare counts approximately, and more calls than the limit can pass there");
     }
     if !local.is_empty() {
         println!("  {VARS_FILE}: {}", local.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "));
@@ -1318,6 +1345,7 @@ mod tests {
             kv: vec!["SESSIONS".to_string()],
             r2: vec!["AUDIO".to_string()],
             email: vec![("MAIL".to_string(), "{\"name\":\"MAIL\",\"destination_address\":\"owner@example.com\"}".to_string())],
+            ratelimit: vec![("BRAKE".to_string(), "{\"name\":\"BRAKE\",\"namespace_id\":\"1001\",\"simple\":{\"limit\":30,\"period\":60}}".to_string())],
             public: Some(("/site/.hermet/public".to_string(), "{}".to_string(), "[]".to_string())),
             redirects: "/old /new 301\n".to_string(),
             crons: vec!["0 0 1 1 *".to_string()],
@@ -1356,6 +1384,11 @@ mod tests {
         // Email: the binding is the stand-in module, which knows its name and restrictions and writes to the mail folder
         assert!(text.contains("(name = \"mail\", disk = (path = \"mail\", writable = true))"));
         assert!(text.contains("(name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\")"));
+        // Rate Limiting: the stand-in module is the binding, and knows the binding's namespace, limit and period
+        assert!(text.contains("(name = \"hermet-dev:ratelimit\", internal = true, esModule = embed \"ratelimit.js\")"));
+        assert!(text.contains(
+            "(name = \"BRAKE\", wrapped = (moduleName = \"hermet-dev:ratelimit\", innerBindings = [(name = \"NAME\", text = \"BRAKE\"), (name = \"RULES\", json = \"{\\\"name\\\":\\\"BRAKE\\\",\\\"namespace_id\\\":\\\"1001\\\",\\\"simple\\\":{\\\"limit\\\":30,\\\"period\\\":60}}\")]))"
+        ), "{text}");
         assert!(text.contains(
             "(name = \"MAIL\", wrapped = (moduleName = \"hermet-dev:email\", innerBindings = [(name = \"NAME\", text = \"MAIL\"), (name = \"RULES\", json = \"{\\\"name\\\":\\\"MAIL\\\",\\\"destination_address\\\":\\\"owner@example.com\\\"}\"), (name = \"STORE\", service = \"mail\")]))"
         ));
@@ -1371,7 +1404,7 @@ mod tests {
 
     #[test]
     fn configuration_without_public_files_or_storage() {
-        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), public: None, ..plan() }).unwrap();
+        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), public: None, ..plan() }).unwrap();
         assert!(!text.contains("extensions") && !text.contains("\"mail\""));
         assert!(!text.contains("name = \"public\"") && !text.contains("PUBLIC") && text.contains("(name = \"FILES\", json = \"{}\")"));
         assert!(!text.contains("d1-") && !text.contains("kv-"));
