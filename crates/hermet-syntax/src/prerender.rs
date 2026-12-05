@@ -642,7 +642,8 @@ pub fn fold_page_rules_why(current: &str, staged: &str, files: &[String], redire
         let mut names: Vec<&str> = a.iter().chain(b.iter()).map(|(k, _)| k.as_str()).filter(|k| a.iter().find(|(n, _)| n == k).map(|(_, v)| v) != b.iter().find(|(n, _)| n == k).map(|(_, v)| v)).collect();
         names.sort_unstable();
         names.dedup();
-        names.join(", ")
+        // Sets are compared as written, so the same headers in another order are another group
+        if names.is_empty() { "the order of the header lines".to_string() } else { names.join(", ") }
     };
     // In each folder, the group with the most pages (the first of equals): the other pages are said to differ from it, not it from them
     let largest: Vec<bool> = buckets.iter().enumerate().map(|(i, (d, _, us))| !buckets.iter().enumerate().any(|(j, (e, _, vs))| e == d && (vs.len() > us.len() || (vs.len() == us.len() && j < i)))).collect();
@@ -1348,6 +1349,9 @@ mod tests {
             "The 6 page rules under /docs/ were not folded into /docs/:p/. /docs/p0/, /docs/p1/, /docs/p2/ and 3 more: each has a header Hermet does not add to pages (permissions-policy).",
             "The 2 page rules under / were not folded into /:p/. /a/, /b/: each has a line that removes a header (! name).",
         ]);
+        // The same headers in another order keep a page apart too: said as such, not as a header without a name
+        let order = format!("{same}/search/\n  Cache-Control: private, no-store\n  Content-Security-Policy: default-src 'none'\n");
+        assert_eq!(why("", &order, &abc, ""), ["The 4 page rules under / were not folded into /:p/. /search/ differs from the other pages in the order of the header lines."]);
         // Every page with headers of its own
         let each = "/a/\n  Cache-Control: max-age=1\n/b/\n  Cache-Control: max-age=2\n";
         assert_eq!(why("", each, &files(&["a", "b"]), ""), ["The 2 page rules under / were not folded into /:p/. No two of the pages carry the same headers (cache-control differs)."]);

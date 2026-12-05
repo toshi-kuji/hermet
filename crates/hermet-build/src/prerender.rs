@@ -321,7 +321,7 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     }
 
     // 5-6. Check the finished HTML as it will be served, and publish
-    let report = reflect_inner(&out, public, fold, resolved.public_origin.is_some())?;
+    let report = reflect_inner(&out, public, fold, resolved.public_origin.is_some()).map_err(|problems| unfolded_by_setting(problems, fold))?;
     // Record the files and header rules published this time so the next run can remove them (inside .hermet; not served)
     write_manifest(hermet, &report).map_err(at(Step::Reflect))?;
     (opts.progress)(&format!("5-6. checks passed. Applied {} HTML files ({} bytes) and {} _headers rules to .hermet/public", report.html, report.bytes, report.rules));
@@ -500,6 +500,19 @@ pub struct Report {
 /// Publishing builds a new folder from a copy of `public` and then swaps it in.
 pub fn reflect(out: &Path, public: &Path) -> Result<Report, Vec<Failure>> {
     reflect_with(out, public, false)
+}
+
+/// The sentence added to the rule count when page rules were not folded because of the site's Static Assets settings.
+const UNFOLDED_BY_SETTING: &str = "No page rules were folded: assets.not_found_handling is not \"none\", so Static Assets also answers URLs that have no file, and a folded rule /folder/:p/ would add the page headers to those answers.";
+
+/// Adds [`UNFOLDED_BY_SETTING`] to `problems` when they say `_headers` has more rules than it may and folding was off (`fold` is false):
+/// the count alone would not say which setting to look at, even where every page rule is the same.
+fn unfolded_by_setting(mut problems: Vec<Failure>, fold: bool) -> Vec<Failure> {
+    let limit = format!("(the limit is {})", hermet_syntax::prerender::HEADERS_MAX_RULES);
+    if let Some(i) = problems.iter().position(|f| !fold && f.message.starts_with("_headers has ") && f.message.ends_with(&limit)) {
+        problems.insert(i + 1, Failure::new(Step::Check, UNFOLDED_BY_SETTING));
+    }
+    problems
 }
 
 /// Same as [`reflect`]. With `fold`, if there are more than 100 rules (Cloudflare's `_headers` limit), page rules with the same headers in the same parent folder
@@ -1542,6 +1555,13 @@ mod tests {
         assert!(problems.iter().any(|f| f.message.contains("_headers has 121 rules (the limit is 100)")), "{problems:?}");
         assert!(problems.iter().any(|f| f.message == "The 120 page rules under /p/ were not folded into /p/:p/. No two of the pages carry the same headers (content-security-policy differs)."), "{problems:?}");
         assert!(!public.join("p").exists(), "nothing is published");
+        // Folding turned off by the site's settings: said with the count, though every page rule is the same. Not said when folding was on
+        let (out, public) = pages("fold-off", false);
+        let problems = unfolded_by_setting(reflect_with(&out, &public, false).unwrap_err(), false);
+        let said: Vec<&str> = problems.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(said[..2], ["_headers has 121 rules (the limit is 100)", UNFOLDED_BY_SETTING], "the sentence follows the count (then the pages past the limit)");
+        assert_eq!(unfolded_by_setting(vec![Failure::new(Step::Check, "_headers has 121 rules (the limit is 100)")], true).len(), 1);
+        assert_eq!(unfolded_by_setting(vec![Failure::new(Step::Check, "other")], false).len(), 1);
         // One page with another policy keeps its folder apart: the error names it and the header. A folder that was folded is not named
         let (out, public) = pages("fold-one-apart", false);
         let mut rules = fs::read_to_string(out.join("_headers")).unwrap();
