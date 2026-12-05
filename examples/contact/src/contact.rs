@@ -89,6 +89,11 @@ pub fn seconds_left(now: u64) -> u32 {
     (WINDOW_SECONDS - now % WINDOW_SECONDS) as u32
 }
 
+/// The oldest window whose row is kept at `now`: the one before the current window. Older rows are removed.
+pub fn oldest_kept(now: u64) -> u64 {
+    window(now).saturating_sub(1)
+}
+
 /// One row of `RESERVE`'s answer
 #[cfg(target_arch = "wasm32")]
 #[derive(serde::Deserialize)]
@@ -127,8 +132,10 @@ pub async fn receive(deps: hermet::Deps, _session: Option<hermet::Session>, form
     if reserved.is_empty() {
         return Err(Reject::RetryAfter(seconds_left(now)));
     }
-    // Rows of windows that are over are of no use. If this fails, the next send removes them
-    let _ = db.prepare("DELETE FROM sends WHERE window < ?1").bind(&[JsValue::from(window(now) as f64)])?.run().await;
+    // Rows of windows long over are of no use. The window before this one is kept: a request that read the clock just
+    // before the hour may reserve in it after this runs, and without its row that reservation would start a new count
+    // of 1 in a window whose allowance was already used. If this fails, the next send removes them
+    let _ = db.prepare("DELETE FROM sends WHERE window < ?1").bind(&[JsValue::from(oldest_kept(now) as f64)])?.run().await;
 
     let email = worker::SendEmailBuilder::builder(&from, &to, SUBJECT).text(&contact.text()).build();
     if let Err(error) = deps.email(crate::bindings::MAIL)?.send_with_builder(&email).await {
@@ -185,6 +192,14 @@ mod tests {
     fn the_window_and_the_seconds_left_in_it() {
         assert_eq!((window(0), window(3599), window(3600)), (0, 0, 1));
         assert_eq!((seconds_left(0), seconds_left(1), seconds_left(3599), seconds_left(3600)), (3600, 3599, 1, 3600));
+    }
+
+    /// A request that read the clock in the last second of a window still finds that window's row after the hour
+    #[test]
+    fn the_window_just_over_keeps_its_row() {
+        let (before, after) = (2 * WINDOW_SECONDS - 1, 2 * WINDOW_SECONDS);
+        assert!(oldest_kept(after) <= window(before));
+        assert_eq!((oldest_kept(0), oldest_kept(after), oldest_kept(3 * WINDOW_SECONDS)), (0, 1, 2));
     }
 
     /// The statement and the table of the migration name the same columns

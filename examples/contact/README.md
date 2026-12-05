@@ -45,7 +45,7 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
 ## Try it locally
 
 ```sh
-HERMET_MODE=local cargo test --locked -p hermet-contact   # the checks, the email's text, the window (7 tests)
+HERMET_MODE=local cargo test --locked -p hermet-contact   # the checks, the email's text, the window (8 tests)
 hermet build --mode local
 hermet dev --no-build --mode local                        # http://127.0.0.1:8787
 sh ../../scripts/with-hermet-dev.sh 8794 / local python3 tests/local.py   # 14 checks, on fresh local storage
@@ -56,12 +56,14 @@ sh ../../scripts/with-hermet-dev.sh 8794 / local python3 tests/local.py   # 14 c
 ## Deploy it
 
 At Cloudflare (dashboard, Email Service): verify the address the site sends to as a destination address, and set up the
-sender's domain for Email Sending. Create a D1 database and apply `db/migrations/LIMITS` to it (`hermet d1 migrate LIMITS`).
+sender's domain for Email Sending. Create a D1 database. Then, with the three variables set (every `hermet` command
+reads `cloudflare.rs`, which needs them), apply the migration and deploy:
 
 ```sh
 export CONTACT_FROM=contact@your-domain.example   # an address on the domain set up for sending
 export CONTACT_TO=you@your-inbox.example          # the verified destination address
 export CONTACT_LIMITS_ID=…                        # the ID of the D1 database
+hermet d1 migrate LIMITS                          # creates the table of the count (db/migrations/LIMITS)
 hermet deploy
 ```
 

@@ -119,9 +119,11 @@ export default function (env) {
     if (Array.isArray(senders) && senders.length && !senders.some((s) => same(s, sender))) {
       throw coded("E_SENDER_NOT_VERIFIED", `the sender ${sender} is not in the allowed_sender_addresses of ${name}`);
     }
-    const allowed = [...(rules.destination_address ? [rules.destination_address] : []), ...(Array.isArray(rules.allowed_destination_addresses) ? rules.allowed_destination_addresses : [])];
-    if (!allowed.length) return;
-    const outside = recipients.find((r) => !allowed.some((a) => same(a, r)));
+    // Each restriction that is set holds by itself: with destination_address, that one address only, whatever the
+    // allowlist adds; with an allowlist, its addresses only
+    const only = rules.destination_address;
+    const list = Array.isArray(rules.allowed_destination_addresses) && rules.allowed_destination_addresses.length ? rules.allowed_destination_addresses : null;
+    const outside = recipients.find((r) => (only && !same(only, r)) || (list && !list.some((a) => same(a, r))));
     if (outside !== undefined) throw coded("E_RECIPIENT_NOT_ALLOWED", `the recipient ${outside} is not allowed by ${name} (destination_address, allowed_destination_addresses)`);
   }
 }

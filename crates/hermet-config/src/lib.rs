@@ -319,8 +319,9 @@ pub mod bindings {
         }
     }
     impl SendEmailBinding {
-        /// The one address every message goes to. A message sent through the binding needs no `to` of its own, and one
-        /// addressed elsewhere is refused.
+        /// The one address the binding may send to: a message addressed elsewhere is refused. A message built with
+        /// `SendEmailBuilder` still names its recipient (`to`, `cc` or `bcc`); only the older raw `EmailMessage` with an
+        /// empty recipient is sent to this address by Cloudflare.
         pub fn destination_address(mut self, address: impl Into<String>) -> Self {
             self.destination_address = Some(address.into());
             self

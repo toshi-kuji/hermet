@@ -1844,7 +1844,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
 | The email binding, restricted to the owner's address and the site's sender, and the D1 of the count | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
-| The checks of the input, the email's text (the visitor's text in the body only), the time window | `src/contact.rs` | `HERMET_MODE=local cargo test -p hermet-contact` (7 tests) | Local |
+| The checks of the input, the email's text (the visitor's text in the body only), the time window | `src/contact.rs` | `HERMET_MODE=local cargo test -p hermet-contact` (8 tests) | Local |
 | `Deps::email`: an accepted input sends one email and answers 303; a refused input (422) and a POST from another site (403) send none | `src/contact.rs` | `tests/local.py` | Local (`hermet dev`, which keeps each email as a file) |
 | The count in D1: 20 emails an hour, then 429 with `Retry-After` and no email (`Reject::RetryAfter`) | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | Local |
 
