@@ -8,10 +8,13 @@ use crate::components::guide::{self, PagerLink, TocGroup, TocItem};
 use crate::components::SiteHeader;
 
 /// A chapter: its URL is `/guide/{slug}`. `nav` is its name in the contents, `title` the heading of its page.
+/// `summary` says what the chapter tells, in one line that starts with the main point: it is the chapter's line in
+/// `llms.txt` and the page's description (`<meta name="description">`, where the backticks of code are left out).
 struct Chapter {
     slug: &'static str,
     nav: &'static str,
     title: &'static str,
+    summary: &'static str,
     /// Index into [`GROUPS`]
     group: usize,
     body: fn() -> Markup,
@@ -20,23 +23,23 @@ struct Chapter {
 const GROUPS: [&str; 3] = ["The big picture", "Hands-on", "When you need it"];
 
 const CHAPTERS: [Chapter; 17] = [
-    Chapter { slug: "about", nav: "About this guide", title: "About this guide", group: 0, body: || Markup::of(&guide::About) },
-    Chapter { slug: "what", nav: "What Hermet is", title: "What Hermet is", group: 0, body: || Markup::of(&guide::What) },
-    Chapter { slug: "how", nav: "How it works", title: "How it works", group: 0, body: || Markup::of(&guide::How) },
-    Chapter { slug: "state", nav: "Where state lives", title: "Where state lives", group: 0, body: || Markup::of(&guide::State) },
-    Chapter { slug: "setup", nav: "What you need", title: "What you need", group: 1, body: || Markup::of(&guide::Setup) },
-    Chapter { slug: "first", nav: "Your first site", title: "Your first site", group: 1, body: || Markup::of(&guide::First) },
-    Chapter { slug: "pages", nav: "Writing pages", title: "Writing pages", group: 2, body: || Markup::of(&guide::Pages) },
-    Chapter { slug: "server", nav: "Server Islands", title: "Showing per-user content", group: 2, body: || Markup::of(&guide::Server) },
-    Chapter { slug: "client", nav: "Client Islands", title: "Components that run in the browser", group: 2, body: || Markup::of(&guide::Client) },
-    Chapter { slug: "forms", nav: "Forms and APIs", title: "Forms, APIs, and cache purge", group: 2, body: || Markup::of(&guide::Forms) },
-    Chapter { slug: "members", nav: "Login and members-only pages", title: "Login and members-only pages", group: 2, body: || Markup::of(&guide::Members) },
-    Chapter { slug: "static", nav: "Static files and static generation", title: "Static files and static generation", group: 2, body: || Markup::of(&guide::Static) },
-    Chapter { slug: "deploy", nav: "Deploying", title: "Deploying", group: 2, body: || Markup::of(&guide::Deploy) },
-    Chapter { slug: "trouble", nav: "Troubleshooting", title: "Troubleshooting", group: 2, body: || Markup::of(&guide::Trouble) },
-    Chapter { slug: "changes", nav: "What will change", title: "What will change", group: 2, body: || Markup::of(&guide::Changes) },
-    Chapter { slug: "more", nav: "What to read next", title: "What to read next", group: 2, body: || Markup::of(&guide::More) },
-    Chapter { slug: "words", nav: "Glossary", title: "Glossary", group: 2, body: || Markup::of(&guide::Words) },
+    Chapter { slug: "about", nav: "About this guide", title: "About this guide", summary: "Who the guide is for, what it assumes, where the library comes from, and the order to read the chapters in.", group: 0, body: || Markup::of(&guide::About) },
+    Chapter { slug: "what", nav: "What Hermet is", title: "What Hermet is", summary: "What a Worker is, and how Hermet treats the three kinds of content on a page: shared HTML, content per user, and behavior in the browser.", group: 0, body: || Markup::of(&guide::What) },
+    Chapter { slug: "how", nav: "How it works", title: "How it works", summary: "The path of one request, step by step: the Gate, the Renderer and its cache, and how a Server Island is added to the cached page.", group: 0, body: || Markup::of(&guide::How) },
+    Chapter { slug: "state", nav: "Where state lives", title: "Where state lives", summary: "Which data the server keeps and which the browser keeps, and why most sites need no client-side store.", group: 0, body: || Markup::of(&guide::State) },
+    Chapter { slug: "setup", nav: "What you need", title: "What you need", summary: "The tools to install (Rust with the wasm32-unknown-unknown target, the hermet command), when each is needed, and how long the first run takes.", group: 1, body: || Markup::of(&guide::Setup) },
+    Chapter { slug: "first", nav: "Your first site", title: "Your first site", summary: "Create a one-page site with `hermet new`, build it, view it locally or on Cloudflare, change one sentence, and read the generated files.", group: 1, body: || Markup::of(&guide::First) },
+    Chapter { slug: "pages", nav: "Writing pages", title: "Writing pages", summary: "Add a page: the template, its Rust type and its Load function, the route in the manifest, where files go, choosing the cache, shared data, template rules, layouts and CSS.", group: 2, body: || Markup::of(&guide::Pages) },
+    Chapter { slug: "server", nav: "Server Islands", title: "Showing per-user content", summary: "Show content that differs per user (a cart, a signed-in name) inside a cached page: the placeholder in the HTML and the function that renders it.", group: 2, body: || Markup::of(&guide::Server) },
+    Chapter { slug: "client", nav: "Client Islands", title: "Components that run in the browser", summary: "Add behavior in the browser with a Custom Element: how to write one, how its JavaScript is served, using a library, loading the JavaScript only where or when it is needed, and the rules for the JavaScript.", group: 2, body: || Markup::of(&guide::Client) },
+    Chapter { slug: "forms", nav: "Forms and APIs", title: "Forms, APIs, and cache purge", summary: "Receive a form (303 redirect, or the page again with 422), write GET and POST JSON APIs, and purge cached pages after data changes.", group: 2, body: || Markup::of(&guide::Forms) },
+    Chapter { slug: "members", nav: "Login and members-only pages", title: "Login and members-only pages", summary: "Sessions stored in KV, login and logout, pages for members only, and different content per member type.", group: 2, body: || Markup::of(&guide::Members) },
+    Chapter { slug: "static", nav: "Static files and static generation", title: "Static files and static generation", summary: "Images and fonts in `static/`, files at a fixed URL in `public/`, and rendering pages to HTML files at build time.", group: 2, body: || Markup::of(&guide::Static) },
+    Chapter { slug: "deploy", nav: "Deploying", title: "Deploying", summary: "`hermet deploy` and what it does, checks before a deploy, modes for production and development, secrets, D1 migrations, build and deploy as separate CI steps, a domain of your own, canonical URLs and sitemap.xml.", group: 2, body: || Markup::of(&guide::Deploy) },
+    Chapter { slug: "trouble", nav: "Troubleshooting", title: "Troubleshooting", summary: "Symptoms (a 500 response, a diagnostic from the build or from `hermet check`) with what to check and how to fix each.", group: 2, body: || Markup::of(&guide::Trouble) },
+    Chapter { slug: "changes", nav: "What will change", title: "What will change", summary: "Where things stand now: the configuration file, the file layout, static generation, the build tool, the API (names may change), the lack of an independent security audit, deploy settings not supported yet, and experimental features.", group: 2, body: || Markup::of(&guide::Changes) },
+    Chapter { slug: "more", nav: "What to read next", title: "What to read next", summary: "The README and each sample in the repository, with when to read it.", group: 2, body: || Markup::of(&guide::More) },
+    Chapter { slug: "words", nav: "Glossary", title: "Glossary", summary: "The words the guide uses, each with a short definition.", group: 2, body: || Markup::of(&guide::Words) },
 ];
 
 fn url(chapter: &Chapter) -> Url {
@@ -103,7 +106,7 @@ pub async fn chapter(params: RouteParams) -> Result<Option<ChapterPage>> {
         header: SiteHeader::markup(),
         title: here.title,
         slug: here.slug,
-        description: format!("Getting started with Hermet: {}.", here.title),
+        description: here.summary.replace('`', ""),
         toc: toc(Some(here.slug)),
         body: (here.body)(),
         previous: pager("previous", "Previous", at.checked_sub(1).map(|i| &CHAPTERS[i])),
@@ -111,13 +114,27 @@ pub async fn chapter(params: RouteParams) -> Result<Option<ChapterPage>> {
     }))
 }
 
+/// The site's own text for `llms.txt`: the heading and the summary before the chapters, the links to the README and the
+/// samples after them. `<!-- chapters -->` on a line of its own is where the list of chapters goes.
+#[cfg(not(target_arch = "wasm32"))]
+const LLMS_INDEX: &str = include_str!("../llms_index.md");
+
+/// `llms.txt`: the index of the guide for AI agents. The chapters come from [`CHAPTERS`], one line each with its
+/// `summary`, under the names of [`GROUPS`]; the text around them is `src/llms_index.md`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn llms_index() -> std::result::Result<String, String> {
+    let groups: Vec<(&str, Vec<crate::llms::Entry>)> =
+        GROUPS.iter().enumerate().map(|(index, name)| (*name, CHAPTERS.iter().filter(|c| c.group == index).map(|c| crate::llms::Entry { name: c.nav, path: format!("/guide/{}", c.slug), summary: c.summary }).collect())).collect();
+    crate::llms::index(LLMS_INDEX, &groups)
+}
+
 /// `llms-full.txt`: every chapter in the order of [`CHAPTERS`], as one Markdown file (`crate::llms`). It starts with the
-/// heading and the summary of `public/llms.txt`, the index of the same chapters.
+/// heading and the summary of `llms.txt`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn llms_full() -> std::result::Result<String, String> {
     use hermet::Template;
     let sections: Vec<crate::llms::Section> = CHAPTERS.iter().map(|c| crate::llms::Section { title: c.title, path: format!("/guide/{}", c.slug), html: (c.body)().to_html() }).collect();
-    crate::llms::full(crate::llms::intro(include_str!("../../public/llms.txt")), &sections)
+    crate::llms::full(crate::llms::intro(LLMS_INDEX)?, &sections)
 }
 
 #[cfg(test)]
@@ -139,5 +156,25 @@ mod tests {
         assert_eq!(full.lines().filter(|line| line.trim_start_matches(['>', ' ']).starts_with("```")).count(), 2 * html.matches("<pre").count());
         assert_eq!(full.lines().filter(|line| line.starts_with("| --- |")).count(), html.matches("<table").count());
         assert!(full.starts_with("# Hermet\n\n> Hermet is a Rust web framework"));
+        assert!(!full.contains("<!-- chapters -->"));
+    }
+
+    /// llms.txt lists every chapter once, in the order of the guide's contents, and every chapter says what it tells.
+    #[test]
+    fn llms_index_lists_every_chapter() {
+        let index = llms_index().unwrap();
+        let mut from = 0;
+        for c in &CHAPTERS {
+            assert!(c.summary.ends_with('.') && c.summary.len() > 40, "{}: {}", c.slug, c.summary);
+            let line = format!("\n- [{}](https://hermet.build/guide/{}): {}\n", c.nav, c.slug, c.summary);
+            assert_eq!(index.matches(&line).count(), 1, "{}", c.slug);
+            let at = index.find(&line).unwrap();
+            assert!(at >= from, "{} is out of order", c.slug);
+            from = at;
+        }
+        for group in GROUPS {
+            assert_eq!(index.matches(&format!("\n## {group}\n")).count(), 1, "{group}");
+        }
+        assert!(index.contains("](https://hermet.build/llms-full.txt)") && !index.contains("<!-- chapters -->"));
     }
 }

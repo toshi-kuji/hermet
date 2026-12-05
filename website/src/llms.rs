@@ -1,5 +1,5 @@
-//! `llms-full.txt`: the whole guide as one Markdown file, for AI agents (`public/llms.txt` is the index with one line
-//! per chapter). The render program writes it beside the generated pages (`src/bin/render.rs`).
+//! The two files for AI agents: `llms.txt`, the index of the guide with one line per chapter, and `llms-full.txt`, the
+//! whole guide as one Markdown file. The render program writes them beside the generated pages (`src/bin/render.rs`).
 //!
 //! A chapter's text is its HTML template, so the Markdown is converted from the HTML the page shows. The conversion
 //! knows the tags the chapters use and stops at any other tag or attribute: a chapter that starts using a new one
@@ -15,7 +15,7 @@ pub struct Section {
     pub html: String,
 }
 
-/// The whole file: `intro` (the heading and the summary of `llms.txt`), then each chapter under a `##` heading with
+/// `llms-full.txt`: `intro` (the heading and the summary of `llms.txt`), then each chapter under a `##` heading with
 /// its URL. The chapters' own headings go one level lower than on the page (`<h2>` is `###`).
 pub fn full(intro: &str, sections: &[Section]) -> Result<String, String> {
     let mut out = format!("{}\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n", intro.trim_end());
@@ -26,9 +26,45 @@ pub fn full(intro: &str, sections: &[Section]) -> Result<String, String> {
     Ok(out)
 }
 
-/// The part of `llms.txt` before its first list: the heading, the summary and the note on who the guide is for.
-pub fn intro(llms_txt: &str) -> &str {
-    llms_txt.split("\n## ").next().unwrap_or(llms_txt)
+/// The line of the manuscript (`src/llms_index.md`) where the list of chapters goes.
+const CHAPTERS_HERE: &str = "<!-- chapters -->\n";
+
+/// The manuscript's text before and after the list of chapters.
+fn around(manuscript: &str) -> Result<(&str, &str), String> {
+    match manuscript.split_once(CHAPTERS_HERE) {
+        Some((before, after)) if !after.contains(CHAPTERS_HERE) => Ok((before, after)),
+        _ => Err("src/llms_index.md: the line <!-- chapters --> must be there once".to_string()),
+    }
+}
+
+/// The part of the manuscript before the chapters: the heading, the summary and the note on who the guide is for.
+pub fn intro(manuscript: &str) -> Result<&str, String> {
+    Ok(around(manuscript)?.0)
+}
+
+/// One chapter in `llms.txt`: its name in the contents, its path (`/guide/pages`) and what it tells, in one line of Markdown.
+pub struct Entry {
+    pub name: &'static str,
+    pub path: String,
+    pub summary: &'static str,
+}
+
+/// `llms.txt`: the manuscript with the chapters where it says, each group under a `##` heading with one line per chapter.
+pub fn index(manuscript: &str, groups: &[(&str, Vec<Entry>)]) -> Result<String, String> {
+    let (before, after) = around(manuscript)?;
+    let mut out = before.to_string();
+    for (name, entries) in groups {
+        out.push_str(&format!("## {}\n\n", text(name)));
+        for entry in entries {
+            if entry.summary.contains('\n') {
+                return Err(format!("{}: the summary is more than one line", entry.path));
+            }
+            out.push_str(&format!("- [{}]({ORIGIN}{}): {}\n", text(entry.name), entry.path, entry.summary));
+        }
+        out.push('\n');
+    }
+    out.push_str(after.trim_start_matches('\n'));
+    Ok(out)
 }
 
 /// A chapter's HTML as Markdown. `path` is the chapter's own path, for links to a heading of the same chapter (`#id`).
@@ -425,8 +461,18 @@ mod tests {
     }
 
     #[test]
-    fn the_file_starts_with_the_summary_of_llms_txt() {
-        let intro = intro("# Site\n\n> Summary.\n\nNote.\n\n## Chapters\n\n- [A](https://example.com/a): a\n");
+    fn the_index_and_the_full_file_share_the_manuscript() {
+        let manuscript = "# Site\n\n> Summary.\n\nNote.\n\n<!-- chapters -->\n\n## Reference\n\n- [R](https://example.com/r): r\n";
+        let groups = [("First [group]", vec![Entry { name: "A", path: "/guide/a".to_string(), summary: "What `a` is." }]), ("Second", vec![Entry { name: "B", path: "/guide/b".to_string(), summary: "B." }])];
+        assert_eq!(
+            index(manuscript, &groups).unwrap(),
+            "# Site\n\n> Summary.\n\nNote.\n\n## First \\[group\\]\n\n- [A](https://hermet.build/guide/a): What `a` is.\n\n## Second\n\n- [B](https://hermet.build/guide/b): B.\n\n## Reference\n\n- [R](https://example.com/r): r\n"
+        );
+        // The place of the chapters: once, on a line of its own
+        for broken in ["# Site\n", "<!-- chapters -->\na\n<!-- chapters -->\n"] {
+            assert!(index(broken, &groups).is_err() && intro(broken).is_err(), "{broken}");
+        }
+        let intro = intro(manuscript).unwrap();
         let sections = [Section { title: "First [one]", path: "/guide/a".to_string(), html: "<p>Text.</p>".to_string() }];
         assert_eq!(
             full(intro, &sections).unwrap(),
