@@ -1,0 +1,43 @@
+name: Release steps
+
+# The one check a change to the Release workflow needs: .github/scripts/publish-crates.test.sh reads release.yml for the
+# order of the eight steps that publish the crates, and for which of them get the crates.io token.
+#
+# It is a workflow of its own so that a pull request that changes release.yml alone (a step, or a line of its comment)
+# runs this, in well under a minute, and not the three jobs of CI (2026-12-05: a comment changed there ran them all,
+# about ten minutes, for a test of a few seconds). The test needs bash, curl and python3 and builds nothing.
+#
+# CI runs the same test in its `test` job, for a change to the script or to the test itself (ci.yml starts for those,
+# as for any file that is not documentation). A pull request that changes release.yml and code runs it in both.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-steps.yml"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-steps.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in CI: a newer commit cancels the run of the commit before it; a run that is run again, and a manual run, get a
+# group of their own
+concurrency:
+  group: release-steps-${{ github.event_name }}-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  steps:
+    name: The Release workflow's publish steps (order, and where the crates.io token goes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The script that publishes the crates at a release (against a stand-in for crates.io and for cargo)
+        run: bash .github/scripts/publish-crates.test.sh
