@@ -548,10 +548,11 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     // Only when the rules exceed the limit (100, Cloudflare's _headers limit; Wrangler ignores rules after the 100th), merge page rules with the same headers
     // in the same parent folder into /parent/:p/. With 100 or fewer, do not merge, so the served responses do not change at all
     let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
+    let mut unfolded: Vec<String> = Vec::new();
     if fold && parse_headers(&join(&current_headers, &staged_headers)).len() > hermet_syntax::prerender::HEADERS_MAX_RULES {
         let all: Vec<String> = files.iter().chain(public_files.iter()).filter(|r| *r != "_headers" && *r != "_redirects").cloned().collect();
         let redirects = join(&fs::read_to_string(public.join("_redirects")).unwrap_or_default(), &fs::read_to_string(out.join("_redirects")).unwrap_or_default());
-        staged_headers = hermet_syntax::prerender::fold_page_rules(&current_headers, &staged_headers, &all, &redirects);
+        (staged_headers, unfolded) = hermet_syntax::prerender::fold_page_rules_why(&current_headers, &staged_headers, &all, &redirects);
     }
     let mut combined = current_headers.clone();
     if !combined.is_empty() && !combined.ends_with('\n') {
@@ -559,6 +560,10 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     }
     combined.push_str(&staged_headers);
     let mut problems: Vec<Failure> = headers_problems(&combined).into_iter().map(|m| Failure::new(Step::Check, m)).collect();
+    // Still more rules than _headers may have: the count alone does not say which page to change, so say what kept the page rules apart
+    if parse_headers(&combined).len() > hermet_syntax::prerender::HEADERS_MAX_RULES {
+        problems.extend(unfolded.into_iter().map(|m| Failure::new(Step::Check, m)));
+    }
     // Paths relative to the public directory (as resolved by check_page against the page URL)
     let exists = |rel: &str| !rel.is_empty() && (out.join(rel).is_file() || public.join(rel).is_file());
     for rel in &files {
@@ -1496,7 +1501,7 @@ mod tests {
     }
 
     /// With 100 rules or fewer, nothing is merged (the served responses do not change at all). Only above 100, page rules with the same headers in the same
-    /// parent folder are merged into /parent/:p/. The next run can remove merged rules too. If it still exceeds the limit after merging, it stops with the count and the limit
+    /// parent folder are merged into /parent/:p/. The next run can remove merged rules too. If it still exceeds the limit after merging, it stops with the count and the limit, and says what kept the page rules of each folder apart
     /// (2026-11-23. lw2 item 5)
     #[test]
     fn reflect_folds_page_rules_only_over_the_limit() {
@@ -1530,11 +1535,25 @@ mod tests {
         write(&out.join("_redirects"), "/old/* /p/:splat 301\n");
         let problems = reflect_with(&out, &public, true).unwrap_err();
         assert!(problems.iter().any(|f| f.message.contains("_headers has 121 rules (the limit is 100)")), "{problems:?}");
+        assert!(problems.iter().any(|f| f.message == "No page rules were folded: _redirects has the source /old/*, a pattern or a URL with a host, so the URLs that redirect cannot be listed."), "{problems:?}");
         // If all headers differ, nothing can be merged; stop with the count and the limit. Nothing is published
         let (out, public) = pages("fold-distinct", true);
         let problems = reflect_with(&out, &public, true).unwrap_err();
         assert!(problems.iter().any(|f| f.message.contains("_headers has 121 rules (the limit is 100)")), "{problems:?}");
+        assert!(problems.iter().any(|f| f.message == "The 120 page rules under /p/ were not folded into /p/:p/. No two of the pages carry the same headers (content-security-policy differs)."), "{problems:?}");
         assert!(!public.join("p").exists(), "nothing is published");
+        // One page with another policy keeps its folder apart: the error names it and the header. A folder that was folded is not named
+        let (out, public) = pages("fold-one-apart", false);
+        let mut rules = fs::read_to_string(out.join("_headers")).unwrap();
+        for i in 0..120 {
+            write(&out.join(format!("q/{i}/index.html")), "<!doctype html><title>q</title><p>q</p>");
+            let csp = if i == 7 { "default-src 'none'; script-src 'self'" } else { "default-src 'none'" };
+            rules.push_str(&format_rule(&format!("/q/{i}/"), &[("content-security-policy".into(), csp.into()), ("cache-control".into(), "private, no-store".into())]));
+        }
+        write(&out.join("_headers"), &rules);
+        let problems = reflect_with(&out, &public, true).unwrap_err();
+        let said: Vec<&str> = problems.iter().map(|f| f.message.as_str()).filter(|m| m.contains("folded")).collect();
+        assert_eq!(said, ["The 120 page rules under /q/ were not folded into /q/:p/. /q/7/ differs from the other pages in content-security-policy."], "{problems:?}");
     }
 
     /// Do not merge when Static Assets also answers URLs with no static file (not_found_handling)
