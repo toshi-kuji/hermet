@@ -40,7 +40,7 @@
       <h2 class="q-group">How it works</h2>
       <ul class="q-list">
         <li><a href="#cache-safety">Can one person's data end up in the shared cache?</a></li>
-        <li><a href="#query">Why does a page not receive the query string (<code>?q=…</code>)? How do I build search or filters?</a></li>
+        <li><a href="#query">Can a page use the query string (<code>?q=…</code>)? How do I build search or filters?</a></li>
         <li><a href="#cache-update">When does the cache change after I update an article?</a></li>
         <li><a href="#island-failure">What happens when a Server Island is slow or fails?</a></li>
         <li><a href="#astro">How is this different from Astro's server islands?</a></li>
@@ -103,8 +103,8 @@
         <p class="more">More: <a href="/guide/how">How it works</a>.</p>
       </section>
       <section class="qa" id="query">
-        <h3><a class="anchor" href="#query">Why does a page not receive the query string (<code>?q=…</code>)? How do I build search or filters?</a></h3>
-        <p>A page's HTML is cached as the same for everyone. The Gate passes only the path to the Renderer, so the HTML is the same whatever the query. The cache does not grow with every query, and a crafted query cannot put content into it.</p>
+        <h3><a class="anchor" href="#query">Can a page use the query string (<code>?q=…</code>)? How do I build search or filters?</a></h3>
+        <p>Yes, in the parts made per request. The shared HTML of a page does not receive it: the Gate passes only the path to the Renderer, so the cached HTML is the same whatever the query. The cache does not grow with every query, and a crafted query cannot put content into it.</p>
         <p>There are three ways to vary content by a value the visitor chooses: put the value in the path (<code>/search/&#123;q}</code>), let a Server Island of the page receive it (<code>with query(…)</code>), or call an <code>Api::get</code> from a Client Island.</p>
         <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/server">Server Islands</a>.</p>
       </section>
