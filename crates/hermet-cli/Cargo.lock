@@ -287,7 +287,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
 name = "hermet-build"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "hermet-config",
  "hermet-syntax",
@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "hermet-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "blake3",
  "hermet-build",
@@ -308,11 +308,11 @@ dependencies = [
 
 [[package]]
 name = "hermet-config"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "hermet-syntax"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "http"

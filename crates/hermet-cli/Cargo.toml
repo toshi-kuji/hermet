@@ -1,6 +1,6 @@
 [package]
 name = "hermet-cli"
-version = "0.5.0"
+version = "0.6.0"
 license = "MIT"
 edition = "2021"
 repository = "https://github.com/toshi-kuji/hermet"
@@ -16,7 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 # The checks call the same diagnostics as the build (build.rs). Runs only on the local machine; never goes into the site's Wasm
-hermet-build = { version = "=0.5.0", path = "../hermet-build" }
+hermet-build = { version = "=0.6.0", path = "../hermet-build" }
 # HTTP and TLS for deploy and secret put, so the CLI can talk to the Cloudflare API on its own (no external curl needed).
 # TLS uses rustls (no dependency on the OS's OpenSSL). Trusted CAs come from the OS certificate store; the proxy from environment variables. Runs only on the local machine
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "multipart", "rustls"] }
@@ -24,8 +24,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 # Uploads the same files under the same names as Wrangler. pure: no C or assembly code. Runs only on the local machine
 blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 # base64 (a crate inside Hermet; public files are sent as base64)
-hermet-syntax = { version = "=0.5.0", path = "../hermet-syntax" }
+hermet-syntax = { version = "=0.6.0", path = "../hermet-syntax" }
 
 [dev-dependencies]
 # The unit test evaluates the hermet new template (templates/cloudflare.rs) as the Rust it is
-hermet-config = { version = "=0.5.0", path = "../hermet-config" }
+hermet-config = { version = "=0.6.0", path = "../hermet-config" }
