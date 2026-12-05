@@ -2,6 +2,7 @@ name: Release steps
 
 # The one check a change to the Release workflow needs: .github/scripts/publish-crates.test.sh reads release.yml for the
 # order of the eight steps that publish the crates, and for which of them get the crates.io token.
+# release-on-merge.test.sh runs here too: the script that starts a release when CI has passed on main.
 #
 # It is a workflow of its own so that a pull request that changes release.yml alone (a step, or a line of its comment)
 # runs this, in well under a minute, and not the three jobs of CI (2026-12-05: a comment changed there ran them all,
@@ -14,10 +15,12 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/release.yml"
+      - ".github/workflows/release-on-merge.yml"
       - ".github/workflows/release-steps.yml"
   pull_request:
     paths:
       - ".github/workflows/release.yml"
+      - ".github/workflows/release-on-merge.yml"
       - ".github/workflows/release-steps.yml"
   workflow_dispatch:
 
@@ -41,3 +44,5 @@ jobs:
           persist-credentials: false
       - name: The script that publishes the crates at a release (against a stand-in for crates.io and for cargo)
         run: bash .github/scripts/publish-crates.test.sh
+      - name: The script that starts a release after CI passes on main (against a stand-in for gh)
+        run: bash .github/scripts/release-on-merge.test.sh

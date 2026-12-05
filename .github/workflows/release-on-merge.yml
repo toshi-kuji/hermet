@@ -1,0 +1,53 @@
+name: Release on merge
+
+# Starts the Release workflow (release.yml) by itself when the version in the crates has not been released: the
+# pull request that sets the version ("Version X.Y.Z") is merged, CI passes on main for that commit, and this
+# workflow starts the release of that version. Merging that pull request is the decision to release; nothing else
+# has to be run. A published version cannot be taken back from crates.io, so that pull request is merged only
+# when the release should go out.
+#
+# What starts it: a run of CI (ci.yml) for a push to main that ended in success. A pull request that sets the
+# version changes the crates, so CI always runs for it. A commit whose version has its tag already starts nothing,
+# which is every other merge. The decision is .github/scripts/release-on-merge.sh (tested by
+# release-on-merge.test.sh, which CI and release-steps.yml run).
+#
+# The release it starts is an ordinary run of release.yml on main, as one started by hand, with no notes: the release
+# page has the generated list of merged pull requests, and a summary can be written above it on that page afterwards.
+# To release with notes, run release.yml by hand before CI ends on main; this workflow then finds the tag and starts
+# nothing. release.yml can still be run by hand at any time.
+#
+# The run is started with this workflow's own token (workflow_dispatch is one of the two events that token may
+# start a run with), so no further secret is needed. It runs on main's copy of this file (workflow_run always does).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: write
+
+# One at a time, in order: a run is never cancelled half way through starting a release
+concurrency:
+  group: release-on-merge
+  cancel-in-progress: false
+
+jobs:
+  start:
+    name: Start the release when the version has no tag yet
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The commit CI passed on (workflow_run's own ref is the head of main at the time it runs, which may be newer)
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - name: Start the Release workflow if this version is not released
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: bash .github/scripts/release-on-merge.sh >> "$GITHUB_STEP_SUMMARY"
