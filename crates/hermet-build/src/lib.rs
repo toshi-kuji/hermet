@@ -418,7 +418,7 @@ pub fn worker_build_source_at(bin: &Path) -> WorkerBuildSource {
     let text = match listed {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
         Ok(out) => return unverified(format!("cargo install --list failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
-        Err(e) => return unverified(format!("cannot start cargo: {e}")),
+        Err(e) => return unverified(cargo_start_problem("list what cargo installed", &e)),
     };
     let name = bin.file_name().and_then(|n| n.to_str()).unwrap_or("worker-build").trim_end_matches(".exe").to_string();
     classify_install_list(&text, &name).unwrap_or_else(|why| unverified(why))
@@ -649,7 +649,7 @@ pub fn write_static(root: &Path, files: &[StaticFile], fixed: &[FixedFile]) -> s
         fs::write(to, &f.bytes)?;
         // SVG and XML get nosniff from their own rule below
         if !f.rel.ends_with(".svg") && f.kind != FixedKind::Xml {
-            headers.push_str(&format!("{}\n  X-Content-Type-Options: nosniff\n", f.url));
+            headers.push_str(&fixed_rule(f));
         }
     }
     // If there are SVGs, add the SVG rule (CSP). The same rule as for SVGs placed by static generation (2026-11-23)
@@ -660,6 +660,25 @@ pub fn write_static(root: &Path, files: &[StaticFile], fixed: &[FixedFile]) -> s
         headers.push_str(&hermet_syntax::prerender::xml_rule());
     }
     fs::write(public.join("_headers"), headers)
+}
+
+/// The `_headers` rule of one `public/` file other than SVG and XML: nosniff, and for plain text the type with its charset.
+/// Static Assets answers a `.txt` as `text/plain`, without a charset, whatever type the upload names. Plain text cannot
+/// name its encoding inside the file, so a reader that does not assume UTF-8 would show text outside ASCII wrongly.
+/// The type is the one `hermet deploy` uploads the file with and `hermet dev` answers.
+fn fixed_rule(f: &FixedFile) -> String {
+    let content_type = if f.kind == FixedKind::Text { "  Content-Type: text/plain; charset=utf-8\n" } else { "" };
+    format!("{}\n{content_type}  X-Content-Type-Options: nosniff\n", f.url)
+}
+
+/// What to say when cargo could not be started. When the program is not there, the message says so and how to get it;
+/// the operating system's own words ("No such file or directory") do not name what is missing.
+pub fn cargo_start_problem(doing: &str, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        format!("cargo was not found, so hermet cannot {doing}. Install Rust with rustup (https://rustup.rs ; it installs cargo), open a new terminal, and run this again")
+    } else {
+        format!("cannot start cargo to {doing}: {e}")
+    }
 }
 
 /// Checks the public directory settings (`assets`) of one resolved mode. If there are public files, a setting that serves
@@ -2217,6 +2236,16 @@ fn check_wrangler_table(table: &toml::Table) -> Vec<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    /// A missing cargo is named, with what to install; any other failure keeps the system's words
+    #[test]
+    fn a_missing_cargo_is_said_as_such() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let said = super::cargo_start_problem("evaluate cloudflare.rs", &missing);
+        assert!(said.starts_with("cargo was not found, so hermet cannot evaluate cloudflare.rs.") && said.contains("https://rustup.rs"), "{said}");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert!(super::cargo_start_problem("install worker-build", &denied).starts_with("cannot start cargo to install worker-build: "));
+    }
+
     /// worker-build is started with its errors' stack backtrace off, unless the caller's environment says what it wants
     #[test]
     fn the_tools_backtrace_is_off_unless_the_environment_sets_it() {
@@ -2583,7 +2612,10 @@ type = "worker"
             assert_eq!(fs::read(public.join(&f.rel)).unwrap(), f.bytes, "{}", f.rel);
         }
         let headers = fs::read_to_string(public.join("_headers")).unwrap();
-        assert_eq!(headers, fixed.iter().map(|f| format!("{}\n  X-Content-Type-Options: nosniff\n", f.url)).collect::<String>());
+        // A .txt also names its type with the charset (Static Assets answers text/plain without one otherwise)
+        let rule = |f: &FixedFile| format!("{}\n{}  X-Content-Type-Options: nosniff\n", f.url, if f.rel.ends_with(".txt") { "  Content-Type: text/plain; charset=utf-8\n" } else { "" });
+        assert_eq!(headers, fixed.iter().map(rule).collect::<String>());
+        assert!(headers.contains("/robots.txt\n  Content-Type: text/plain; charset=utf-8\n  X-Content-Type-Options: nosniff\n") && headers.contains("/favicon.ico\n  X-Content-Type-Options: nosniff\n"));
         assert!(hermet_syntax::prerender::headers_problems(&headers).is_empty());
 
         // SVG and XML: one rule for each kind, shared with static/, and no rule of their own

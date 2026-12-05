@@ -454,7 +454,7 @@ pub(crate) fn worker_build_tool_of(dir: &Path, me: &target::Resolved, install: b
 /// Macro checks (typos in template fields and the like). Output is shown as is (to stderr in JSON mode).
 fn cargo_check(dir: &Path, json: bool, mode: &str) -> Result<bool, String> {
     hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
-    cargo_check_command(dir, json, mode).status().map(|s| s.success()).map_err(|e| format!("cannot start cargo: {e}"))
+    cargo_check_command(dir, json, mode).status().map(|s| s.success()).map_err(|e| hermet_build::cargo_start_problem("check the site's code (cargo check)", &e))
 }
 
 /// The `cargo check` command. The site's build.rs runs, so Cloudflare credentials are removed (fixed on 2026-11-22 in the PR #1 review.

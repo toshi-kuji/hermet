@@ -111,7 +111,7 @@ fn run_runner(site: &Path, config: &Path, config_crate: &Path, ask: Ask) -> Resu
         Ask::All => cargo.arg("--all"),
     };
     // stderr goes to the user as it is: when cloudflare.rs does not compile, that is where the compiler points at the line
-    let output = cargo.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("cannot start cargo to evaluate {CONFIG_RS}: {e}"))?;
+    let output = cargo.stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| hermet_build::cargo_start_problem(&format!("evaluate {CONFIG_RS}"), &e))?;
     let stdout = String::from_utf8(output.stdout).map_err(|_| format!("the evaluation of {CONFIG_RS} printed text that is not UTF-8"))?;
     match output.status.code() {
         Some(0) => Ok(Output { ok: true, stdout }),
@@ -140,7 +140,7 @@ fn site_crates(site: &Path) -> Result<SiteCrates, (Option<SiteCrates>, String)> 
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output()
-        .map_err(|e| (None, format!("cannot start cargo metadata: {e}")))?;
+        .map_err(|e| (None, hermet_build::cargo_start_problem("read the site's dependencies (cargo metadata)", &e)))?;
     if !output.status.success() {
         return Err((None, format!("cargo metadata failed in {} ({})", site.display(), output.status)));
     }
