@@ -674,6 +674,8 @@ pub fn fold_page_rules_why(current: &str, staged: &str, files: &[String], redire
                             Some((_, other, _)) => note(&mut folders, parent, format!("differs from the other pages in {}", differ(set, other)), p),
                             // A page left out above has its reason already
                             None if folders.iter().any(|(_, f)| f.notes.iter().any(|(_, us)| us.contains(p))) => {}
+                            // A page from name.html: its rule, if it has one, is never folded, and the URL with / is a redirect to it
+                            None if !p.ends_with('/') => note(&mut folders, parent, format!("is a page whose URL does not end with / (a file name.html, not name/index.html), and {pattern} would also match the redirect to it"), p),
                             None => note(&mut folders, parent, "is a page without a rule of this run".to_string(), p),
                         },
                         None => note(&mut folders, parent, "is a source in _redirects".to_string(), r),
@@ -1352,6 +1354,10 @@ mod tests {
         // The same headers in another order keep a page apart too: said as such, not as a header without a name
         let order = format!("{same}/search/\n  Cache-Control: private, no-store\n  Content-Security-Policy: default-src 'none'\n");
         assert_eq!(why("", &order, &abc, ""), ["The 4 page rules under / were not folded into /:p/. /search/ differs from the other pages in the order of the header lines."]);
+        // A page from name.html in the folder, with a rule of its own: not said to be without a rule
+        let mut flat = files(&["a", "b", "c"]);
+        flat.push("foo.html".into());
+        assert_eq!(why("", &format!("{same}{}", page("/foo")), &flat, ""), ["The 3 page rules under / were not folded into /:p/. /foo is a page whose URL does not end with / (a file name.html, not name/index.html), and /:p/ would also match the redirect to it."]);
         // Every page with headers of its own
         let each = "/a/\n  Cache-Control: max-age=1\n/b/\n  Cache-Control: max-age=2\n";
         assert_eq!(why("", each, &files(&["a", "b"]), ""), ["The 2 page rules under / were not folded into /:p/. No two of the pages carry the same headers (cache-control differs)."]);
