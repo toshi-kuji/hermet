@@ -85,7 +85,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install hermet-cli --version 0.5.0 --locked   # installs hermet
+cargo install hermet-cli --version 0.6.0 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
@@ -2088,7 +2088,9 @@ Config::new().build(Build::prerender()).service_worker(ServiceWorker::scope("/")
 
 After a visitor's first visit, every generated page under the scope opens offline as it does online, a page the visitor has not opened included: its text, styles, fonts, images and Client Islands. Only what talks to the server (a form, an API call) does not work offline.
 
-Hermet writes `/sw.js` itself, during static generation; a site does not write one. A Service Worker can answer any request in its scope with a response it makes, headers included: one of the site's own would be the one place where site code could change a page's Content Security Policy, or keep on the device a page sent with `private, no-store`.
+With the declaration, Hermet writes `/sw.js` itself, during static generation; the site does not write one, and a `/sw.js` of the site's own stops the build. A Service Worker can answer any request in its scope with a response it makes, headers included: one of the site's own would be the one place where site code could change a page's Content Security Policy, or keep on the device a page sent with `private, no-store`.
+
+A site without the declaration can place a `/sw.js` of its own (its render program or `assemble` writes it, as in `examples/guide`). What that Service Worker answers is outside Hermet's checks: the policy Hermet gives a page is not kept for a response the Service Worker makes in its place.
 
 **What is stored** is decided at build time, from the finished pages (after the render program and `assemble`, before the checks):
 
@@ -2157,7 +2159,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/guide` | Static generation sample (render program in a package of its own) |
 | `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
-| `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by a count in D1 |
+| `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by a count in D1 and a Rate Limiting brake at the form's entrance |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
