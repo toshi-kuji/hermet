@@ -187,8 +187,8 @@ pub const WEB_ANALYTICS_SCRIPT_HOST: &str = "https://static.cloudflareinsights.c
 /// The file in `$OUT_DIR` that `hermet::bindings!()` reads.
 const BINDINGS_RS: &str = "hermet_bindings.rs";
 
-/// The typed constants of a resolved environment's storage and email bindings, as Rust source: one `pub const NAME: hermet::D1`
-/// (`Kv`, `R2`, `Email`) per binding, in name order. Only the name and the kind go in: what the binding connects to (the database,
+/// The typed constants of a resolved environment's storage, email and Rate Limiting bindings, as Rust source: one `pub const NAME: hermet::D1`
+/// (`Kv`, `R2`, `Email`, `RateLimit`) per binding, in name order. Only the name and the kind go in: what the binding connects to (the database,
 /// the namespace, the bucket) is the mode's business and never reaches the site's code.
 ///
 /// Binding names are checked when the configuration is evaluated (a letter or `_` first, then letters, digits and `_`, and
@@ -196,8 +196,8 @@ const BINDINGS_RS: &str = "hermet_bindings.rs";
 /// cannot be one in any spelling (`_`, `self`, `Self`, `crate`, `super`): those get no constant and a comment instead.
 pub fn bindings_code(env: &target::Resolved) -> String {
     let mut constants: Vec<(String, &str)> = Vec::new();
-    // `send_email` keeps the binding's name under `name` (Wrangler's shape)
-    for (key, name_key, kind) in [("d1_databases", "binding", "D1"), ("kv_namespaces", "binding", "Kv"), ("r2_buckets", "binding", "R2"), ("send_email", "name", "Email")] {
+    // `send_email` and `ratelimits` keep the binding's name under `name` (Wrangler's shape)
+    for (key, name_key, kind) in [("d1_databases", "binding", "D1"), ("kv_namespaces", "binding", "Kv"), ("r2_buckets", "binding", "R2"), ("send_email", "name", "Email"), ("ratelimits", "name", "RateLimit")] {
         for item in env.table.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
             if let Some(name) = item.get(name_key).and_then(|v| v.as_str()) {
                 constants.push((name.to_string(), kind));

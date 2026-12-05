@@ -166,6 +166,9 @@ pub struct R2(&'static str);
 /// The name of a binding that sends email (Cloudflare Email Service).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Email(&'static str);
+/// The name of a Rate Limiting binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimit(&'static str);
 
 impl D1 {
     pub const fn binding(name: &'static str) -> Self {
@@ -201,6 +204,15 @@ impl Email {
     }
 }
 
+impl RateLimit {
+    pub const fn binding(name: &'static str) -> Self {
+        RateLimit(name)
+    }
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
 /// Which D1 database a binding connects to (the resolved form of [`bindings::D1Binding`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct D1Db {
@@ -227,6 +239,14 @@ struct EmailSender {
     destination_address: Option<String>,
     allowed_destination_addresses: Vec<String>,
     allowed_sender_addresses: Vec<String>,
+}
+
+/// What a Rate Limiting binding counts with (the resolved form of [`bindings::RateLimitBinding`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RateLimiter {
+    namespace: String,
+    limit: u32,
+    period: u32,
 }
 
 /// What a Worker's `env` holds: the values given to [`Worker::env`]. The names and the options are those of `bindings`
@@ -259,6 +279,13 @@ pub mod bindings {
         pub(crate) allowed_destination_addresses: Vec<String>,
         pub(crate) allowed_sender_addresses: Vec<String>,
     }
+    /// A Rate Limiting binding (`[[ratelimits]]` in Wrangler): a count per key that slows a flood down. `namespace` and
+    /// `simple` are required. Cloudflare counts approximately and per location, so more calls than the limit can pass.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct RateLimitBinding {
+        pub(crate) namespace: Option<String>,
+        pub(crate) simple: Option<(u32, u32)>,
+    }
     /// A string the Worker reads as `env.NAME`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TextBinding(pub(crate) String);
@@ -280,6 +307,9 @@ pub mod bindings {
     }
     pub fn send_email() -> SendEmailBinding {
         SendEmailBinding::default()
+    }
+    pub fn rate_limit() -> RateLimitBinding {
+        RateLimitBinding::default()
     }
     pub fn text(value: impl Into<String>) -> TextBinding {
         TextBinding(value.into())
@@ -337,6 +367,20 @@ pub mod bindings {
             self
         }
     }
+    impl RateLimitBinding {
+        /// The namespace the counts are kept in: a positive whole number of the site's choosing, written as text
+        /// (`"1001"`), unique in the Cloudflare account. Two bindings with the same namespace share their counts,
+        /// across Workers too.
+        pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+            self.namespace = Some(namespace.into());
+            self
+        }
+        /// How many calls with one key pass (`limit`) in each `period` of seconds. The period is 10 or 60.
+        pub fn simple(mut self, limit: u32, period: u32) -> Self {
+            self.simple = Some((limit, period));
+            self
+        }
+    }
 }
 
 /// What starts a Worker other than a request: the values given to [`Worker::triggers`]. As `triggers` in Cloudflare's
@@ -356,10 +400,10 @@ pub mod triggers {
 }
 
 /// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`],
-/// [`Email`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
+/// [`Email`], [`RateLimit`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
 #[diagnostic::on_unimplemented(
     message = "this binding cannot be given to `Worker::env` under a name of type `{N}`",
-    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
 )]
 pub trait BindingFor<N>: Sized {
     #[doc(hidden)]
@@ -399,6 +443,18 @@ impl BindingFor<Email> for bindings::SendEmailBinding {
                 allowed_sender_addresses: self.allowed_sender_addresses,
             }),
         ));
+    }
+}
+impl BindingFor<RateLimit> for bindings::RateLimitBinding {
+    fn add(self, name: RateLimit, worker: &mut Worker) {
+        if self.namespace.is_none() {
+            worker.not_given.push(format!("the namespace of {} is not given: add .namespace(…) to bindings::rate_limit()", name.0));
+        }
+        if self.simple.is_none() {
+            worker.not_given.push(format!("the limit and the period of {} are not given: add .simple(limit, period) to bindings::rate_limit()", name.0));
+        }
+        let (limit, period) = self.simple.unwrap_or_default();
+        worker.storage.push((name.0, Storage::RateLimit(RateLimiter { namespace: self.namespace.unwrap_or_default(), limit, period })));
     }
 }
 impl<N: AsRef<str>> BindingFor<N> for bindings::TextBinding {
@@ -606,6 +662,7 @@ enum Storage {
     Kv(KvNs),
     R2(R2Bucket),
     Email(EmailSender),
+    RateLimit(RateLimiter),
 }
 
 /// One Worker: its name, its compatibility date, what its code reaches (`env`), what starts it (`triggers`) and where it
@@ -660,6 +717,7 @@ impl Worker {
     /// - Storage, under a typed constant: `.env(DB, bindings::d1().id("…"))`, `.env(SESSIONS, bindings::kv().id("…"))`,
     ///   `.env(FILES, bindings::r2().name("…"))`. The constant's type decides which binding fits.
     /// - Sending email, under a typed constant: `.env(MAIL, bindings::send_email())`.
+    /// - Rate Limiting, under a typed constant: `.env(BRAKE, bindings::rate_limit().namespace("1001").simple(30, 60))`.
     /// - A value, under a plain name: `.env("GREETING", bindings::text("hi"))`, `.env("LIMITS", bindings::json(…))`.
     /// - The public files: `.env("ASSETS", bindings::assets())`.
     pub fn env<N, B: BindingFor<N>>(mut self, name: N, binding: B) -> Self {
@@ -928,6 +986,24 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             }
         }
     }
+    // A Rate Limiting binding: Cloudflare takes a positive whole number as the namespace, a limit of at least 1, and a
+    // period of 10 or 60 seconds. Anything else would only show as an API error after the build
+    for (binding, storage) in &worker.storage {
+        if let Storage::RateLimit(r) = storage {
+            let n = r.namespace.as_str();
+            // An empty value, the placeholder and a value with whitespace at its ends are passed over here: the loop
+            // below refuses each of them, for every kind of binding, with its own message
+            if !n.trim().is_empty() && !is_placeholder(n) && n.trim() == n && !(n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0')) {
+                return Err(ConfigError::Invalid(format!("the namespace of {binding} ({n:?}) is not a positive whole number (\"1001\")")));
+            }
+            if r.limit == 0 {
+                return Err(ConfigError::Invalid(format!("the limit of {binding} is 0: no call would pass. Give a limit of 1 or more")));
+            }
+            if r.period != 10 && r.period != 60 {
+                return Err(ConfigError::Invalid(format!("the period of {binding} is {} seconds. Cloudflare takes 10 or 60", r.period)));
+            }
+        }
+    }
     // What each binding connects to. Left empty or as the placeholder, the mistake would only show as an API error after the build
     for (binding, storage) in &worker.storage {
         let values: Vec<(&str, &str)> = match storage {
@@ -938,6 +1014,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
                 .chain(e.allowed_destination_addresses.iter().map(|a| ("allowed destination address", a.as_str())))
                 .chain(e.allowed_sender_addresses.iter().map(|a| ("allowed sender address", a.as_str())))
                 .collect(),
+            Storage::RateLimit(r) => vec![("namespace", r.namespace.as_str())],
         };
         for (what, value) in values {
             if value.trim().is_empty() {
@@ -1234,6 +1311,7 @@ fn bindings_difference(all: &[Resolved]) -> Option<(Vec<String>, String)> {
 fn kind_words(s: &Storage) -> &'static str {
     match s {
         Storage::Email(_) => "a binding that sends email",
+        Storage::RateLimit(_) => "a Rate Limiting binding",
         Storage::D1(_) => "a D1 database",
         Storage::Kv(_) => "a KV namespace",
         Storage::R2(_) => "an R2 bucket",
@@ -1321,7 +1399,7 @@ impl Resolved {
             let vars = self.worker.vars.iter().map(|(name, var)| (name.clone(), match var { Var::Text(t) => Json::Str(t.clone()), Var::Json(j) => j.clone() })).collect();
             top.push(("vars", Json::Obj(vars)));
         }
-        let (mut d1, mut kv, mut r2, mut email) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut d1, mut kv, mut r2, mut email, mut ratelimits) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (binding, storage) in &self.worker.storage {
             match storage {
                 Storage::D1(db) => {
@@ -1353,9 +1431,15 @@ impl Resolved {
                     }
                     email.push(obj(item));
                 }
+                // Wrangler's `[[ratelimits]]`: the name under `name`, the namespace as text
+                Storage::RateLimit(r) => ratelimits.push(obj(vec![
+                    ("name", text(binding)),
+                    ("namespace_id", text(&r.namespace)),
+                    ("simple", obj(vec![("limit", Json::Int(r.limit.into())), ("period", Json::Int(r.period.into()))])),
+                ])),
             }
         }
-        for (key, list) in [("d1_databases", d1), ("kv_namespaces", kv), ("r2_buckets", r2), ("send_email", email)] {
+        for (key, list) in [("d1_databases", d1), ("kv_namespaces", kv), ("r2_buckets", r2), ("send_email", email), ("ratelimits", ratelimits)] {
             if !list.is_empty() {
                 top.push((key, Json::Arr(list)));
             }
@@ -2027,6 +2111,31 @@ mod tests {
         }
         // A real date older than the minimum is a different message
         assert_eq!(why(check(Worker::new("w"), "2025-11-16")), "compatibility_date is too old (2025-11-16). Use 2025-11-17 or later");
+    }
+
+    #[test]
+    fn a_rate_limiting_binding() {
+        const BRAKE: RateLimit = RateLimit::binding("BRAKE");
+        let w = || Worker::new("w");
+        let json = check(w().env(BRAKE, bindings::rate_limit().namespace("1001").simple(30, 60)), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""ratelimits":[{"name":"BRAKE","namespace_id":"1001","simple":{"limit":30,"period":60}}]"#), "{json}");
+        let why = |r: Result<Resolved, ConfigError>| r.unwrap_err().to_string();
+        let cases: Vec<(bindings::RateLimitBinding, &str)> = vec![
+            (bindings::rate_limit().simple(30, 60), "the namespace of BRAKE is not given: add .namespace(…) to bindings::rate_limit()"),
+            (bindings::rate_limit().namespace("1001"), "the limit and the period of BRAKE are not given: add .simple(limit, period) to bindings::rate_limit()"),
+            (bindings::rate_limit().namespace("").simple(30, 60), "the namespace of BRAKE is empty"),
+            (bindings::rate_limit().namespace("<your-namespace>").simple(30, 60), "the namespace of BRAKE (\"<your-namespace>\") is still a placeholder (<…>)"),
+            (bindings::rate_limit().namespace(" 1001").simple(30, 60), "the namespace of BRAKE (\" 1001\") starts or ends with whitespace"),
+            (bindings::rate_limit().namespace("contact").simple(30, 60), "the namespace of BRAKE (\"contact\") is not a positive whole number (\"1001\")"),
+            (bindings::rate_limit().namespace("0").simple(30, 60), "the namespace of BRAKE (\"0\") is not a positive whole number (\"1001\")"),
+            (bindings::rate_limit().namespace("-5").simple(30, 60), "the namespace of BRAKE (\"-5\") is not a positive whole number (\"1001\")"),
+            (bindings::rate_limit().namespace("1001").simple(0, 60), "the limit of BRAKE is 0: no call would pass. Give a limit of 1 or more"),
+            (bindings::rate_limit().namespace("1001").simple(30, 3600), "the period of BRAKE is 3600 seconds. Cloudflare takes 10 or 60"),
+        ];
+        for (binding, want) in cases {
+            assert_eq!(why(check(w().env(BRAKE, binding), "2026-11-13")), want);
+        }
+        assert_eq!(why(check(w().env(BRAKE, bindings::rate_limit().namespace("1").simple(1, 10)).env("BRAKE", bindings::text("x")), "2026-11-13")), "the binding name BRAKE is used twice");
     }
 
     #[test]

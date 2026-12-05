@@ -1,0 +1,18 @@
+the binding's type -> Ratelimit
+MINUTE "k" -> {"success":true}
+TEN "k" -> {"success":true}
+MINUTE "k" -> {"success":true}
+TEN "k" -> {"success":true}
+MINUTE "k" -> {"success":false}
+TEN "k" -> {"success":false}
+MINUTE_TOO "k" -> {"success":false}
+OTHER "k" -> {"success":true}
+MINUTE "another key" -> {"success":true}
+MINUTE "" -> {"success":true}
+OTHER "weighted" {"delta":2} -> {"success":true}
+OTHER "weighted" -> {"success":false}
+OTHER "too heavy" {"delta":3} -> {"success":false}
+no key -> TypeError: Failed to execute 'limit' on 'Ratelimit': the argument is an object with a 'key' that is a string.
+no argument -> TypeError: Failed to execute 'limit' on 'Ratelimit': the argument is an object with a 'key' that is a string.
+a key that is not text -> TypeError: Failed to execute 'limit' on 'Ratelimit': the argument is an object with a 'key' that is a string.
+MINUTE "k2" {"delta":0} -> TypeError: Failed to execute 'limit' on 'Ratelimit': 'delta' is a whole number of 1 or more.
