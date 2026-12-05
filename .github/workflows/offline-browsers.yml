@@ -49,7 +49,7 @@ jobs:
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps "${{ matrix.browser }}"
-      - name: Cache Storage alone - deleting one cache and the other caches (tests/cache-probe.cjs)
+      - name: A Service Worker without Hermet - an installation that fails, and the cache in use (tests/cache-probe.cjs)
         working-directory: examples/offline
         env:
           BROWSER: ${{ matrix.browser }}
