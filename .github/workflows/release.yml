@@ -20,6 +20,13 @@ name: Release
 #   - the guide on the website: the install line and the output of `hermet --version` in
 #     website/src/components/guide/chapters/setup.html, "(version X.Y.Z)" in chapters/about.html and in the footers
 #     of website/src/pages/guide/index.html and chapter.html.
+#
+# What the README and the guide say (in that same pull request, before this workflow is run): read the README and the
+# guide on the website against what was merged since the last release, and correct what no longer holds or is not
+# said. A pull request that adds or changes a feature changes them itself; this is the second look, for what was left
+# out and for what a later pull request changed. The site is published with the release, so what the guide says goes
+# out with it. llms.txt and llms-full.txt need no change of their own: the website's build makes them from the
+# guide's chapters.
 # Notes (Markdown) can be given: they go above the generated list of changes (the merged pull requests) on the release
 # page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
 #
