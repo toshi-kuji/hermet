@@ -1,0 +1,42 @@
+//! A test site, not a sample (Issue #39): the site's Service Worker, for tests/offline.cjs.
+//!
+//! - `/`, `/docs/a/` and `/docs/b/` are generated at build time. The Service Worker stores them and what they need:
+//!   the font CSS file and its font (`font_css = "external"`), an image of `static/`, two images of `public/` at fixed URLs (one only
+//!   in `srcset`), and the JS of a Client Island that is loaded later (`load="hover"`).
+//! - `/now` is rendered on request: it registers the Service Worker like the others and is never stored.
+
+pub mod components;
+pub mod pages;
+
+pub mod manifest {
+    use hermet::{App, Page};
+
+    use crate::pages;
+
+    pub fn app() -> App {
+        App::new(hermet::generated!())
+            // Generated at build time by src/bin/render.rs
+            .page(Page::at("/", pages::home::load).prerender(pages::home::paths))
+            .page(Page::at("/docs/{name}", pages::doc::load).prerender(pages::doc::paths))
+            // Rendered on request
+            .page(Page::at("/now", pages::now::load).until_deploy())
+    }
+}
+
+mod worker_entry {
+    use worker::*;
+
+    use crate::manifest;
+
+    /// Gate: cache disabled.
+    #[event(fetch)]
+    async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::gate(manifest::app(), req, env, ctx).await
+    }
+
+    /// Renderer: cache enabled.
+    #[event(fetch, entrypoint = "Renderer")]
+    async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::renderer(manifest::app(), req, env, ctx).await
+    }
+}

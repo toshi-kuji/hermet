@@ -313,6 +313,13 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
         drop_unused_scripts(&out, &list).map_err(at(Step::Assemble))?;
     }
 
+    // The site's Service Worker (Config::service_worker; Issue #39), from the finished pages: /sw.js with the list of what
+    // it stores, the registration in every page, and the headers both need. Before the checks, which then see it all
+    if let Some(declared) = &resolved.service_worker {
+        let applied = crate::service_worker::apply(&out, public, declared).map_err(at(Step::Assemble))?;
+        (opts.progress)(&applied.line());
+    }
+
     // 5-6. Check the finished HTML as it will be served, and publish
     let report = reflect_inner(&out, public, fold, resolved.public_origin.is_some())?;
     // Record the files and header rules published this time so the next run can remove them (inside .hermet; not served)
@@ -819,7 +826,7 @@ pub fn assets_problems(wrangler: &str) -> Vec<String> {
 }
 
 /// Collects the files under `dir` as paths relative to `root` (`/`-separated). Symbolic links are an error.
-fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
+pub(crate) fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
     let mut entries: Vec<_> = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {

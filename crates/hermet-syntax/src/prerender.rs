@@ -221,6 +221,18 @@ pub fn header_blocks(text: &str) -> Vec<HeaderBlock> {
     read_blocks(text, HEADERS_MAX_RULES)
 }
 
+/// The URL of a `_headers` line that starts a rule, as Wrangler reads the line: without surrounding whitespace it starts
+/// with `/`, or is `something://…` with no whitespace before the `://`. `None` for every other line: a header whose
+/// value has a URL after a space (`Content-Security-Policy: script-src https://example.com`) is a header, and empty
+/// lines, `#` lines and lines over 2,000 characters are skipped.
+pub fn rule_url(raw: &str) -> Option<&str> {
+    let line = raw.trim();
+    if line.is_empty() || line.starts_with('#') || line.encode_utf16().count() > HEADERS_MAX_LINE {
+        return None;
+    }
+    (line.starts_with('/') || line.split_once("://").is_some_and(|(scheme, _)| !scheme.is_empty() && !scheme.contains(char::is_whitespace))).then_some(line)
+}
+
 /// The body of [`header_blocks`]. URLs after reaching `limit` rules are not used (Wrangler's rule). When folding rules, the rules
 /// are compared exactly as written, so they are not cut at the limit (the limit is checked separately after folding).
 fn read_blocks(text: &str, limit: usize) -> Vec<HeaderBlock> {
@@ -233,8 +245,7 @@ fn read_blocks(text: &str, limit: usize) -> Vec<HeaderBlock> {
         if line.is_empty() || line.starts_with('#') || line.encode_utf16().count() > HEADERS_MAX_LINE {
             continue;
         }
-        let is_url = line.starts_with('/') || line.split_once("://").is_some_and(|(scheme, _)| !scheme.is_empty() && !scheme.contains(char::is_whitespace));
-        if is_url {
+        if rule_url(raw).is_some() {
             if let Some(prev) = blocks.last_mut() {
                 prev.lines.end = i;
             }
@@ -477,9 +488,10 @@ fn answered_urls(rel: &str) -> (Vec<String>, Option<String>) {
     (v, Some(url))
 }
 
-/// Headers allowed in folded rules: only the 4 Hermet adds to page responses (same as the Gate and `write_prerendered`). Rules with headers the site
-/// added in middleware (`permissions-policy` etc.) are not folded (to limit headers that can be attached to redirects to these 4).
-pub const FOLDABLE_HEADERS: [&str; 4] = ["content-security-policy", "x-content-type-options", "referrer-policy", "cache-control"];
+/// Headers allowed in folded rules: only the ones Hermet adds to page responses (the 4 of the Gate and `write_prerendered`, and the version of
+/// the site's Service Worker that static generation writes into the rules of the pages it stores). Rules with headers the site
+/// added in middleware (`permissions-policy` etc.) are not folded (to limit headers that can be attached to redirects to these).
+pub const FOLDABLE_HEADERS: [&str; 5] = ["content-security-policy", "x-content-type-options", "referrer-policy", "cache-control", "hermet-sw-version"];
 
 /// Redirect sources in `_redirects` (fixed URLs only; in the form matched against rules when serving = the normalized, still-encoded path). As in Wrangler 4.162.0's parseRedirects, a trailing ` # …`
 /// is dropped, `/` is prepended if missing, and the same normalization as `_headers` URLs is applied (drop from `?` and `#`, collapse `.` and `..`)

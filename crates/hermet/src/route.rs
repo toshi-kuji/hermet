@@ -132,6 +132,10 @@ pub fn reserved_path(path: &str) -> bool {
 /// Compares without building strings (the manifest may be built per request).
 pub fn fixed_file_refusal(kind: &str, pattern: &Pattern, fixed_files: &[&str]) -> Option<String> {
     let file = fixed_files.iter().find(|file| pattern.is_path(file))?;
+    // public/ takes no JS: /sw.js in the list is the Service Worker the site declares (Config::service_worker), which the build writes
+    if *file == "/sw.js" {
+        return Some(format!("{kind} path {file} is also the site's Service Worker, which Hermet writes at that URL (Config::service_worker in cloudflare.rs; Static Assets serves the file before the Worker runs, so the route would never be reached). Remove one of them"));
+    }
     Some(format!("{kind} path {file} is also the file public{file} (Static Assets serves the file at that URL before the Worker runs, so the route would never be reached). Remove one of them"))
 }
 
@@ -274,6 +278,9 @@ mod tests {
             assert_eq!(fixed_file_refusal("page", &Pattern::parse(path), &files), None, "{path}");
         }
         assert_eq!(fixed_file_refusal("page", &Pattern::parse("/robots.txt"), &[]), None);
+        // /sw.js in the list is the Service Worker the site declares: the build writes it, public/ has no such file
+        let why = fixed_file_refusal("download", &Pattern::parse("/sw.js"), &["/robots.txt", "/sw.js"]).unwrap();
+        assert!(why.contains("download path /sw.js is also the site's Service Worker") && why.contains("Config::service_worker") && !why.contains("public/sw.js"), "{why}");
     }
 
     #[test]

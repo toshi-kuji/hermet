@@ -1,0 +1,1 @@
+if("serviceWorker"in navigator)addEventListener("load",()=>{const u="/sw.js",t=window.trustedTypes;navigator.serviceWorker.register(t?t.createPolicy("hermet-sw",{createScriptURL:s=>{if(s===u)return s;throw new TypeError("hermet-sw: only /sw.js can be registered")}}).createScriptURL(u):u,{scope:__HERMET_SW_SCOPE__}).catch(e=>console.warn("Service Worker registration failed:",e))})

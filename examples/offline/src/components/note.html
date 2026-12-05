@@ -1,0 +1,22 @@
+<x-note class="note">
+  <button type="button" aria-expanded="false">{label}</button>
+  <p hidden>{text}</p>
+</x-note>
+<style>
+  .note { display: block; margin: 16px 0; }
+</style>
+<script type="module" for="x-note" load="hover">
+// Not loaded with the page: load="hover" loads this file when the pointer or the keyboard focus first reaches an
+// <x-note>. tests/offline.cjs changes the word in data-state to make a deploy with another file.
+customElements.define("x-note", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.state) return;
+    this.dataset.state = "ready one";
+    const button = this.querySelector("button"), text = this.querySelector("p");
+    button.addEventListener("click", () => {
+      text.hidden = !text.hidden;
+      button.setAttribute("aria-expanded", String(!text.hidden));
+    });
+  }
+});
+</script>

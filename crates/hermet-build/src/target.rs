@@ -101,7 +101,15 @@ impl Resolved {
             Some(Json::Str(origin)) => Some(origin.clone()),
             Some(_) => return Err("the resolved configuration's public_origin is not a string".to_string()),
         };
-        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin })
+        let service_worker = match json.get("service_worker") {
+            None => None,
+            Some(declared) => match (declared.get("scope"), declared.get("removed")) {
+                (Some(Json::Str(scope)), None) => Some(ServiceWorker::Scope(scope.clone())),
+                (None, Some(Json::Bool(true))) => Some(ServiceWorker::Removed),
+                _ => return Err("the resolved configuration's service_worker is neither a scope nor removed".to_string()),
+            },
+        };
+        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin, service_worker })
     }
 
     /// The configuration as `wrangler.json` text, for `wrangler dev --config`. Written from this resolved environment on
@@ -126,6 +134,17 @@ pub struct Resolved {
     /// `Config::public_origin(…)`: the address the pages' canonical URLs and the sitemap are written with
     /// (`https://example.com`). Hermet's own, like `web_analytics`
     pub public_origin: Option<String>,
+    /// `Config::service_worker(…)`: the site's Service Worker, written by static generation. Hermet's own, like `web_analytics`
+    pub service_worker: Option<ServiceWorker>,
+}
+
+/// The site's Service Worker, as the mode declares it (`hermet_config::ServiceWorker`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServiceWorker {
+    /// A Service Worker for the generated pages under this scope (`/`, or a folder such as `/guide/`)
+    Scope(String),
+    /// The site stops using one: `/sw.js` removes the Service Worker registered before
+    Removed,
 }
 
 impl Resolved {
@@ -611,7 +630,7 @@ id = "kv-alice"
     fn resolved(settings: &str) -> Resolved {
         let table: toml::Table = settings.parse().unwrap();
         let name = table.get("name").and_then(|v| v.as_str()).map(str::to_string);
-        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None }
+        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None, service_worker: None }
     }
 
     /// The error codes in order (warnings excluded)
