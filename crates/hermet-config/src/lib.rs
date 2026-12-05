@@ -991,6 +991,8 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     for (binding, storage) in &worker.storage {
         if let Storage::RateLimit(r) = storage {
             let n = r.namespace.as_str();
+            // An empty value, the placeholder and a value with whitespace at its ends are passed over here: the loop
+            // below refuses each of them, for every kind of binding, with its own message
             if !n.trim().is_empty() && !is_placeholder(n) && n.trim() == n && !(n.bytes().all(|b| b.is_ascii_digit()) && !n.starts_with('0')) {
                 return Err(ConfigError::Invalid(format!("the namespace of {binding} ({n:?}) is not a positive whole number (\"1001\")")));
             }
@@ -2123,6 +2125,7 @@ mod tests {
             (bindings::rate_limit().namespace("1001"), "the limit and the period of BRAKE are not given: add .simple(limit, period) to bindings::rate_limit()"),
             (bindings::rate_limit().namespace("").simple(30, 60), "the namespace of BRAKE is empty"),
             (bindings::rate_limit().namespace("<your-namespace>").simple(30, 60), "the namespace of BRAKE (\"<your-namespace>\") is still a placeholder (<…>)"),
+            (bindings::rate_limit().namespace(" 1001").simple(30, 60), "the namespace of BRAKE (\" 1001\") starts or ends with whitespace"),
             (bindings::rate_limit().namespace("contact").simple(30, 60), "the namespace of BRAKE (\"contact\") is not a positive whole number (\"1001\")"),
             (bindings::rate_limit().namespace("0").simple(30, 60), "the namespace of BRAKE (\"0\") is not a positive whole number (\"1001\")"),
             (bindings::rate_limit().namespace("-5").simple(30, 60), "the namespace of BRAKE (\"-5\") is not a positive whole number (\"1001\")"),
