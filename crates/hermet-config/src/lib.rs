@@ -326,7 +326,7 @@ pub mod bindings {
             self.destination_address = Some(address.into());
             self
         }
-        /// The addresses a message may go to.
+        /// The addresses a message may go to. Not together with `destination_address`: a binding has one or the other.
         pub fn allowed_destination_addresses<S: Into<String>>(mut self, addresses: impl IntoIterator<Item = S>) -> Self {
             self.allowed_destination_addresses = addresses.into_iter().map(Into::into).collect();
             self
@@ -917,6 +917,16 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     // A storage binding written without its ID or name: said as what is missing, not as an empty value
     if let Some(missing) = worker.not_given.first() {
         return Err(ConfigError::Invalid(missing.clone()));
+    }
+    // The two ways to restrict where an email binding sends are a choice: one address, or a list
+    for (binding, storage) in &worker.storage {
+        if let Storage::Email(e) = storage {
+            if e.destination_address.is_some() && !e.allowed_destination_addresses.is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "{binding} sets both destination_address and allowed_destination_addresses. Use one: destination_address for a single recipient, allowed_destination_addresses for a list"
+                )));
+            }
+        }
     }
     // What each binding connects to. Left empty or as the placeholder, the mistake would only show as an API error after the build
     for (binding, storage) in &worker.storage {
@@ -2026,10 +2036,18 @@ mod tests {
         // Nothing is required; the three restrictions are written when given, under Wrangler's keys
         let plain = check(w().env(MAIL, bindings::send_email()), "2026-11-13").unwrap().wrangler_json();
         assert!(plain.contains(r#""send_email":[{"name":"MAIL"}]"#), "{plain}");
-        let full = bindings::send_email().destination_address("owner@example.com").allowed_destination_addresses(["a@example.com", "b@example.com"]).allowed_sender_addresses(["site@example.com"]);
-        let json = check(w().env(MAIL, full), "2026-11-13").unwrap().wrangler_json();
-        let want = r#""send_email":[{"name":"MAIL","destination_address":"owner@example.com","allowed_destination_addresses":["a@example.com","b@example.com"],"allowed_sender_addresses":["site@example.com"]}]"#;
-        assert!(json.contains(want), "{json}");
+        let one = bindings::send_email().destination_address("owner@example.com").allowed_sender_addresses(["site@example.com"]);
+        let json = check(w().env(MAIL, one), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""send_email":[{"name":"MAIL","destination_address":"owner@example.com","allowed_sender_addresses":["site@example.com"]}]"#), "{json}");
+        let list = bindings::send_email().allowed_destination_addresses(["a@example.com", "b@example.com"]);
+        let json = check(w().env(MAIL, list), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""send_email":[{"name":"MAIL","allowed_destination_addresses":["a@example.com","b@example.com"]}]"#), "{json}");
+        // One recipient or a list of them: not both on one binding
+        let both = bindings::send_email().destination_address("owner@example.com").allowed_destination_addresses(["a@example.com"]);
+        assert_eq!(
+            why(check(w().env(MAIL, both), "2026-11-13")),
+            "MAIL sets both destination_address and allowed_destination_addresses. Use one: destination_address for a single recipient, allowed_destination_addresses for a list"
+        );
         // An address that is empty, a placeholder, or not one bare address stops
         let cases: Vec<(bindings::SendEmailBinding, &str)> = vec![
             (bindings::send_email().destination_address(""), "the destination address of MAIL is empty"),

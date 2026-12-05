@@ -26,9 +26,10 @@ function coded(code, message) {
   return error;
 }
 
-// One bare address: something before one @, a host with a dot, no whitespace or control characters
+// One bare address, by the rule of the configuration's own check (is_address in hermet-config): something before one
+// @, a host with a dot that neither starts nor ends with one, no whitespace, control characters, or < > , ; "
 function isAddress(text) {
-  return typeof text === "string" && /^[^\s@<>,;"\u0000-\u001f\u007f]+@[^\s@<>,;"\u0000-\u001f\u007f]+\.[^\s@<>,;"\u0000-\u001f\u007f.]+$/.test(text);
+  return typeof text === "string" && /^[^\s@<>,;"\u0000-\u001f\u007f-\u009f]+@[^\s@<>,;"\u0000-\u001f\u007f-\u009f.][^\s@<>,;"\u0000-\u001f\u007f-\u009f]*\.[^\s@<>,;"\u0000-\u001f\u007f-\u009f.]+$/.test(text);
 }
 
 // string | { email, name } -> { email, name? }; a wrong shape is a TypeError, as the binding's own argument check gives
