@@ -39,7 +39,7 @@ pub(crate) fn own(install: bool) -> Result<Option<PathBuf>, String> {
         .args(["install", "--git", REPOSITORY, "--rev", WORKER_BUILD_REV, "worker-build", "--locked", "--root"])
         .arg(&root)
         .status()
-        .map_err(|e| format!("cannot start cargo to install worker-build ({e})"))?;
+        .map_err(|e| hermet_build::cargo_start_problem("install worker-build", &e))?;
     if !status.success() || !bin.is_file() {
         return Err(format!("installing worker-build failed ({status}). By hand: {}", hermet_build::WORKER_BUILD_INSTALL));
     }
