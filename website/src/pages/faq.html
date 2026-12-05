@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Questions and answers · Hermet</title>
+<meta name="description" content="Short answers about Hermet: what it is for, how the cache and the Islands work, and the tools it needs.">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Hermet">
+<meta property="og:title" content="Questions and answers · Hermet">
+<meta property="og:description" content="Short answers about Hermet: what it is for, how the cache and the Islands work, and the tools it needs.">
+<meta property="og:url" content="https://hermet.build/faq">
+<meta property="og:image" content="https://hermet.build/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Hermet: Shared HTML. Personal islands. A Rust web framework for Cloudflare Workers.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+{hermet:head}
+</head>
+<body>
+{header}
+<!-- Questions and answers (/faq). One heading per question, each with an id, so that an answer has a link of its own.
+     The list at the top and the headings below name the same questions in the same order: change both together. -->
+<div class="wrap page">
+  <main class="doc">
+    <h1>Questions and answers</h1>
+    <p class="intro">Short answers, one question at a time. The guide and the README hold the detail; each answer says where.</p>
+    <nav class="questions" aria-label="Questions">
+      <h2 class="q-group">What Hermet is for</h2>
+      <ul class="q-list">
+        <li><a href="#fit">What kind of site is Hermet for?</a></li>
+        <li><a href="#workers-only">Why does Hermet run only on Cloudflare Workers?</a></li>
+        <li><a href="#javascript">Does Hermet replace JavaScript?</a></li>
+        <li><a href="#wasm">Does Hermet send WebAssembly to the browser?</a></li>
+        <li><a href="#production">Can I use Hermet in production?</a></li>
+      </ul>
+      <h2 class="q-group">How it works</h2>
+      <ul class="q-list">
+        <li><a href="#cache-safety">Can one person's data end up in the shared cache?</a></li>
+        <li><a href="#query">Why does a page not receive the query string (<code>?q=…</code>)? How do I build search or filters?</a></li>
+        <li><a href="#cache-update">When does the cache change after I update an article?</a></li>
+        <li><a href="#island-failure">What happens when a Server Island is slow or fails?</a></li>
+        <li><a href="#astro">How is this different from Astro's server islands?</a></li>
+        <li><a href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></li>
+        <li><a href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></li>
+        <li><a href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></li>
+        <li><a href="#strict-build">Why is the build so strict?</a></li>
+        <li><a href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></li>
+        <li><a href="#service-worker">Why does a Service Worker need generated pages?</a></li>
+      </ul>
+      <h2 class="q-group">Tools and setup</h2>
+      <ul class="q-list">
+        <li><a href="#no-account">Can I try Hermet without a Cloudflare account?</a></li>
+        <li><a href="#node-wrangler">Do I need Node.js or Wrangler?</a></li>
+        <li><a href="#libraries">There is no npm. Can I use a JavaScript library, such as a chart or an editor?</a></li>
+        <li><a href="#build-time">Is the build slow, with Rust?</a></li>
+        <li><a href="#workers-rs">Why does Hermet depend on workers-rs changes that are not merged yet?</a></li>
+      </ul>
+      <ul class="q-list">
+      </ul>
+    </nav>
+    <div class="answers">
+      <h2 class="a-group">What Hermet is for</h2>
+      <section class="qa" id="fit">
+        <h3><a class="anchor" href="#fit">What kind of site is Hermet for?</a></h3>
+        <p>A site whose pages hold text that is the same for everyone and parts that differ per person: a product description and a cart, an article and a signed-in name.</p>
+        <p>On a product page, the description is shared HTML and is cached. The cart is a Server Island: it is rendered for the person who asked and arrives in the same response. The text arrives fast, and the cart stays out of the shared cache.</p>
+        <p class="more">More: <a href="/guide/what">What Hermet is</a>.</p>
+      </section>
+      <section class="qa" id="workers-only">
+        <h3><a class="anchor" href="#workers-only">Why does Hermet run only on Cloudflare Workers?</a></h3>
+        <p>Hermet is built on the cache of Workers. With one place to run, the code that checks who is asking (the Gate) can sit in front of the cache.</p>
+        <p>That makes three things simple: sending a visitor who is not signed in to the login page on the server, sharing one cached copy of a members-only page among all members, and adding the parts per person without a second request.</p>
+        <p>The cost is that a Hermet site does not run anywhere else. Hermet has no layer that hides the differences between hosts.</p>
+        <p class="more">More: <a href="/guide/how">How it works</a>.</p>
+      </section>
+      <section class="qa" id="javascript">
+        <h3><a class="anchor" href="#javascript">Does Hermet replace JavaScript?</a></h3>
+        <p>No. Rust runs on the server (the Worker), and the browser receives HTML. A part that has to run in the browser, such as a button that changes a quantity, is a Client Island: a small Custom Element written in JavaScript.</p>
+        <p>What Hermet reduces is the state kept in the browser. There is no hydration and no client-side store. Hermet itself adds about 1 KB of inline JavaScript, which puts each Server Island in its place.</p>
+        <p class="more">More: <a href="/guide/state">Where state lives</a>, <a href="/guide/client">Client Islands</a>.</p>
+      </section>
+      <section class="qa" id="wasm">
+        <h3><a class="anchor" href="#wasm">Does Hermet send WebAssembly to the browser?</a></h3>
+        <p>No. Rust is compiled to WebAssembly for the Worker, and it runs only there. A page is HTML, and the browser receives no WebAssembly and does no hydration.</p>
+        <p>The parts per person are made on the server too: a Server Island is HTML, streamed after the cached shared HTML in the same response.</p>
+        <p class="more">More: <a href="/guide/what">What Hermet is</a>.</p>
+      </section>
+      <section class="qa" id="production">
+        <h3><a class="anchor" href="#production">Can I use Hermet in production?</a></h3>
+        <p>Hermet is an early prototype and its API will change. It has had no independent security audit. What Hermet enforces is written in the README and checked by Hermet's own tests.</p>
+        <p>Only the newest version gets fixes. Check it yourself before a production site depends on it.</p>
+        <p class="more">More: <a href="/guide/changes">What will change</a>.</p>
+      </section>
+      <h2 class="a-group">How it works</h2>
+      <section class="qa" id="cache-safety">
+        <h3><a class="anchor" href="#cache-safety">Can one person's data end up in the shared cache?</a></h3>
+        <p>The code that renders the shared HTML (the Renderer) receives no request, no cookies and no session: the Gate makes a new request from the path alone and passes that on. The parts per person are Server Islands, rendered on every request and never cached.</p>
+        <p>What a site puts into its shared data (the D1, KV and R2 contents that everyone who may view the page may see) is the site's decision. If Hermet itself puts one person's data into shared HTML, that is a vulnerability: see <a href="https://github.com/toshi-kuji/hermet/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+        <p class="more">More: <a href="/guide/how">How it works</a>.</p>
+      </section>
+      <section class="qa" id="query">
+        <h3><a class="anchor" href="#query">Why does a page not receive the query string (<code>?q=…</code>)? How do I build search or filters?</a></h3>
+        <p>A page's HTML is cached as the same for everyone. The Gate passes only the path to the Renderer, so the HTML is the same whatever the query. The cache does not grow with every query, and a crafted query cannot put content into it.</p>
+        <p>There are three ways to vary content by a value the visitor chooses: put the value in the path (<code>/search/&#123;q}</code>), let a Server Island of the page receive it (<code>with query(…)</code>), or call an <code>Api::get</code> from a Client Island.</p>
+        <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/server">Server Islands</a>.</p>
+      </section>
+      <section class="qa" id="cache-update">
+        <h3><a class="anchor" href="#cache-update">When does the cache change after I update an article?</a></h3>
+        <p>You choose per page, in the manifest. <code>.cache(Cache::Ttl(seconds))</code> states how stale the page may be. To show a change before that time is up, the form handler that changed the data purges the cached pages the change affects. A purge can take several seconds to reach every data center, and one that is rate-limited is done later, so a visitor may still get the earlier HTML for a short while.</p>
+        <p>A page that may never be stale uses <code>.cache(Cache::None)</code> and is rendered every time. A page that changes only when you deploy uses <code>.until_deploy()</code>.</p>
+        <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/forms">Forms and APIs</a>.</p>
+      </section>
+      <section class="qa" id="island-failure">
+        <h3><a class="anchor" href="#island-failure">What happens when a Server Island is slow or fails?</a></h3>
+        <p>The shared HTML and the other Islands arrive as usual. An Island that returns an error or does not finish in time shows "Could not load." in its place. The limit is 5 seconds by default, and you can change it for the whole app.</p>
+        <p>If the cart cannot be read, the product description can still be read.</p>
+        <p class="more">More: <a href="/guide/server">Server Islands</a>.</p>
+      </section>
+      <section class="qa" id="astro">
+        <h3><a class="anchor" href="#astro">How is this different from Astro's server islands?</a></h3>
+        <p>The idea is close. In Astro, the page is first shown with fallback content, and after it loads, the browser makes a separate request for each island (<a href="https://docs.astro.build/en/guides/server-islands/">Astro's Server Islands guide</a>).</p>
+        <p>In Hermet, the server sends the shared HTML first and then streams the Server Islands in the same response. The browser makes no second request.</p>
+      </section>
+      <section class="qa" id="routes">
+        <h3><a class="anchor" href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></h3>
+        <p>In Hermet, writing a route also decides who may share that page's HTML. The manifest (<code>src/manifest.rs</code>) holds, in one place and beside the URL, the kind of entry point (page, form, API), the cache setting (<code>.cache(…)</code>; a page without one stops the build), whether the page is for members only (<code>only_for</code>), and whether it is generated at build time (<code>.prerender(…)</code>). The place of a file cannot say these.</p>
+        <p>Because they are in one place, Hermet can check them together, when the site is compiled, at static generation, or when the Worker starts: two routes of the same shape, reserved paths such as <code>/assets/</code>, a route at the URL of a file in <code>public/</code>, static generation of a page with a Server Island, and the arguments of <code>load</code> against the member types. Middleware cannot return a body, so no content leaves without going through the manifest. The list of generated pages and <code>sitemap.xml</code> come from the manifest too.</p>
+        <p>The order between routes that match the same path is a written rule, not a naming convention: <code>/docs/search</code> wins over <code>/docs/&#123;slug}</code>.</p>
+        <p>A page's Rust and HTML are in <code>src/pages/</code>, but the URL does not come from the file name. Moving a file does not change a URL; one line of the manifest does.</p>
+        <p class="more">More: <a href="/guide/pages">Writing pages</a>.</p>
+      </section>
+      <section class="qa" id="cloudflare-rs">
+        <h3><a class="anchor" href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></h3>
+        <p>Cloudflare is moving to configuration written as code (<code>cloudflare.config.ts</code> of the Cloudflare CLI), and <code>cloudflare.rs</code> follows that shape: the same settings, in the same places, under the same names in Rust's spelling. Someone who has read Cloudflare's documentation finds each setting where it says. What is sent to Cloudflare is the same either way.</p>
+        <p>It is Rust and not TypeScript because the site is Rust: the configuration does not need Node.js.</p>
+        <p>Being code, it can also be checked by the build. Bindings such as D1, KV, R2, email and Rate Limiting are named by typed constants, so passing a KV binding to the name of a D1 database does not compile. Cloudflare generates TypeScript types from its configuration for the same purpose.</p>
+        <p class="more">More: <a href="/guide/deploy">Deploying</a>.</p>
+      </section>
+      <section class="qa" id="no-orm">
+        <h3><a class="anchor" href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></h3>
+        <p>Branches and loops are written in Rust, and a template only fills in values. Rust already has <code>match</code>, <code>if / else</code> and iterators, checked by the compiler; templates do not repeat them in a syntax of their own.</p>
+        <p>For the database you write SQL as it is. Changes to D1 tables are kept as migration files, and <code>hermet d1 migrate --check</code> tells whether a file has not been applied yet.</p>
+        <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/deploy">Deploying</a>.</p>
+      </section>
+      <section class="qa" id="strict-build">
+        <h3><a class="anchor" href="#strict-build">Why is the build so strict?</a></h3>
+        <p>To stop mistakes in the build and not in review. The build checks templates against their Rust types, refuses inline event handlers such as <code>onclick</code> and a <code>&lt;script&gt;</code> inside a page, refuses the APIs that make HTML from a string (<code>innerHTML</code> and the like) in a Client Island's JavaScript, and writes the Content-Security-Policy and its hashes itself.</p>
+        <p>This holds whoever writes the code: a person new to the site, or an AI agent.</p>
+        <p class="more">More: <a href="/guide/trouble">Troubleshooting</a>.</p>
+      </section>
+      <section class="qa" id="canonical">
+        <h3><a class="anchor" href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></h3>
+        <p>Declare the site's public origin once in <code>cloudflare.rs</code> (<code>public_origin</code>). Hermet then writes <code>&lt;link rel="canonical"&gt;</code> on the pages, and <code>sitemap.xml</code> from the list of generated pages. The <code>load</code> of shared HTML does not receive the query string, so the canonical URL is the origin and the path.</p>
+        <p>A members-only page (<code>only_for</code>), an error page, and the page a form shows again after input it did not accept get no canonical URL. A page can name another URL, or none (<code>Page::canonical</code>). <code>sitemap.xml</code> lists the generated pages whose canonical URL is their own address.</p>
+        <p>Without the declaration, Hermet writes neither.</p>
+        <p class="more">More: <a href="/guide/deploy">Deploying</a>.</p>
+      </section>
+      <section class="qa" id="service-worker">
+        <h3><a class="anchor" href="#service-worker">Why does a Service Worker need generated pages?</a></h3>
+        <p>Hermet's Service Worker stores, on the visitor's device, the pages that change only when you deploy, so that they open offline. Hermet writes <code>/sw.js</code> itself. A <code>sw.js</code> of the site's own is not accepted, because a Service Worker can answer any request with a response it makes, headers included: it could change a page's Content-Security-Policy.</p>
+        <p>A page that the Worker renders on request cannot be stored on the device either way. A page with content per person (a Server Island, <code>only_for</code>, <code>redirect_with</code>) would leave one person's screen on the device after logout. A page that is the same for everyone but cached for a time (<code>Cache::Ttl</code>) would stay as it was while its data changes.</p>
+        <p>So only the pages generated at build time can be stored, and on a site without any, the Service Worker has nothing to do. The one exception is the Service Worker that removes an earlier one.</p>
+        <p class="more">More: <a href="/guide/static">Static files and static generation</a>.</p>
+      </section>
+      <h2 class="a-group">Tools and setup</h2>
+      <section class="qa" id="no-account">
+        <h3><a class="anchor" href="#no-account">Can I try Hermet without a Cloudflare account?</a></h3>
+        <p>Yes, on your own machine. Install Rust and the <code>hermet</code> command, make a site with <code>hermet new</code>, and run it with <code>hermet dev</code>. <code>hermet dev</code> downloads Cloudflare's Workers runtime (workerd) by itself, so it needs neither Node.js nor Wrangler. A build needs no Cloudflare token.</p>
+        <p>You need an account when you deploy. How Cloudflare's own cache and D1 behave is checked after deploying.</p>
+        <p class="more">More: <a href="/guide/setup">What you need</a>, <a href="/guide/first">Your first site</a>.</p>
+      </section>
+      <section class="qa" id="node-wrangler">
+        <h3><a class="anchor" href="#node-wrangler">Do I need Node.js or Wrangler?</a></h3>
+        <p>No. The <code>hermet</code> command creates a site, checks it, builds it, runs it locally (on workerd) and deploys it (through Cloudflare's API).</p>
+        <p>Wrangler and Node.js are needed only if you choose <code>wrangler dev</code> for the local run in place of <code>hermet dev</code>.</p>
+        <p class="more">More: <a href="/guide/setup">What you need</a>.</p>
+      </section>
+      <section class="qa" id="libraries">
+        <h3><a class="anchor" href="#libraries">There is no npm. Can I use a JavaScript library, such as a chart or an editor?</a></h3>
+        <p>Yes. Put the library's <code>.js</code> file in <code>src/modules/</code>: each file there is one ES module, and a Client Island loads it with <code>import("uplot")</code>. Hermet's Content-Security-Policy allows scripts by hash only, so the build writes the file's hash (<code>integrity</code>) into the import map.</p>
+        <p>Write <code>import("name")</code>. A static <code>import … from</code> is stopped by Safari under that policy, so the build refuses it. For a heavy library, a <code>load</code> attribute on the Client Island, such as <code>load="hover"</code> or <code>load="visible"</code>, keeps the file from loading until it is needed.</p>
+        <p class="more">More: <a href="/guide/client">Client Islands</a>.</p>
+      </section>
+      <section class="qa" id="build-time">
+        <h3><a class="anchor" href="#build-time">Is the build slow, with Rust?</a></h3>
+        <p>The first run takes a few minutes: installing worker-build, which the build uses, takes 1 to 2 minutes (once), and then the site is built for the first time. Later runs do not repeat this.</p>
+        <p>The only external dependencies that end up in a site's Wasm are workers-rs and crates it already uses. CI checks that no new crate is added.</p>
+        <p class="more">More: <a href="/guide/setup">What you need</a>.</p>
+      </section>
+      <section class="qa" id="workers-rs">
+        <h3><a class="anchor" href="#workers-rs">Why does Hermet depend on workers-rs changes that are not merged yet?</a></h3>
+        <p>Hermet splits a Worker into two entry points: the default one in front of the cache (the Gate) and a named one behind it (the Renderer).</p>
+        <p>Writing a named entry point in Rust and calling it through <code>ctx.exports</code> needs two workers-rs pull requests that are not merged yet (<a href="https://github.com/cloudflare/workers-rs/pull/1078">#1078</a>, <a href="https://github.com/cloudflare/workers-rs/pull/1079">#1079</a>). Hermet is pinned to a commit that has both, and the <code>hermet</code> command installs the worker-build that fits it. When they are merged and released, Hermet moves to the release.</p>
+        <p class="more">More: <a href="/guide/changes">What will change</a>.</p>
+      </section>
+    </div>
+  </main>
+</div>
+<footer class="wrap foot">Hermet: Questions and answers · The sources are the README and samples of <code>toshi-kuji/hermet</code>.</footer>
+</body>
+</html>
+<style>
+.page { padding-top: var(--space-48); padding-bottom: var(--space-96); border-top: 1px solid var(--divider); }
+.intro { color: var(--muted); font-size: 18px; }
+/* The list of questions: two columns where there is room, and a group never breaks across them */
+.questions { max-width: 60em; margin: var(--space-32) 0 var(--space-48); padding: var(--space-24); border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); columns: 2 22em; column-gap: var(--space-48); }
+.questions .q-group { margin: 0 0 var(--space-8); font: 600 13px/1.4 var(--font-sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); break-after: avoid; }
+.questions .q-list { max-width: none; margin: 0 0 var(--space-24); padding-left: 1.2em; break-inside: avoid; }
+.questions .q-list:last-child { margin-bottom: 0; }
+.answers .a-group { margin: var(--space-64) 0 0; padding-bottom: var(--space-8); border-bottom: 1px solid var(--divider); }
+.qa { scroll-margin-top: var(--space-16); }
+.answers .qa h3 { margin-top: var(--space-32); font-size: 19px; }
+.qa .anchor { color: var(--text); text-decoration: none; }
+.qa .anchor:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
+.more { color: var(--muted); font-size: 14px; }
+.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font-size: 13px; }
+@media (max-width: 640px) {
+  .page { padding-top: var(--space-32); padding-bottom: var(--space-64); }
+  .questions { padding: var(--space-16); }
+}
+</style>

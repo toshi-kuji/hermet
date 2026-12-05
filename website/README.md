@@ -8,6 +8,7 @@ them by path), so the site always uses the Hermet it describes.
 | `/` | The landing page |
 | `/guide` | Getting started: what the guide is, and its contents |
 | `/guide/{chapter}` | One chapter of the guide per page (17 chapters) |
+| `/faq` | Questions and answers: one heading per question, and a list of links to them at the top |
 
 Every page is the same for every visitor, so all of it is shared HTML, generated at build time (static generation,
 with the render program in the site's own package). What moves is done by Client Islands in the browser.
@@ -34,6 +35,7 @@ A site outside this repository depends on a released Hermet instead (`hermet new
 |---|---|
 | `cloudflare.rs` | The configuration: a static generation site, no storage. `.public_origin("https://hermet.build")` puts a canonical URL on every page and makes static generation write `sitemap.xml` |
 | `src/pages/home.rs`, `home.html` | The landing page: its view, its HTML and the CSS of its layout |
+| `src/pages/faq.rs`, `faq.html` | Questions and answers: the questions, their answers and the list of links at the top are the page's HTML |
 | `src/pages/guide.rs`, `guide/index.html`, `guide/chapter.html` | The guide: the list of chapters (`CHAPTERS`), the front page, and the page a chapter is shown in |
 | `src/components/` | The components. `mod.rs` lists them. `site_header.html` is the header of every page |
 | `src/components/guide/chapters/` | The text of the guide, one HTML file per chapter |

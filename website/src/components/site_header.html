@@ -9,6 +9,7 @@
   <nav class="nav" aria-label="Site">
     {theme_toggle}
     <a class="nav-link" href="/guide">Guide</a>
+    <a class="nav-link" href="/faq">Q&amp;A</a>
     <a class="nav-link wide" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
     <a class="nav-link" href="https://github.com/toshi-kuji/hermet">GitHub <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
   </nav>
@@ -30,10 +31,18 @@
 @media (max-width: 720px) {
   .nav-link { padding: 0 var(--space-8); }
 }
-/* A phone: the row keeps the logo, the switch, Guide and GitHub, so the tagline stays on one line */
+/* A phone: the row keeps the logo, the switch, Guide, Q&A and GitHub, so the tagline stays on one line */
 @media (max-width: 480px) {
+  .top-row { gap: var(--space-8); }
+  .tagline { white-space: nowrap; }
   .nav { gap: 0; }
+  .nav-link { padding: 0 var(--space-4); }
   .wide { display: none; }
   .out { display: none; }
+}
+/* A narrow phone (360px): a smaller logo, so the four controls still fit; the tagline may take two lines */
+@media (max-width: 380px) {
+  .logo { height: 32px; }
+  .tagline { white-space: normal; }
 }
 </style>
