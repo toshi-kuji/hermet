@@ -1,0 +1,22 @@
+[package]
+name = "hermet-contact"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A contact form that notifies the owner by email, with the number of emails held by a count in D1"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+
+# Only the Worker build uses worker (the tests of src/contact.rs run natively)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

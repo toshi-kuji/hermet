@@ -251,6 +251,17 @@ name = "hermet-config"
 version = "0.4.1"
 
 [[package]]
+name = "hermet-contact"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "serde",
+ "worker",
+]
+
+[[package]]
 name = "hermet-guide"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,42 @@
+//! A contact form that notifies the owner by email (Cloudflare Email Service): a page with the form (`/`), the form's
+//! handler, and a thank-you page (`/thanks`).
+//!
+//! - `cloudflare.rs`: the binding that sends (`MAIL`, restricted to the owner's address), the D1 database of the count
+//!   (`LIMITS`) and the two addresses
+//! - `src/manifest.rs`: the two pages and the form
+//! - `src/contact.rs`: the checks of the input, the text of the email and the time window, plain Rust tested natively
+//!   (`HERMET_MODE=local cargo test -p hermet-contact`), and the handler: check, reserve one send in D1, send
+//! - `db/migrations/LIMITS/`: the table of the count
+//!
+//! What the visitor writes goes into the body of the email only. The recipient, the sender and the subject are the
+//! site's own, so a visitor cannot make the site send anything to anyone else.
+
+pub mod contact;
+pub mod pages;
+
+/// The typed binding names of cloudflare.rs (`MAIL: hermet::Email`, `LIMITS: hermet::D1`)
+pub mod bindings {
+    hermet::bindings!();
+}
+
+#[cfg(target_arch = "wasm32")]
+mod manifest;
+
+#[cfg(target_arch = "wasm32")]
+mod worker_entry {
+    use worker::*;
+
+    use crate::manifest;
+
+    /// Gate: cache disabled. Runs on every request and calls the Renderer.
+    #[event(fetch)]
+    async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::gate(manifest::app(), req, env, ctx).await
+    }
+
+    /// Renderer: cache enabled. Returns only HTML that can be shared.
+    #[event(fetch, entrypoint = "Renderer")]
+    async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+        hermet::renderer(manifest::app(), req, env, ctx).await
+    }
+}

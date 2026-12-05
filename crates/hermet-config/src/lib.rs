@@ -163,6 +163,9 @@ pub struct Kv(&'static str);
 /// An R2 binding name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct R2(&'static str);
+/// The name of a binding that sends email (Cloudflare Email Service).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Email(&'static str);
 
 impl D1 {
     pub const fn binding(name: &'static str) -> Self {
@@ -189,6 +192,15 @@ impl R2 {
     }
 }
 
+impl Email {
+    pub const fn binding(name: &'static str) -> Self {
+        Email(name)
+    }
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
 /// Which D1 database a binding connects to (the resolved form of [`bindings::D1Binding`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct D1Db {
@@ -207,6 +219,14 @@ struct KvNs {
 struct R2Bucket {
     name: String,
     jurisdiction: Option<String>,
+}
+
+/// What a binding that sends email is restricted to (the resolved form of [`bindings::SendEmailBinding`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct EmailSender {
+    destination_address: Option<String>,
+    allowed_destination_addresses: Vec<String>,
+    allowed_sender_addresses: Vec<String>,
 }
 
 /// What a Worker's `env` holds: the values given to [`Worker::env`]. The names and the options are those of `bindings`
@@ -231,6 +251,14 @@ pub mod bindings {
         pub(crate) name: Option<String>,
         pub(crate) jurisdiction: Option<String>,
     }
+    /// A binding that sends email (Cloudflare Email Service; `[[send_email]]` in Wrangler). Nothing is required. The three
+    /// settings restrict what the Worker may send through it, and Cloudflare refuses a message outside them.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct SendEmailBinding {
+        pub(crate) destination_address: Option<String>,
+        pub(crate) allowed_destination_addresses: Vec<String>,
+        pub(crate) allowed_sender_addresses: Vec<String>,
+    }
     /// A string the Worker reads as `env.NAME`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TextBinding(pub(crate) String);
@@ -249,6 +277,9 @@ pub mod bindings {
     }
     pub fn r2() -> R2Binding {
         R2Binding::default()
+    }
+    pub fn send_email() -> SendEmailBinding {
+        SendEmailBinding::default()
     }
     pub fn text(value: impl Into<String>) -> TextBinding {
         TextBinding(value.into())
@@ -287,6 +318,25 @@ pub mod bindings {
             self
         }
     }
+    impl SendEmailBinding {
+        /// The one address the binding may send to: a message addressed elsewhere is refused. A message built with
+        /// `SendEmailBuilder` still names its recipient (`to`, `cc` or `bcc`); only the older raw `EmailMessage` with an
+        /// empty recipient is sent to this address by Cloudflare.
+        pub fn destination_address(mut self, address: impl Into<String>) -> Self {
+            self.destination_address = Some(address.into());
+            self
+        }
+        /// The addresses a message may go to. Not together with `destination_address`: a binding has one or the other.
+        pub fn allowed_destination_addresses<S: Into<String>>(mut self, addresses: impl IntoIterator<Item = S>) -> Self {
+            self.allowed_destination_addresses = addresses.into_iter().map(Into::into).collect();
+            self
+        }
+        /// The addresses a message may be sent from.
+        pub fn allowed_sender_addresses<S: Into<String>>(mut self, addresses: impl IntoIterator<Item = S>) -> Self {
+            self.allowed_sender_addresses = addresses.into_iter().map(Into::into).collect();
+            self
+        }
+    }
 }
 
 /// What starts a Worker other than a request: the values given to [`Worker::triggers`]. As `triggers` in Cloudflare's
@@ -305,11 +355,11 @@ pub mod triggers {
     }
 }
 
-/// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`])
-/// takes its own kind of storage, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
+/// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`],
+/// [`Email`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
 #[diagnostic::on_unimplemented(
     message = "this binding cannot be given to `Worker::env` under a name of type `{N}`",
-    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
 )]
 pub trait BindingFor<N>: Sized {
     #[doc(hidden)]
@@ -337,6 +387,18 @@ impl BindingFor<R2> for bindings::R2Binding {
             worker.not_given.push(format!("the bucket name of {} is not given: add .name(…) to bindings::r2()", name.0));
         }
         worker.storage.push((name.0, Storage::R2(R2Bucket { name: self.name.unwrap_or_default(), jurisdiction: self.jurisdiction })));
+    }
+}
+impl BindingFor<Email> for bindings::SendEmailBinding {
+    fn add(self, name: Email, worker: &mut Worker) {
+        worker.storage.push((
+            name.0,
+            Storage::Email(EmailSender {
+                destination_address: self.destination_address,
+                allowed_destination_addresses: self.allowed_destination_addresses,
+                allowed_sender_addresses: self.allowed_sender_addresses,
+            }),
+        ));
     }
 }
 impl<N: AsRef<str>> BindingFor<N> for bindings::TextBinding {
@@ -543,6 +605,7 @@ enum Storage {
     D1(D1Db),
     Kv(KvNs),
     R2(R2Bucket),
+    Email(EmailSender),
 }
 
 /// One Worker: its name, its compatibility date, what its code reaches (`env`), what starts it (`triggers`) and where it
@@ -596,6 +659,7 @@ impl Worker {
     ///
     /// - Storage, under a typed constant: `.env(DB, bindings::d1().id("…"))`, `.env(SESSIONS, bindings::kv().id("…"))`,
     ///   `.env(FILES, bindings::r2().name("…"))`. The constant's type decides which binding fits.
+    /// - Sending email, under a typed constant: `.env(MAIL, bindings::send_email())`.
     /// - A value, under a plain name: `.env("GREETING", bindings::text("hi"))`, `.env("LIMITS", bindings::json(…))`.
     /// - The public files: `.env("ASSETS", bindings::assets())`.
     pub fn env<N, B: BindingFor<N>>(mut self, name: N, binding: B) -> Self {
@@ -854,12 +918,26 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     if let Some(missing) = worker.not_given.first() {
         return Err(ConfigError::Invalid(missing.clone()));
     }
+    // The two ways to restrict where an email binding sends are a choice: one address, or a list
+    for (binding, storage) in &worker.storage {
+        if let Storage::Email(e) = storage {
+            if e.destination_address.is_some() && !e.allowed_destination_addresses.is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "{binding} sets both destination_address and allowed_destination_addresses. Use one: destination_address for a single recipient, allowed_destination_addresses for a list"
+                )));
+            }
+        }
+    }
     // What each binding connects to. Left empty or as the placeholder, the mistake would only show as an API error after the build
     for (binding, storage) in &worker.storage {
         let values: Vec<(&str, &str)> = match storage {
             Storage::D1(db) => std::iter::once(("database ID", db.id.as_str())).chain(db.name.as_deref().map(|n| ("database name", n))).collect(),
             Storage::Kv(ns) => vec![("namespace ID", ns.id.as_str())],
             Storage::R2(b) => std::iter::once(("bucket name", b.name.as_str())).chain(b.jurisdiction.as_deref().map(|j| ("jurisdiction", j))).collect(),
+            Storage::Email(e) => (e.destination_address.as_deref().map(|a| ("destination address", a)).into_iter())
+                .chain(e.allowed_destination_addresses.iter().map(|a| ("allowed destination address", a.as_str())))
+                .chain(e.allowed_sender_addresses.iter().map(|a| ("allowed sender address", a.as_str())))
+                .collect(),
         };
         for (what, value) in values {
             if value.trim().is_empty() {
@@ -870,6 +948,10 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             }
             if value.trim() != value {
                 return Err(ConfigError::Invalid(format!("the {what} of {binding} ({value:?}) starts or ends with whitespace")));
+            }
+            // An address restricts where mail goes or comes from: one that is not an address would restrict nothing Cloudflare can match
+            if matches!(storage, Storage::Email(_)) && !is_address(value) {
+                return Err(ConfigError::Invalid(format!("the {what} of {binding} ({value:?}) is not an email address (name@example.com, without a display name)")));
             }
         }
     }
@@ -988,6 +1070,18 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         return Err(ConfigError::Invalid(format!("the binding name {} is used twice", dup[0])));
     }
     Ok(Resolved { mode: ctx.mode().to_string(), config, worker })
+}
+
+/// Whether `value` has the form of one bare email address: something before one `@`, a host with a dot after it, and no
+/// whitespace, angle brackets, commas or control characters (so no display name and no list).
+fn is_address(value: &str) -> bool {
+    let Some((local, host)) = value.split_once('@') else { return false };
+    !local.is_empty()
+        && !host.contains('@')
+        && host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | ',' | ';' | '"'))
 }
 
 /// The same rule as today's path (`hermet_build::target::worker_name_problem`): the name is a workers.dev host name and
@@ -1125,7 +1219,7 @@ fn bindings_difference(all: &[Resolved]) -> Option<(Vec<String>, String)> {
         let modes = vec![a.clone(), b.clone()];
         // The same name as two kinds: no one constant can stand for both
         if let Some((name, kind)) = mine.iter().find(|(n, k)| theirs.get(*n).is_some_and(|t| t != *k)) {
-            return Some((modes, format!("the binding {name} is {kind} in mode {a} and {} in mode {b}. A binding name must be the same kind of storage in every mode (the site's code uses one typed constant for it)", theirs[name])));
+            return Some((modes, format!("the binding {name} is {kind} in mode {a} and {} in mode {b}. A binding name must be the same kind in every mode (the site's code uses one typed constant for it)", theirs[name])));
         }
         if let Some((name, kind)) = mine.iter().find(|(n, _)| !theirs.contains_key(*n)) {
             return Some((modes, format!("the binding {name} ({kind}) is in mode {a} and not in mode {b}. Every mode must have the same bindings (the site's code uses one constant for each)")));
@@ -1139,6 +1233,7 @@ fn bindings_difference(all: &[Resolved]) -> Option<(Vec<String>, String)> {
 
 fn kind_words(s: &Storage) -> &'static str {
     match s {
+        Storage::Email(_) => "a binding that sends email",
         Storage::D1(_) => "a D1 database",
         Storage::Kv(_) => "a KV namespace",
         Storage::R2(_) => "an R2 bucket",
@@ -1226,7 +1321,7 @@ impl Resolved {
             let vars = self.worker.vars.iter().map(|(name, var)| (name.clone(), match var { Var::Text(t) => Json::Str(t.clone()), Var::Json(j) => j.clone() })).collect();
             top.push(("vars", Json::Obj(vars)));
         }
-        let (mut d1, mut kv, mut r2) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut d1, mut kv, mut r2, mut email) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (binding, storage) in &self.worker.storage {
             match storage {
                 Storage::D1(db) => {
@@ -1244,9 +1339,23 @@ impl Resolved {
                     }
                     r2.push(obj(item));
                 }
+                // Wrangler's `[[send_email]]`, where the binding's name is under `name`
+                Storage::Email(e) => {
+                    let mut item = vec![("name", text(binding))];
+                    if let Some(a) = &e.destination_address {
+                        item.push(("destination_address", text(a)));
+                    }
+                    if !e.allowed_destination_addresses.is_empty() {
+                        item.push(("allowed_destination_addresses", strings(&e.allowed_destination_addresses)));
+                    }
+                    if !e.allowed_sender_addresses.is_empty() {
+                        item.push(("allowed_sender_addresses", strings(&e.allowed_sender_addresses)));
+                    }
+                    email.push(obj(item));
+                }
             }
         }
-        for (key, list) in [("d1_databases", d1), ("kv_namespaces", kv), ("r2_buckets", r2)] {
+        for (key, list) in [("d1_databases", d1), ("kv_namespaces", kv), ("r2_buckets", r2), ("send_email", email)] {
             if !list.is_empty() {
                 top.push((key, Json::Arr(list)));
             }
@@ -1918,6 +2027,47 @@ mod tests {
         }
         // A real date older than the minimum is a different message
         assert_eq!(why(check(Worker::new("w"), "2025-11-16")), "compatibility_date is too old (2025-11-16). Use 2025-11-17 or later");
+    }
+
+    #[test]
+    fn a_binding_that_sends_email() {
+        const MAIL: Email = Email::binding("MAIL");
+        let w = || Worker::new("w");
+        // Nothing is required; the three restrictions are written when given, under Wrangler's keys
+        let plain = check(w().env(MAIL, bindings::send_email()), "2026-11-13").unwrap().wrangler_json();
+        assert!(plain.contains(r#""send_email":[{"name":"MAIL"}]"#), "{plain}");
+        let one = bindings::send_email().destination_address("owner@example.com").allowed_sender_addresses(["site@example.com"]);
+        let json = check(w().env(MAIL, one), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""send_email":[{"name":"MAIL","destination_address":"owner@example.com","allowed_sender_addresses":["site@example.com"]}]"#), "{json}");
+        let list = bindings::send_email().allowed_destination_addresses(["a@example.com", "b@example.com"]);
+        let json = check(w().env(MAIL, list), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""send_email":[{"name":"MAIL","allowed_destination_addresses":["a@example.com","b@example.com"]}]"#), "{json}");
+        // One recipient or a list of them: not both on one binding
+        let both = bindings::send_email().destination_address("owner@example.com").allowed_destination_addresses(["a@example.com"]);
+        assert_eq!(
+            why(check(w().env(MAIL, both), "2026-11-13")),
+            "MAIL sets both destination_address and allowed_destination_addresses. Use one: destination_address for a single recipient, allowed_destination_addresses for a list"
+        );
+        // An address that is empty, a placeholder, or not one bare address stops
+        let cases: Vec<(bindings::SendEmailBinding, &str)> = vec![
+            (bindings::send_email().destination_address(""), "the destination address of MAIL is empty"),
+            (bindings::send_email().destination_address("<your-address>"), "the destination address of MAIL (\"<your-address>\") is still a placeholder (<…>)"),
+            (bindings::send_email().destination_address("owner"), "the destination address of MAIL (\"owner\") is not an email address (name@example.com, without a display name)"),
+            (
+                bindings::send_email().allowed_destination_addresses(["a@example.com", "A <a@example.com>"]),
+                "the allowed destination address of MAIL (\"A <a@example.com>\") is still a placeholder (<…>)",
+            ),
+            (
+                bindings::send_email().allowed_sender_addresses(["a@example.com,b@example.com"]),
+                "the allowed sender address of MAIL (\"a@example.com,b@example.com\") is not an email address (name@example.com, without a display name)",
+            ),
+            (bindings::send_email().allowed_sender_addresses(["a@localhost"]), "the allowed sender address of MAIL (\"a@localhost\") is not an email address (name@example.com, without a display name)"),
+        ];
+        for (binding, text) in cases {
+            assert_eq!(why(check(w().env(MAIL, binding), "2026-11-13")), text);
+        }
+        // The name shares the Worker's one namespace of bindings
+        assert_eq!(why(check(w().env(MAIL, bindings::send_email()).env("MAIL", bindings::text("x")), "2026-11-13")), "the binding name MAIL is used twice");
     }
 
     #[test]

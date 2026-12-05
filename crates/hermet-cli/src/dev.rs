@@ -62,6 +62,8 @@ const D1_JS: &str = include_str!("dev/d1.js");
 const KV_JS: &str = include_str!("dev/kv.js");
 const R2_JS: &str = include_str!("dev/r2.js");
 const ADMIN_JS: &str = include_str!("dev/admin.js");
+const EMAIL_JS: &str = include_str!("dev/email.js");
+const EMAIL_MESSAGE_JS: &str = include_str!("dev/email_message.js");
 
 /// The compatibility date of the stand-ins (the pinned workerd's own date)
 const STAND_IN_DATE: &str = "2026-11-13";
@@ -187,6 +189,8 @@ pub(crate) struct Plan {
     pub(crate) d1: Vec<String>,
     pub(crate) kv: Vec<String>,
     pub(crate) r2: Vec<String>,
+    /// The bindings that send email: the name, and the binding as the configuration writes it (JSON text, with its restrictions)
+    pub(crate) email: Vec<(String, String)>,
     /// The public folder as workerd is to open it, the `FILES` JSON and the `HEADERS` JSON; `None` without public files
     pub(crate) public: Option<(String, String, String)>,
     /// The text of `_redirects` among the public files ("" without one)
@@ -253,6 +257,19 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         site_bindings.push_str(&format!("    (name = {}, r2Bucket = {}),\n", q(name), q(&service)));
         admin_bindings.push_str(&format!("    (name = {}, service = {}),\n", q(&format!("R2_{name}")), q(&service)));
     }
+    // Email: the binding is the stand-in itself (a wrapped binding), which keeps each message as a file under mail/
+    let mut extensions = String::new();
+    if !plan.email.is_empty() {
+        services.push_str("    (name = \"mail\", disk = (path = \"mail\", writable = true)),\n");
+        extensions = "  extensions = [(modules = [\n    (name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\"),\n    (name = \"cloudflare-internal:email\", internal = true, esModule = embed \"email_message.js\"),\n  ])],\n".to_string();
+    }
+    for (name, rules) in &plan.email {
+        site_bindings.push_str(&format!(
+            "    (name = {0}, wrapped = (moduleName = \"hermet-dev:email\", innerBindings = [(name = \"NAME\", text = {0}), (name = \"RULES\", json = {1}), (name = \"STORE\", service = \"mail\")])),\n",
+            q(name),
+            q(rules)
+        ));
+    }
     let mut front_bindings = format!("    (name = \"SITE\", service = \"site\"),\n    (name = \"TOKEN\", text = {}),\n", q(&plan.token));
     match &plan.public {
         Some((folder, files, headers)) => {
@@ -273,7 +290,7 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     Ok(format!(
         "# Written by hermet dev. Do not edit: it is written again at every start.\n\
 using Workerd = import \"/workerd/workerd.capnp\";\n\n\
-const config :Workerd.Config = (\n  services = [\n    (name = \"front\", worker = .front),\n    (name = \"site\", worker = .site),\n    (name = \"admin\", worker = .admin),\n    (name = \"state\", disk = (path = \"state\", writable = true)),\n{services}  ],\n  sockets = [\n    (name = \"http\", address = {http}, http = (), service = \"front\"),\n    (name = \"admin\", address = {admin}, http = (), service = \"admin\"),\n  ],\n);\n\n\
+const config :Workerd.Config = (\n  services = [\n    (name = \"front\", worker = .front),\n    (name = \"site\", worker = .site),\n    (name = \"admin\", worker = .admin),\n    (name = \"state\", disk = (path = \"state\", writable = true)),\n{services}  ],\n  sockets = [\n    (name = \"http\", address = {http}, http = (), service = \"front\"),\n    (name = \"admin\", address = {admin}, http = (), service = \"admin\"),\n  ],\n{extensions});\n\n\
 const front :Workerd.Worker = (\n  {front},\n  bindings = [\n{front_bindings}  ],\n);\n\n\
 const admin :Workerd.Worker = (\n  {admin_worker},\n  bindings = [\n{admin_bindings}  ],\n);\n\n\
 const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n{site_bindings}  ],\n);\n",
@@ -302,6 +319,13 @@ fn bound(me: &target::Resolved, kind: &str) -> Vec<String> {
     me.table.get(kind).and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|i| i.as_table()?.get("binding")?.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
+/// The bindings that send email in the resolved configuration (`send_email`, where the name is under `name`): the name,
+/// and the binding as written, as JSON text.
+fn email_bound(me: &target::Resolved) -> Vec<(String, String)> {
+    let list = me.table.get("send_email").and_then(|v| v.as_array());
+    list.map(|a| a.iter().filter_map(|i| Some((i.as_table()?.get("name")?.as_str()?.to_string(), target::to_json(i)))).collect()).unwrap_or_default()
+}
+
 /// What `hermet dev` cannot serve in this configuration (asked before anything is built), if anything.
 /// `local_names`: the names of `.dev.vars`.
 pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str]) -> Result<Option<String>, String> {
@@ -313,10 +337,10 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
             return Ok(Some(format!("mode {mode} sets public-file options ({}) that hermet dev does not follow yet", extra.join(", "))));
         }
     }
-    // A local secret named like a D1, KV or R2 binding would give the Worker two bindings of one name
-    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).collect();
+    // A local secret named like a D1, KV, R2 or email binding would give the Worker two bindings of one name
+    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).collect();
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
-        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV or R2 binding of mode {mode}; give the local value another name")));
+        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2 or email binding of mode {mode}; give the local value another name")));
     }
     Ok(None)
 }
@@ -1001,6 +1025,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         text.push((name.clone(), value.clone()));
     }
     let (d1_names, kv_names, r2_names) = (bound(&me, "d1_databases"), bound(&me, "kv_namespaces"), bound(&me, "r2_buckets"));
+    let email = email_bound(&me);
 
     let bin = match workerd::binary() {
         Ok(bin) => bin,
@@ -1050,6 +1075,10 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::remove_dir_all(&worker).map_err(io(format!("cannot remove {}", worker.display())))?;
     }
     fs::create_dir_all(folder.join("state")).map_err(io(format!("cannot create {}", folder.display())))?;
+    // Where the email stand-in keeps what the site sends (one folder per binding, made by the first message)
+    if !email.is_empty() {
+        fs::create_dir_all(folder.join("mail")).map_err(io(format!("cannot create {}", folder.join("mail").display())))?;
+    }
     // The folder holds the token and local secret values: on Unix only this user may enter it
     #[cfg(unix)]
     {
@@ -1061,8 +1090,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
         fs::write(&path, &module.bytes).map_err(io(format!("cannot write {}", path.display())))?;
     }
-    let files: [(&str, String); 6] =
-        [("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
+    let files: [(&str, String); 8] =
+        [("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
     for (name, content) in &files {
         fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
     }
@@ -1079,6 +1108,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         d1: d1_names.clone(),
         kv: kv_names.clone(),
         r2: r2_names.clone(),
+        email: email.clone(),
         public,
         redirects: redirects_text.clone().unwrap_or_default(),
         crons: crons.clone(),
@@ -1152,6 +1182,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     for binding in &r2_names {
         println!("  R2 {binding}: local");
+    }
+    for (binding, _) in &email {
+        println!("  Email {binding}: not sent; each message is kept under {}", PathBuf::from(".hermet").join("dev").join(&mode).join("mail").join(binding).display());
     }
     if !local.is_empty() {
         println!("  {VARS_FILE}: {}", local.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "));
@@ -1284,6 +1317,7 @@ mod tests {
             d1: vec!["DB".to_string()],
             kv: vec!["SESSIONS".to_string()],
             r2: vec!["AUDIO".to_string()],
+            email: vec![("MAIL".to_string(), "{\"name\":\"MAIL\",\"destination_address\":\"owner@example.com\"}".to_string())],
             public: Some(("/site/.hermet/public".to_string(), "{}".to_string(), "[]".to_string())),
             redirects: "/old /new 301\n".to_string(),
             crons: vec!["0 0 1 1 *".to_string()],
@@ -1319,6 +1353,12 @@ mod tests {
         assert!(text.contains("(name = \"AUDIO\", r2Bucket = \"r2-AUDIO\")"));
         assert!(text.contains("(name = \"R2_AUDIO\", service = \"r2-AUDIO\")"));
         assert!(text.contains("(className = \"Bucket\", uniqueKey = \"r2-AUDIO\", enableSql = true)"));
+        // Email: the binding is the stand-in module, which knows its name and restrictions and writes to the mail folder
+        assert!(text.contains("(name = \"mail\", disk = (path = \"mail\", writable = true))"));
+        assert!(text.contains("(name = \"hermet-dev:email\", internal = true, esModule = embed \"email.js\")"));
+        assert!(text.contains(
+            "(name = \"MAIL\", wrapped = (moduleName = \"hermet-dev:email\", innerBindings = [(name = \"NAME\", text = \"MAIL\"), (name = \"RULES\", json = \"{\\\"name\\\":\\\"MAIL\\\",\\\"destination_address\\\":\\\"owner@example.com\\\"}\"), (name = \"STORE\", service = \"mail\")]))"
+        ));
         // hermet dev cron: the admin door alone reaches the entrypoint that runs the scheduled job, and knows the crons
         assert!(text.contains("(name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\"))"));
         assert!(text.contains("(name = \"CRONS\", json = \"[\\\"0 0 1 1 *\\\"]\")"));
@@ -1331,7 +1371,8 @@ mod tests {
 
     #[test]
     fn configuration_without_public_files_or_storage() {
-        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), public: None, ..plan() }).unwrap();
+        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), public: None, ..plan() }).unwrap();
+        assert!(!text.contains("extensions") && !text.contains("\"mail\""));
         assert!(!text.contains("name = \"public\"") && !text.contains("PUBLIC") && text.contains("(name = \"FILES\", json = \"{}\")"));
         assert!(!text.contains("d1-") && !text.contains("kv-"));
         assert!(config(&Plan { modules: vec!["data.bin".to_string()], ..plan() }).unwrap_err().contains("data.bin"));

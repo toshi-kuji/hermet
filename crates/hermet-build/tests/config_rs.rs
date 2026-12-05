@@ -20,6 +20,8 @@ mod sample_status;
 mod sample_min_form;
 #[path = "../../../examples/knowledge-base/cloudflare.rs"]
 mod sample_knowledge_base;
+#[path = "../../../examples/contact/cloudflare.rs"]
+mod sample_contact;
 
 use hermet_build::target::{AssetsUpload, Resolved};
 use hermet_config::{bindings, check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
@@ -125,7 +127,7 @@ fn an_r2_jurisdiction_reaches_the_upload_metadata() {
 /// bindings as the other modes, and has its own Worker name.
 mod samples {
     use super::through_the_config;
-    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base};
+    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact};
     use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
 
     fn modes<const N: usize>(sample: &str, site: Site, env: [(&str, &str); N]) {
@@ -175,5 +177,14 @@ mod samples {
     fn knowledge_base() {
         // The search and the login's return page are Client Islands, so the site has public files (their JS)
         modes("knowledge-base", knowledge_base::site(), []);
+    }
+
+    #[test]
+    fn contact() {
+        // The public files are those of public/ (the icon, robots.txt). Both modes restrict the email binding to the two addresses
+        let env = [("CONTACT_FROM", "contact@example.com"), ("CONTACT_TO", "owner@example.com"), ("CONTACT_LIMITS_ID", "limits-id")];
+        modes("contact", contact::site(), env);
+        let json = evaluate(&Ctx::with_env("default", env), &contact::site()).unwrap().wrangler_json();
+        assert!(json.contains(r#""send_email":[{"name":"MAIL","destination_address":"owner@example.com","allowed_sender_addresses":["contact@example.com"]}]"#), "{json}");
     }
 }

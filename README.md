@@ -145,6 +145,7 @@ Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from n
 | The Worker | `worker: { name, compatibilityDate, compatibilityFlags }` | `Worker::new(name).compatibility_date(…).compatibility_flags([…])` |
 | What the code reaches (`env.NAME`) | `env: { DB: bindings.d1({ id, name }) }` | `.env(DB, bindings::d1().id(…).name(…))` |
 | | `bindings.kv({ id })`, `bindings.r2({ name, jurisdiction })` | `bindings::kv().id(…)`, `bindings::r2().name(…).jurisdiction(…)` |
+| | `bindings.sendEmail(…)` | `bindings::send_email()`, restricted with `.destination_address(…)`, `.allowed_destination_addresses([…])`, `.allowed_sender_addresses([…])` (the keys of Wrangler's `[[send_email]]`) |
 | | `bindings.text("…")`, `bindings.json(…)`, `bindings.assets()` | `bindings::text("…")`, `bindings::json(…)`, `bindings::assets()` |
 | What starts it | `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]` | `.triggers([triggers::scheduled("0 * * * *")])` |
 | Where it is published | `domains: ["example.com"]`, `workersDev`, `previewUrls` | `.domains(["example.com"])`, `.workers_dev(…)`, `.preview_urls(…)` |
@@ -171,11 +172,11 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 
 Where it differs, and why:
 
-- **Storage is named by a typed constant** (`DB`, `SESSIONS`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
+- **Storage and the email binding are named by a typed constant** (`DB`, `SESSIONS`, `MAIL: Email`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
 - **The build is in the same file** (`Config::build`); Cloudflare keeps it in `wrangler.config.ts`. **`Config::web_analytics`** and **`Config::public_origin`** (canonical URLs and `sitemap.xml`) are Hermet's own.
 - An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage.
-- Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, email and the rest) are not in Hermet.
+- Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email).
 
 `bindings` here is the module of `hermet-config` that `cloudflare.rs` gets from `use hermet_config::*;` (`bindings::d1()` and the others). It is not the `bindings` module of the site's own library, which holds the typed constants that `hermet::bindings!()` generates from this file. A `cloudflare.rs` that declares a `bindings` module of its own writes `hermet_config::bindings::d1()`.
 
@@ -289,10 +290,11 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - **KV**: each binding is a namespace kept the same way (a write is read back at once). `get` (one key or a list of up to 100, by type), `getWithMetadata`, `put` (expiration, TTL, metadata), `delete` and `list` (prefix, limit, cursor) answer as Wrangler's local KV does, with the same limits and refusals (a TTL below 60 seconds, a key over 512 bytes, metadata over 1024 bytes, a value over 25 MiB): `crates/hermet-cli/tests/kv/run.sh` compares 136 answers with the ones that Wrangler gave.
   - **R2**: each binding is a bucket kept the same way (values in rows of 1 MiB). It has `head`, `get` (a range, a `Range` header, `onlyIf`), `put` (HTTP and custom metadata, checksums, `onlyIf`), `delete` and `list` (prefix, delimiter, limit, cursor), written after Wrangler's local R2: `crates/hermet-cli/tests/r2/run.sh` compares 92 answers with the ones that Wrangler gave. Multipart uploads are not there (refused).
   - **The Renderer's cache and purge**: kept in memory between the Gate and the Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-renderer-cache`), per member type where the page is, and `deps.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
-- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV or R2 binding stops the start.
+- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2 or email binding stops the start.
 - Until the migration files are applied, every request is answered 503: no page is rendered from a half-made database (or kept by the cache stand-in). `Ready:` is printed once requests reach the site.
 - What it does not serve stops it before anything is built: public-file options beyond the folder (the assets binding, `html_handling`, `not_found_handling`).
-- These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV or R2: the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, and a path prefix purge matches by plain text prefix. Verify those after deploying.
+- **A binding that sends email sends nothing.** Each message is written to the log and kept as a JSON file under `.hermet/dev/<mode>/mail/<BINDING>/` (from, to, subject, text, html and the rest; `"sent": false`), so a person or a test can read what the site would have sent. `--fresh` removes them with the rest of the local storage. The stand-in refuses what Cloudflare refuses whatever the account, with the same `code`: an address that is not one or a message with neither text nor html (`E_VALIDATION_ERROR`), more than 50 recipients (`E_TOO_MANY_RECIPIENTS`), a recipient or a sender outside the binding's restrictions (`E_RECIPIENT_NOT_ALLOWED`, `E_SENDER_NOT_VERIFIED`), and a message with no recipient (a `TypeError` without a code). What depends on the account passes locally: verified destination addresses, sending domains, the plan, and the limits.
+- These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV, R2 or Email Service: the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, and a path prefix purge matches by plain text prefix. Verify those after deploying.
 - **A change in the site folder is built and served.** While `hermet dev` runs it looks at the site folder (every 0.4 seconds; no file-watching library): every file except what a build writes directly under it (`.hermet`, `build`, `target`; a folder of that name deeper down, `src/pages/build` say, is looked at), and at any depth `node_modules`, names that start with a dot other than `.dev.vars`, and the files editors leave while saving. A link to a folder is followed. `--watch <path>` adds a folder or a file outside the site folder (repeatable), for example a crate the site depends on by path; a path that is not there stops the start. When something changed, it says which files and builds as at start:
   - While the build runs, the version from before keeps answering. (The public files are the folder `.hermet/public` itself, so a build that rewrites them shows through before the Worker is exchanged.)
   - A build that passes takes its place: the workerd from before is stopped and a new one started on the same port and the same local storage, with the migration files not applied yet applied. For that moment (about a second) requests are refused or get a 503. The Renderer's cache stand-in starts empty; D1, KV and R2 data stay. `--fresh` empties the storage at start only.
@@ -1394,7 +1396,7 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
 
 - The body is received as `application/json`; `body.json()` deserializes it into a `serde::Deserialize` type that you define.
 - Return `Json::new(value)`, where the value is a `serde::Serialize` type. `.set_cookie(…)` can attach a cookie. The response carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json`.
-- To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `Internal(e)` 500 (the reason goes only to the log). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
+- To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `RetryAfter(seconds)` 429 with a `Retry-After` header (for a limit the site keeps itself and knows the end of), `Internal(e)` 500 (the reason goes only to the log). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
 - **An input the form does not accept: `Reject::Invalid`, the page again, 422.** A form that saved something answers 303, so that a reload does not send it twice. A form that saved nothing has no such reason, and a redirect would lose what was typed. Its handler may answer with the page itself, the form holding the input and the reasons:
 
   ```rust
@@ -1510,6 +1512,41 @@ pub async fn article(deps: GetDeps, _session: Session, params: RouteParams) -> R
 - A page that plays audio declares `media = ["self"]` in Cargo.toml (see [Audio and video](#audio-and-video)).
 - `deps.purge` accepts `Purge::Page` (that page only), `Purge::Tag`, `Purge::Prefix` (starts with `/`, no `?` or `#`), and `Purge::Everything`. If you pass 101 or more items, Hermet sends them in batches of 100. The result is a `PurgeOutcome` (`Done`, `Queued`, `RateLimited`, `Skipped`). Purge is limited to 5 calls per minute (with a burst allowance of 25), and being rate-limited does not fail the handler. A purge can also take from a few seconds to over ten seconds to reach every data center. So that pages with any path or tag can be purged, Hermet hashes the path, and also hashes tags that are not valid as written (the same transformation when tagging and when purging).
 
+### Sending email
+
+A site sends email through Cloudflare Email Service: a contact form that notifies the owner, a confirmation after a sign-up, a report from a scheduled job. Receiving email is not in Hermet.
+
+```rust
+// cloudflare.rs
+pub const MAIL: Email = Email::binding("MAIL");
+
+Worker::new("my-site")
+    .compatibility_date("2026-11-13")
+    // Nothing is required. The three restrictions are optional; Cloudflare refuses a message outside them
+    .env(MAIL, bindings::send_email().destination_address("owner@example.com").allowed_sender_addresses(["contact@example.com"]))
+```
+
+```rust
+// A form's handler (hermet::bindings!() gives bindings::MAIL)
+use worker::SendEmailBuilder;
+
+pub async fn receive(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+    let message = /* … checked input … */;
+    let email = SendEmailBuilder::builder("contact@example.com", "owner@example.com", "New message from the contact form").text(&message).build();
+    deps.email(bindings::MAIL)?.send_with_builder(&email).await.map_err(|e| Reject::Internal(worker::Error::RustError(format!("the email was not sent: {e:?}"))))?;
+    Ok(Redirect::to(LocalUrl::new("/thanks").ok_or(Reject::BadRequest)?))
+}
+```
+
+- **`deps.email(MAIL)?` returns the workers-rs `SendEmail`.** The message is built and sent with the workers-rs types as they are (`SendEmailBuilder::builder(from, to, subject)`, then `.text(…)`, `.html(…)`, `.reply_to(…)`, `.cc(…)`, `.bcc(…)`, attachments and custom headers); Hermet adds no message type of its own. `send_with_builder` answers the message ID.
+- **Where a site can send: forms, `Api::post`, webhooks and scheduled jobs** (`Deps::email`, `WebhookDeps::email`, `CronDeps::email`). Pages, Server Islands and `Api::get` cannot: `GetDeps` has no `email`. A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **The restrictions of the binding are the firm line.** `destination_address` (one recipient) or `allowed_destination_addresses` (a list; a binding has one or the other, and setting both stops the build), and `allowed_sender_addresses`, are enforced by Cloudflare, whatever the site's code does. A form that notifies one inbox should be restricted to that inbox. Each address is checked when the configuration is evaluated: one bare address (`name@example.com`), not empty and not a placeholder.
+- **Keep what a visitor writes out of the addresses and the subject.** Cloudflare refuses a line break in an address (`E_VALIDATION_ERROR`). It keeps a line break in a subject inside the subject, so a subject cannot add a header; Hermet does not refuse or change it. With the recipient, the sender and the subject the site's own, a visitor's text reaches the body only.
+- **A refused message is an error with Cloudflare's `code`**, read with `worker::js_sys::Reflect::get(&error, &"code".into())`. The ones a site is likely to meet: `E_VALIDATION_ERROR` (an address that is not one, neither text nor html), `E_RECIPIENT_NOT_ALLOWED` (outside the binding's restrictions, or not a verified address while no sending domain is onboarded), `E_RECIPIENT_PLAN_RESTRICTED` (not a verified destination address, on a plan that sends to those only), `E_SENDER_NOT_VERIFIED` (outside `allowed_sender_addresses`), `E_SENDER_DOMAIN_NOT_AVAILABLE` (the sender's domain is not the account's, or not onboarded), `E_RATE_LIMIT_EXCEEDED` and `E_DAILY_LIMIT_EXCEEDED`. A message with no recipient at all is a `TypeError` without a code.
+- **A public form that sends email needs a limit of its own**, or anyone can fill the inbox and use up the account's allowance. `examples/contact` keeps a count in D1 (one row per recipient and hour, reserved in one statement that writes nothing once the limit is reached) and answers 429 with `Retry-After` at the limit (`Reject::RetryAfter`).
+- **What the owner sets up at Cloudflare** (dashboard, Email Service): verify the destination address the site sends to; onboard the sender's domain for Email Sending, which adds DNS records to the zone (MX and SPF on a `cf-bounce` name, a DKIM record, and a `_dmarc` record if the zone has none). On Workers Free a site sends to verified destination addresses only; Workers Paid sends to any recipient. `hermet deploy` uploads the binding and does not check any of this: a missing piece shows as one of the codes above at the first send.
+- **Locally nothing is sent**: `hermet dev` keeps each message as a file (see [`hermet dev`](#development-workflow-with-or-without-wrangler)).
+
 ### Webhooks
 
 A webhook is an entry point where another service (a payment provider, for example) reports events by POST. The sender is not a user, so it is authenticated by **signature**, not by Origin and session.
@@ -1572,7 +1609,7 @@ SELECT EXISTS (SELECT 1 FROM subscriptions WHERE user_id = ?1 AND status IN ('ac
 - Responses are status codes only: 200 on success, 400 if the signature fails (the reason is logged, not returned), and 500 for `Reject::Internal` (the sender retries). If the secret is not configured, everything is rejected with 500.
 - POST only, at a fixed path. The body is limited to 1 MiB (413 beyond that).
 - A request from a browser (one with `Sec-Fetch-Site`) gets 403 even with a valid signature. `Origin` alone is not grounds for rejection.
-- The handler receives the verified raw body (`WebhookBody`) and `WebhookDeps` (the site's D1 and KV through `bindings()`, reads through `shared()`, `purge`, and `revoke_user`). It receives no session or cookies.
+- The handler receives the verified raw body (`WebhookBody`) and `WebhookDeps` (the site's D1 and KV through `bindings()`, reads through `shared()`, `purge`, `email`, and `revoke_user`). It receives no session or cookies.
 - **The same event arrives more than once** (a sender retries whenever it cannot tell whether delivery succeeded). As in the example above, commit the event-ID record and the data update in the same D1 transaction (`batch`). If you record the ID first and the following update fails, the retry is discarded as "already processed". Keep the records longer than the sender's retry window (Stripe: up to 3 days automatically, up to 30 days for manual resends).
 - **Notifications for the same subscription can also arrive concurrently.** If another notification slips in between fetching the current state and writing it, the older state fetched first gets written last (for example, "paid", fetched before a cancellation, overwrites "canceled", written after it). Both events are recorded, so a retry does not fix it. As in the example above, process **one notification per subscription at a time**: keep a per-subscription lock in D1 (random token plus expiry) and return 429 if it is taken, so the sender retries. Make every write conditional on "the token is still ours"; if the lock expired and another run took it, write nothing and return 429. The lock expiry must be longer than the timeout of your call to the sender. Different subscriptions may be processed concurrently. After taking the lock, check "already processed?" again (so that when the same event arrives concurrently, the second run does not fail trying to insert an ID that is already recorded).
 - **Keep state per subscription and decide entitlements at read time.** When one user has several subscription IDs (after re-subscribing, for example), a single status row per user lets a late cancellation of the old subscription wipe out the entitlement of the new one (both events are recorded, so a retry does not fix it). A per-user lock does not help either if the old subscription's notification simply arrives later. `src/api/billing.rs` and `tests/webhook.cjs` in the law sample test interleaving, lock expiry, and re-subscription (and reproduce the stale state both without one-at-a-time processing and with a single row per user).
@@ -1800,6 +1837,17 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | `Form::at`: 303 to `/thanks`, 403 for a POST from another site; an input that is not accepted answers 422 with the contact page, the text and the reason in it (`Reject::Invalid`), also without JS | `src/contact.rs`, `src/components/mod.rs`, `src/manifest.rs` | `tests/refused.py` (curl); Playwright (Chromium, JS off and on) by hand | `hermet dev`: CI, local (2026-11-29; before, `wrangler dev`) |
 | The review step (a Client Island), "Send" going through once, and Back from the back-forward cache (input kept, Review needed again) | `src/components/contact_form.html` | Playwright (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
 
+#### `examples/contact`: a contact form that notifies the owner by email
+
+[examples/contact/README.md](examples/contact/README.md). Not deployed as a demo: it sends to the address of whoever deploys it.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| The email binding, restricted to the owner's address and the site's sender, and the D1 of the count | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
+| The checks of the input, the email's text (the visitor's text in the body only), the time window | `src/contact.rs` | `HERMET_MODE=local cargo test -p hermet-contact` (8 tests) | Local |
+| `Deps::email`: an accepted input sends one email and answers 303; a refused input (422) and a POST from another site (403) send none | `src/contact.rs` | `tests/local.py` | Local (`hermet dev`, which keeps each email as a file) |
+| The count in D1: 20 emails an hour, then 429 with `Retry-After` and no email (`Reject::RetryAfter`) | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | Local |
+
 #### `examples/status`: a Hermet demo on Cloudflare's public status data
 
 Not a status page: it is updated once a week; for Cloudflare's actual status see [cloudflarestatus.com](https://www.cloudflarestatus.com/). [examples/status/README.md](examples/status/README.md)
@@ -2005,6 +2053,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/guide` | Static generation sample (render program in a package of its own) |
 | `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
+| `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by a count in D1 |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
