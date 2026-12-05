@@ -107,7 +107,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; { 
 <li>It stores the generated pages and the files of your site that they use. Pages rendered on request, audio and video are not stored.</li>
 <li>Online, a page always comes from the server, so visitors see a deploy at their next visit. The stored copy is used only when the network cannot be reached.</li>
 <li>After a deploy, the new version takes over once the visitor has closed the pages opened before it. Until then those pages keep working with the files they were opened with.</li>
-<li>The scope is <code>"/"</code> for the whole site, or a folder such as <code>"/guide/"</code>. The first visit downloads every stored page and file, so on a large site choose a folder.</li>
+<li>The scope is <code>"/"</code> for the whole site, or a folder such as <code>"/guide/"</code>. The first visit downloads every stored page and file, so on a large site choose a folder. If no generated page is under the scope, the build stops and says so.</li>
 <li>To stop using it, write <code>ServiceWorker::removed()</code> in place of <code>ServiceWorker::scope("/")</code> and keep it for a while: it removes the Service Worker from your visitors' browsers. If you only delete the line, the earlier Service Worker stays in their browsers.</li>
 <li><code>hermet dev</code> serves it too, so you can try it at <code>http://127.0.0.1:8787</code>: open a page, stop <code>hermet dev</code>, and open another generated page.</li>
 </ul><div class="doc-note" data-kind="warn"><b>Checked in Chromium so far</b><p>The Service Worker is checked in Chromium on <code>hermet dev</code>. It is not checked yet in Firefox, in Safari, or on Cloudflare.</p></div>

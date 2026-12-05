@@ -2112,12 +2112,13 @@ So online, everything except files that cannot change comes from the server as i
 
 - A deploy that changes one image under an unchanged URL, or only the pages' policy, is a new version.
 - A version is installed only when every file is of that version: a page by the `hermet-sw-version` header that static generation writes into its `_headers` rule (a page's contents are not compared, because Cloudflare can change HTML on its way out, as Web Analytics does), every other file by the SHA-256 of its contents. If one is not, or cannot be fetched, the version is not installed and the one before keeps answering.
+- A deploy that goes back to a version the browser still has whole (the one in use, while a newer one waits) uses that version's cache as it is: nothing is fetched or written again, so nothing can go wrong with the cache in use.
 - A new version does not take over at once. It waits until the pages opened under the version before are closed (what a browser does when a Service Worker does not ask otherwise). A tab left open across a deploy can therefore still load its Client Island JS later; without a Service Worker that file is gone after the deploy ([Deployment settings](#deployment-settings)).
 - `/sw.js` is served with `Cache-Control: no-cache`, so the browser sees a new version at its next check.
 
-**Registration and the policy.** Every page registers the Service Worker when it has loaded, generated or rendered on request, in the scope or not; being registered does not mean a page is stored. The policy of every page gets what registering needs: the hash of the registration script in `script-src`, `worker-src 'self'`, and `trusted-types hermet-sw` in place of `trusted-types 'none'` (one Trusted Types policy, which passes `/sw.js` and nothing else). A render package of its own (`hermet_build::run_static`) needs nothing: static generation adds the script and the policy to the pages it wrote.
+**Registration and the policy.** Every page registers the Service Worker when it has loaded, generated or rendered on request, in the scope or not; being registered does not mean a page is stored. The policy of every page gets what registering needs: the hash of the registration script in `script-src`, `worker-src 'self'` (a `worker-src` the policy has already gets `'self'`, in place of `'none'`), and `trusted-types hermet-sw` in place of `trusted-types 'none'` (one Trusted Types policy, which passes `/sw.js` and nothing else). A render package of its own (`hermet_build::run_static`) needs nothing: static generation adds the script and the policy to the pages it wrote.
 
-**The scope** is `"/"` or a folder that starts and ends with `/` (`"/guide/"`). The browser keeps the Service Worker away from every URL outside it. Installation fetches every stored page and file, so the scope also decides how much a visitor downloads on the first visit.
+**The scope** is `"/"` or a folder that starts and ends with `/` (`"/guide/"`). The browser keeps the Service Worker away from every URL outside it. Installation fetches every stored page and file, so the scope also decides how much a visitor downloads on the first visit. A scope with no generated page under it (a misspelled one, most likely) stops the build.
 
 **Changing or removing it.**
 
@@ -2131,7 +2132,7 @@ Limits and what was checked:
 - Offline, a stored page opens at its own URL, with or without a query string (`/docs/a/?utm_source=x`). The URL that redirects to it online (`/docs/a`) does not open offline.
 - It is per mode. `hermet dev` serves it as production does (`http://127.0.0.1` is enough for a Service Worker).
 - Not there: push notifications, writing while offline, and removing the caches of an earlier Service Worker of the site's own.
-- Checked in Chromium on `hermet dev` (`examples/offline`, `tests/offline.cjs`: six deploys, with the network cut and with answers from another deploy). Not checked yet: Firefox and Safari, and Cloudflare itself. A Cloudflare feature that rewrites a file other than HTML on its way out would keep a version from being installed.
+- Checked in Chromium on `hermet dev` (`examples/offline`, `tests/offline.cjs`: eight deploys, with the network cut and with answers from another deploy). Not checked yet: Firefox and Safari, and Cloudflare itself. A Cloudflare feature that rewrites a file other than HTML on its way out would keep a version from being installed.
 
 ### Deployment settings
 

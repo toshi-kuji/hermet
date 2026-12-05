@@ -1,7 +1,7 @@
 // Chromium checks of the site's Service Worker (Config::service_worker; Issue #39) on hermet dev. Needs Playwright.
 // Usage (in examples/offline; hermet on PATH, which installs the worker-build it needs on the first build): node tests/offline.cjs
 //
-// The test starts hermet dev itself and makes six deploys of this test site by editing its files (hermet dev builds and
+// The test starts hermet dev itself and makes eight deploys of this test site by editing its files (hermet dev builds and
 // serves each change); the files are put back as they were. The browser reaches hermet dev through a small proxy of
 // this test, which can cut the network (every connection is closed), and can answer one URL with other contents or
 // other headers, as an answer from another deploy would be.
@@ -12,7 +12,9 @@
 //  3. A URL that is no longer generated is answered by the network while online
 //  4. A deploy that changes only an image at a fixed URL: when a file of the new version has other contents, or a page
 //     is of another version, the new version is not installed and the previous one keeps working; online the new image
-//     is shown at once; then the new version is installed, waits, and takes over once the pages are closed
+//     is shown at once; then the new version is installed and waits. A deploy that goes back to the version that is
+//     still active, while a page of it is answered as of another version, leaves the active version's cache as it is.
+//     The new version, deployed again, takes over once the pages are closed
 //  5. A deploy that changes only the pages' policy is a new version
 //  6. With a tab left open across a deploy: a Client Island of the old page still loads later (its file is gone from
 //     the server); a page opened meanwhile, online, is the new one and gets its new JS from the network; a page opened
@@ -150,7 +152,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     check("the Service Worker is registered for / and its one cache is of this version", first.regs.length === 1 && first.regs[0].scope === "/" && first.regs[0].active && JSON.stringify(first.caches) === JSON.stringify([`hermet-sw / ${v1}`]), first);
     await now.page.evaluate(() => caches.open("someone-else").then((c) => c.put("/kept", new Response("kept"))));
     const kept = await now.page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), `hermet-sw / ${v1}`);
-    check("it stores the generated pages and the files they need (the font CSS and its font, the images, the srcset image, the Client Island JS), and not the rendered page", kept.length === 9 && ["/", "/docs/a/", "/docs/b/", "/logo.svg", "/logo-2x.svg"].every((p) => kept.includes(p)) && ["/static/fonts.", ".woff2", "/static/img/mark.", "/assets/note."].every((part) => kept.some((p) => p.includes(part))) && !kept.includes("/now"), kept);
+    check("it stores the generated pages and the files they need (the font CSS and its font, the images, the srcset image, the Client Island JS), and not the rendered page (/sw.js is the entry that marks the cache as complete)", kept.length === 10 && ["/", "/docs/a/", "/docs/b/", "/logo.svg", "/logo-2x.svg", "/sw.js"].every((p) => kept.includes(p)) && ["/static/fonts.", ".woff2", "/static/img/mark.", "/assets/note."].every((part) => kept.some((p) => p.includes(part))) && !kept.includes("/now"), kept);
     check("the browser reported nothing (no CSP or Trusted Types violation, no error)", errors.length === 0, errors.join(" / "));
 
     net.down = true;
@@ -216,6 +218,35 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     await until("the new version is installed", async () => (await held(keeper.page)).regs[0].waiting);
     after = await held(keeper.page);
     check("the new version is installed and waits while pages of the site are open (both caches are there)", after.regs[0].waiting && after.regs[0].active && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v1}`, `hermet-sw / ${v2}`, "someone-else"].sort()), after);
+    // A deploy that goes back to version 1, which is still active while version 2 waits. Its installation has the
+    // cache of the active version before it: a page answered as of another version must not cost that cache
+    const cacheOf = (page, name) => page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), name);
+    const active = await cacheOf(keeper.page, `hermet-sw / ${v1}`);
+    write("logo", original.logo);
+    const back = await deployed("the deploy back to version 1");
+    check("a deploy that goes back to the first image is the first version again", back === v1, { v1, back });
+    net.tamper.set("/docs/b/", (status, headers, body) => [status, { ...headers, "hermet-sw-version": v2 }, body]);
+    await update(keeper.page, "/");
+    await until("the installation ended", async () => !(await held(keeper.page)).regs[0].installing);
+    await wait(1000);
+    after = await held(keeper.page);
+    const activeNow = await cacheOf(keeper.page, `hermet-sw / ${v1}`);
+    check("going back to the active version while a page is answered as of another version: the active version's cache is as it was", after.regs[0].active && after.caches.includes(`hermet-sw / ${v1}`) && active.length === 10 && JSON.stringify(activeNow) === JSON.stringify(active), { after, activeNow });
+    net.tamper.clear();
+    net.down = true;
+    const rolled = await open("/docs/b/");
+    const b4 = rolled.response ? await shown(rolled.page) : {};
+    check("and the active version still answers offline, whole", whole(b4, "edition one", "#1f6feb", "ready one"), rolled.error || b4);
+    net.down = false;
+    await rolled.page.close();
+    errors.length = 0;
+    // Version 2 again
+    write("logo", original.logo.replace("#1f6feb", "#d1242f"));
+    const forward = await deployed("the deploy of version 2 again");
+    check("the second deploy again is the second version again", forward === v2, { v2, forward });
+    await update(keeper.page, "/");
+    await until("version 2 waits", async () => { const h = await held(keeper.page); return h.regs[0].waiting && !h.regs[0].installing; });
+    await wait(1000);
     check("the new version took over once the pages were closed, and deleted the cache of the one before", await takenOver("the new version takes over", (h) => JSON.stringify(h.caches) === JSON.stringify([`hermet-sw / ${v2}`, "someone-else"]) && !h.regs[0].waiting));
     check("the browser reported nothing", errors.length === 0, errors.join(" / "));
 

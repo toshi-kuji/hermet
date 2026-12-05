@@ -221,6 +221,18 @@ pub fn header_blocks(text: &str) -> Vec<HeaderBlock> {
     read_blocks(text, HEADERS_MAX_RULES)
 }
 
+/// The URL of a `_headers` line that starts a rule, as Wrangler reads the line: without surrounding whitespace it starts
+/// with `/`, or is `something://…` with no whitespace before the `://`. `None` for every other line: a header whose
+/// value has a URL after a space (`Content-Security-Policy: script-src https://example.com`) is a header, and empty
+/// lines, `#` lines and lines over 2,000 characters are skipped.
+pub fn rule_url(raw: &str) -> Option<&str> {
+    let line = raw.trim();
+    if line.is_empty() || line.starts_with('#') || line.encode_utf16().count() > HEADERS_MAX_LINE {
+        return None;
+    }
+    (line.starts_with('/') || line.split_once("://").is_some_and(|(scheme, _)| !scheme.is_empty() && !scheme.contains(char::is_whitespace))).then_some(line)
+}
+
 /// The body of [`header_blocks`]. URLs after reaching `limit` rules are not used (Wrangler's rule). When folding rules, the rules
 /// are compared exactly as written, so they are not cut at the limit (the limit is checked separately after folding).
 fn read_blocks(text: &str, limit: usize) -> Vec<HeaderBlock> {
@@ -233,8 +245,7 @@ fn read_blocks(text: &str, limit: usize) -> Vec<HeaderBlock> {
         if line.is_empty() || line.starts_with('#') || line.encode_utf16().count() > HEADERS_MAX_LINE {
             continue;
         }
-        let is_url = line.starts_with('/') || line.split_once("://").is_some_and(|(scheme, _)| !scheme.is_empty() && !scheme.contains(char::is_whitespace));
-        if is_url {
+        if rule_url(raw).is_some() {
             if let Some(prev) = blocks.last_mut() {
                 prev.lines.end = i;
             }

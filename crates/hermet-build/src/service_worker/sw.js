@@ -23,6 +23,8 @@ const MINE = HERE === SCOPE;
 const CACHE = `${PREFIX}${SCOPE} ${VERSION}`;
 // How many files are fetched at a time while a version is installed
 const AT_A_TIME = 6;
+// The entry written last into a version's cache (no page or file is at this URL): a cache that has it is complete
+const COMPLETE = new URL("/sw.js?complete", self.location.origin).href;
 
 // The URL a stored path is fetched and kept under (paths are kept decoded; each segment is encoded here)
 const href = (path) => new URL(path.split("/").map(encodeURIComponent).join("/"), self.location.origin).href;
@@ -38,12 +40,15 @@ const hex = (buffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16)
 // install: store every page and file of this version. A page must carry this version in its header (its contents are
 // not compared: Cloudflare can change HTML on its way out); every other file must have the contents the build recorded.
 // If one cannot be stored, the partly built cache is deleted and this version is not installed: the current one keeps
-// answering. No skipWaiting(): a new version takes over after the pages opened under the current one are closed.
+// answering. A complete cache of this version that is already there (a deploy went back to a version that is still
+// active, or still waiting) is left as it is: it is not written to, and not deleted when this installation fails.
+// No skipWaiting(): a new version takes over after the pages opened under the current one are closed.
 self.addEventListener("install", (event) => {
   if (MINE) event.waitUntil(store());
 });
 
 async function store() {
+  if ((await caches.has(CACHE)) && (await (await caches.open(CACHE)).match(COMPLETE))) return;
   const cache = await caches.open(CACHE);
   const wanted = [...[...PAGES].map((path) => [path, null]), ...HASHED, ...FIXED];
   let next = 0;
@@ -55,6 +60,7 @@ async function store() {
   };
   try {
     await Promise.all(Array.from({ length: AT_A_TIME }, worker));
+    await cache.put(COMPLETE, new Response(VERSION));
   } catch (error) {
     await caches.delete(CACHE);
     throw error;

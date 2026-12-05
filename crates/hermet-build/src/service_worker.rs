@@ -21,7 +21,7 @@ use std::{
 
 use hermet_syntax::{
     base64, hex,
-    prerender::{resolve, rule_matches, scan, served_url},
+    prerender::{resolve, rule_matches, rule_url, scan, served_url},
     sha256,
 };
 
@@ -53,7 +53,7 @@ pub fn registration_hash(scope: &str) -> String {
 }
 
 /// `csp` with what a page that registers the Service Worker needs: the registration script's hash in `script-src`,
-/// the Trusted Types policy [`TRUSTED_TYPES_POLICY`] in place of `'none'`, and `worker-src 'self'`. A policy that has
+/// the Trusted Types policy [`TRUSTED_TYPES_POLICY`] in place of `'none'`, and `'self'` in `worker-src` (in place of `'none'`). A policy that has
 /// them already comes back unchanged.
 pub fn page_csp(csp: &str, script_hash: &str) -> String {
     csp.split(',').map(|policy| one_policy(policy.trim(), script_hash)).collect::<Vec<_>>().join(", ")
@@ -84,7 +84,10 @@ fn one_policy(policy: &str, script_hash: &str) -> String {
             }
             "worker-src" => {
                 worker_src = true;
-                continue;
+                words.retain(|w| !w.eq_ignore_ascii_case("'none'"));
+                if !words.iter().any(|w| w.eq_ignore_ascii_case("'self'")) {
+                    words.push("'self'");
+                }
             }
             _ => continue,
         }
@@ -290,6 +293,10 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
 
     let mut files = Vec::new();
     crate::prerender::walk(out, out, &mut files)?;
+    // A scope with no generated page under it stores nothing: a misspelled scope, most likely. Stop before anything is written for it
+    if !files.iter().filter_map(|rel| served_url(rel)).any(|url| url.starts_with(scope.as_str())) {
+        return Err(format!("no generated page is under the scope {scope} of the Service Worker, so it would store nothing: check the scope given to Config::service_worker (ServiceWorker::removed() is the declaration that takes a Service Worker away)"));
+    }
     // Every generated page registers the Service Worker, in the scope or not
     let script = registration_script(scope);
     let mut pages: BTreeMap<String, String> = BTreeMap::new();
@@ -391,13 +398,6 @@ fn worker_js(version: &str, scope: Option<&str>, stored: &Stored) -> String {
     js
 }
 
-/// Whether a `_headers` line starts a rule (a URL line), as Wrangler reads it: the line without surrounding whitespace
-/// starts with `/` or is a full URL.
-fn rule_line(line: &str) -> Option<&str> {
-    let line = line.trim();
-    (line.starts_with('/') || line.contains("://")).then_some(line)
-}
-
 /// `headers` with the header lines of the rules that apply to one of `pages` rewritten: `change(name, value)` gives the
 /// new value, or `None` to keep the line.
 fn map_page_rules(headers: &str, pages: &[&str], change: &dyn Fn(&str, &str) -> Option<String>) -> String {
@@ -405,7 +405,7 @@ fn map_page_rules(headers: &str, pages: &[&str], change: &dyn Fn(&str, &str) -> 
     let mut out = String::new();
     for line in headers.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
-        if let Some(url) = rule_line(body) {
+        if let Some(url) = rule_url(body) {
             applies = pages.iter().any(|page| url == *page || rule_matches(url, page));
         } else if applies && !body.trim().starts_with(['#', '!']) {
             if let Some((name, value)) = body.split_once(':') {
@@ -439,7 +439,7 @@ fn with_version_header(headers: &str, pages: &[&str], version: &str) -> String {
         }
     };
     for line in headers.split_inclusive('\n') {
-        if let Some(url) = rule_line(line) {
+        if let Some(url) = rule_url(line) {
             close(&mut out, &mut open);
             if let Some(page) = pages.iter().find(|page| **page == url) {
                 // Two rules for one URL: the header goes into the first
@@ -471,8 +471,11 @@ mod tests {
         assert_eq!(page_csp(&with, HASH), with);
         // A page without scripts until now
         assert_eq!(page_csp("default-src 'none'; script-src 'none'; trusted-types 'none'", HASH), "default-src 'none'; script-src 'sha256-X'; trusted-types hermet-sw; worker-src 'self'");
-        // A policy of the site's own beside it that does not restrict scripts is left alone; a worker-src the site wrote is kept
-        assert_eq!(page_csp("frame-ancestors 'none', default-src 'none'; script-src 'none'; worker-src 'none'", HASH), "frame-ancestors 'none', default-src 'none'; script-src 'sha256-X'; worker-src 'none'");
+        // A policy of the site's own beside it that does not restrict scripts is left alone; a worker-src the site
+        // wrote gets 'self' (in place of 'none', or beside what it has) and is not written twice
+        assert_eq!(page_csp("frame-ancestors 'none', default-src 'none'; script-src 'none'; worker-src 'none'", HASH), "frame-ancestors 'none', default-src 'none'; script-src 'sha256-X'; worker-src 'self'");
+        assert_eq!(page_csp("script-src 'none'; worker-src blob:", HASH), "script-src 'sha256-X'; worker-src blob: 'self'");
+        assert_eq!(page_csp("script-src 'sha256-X'; worker-src 'self' blob:", HASH), "script-src 'sha256-X'; worker-src 'self' blob:");
     }
 
     #[test]
@@ -557,6 +560,14 @@ mod tests {
         let versioned = with_version_header("/a/\n  x: 1\n/b/\n  x: 2", &["/a/", "/b/", "/c/"], "v1");
         assert_eq!(versioned, "/a/\n  x: 1\n  hermet-sw-version: v1\n/b/\n  x: 2\n  hermet-sw-version: v1\n/c/\n  hermet-sw-version: v1\n");
         assert_eq!(with_version_header("/a/\n  x: 1\n/a/\n  y: 1\n", &["/a/"], "v1"), "/a/\n  x: 1\n  hermet-sw-version: v1\n/a/\n  y: 1\n");
+        // A policy with an HTTPS source is a header of its rule, not the start of another: the policy is changed, and
+        // the version goes after the rule's last header (review of 4a6e755)
+        let insights = "/a/\n  Content-Security-Policy: default-src 'none'; script-src https://static.cloudflareinsights.com\n  x: 1\n";
+        let with = map_page_rules(insights, &["/a/"], &change);
+        assert_eq!(with, "/a/\n  Content-Security-Policy: default-src 'none'; script-src https://static.cloudflareinsights.com 'sha256-X'; worker-src 'self'\n  x: 1\n");
+        assert_eq!(with_version_header(&with, &["/a/"], "v1"), format!("{with}  hermet-sw-version: v1\n"));
+        // A rule with a host is a rule of its own, as Wrangler reads it: the page's rule ends before it
+        assert_eq!(with_version_header("/a/\n  x: 1\nhttps://example.com/a/\n  y: 1\n", &["/a/"], "v1"), "/a/\n  x: 1\n  hermet-sw-version: v1\nhttps://example.com/a/\n  y: 1\n");
     }
 
     /// A finished output and a public directory: two pages under /docs/, one outside, a rule for each (as
@@ -651,6 +662,13 @@ mod tests {
         let (out, public) = site("own", CSP);
         fs::write(public.join("sw.js"), "").unwrap();
         assert!(apply(&out, &public, &ServiceWorker::Scope("/".to_string())).unwrap_err().contains("/sw.js is already there"));
+        // A scope with no generated page under it (a misspelled one) stops the build, and nothing is written
+        let (out, public) = site("nothing", CSP);
+        let before = (fs::read_to_string(out.join("docs/a/index.html")).unwrap(), fs::read_to_string(out.join("_headers")).unwrap());
+        let e = apply(&out, &public, &ServiceWorker::Scope("/doc/".to_string())).unwrap_err();
+        assert!(e.contains("no generated page is under the scope /doc/") && e.contains("Config::service_worker"), "{e}");
+        assert!(!out.join("sw.js").exists());
+        assert_eq!((fs::read_to_string(out.join("docs/a/index.html")).unwrap(), fs::read_to_string(out.join("_headers")).unwrap()), before);
     }
 
     #[test]
@@ -661,6 +679,8 @@ mod tests {
         assert!(js.contains(r#"const PAGES = new Set(["/","/a \"b\"/"]);"#), "{js}");
         assert!(js.contains(r#"const HASHED = new Map([["/assets/x.0123456789abcdef.js","aa"]]);"#) && js.contains(r#"const FIXED = new Map([["/logo.png","bb"]]);"#), "{js}");
         assert!(!js.contains("__HERMET_SW_") && !js.contains("self.skipWaiting") && !js.contains("clients.claim"), "{js}");
+        // A complete cache of the version is left as it is; the mark is written after every page and file
+        assert!(js.contains("match(COMPLETE))) return;") && js.find("await Promise.all").unwrap() < js.find("cache.put(COMPLETE").unwrap(), "{js}");
         let removal = worker_js("removed", None, &Stored::default());
         assert!(removal.contains("const SCOPE = null;") && removal.contains("new Set([])"), "{removal}");
     }
