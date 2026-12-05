@@ -11,4 +11,5 @@ pub fn app() -> App {
         .page(Page::at("/", pages::home::load).prerender(pages::home::paths))
         .page(Page::at("/guide", pages::guide::index).prerender(pages::guide::index_paths))
         .page(Page::at("/guide/{chapter}", pages::guide::chapter).prerender(pages::guide::chapter_paths))
+        .page(Page::at("/faq", pages::faq::load).prerender(pages::faq::paths))
 }
