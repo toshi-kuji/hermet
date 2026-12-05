@@ -1,0 +1,46 @@
+# Hermet
+
+> Hermet is a Rust web framework for Cloudflare Workers. HTML that is the same for everyone is cached, the parts that differ per user are streamed apart from it as Server Islands, and the build checks the boundary between the two. Pages are HTML templates bound to Rust types; behavior in the browser is added with Client Islands (Custom Elements). The `hermet` command checks, builds, runs locally and deploys a site without Node.js or Wrangler.
+
+Hermet is an early prototype and its API will change. The guide below is for people who use Hermet and Cloudflare Workers for the first time; it assumes the basics of Rust and HTML. The README in the repository holds the detailed rules and limits of each feature.
+
+## The big picture
+
+- [About this guide](https://hermet.build/guide/about): Who the guide is for, what it assumes, where the library comes from, and the order to read the chapters in.
+- [What Hermet is](https://hermet.build/guide/what): What a Worker is, and how Hermet treats the three kinds of content on a page: shared HTML, content per user, and behavior in the browser.
+- [How it works](https://hermet.build/guide/how): The path of one request, step by step: the Gate, the Renderer and its cache, and how a Server Island is added to the cached page.
+- [Where state lives](https://hermet.build/guide/state): Which data the server keeps and which the browser keeps, and why most sites need no client-side store.
+
+## Hands-on
+
+- [What you need](https://hermet.build/guide/setup): The tools to install (Rust with the wasm32-unknown-unknown target, the hermet command), when each is needed, and how long the first run takes.
+- [Your first site](https://hermet.build/guide/first): Create a one-page site with `hermet new`, build it, view it locally or on Cloudflare, change one sentence, and read the generated files.
+
+## When you need it
+
+- [Writing pages](https://hermet.build/guide/pages): Add a page: the template, its Rust type and its Load function, the route in the manifest, where files go, choosing the cache, shared data, template rules, layouts and CSS.
+- [Server Islands](https://hermet.build/guide/server): Show content that differs per user (a cart, a signed-in name) inside a cached page: the placeholder in the HTML and the function that renders it.
+- [Client Islands](https://hermet.build/guide/client): Add behavior in the browser with a Custom Element: how to write one, how its JavaScript is served, using a library, loading the JavaScript only where or when it is needed, and the rules for the JavaScript.
+- [Forms and APIs](https://hermet.build/guide/forms): Receive a form (303 redirect, or the page again with 422), write GET and POST JSON APIs, and purge cached pages after data changes.
+- [Login and members-only pages](https://hermet.build/guide/members): Sessions stored in KV, login and logout, pages for members only, and different content per member type.
+- [Static files and static generation](https://hermet.build/guide/static): Images and fonts in `static/`, files at a fixed URL in `public/`, and rendering pages to HTML files at build time.
+- [Deploying](https://hermet.build/guide/deploy): `hermet deploy` and what it does, checks before a deploy, modes for production and development, secrets, D1 migrations, build and deploy as separate CI steps, a domain of your own, canonical URLs and sitemap.xml.
+- [Troubleshooting](https://hermet.build/guide/trouble): Symptoms (a 500 response, a diagnostic from the build or from `hermet check`) with what to check and how to fix each.
+- [What will change](https://hermet.build/guide/changes): Where things stand now: the configuration file, the file layout, static generation, the build tool, the API (names may change), the lack of an independent security audit, deploy settings not supported yet, and experimental features.
+- [What to read next](https://hermet.build/guide/more): The README and each sample in the repository, with when to read it.
+- [Glossary](https://hermet.build/guide/words): The words the guide uses, each with a short definition.
+
+## Reference
+
+- [README](https://github.com/toshi-kuji/hermet/blob/main/README.md): The full rules of every feature, including the ones the guide leaves out: webhooks, middleware, scheduled jobs, `redirect_with`, trusted HTML, audio and video, the settings in `cloudflare.rs`.
+- [Guide front page](https://hermet.build/guide): The contents of the guide as a web page.
+
+## Samples
+
+- [examples/min-form](https://github.com/toshi-kuji/hermet/tree/main/examples/min-form): The smallest form site, the step after `hermet new`: a contact page, the form's handler and a thank-you page. No storage.
+- [examples/knowledge-base](https://github.com/toshi-kuji/hermet/tree/main/examples/knowledge-base): Cached articles, search with a Client Island and a GET API, a download that needs login, and posting with an editor's review.
+- [examples/status](https://github.com/toshi-kuji/hermet/tree/main/examples/status): Pages rendered at build time and pages rendered on each request in one site, with D1 tables made by `hermet d1 migrate`.
+- [examples/shop](https://github.com/toshi-kuji/hermet/tree/main/examples/shop): A shop with a product list, product pages, a cart, members-only pages, offers per member type and login. Server Islands and Client Islands together.
+- [examples/law](https://github.com/toshi-kuji/hermet/tree/main/examples/law): A large site for reading statutes: Japanese fonts, audio and webhooks.
+- [examples/guide](https://github.com/toshi-kuji/hermet/tree/main/examples/guide): Static generation with the render program in a package of its own.
+- [examples/prerender-worker](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker): Static generation with the render program in the site's own package.
