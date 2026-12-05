@@ -10,7 +10,7 @@
 #  4. The limit: 20 emails in the window; the next accepted input gets 429 with Retry-After (1 to 3600) and no email,
 #     and an input that is not accepted still gets its 422 there
 #  5. The brake (Rate Limiting, 30 a minute for one client; hermet dev counts exactly): past it the answer is 429 without
-#     Retry-After, before the body is read, so an input that is not accepted gets 429 too
+#     Retry-After, before the body is read: an input that is not accepted, 422 until then, gets the 429
 import glob, json, os, re, subprocess, sys
 from urllib.parse import urlencode
 B = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8794").rstrip("/")
@@ -63,20 +63,19 @@ check("at the limit: 429 again, still 20 emails", s == 429 and len(mails()) == 2
 s, _, _ = post({"name": "", "message": "Hello"})
 check("at the limit: an input that is not accepted is still 422", s == 422, f"{s}")
 
-# 5. The brake. Every POST from this site above was counted (24 of them); the ones here get 429 with Retry-After from
-# the count in D1 until the brake's own 429, which has no Retry-After. A minute may end during the run and start the
-# brake's count again, so the loop is long enough for a full count of its own
-first = None
+# 5. The brake. Every POST from this site above was counted (24 of them). The ones here are inputs that are not accepted:
+# each gets its 422 until the brake's 429, which comes before the body is read. The check is made on that same answer.
+# A minute may end during the run and start the brake's count again, so the loop is long enough for a full count of its own
+first, s, h, body = None, 0, {}, ""
 for i in range(70):
-    s, h, _ = post({"name": "Ada", "message": f"Flood {i}"})
-    if s == 429 and "retry-after" not in h:
+    s, h, body = post({"name": "", "message": f"Flood {i}"})
+    if s == 429:
         first = i
         break
-    if s != 429:
+    if s != 422:
         break
-check("the brake: 429 without Retry-After after the calls it lets pass, still 20 emails", first is not None and len(mails()) == 20, f"first={first} last={s} {len(mails())}")
-s, h, body = post({"name": "", "message": "Hello"})
-check("past the brake: an input that is not accepted gets 429 too (the body is not read)", s == 429 and "retry-after" not in h and body.strip() == "Too Many Requests", f"{s} {body!r}")
+check("the brake: 422 for an input that is not accepted, until the brake's 429", first is not None, f"first={first} last={s}")
+check("the brake's 429: no Retry-After, plain text, the body was not read, still 20 emails", s == 429 and "retry-after" not in h and body.strip() == "Too Many Requests" and len(mails()) == 20, f"{s} retry-after={h.get('retry-after')!r} {body!r} {len(mails())}")
 
 print("failed: %d" % ng)
 sys.exit(1 if ng else 0)

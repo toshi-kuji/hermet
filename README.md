@@ -1586,8 +1586,8 @@ pub async fn login(deps: Deps, _session: Option<Session>, form: FormData) -> Res
   - `per_route()`: one count for the route, whoever sends. It protects what the route feeds; one sender who uses it up stops everyone until the period ends.
   - The key carries the method and the route's path, so two routes that use one binding do not share a count.
 - **A call in the handler: `deps.limit(BINDING, key).await?`**, for a key that is known only once the body is read, such as the account typed into a login form. It answers `Reject::TooManyRequests` (429) when the binding refuses. The key is used as written: two routes that call one binding with the same key share a count. On `Deps` (forms and `Api::post`).
-- **When the binding itself fails, the request passes** and the error is logged. A brake is best effort; it does not close the form.
-- **Two bindings with the same namespace share their counts**, across Workers too. Give each binding its own namespace unless that is wanted. The namespace, the limit and the period are checked when the configuration is evaluated.
+- **When the binding fails to answer, the request passes** and the error is logged. A brake is best effort; it does not close the form. A name that is not a Rate Limiting binding of the Worker is different: it is a mistake in the site (a misspelled plain name, say), and it answers 500 with the reason in the log, on a declared limit and in `deps.limit` alike, so that a limit that was written is never silently off. The generated constants (`hermet::bindings!()`) cannot be misspelled.
+- **Two bindings with the same namespace share their counts**, across Workers too. Give each binding its own namespace unless that is wanted. (`hermet dev` shares the counts of bindings with the same namespace and the same period.) The namespace, the limit and the period are checked when the configuration is evaluated.
 - **Locally the count is exact**: `hermet dev` counts in memory (see [`hermet dev`](#development-workflow-with-or-without-wrangler)). A test of the site's own flow can rely on it; what Cloudflare lets pass is seen after deploying.
 
 ### Webhooks

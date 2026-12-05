@@ -8,10 +8,15 @@
 // A period is a fixed stretch of the clock (for 60 seconds, each minute): the count starts again when the next begins.
 // The counts are kept in memory and are gone when hermet dev stops.
 //
+// Bindings share counts when they have the same namespace and the same period. Two bindings with one namespace and
+// different periods (10 and 60 seconds) count apart here: their stretches of the clock differ, so one count cannot
+// stand for both, and a call through one must not end the other's count. What Cloudflare does in that case was not
+// measured.
+//
 // innerBindings: NAME (the binding's name), RULES (the binding as the configuration writes it: namespace_id, and
 // simple with limit and period).
 
-// namespace -> key -> { period: which period of the clock, count }
+// namespace and period length -> { period: which period of the clock, keys: key -> count }
 const counts = new Map();
 
 class Ratelimit {
@@ -34,19 +39,18 @@ class Ratelimit {
     const delta = options.delta === undefined ? 1 : options.delta;
     if (!Number.isInteger(delta) || delta < 1) throw new TypeError("Failed to execute 'limit' on 'Ratelimit': 'delta' is a whole number of 1 or more.");
 
-    let keys = counts.get(this.#namespace);
-    if (!keys) counts.set(this.#namespace, (keys = new Map()));
     const period = Math.floor(Date.now() / (this.#period * 1000));
-    // Counts of periods that are over are dropped, so the map does not grow with every key ever seen
-    for (const [key, entry] of keys) if (entry.period !== period) keys.delete(key);
+    const shared = `${this.#period} ${this.#namespace}`;
+    let state = counts.get(shared);
+    // The counts of a period that is over are dropped whole, so the map does not grow with every key ever seen
+    if (!state || state.period !== period) counts.set(shared, (state = { period, keys: new Map() }));
 
-    const entry = keys.get(options.key) ?? { period, count: 0 };
-    if (entry.count + delta > this.#limit) {
+    const count = state.keys.get(options.key) ?? 0;
+    if (count + delta > this.#limit) {
       console.log(`hermet dev: ${this.#name} refused a call (limit ${this.#limit} per ${this.#period} s; counted exactly here, approximately on Cloudflare)`);
       return { success: false };
     }
-    entry.count += delta;
-    keys.set(options.key, entry);
+    state.keys.set(options.key, count + delta);
     return { success: true };
   }
 }

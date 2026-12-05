@@ -125,6 +125,6 @@
 <li><strong>A limit on the route</strong> (<code>Form</code>, <code>Api::post</code>, <code>Api::get</code>) is applied by the Gate after the Origin check and <code>only_for</code>, before the body is read. A request over the limit gets 429 and the handler is not called.</li>
 <li><strong>Say what the count is kept for.</strong> <code>per_client()</code> counts per signed-in user, or per connecting IP for a guest (read from <code>cf-connecting-ip</code> only). <code>per_route()</code> keeps one count for the route, whoever sends. Many people can share one IP, so <code>per_client()</code> suits a loose brake.</li>
 <li>The key of a limit on a route carries the method and the path, so two routes that use one binding do not share a count. The key given to <code>deps.limit</code> is used as written.</li>
-<li>The 429 has no <code>Retry-After</code>: the binding says only whether a call passes. When the binding itself fails, the request passes and the error is logged.</li>
+<li>The 429 has no <code>Retry-After</code>: the binding says only whether a call passes. When the binding fails to answer, the request passes and the error is logged. A name that is not a Rate Limiting binding of the Worker (a misspelled plain name) answers 500, so a limit you wrote is never silently off.</li>
 <li>Locally, <code>hermet dev</code> counts exactly, in memory: with a limit of 30, the 31st call in a minute is refused. What Cloudflare lets pass is seen after deploying.</li>
 </ul>

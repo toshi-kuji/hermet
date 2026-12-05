@@ -674,14 +674,15 @@ impl Deps {
     ///
     /// The key is used as written: two routes that call the same binding with the same key share one count.
     /// Cloudflare counts approximately and per location, so more calls than the limit can pass: this slows down
-    /// repeated tries, and does not hold a number. If the binding itself fails, the call passes and the error is logged.
+    /// repeated tries, and does not hold a number. If the binding is there and fails to answer, the call passes and the
+    /// error is logged. A name that is not a Rate Limiting binding of the Worker is `Reject::Internal` (500).
     pub async fn limit(&self, name: impl crate::BindingName<crate::RateLimit>, key: &str) -> std::result::Result<(), Reject> {
         let name = name.binding_name();
         self.bindings.check(name).map_err(Reject::Internal)?;
-        if brake_passes(&self.bindings.env, name, key).await {
-            Ok(())
-        } else {
-            Err(Reject::TooManyRequests)
+        match brake_passes(&self.bindings.env, name, key).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Reject::TooManyRequests),
+            Err(e) => Err(Reject::Internal(e)),
         }
     }
 
@@ -1198,6 +1199,7 @@ impl Form {
     /// A limit at the form's entrance: `Limit::brake(BRAKE).per_client()` or `.per_route()`. The Gate applies it after
     /// the Origin check, `only_for` and the checks of the body's size and type from the headers, before the body is read.
     /// A request over the limit gets 429 and the handler is not called. Several limits are applied in the order written.
+    /// A limit that names a binding the Worker does not have answers 500, with the reason in the log.
     ///
     /// A brake slows a flood down and does not hold a number (see [`crate::Limit::brake`]). For a key that is known only
     /// once the body is read (the account typed into a login form), the handler calls [`Deps::limit`].
@@ -1310,8 +1312,8 @@ impl Api {
     /// A limit at the API's entrance (`Api::post` and `Api::get`): `Limit::brake(BRAKE).per_client()` or `.per_route()`.
     /// The Gate applies it after the Origin check and `only_for`, and for `Api::post` after the checks of the body's size
     /// and type from the headers, before the body is read. A call over the limit gets 429 and the handler is not called.
-    /// Several limits are applied in the order written. A brake slows a flood down and does not hold a number
-    /// (see [`crate::Limit::brake`]).
+    /// Several limits are applied in the order written. A limit that names a binding the Worker does not have answers
+    /// 500, with the reason in the log. A brake slows a flood down and does not hold a number (see [`crate::Limit::brake`]).
     pub fn limit(mut self, limit: crate::Limit) -> Self {
         self.limits.push(limit);
         self
@@ -3898,31 +3900,40 @@ async fn public_file(req: &Request, ctx: &Context, path: &str) -> Result<Respons
     }
 }
 
-/// Asks a Rate Limiting binding whether a call under `key` passes. A brake is best effort: when the binding is missing
-/// or fails, the call passes and the error is logged.
-async fn brake_passes(env: &Env, binding: &str, key: &str) -> bool {
-    let answer = match env.rate_limiter(binding) {
-        Ok(limiter) => limiter.limit(key.to_string()).await,
-        Err(e) => Err(e),
-    };
-    match answer {
-        Ok(outcome) => outcome.success,
+/// Asks a Rate Limiting binding whether a call under `key` passes.
+///
+/// `Err`: the Worker has no Rate Limiting binding of this name (a misspelled plain name, a binding of another kind).
+/// That is a mistake in the site, not a failure of the brake, and must not let every request pass unnoticed.
+/// A binding that is there and fails to answer is another matter: a brake is best effort, so the call passes and the
+/// error is logged.
+async fn brake_passes(env: &Env, binding: &str, key: &str) -> Result<bool> {
+    let limiter = env.rate_limiter(binding).map_err(|e| Error::RustError(format!("{binding} is not a Rate Limiting binding of this Worker ({e})")))?;
+    match limiter.limit(key.to_string()).await {
+        Ok(outcome) => Ok(outcome.success),
         Err(e) => {
             console_error!("the Rate Limiting binding {binding} did not answer, so the call passes: {e}");
-            true
+            Ok(true)
         }
     }
 }
 
 /// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with
-/// the 429 to answer. `method` is the route's (`GET` for a HEAD too).
+/// the 429 to answer; or the limit names a binding the Worker does not have, with a 500 (the reason goes to the log).
+/// `method` is the route's (`GET` for a HEAD too).
 async fn refuse_by_limit(env: &Env, method: &str, path: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
     for limit in limits {
         let key = crate::limit_key(method, path, limit.kept_for(), session.map(|s| s.user.id.as_str()), ip);
-        if !brake_passes(env, limit.binding().name(), &key).await {
-            // The key is not logged: it holds the user's ID or the IP
-            console_warn!("{method} {path}: over the limit of {}; 429", limit.binding().name());
-            return reject_response(path, Reject::TooManyRequests).map(Some);
+        match brake_passes(env, limit.binding().name(), &key).await {
+            Ok(true) => {}
+            Ok(false) => {
+                // The key is not logged: it holds the user's ID or the IP
+                console_warn!("{method} {path}: over the limit of {}; 429", limit.binding().name());
+                return reject_response(path, Reject::TooManyRequests).map(Some);
+            }
+            Err(e) => {
+                console_error!("{method} {path}: the declared limit cannot be applied: {e}; 500");
+                return plain(500, "Internal Server Error").map(Some);
+            }
         }
     }
     Ok(None)
