@@ -1,0 +1,23 @@
+# Hermet
+
+> Hermet is a Rust web framework for Cloudflare Workers. HTML that is the same for everyone is cached, the parts that differ per user are streamed apart from it as Server Islands, and the build checks the boundary between the two. Pages are HTML templates bound to Rust types; behavior in the browser is added with Client Islands (Custom Elements). The `hermet` command checks, builds, runs locally and deploys a site without Node.js or Wrangler.
+
+Hermet is an early prototype and its API will change. The guide below is for people who use Hermet and Cloudflare Workers for the first time; it assumes the basics of Rust and HTML. The README in the repository holds the detailed rules and limits of each feature.
+
+<!-- chapters -->
+
+## Reference
+
+- [README](https://github.com/toshi-kuji/hermet/blob/main/README.md): The full rules of every feature, including the ones the guide leaves out: webhooks, middleware, scheduled jobs, `redirect_with`, trusted HTML, audio and video, the settings in `cloudflare.rs`.
+- [The whole guide in one file](https://hermet.build/llms-full.txt): Every chapter above as one Markdown file, for reading the guide in a single request.
+- [Guide front page](https://hermet.build/guide): The contents of the guide as a web page.
+
+## Samples
+
+- [examples/min-form](https://github.com/toshi-kuji/hermet/tree/main/examples/min-form): The smallest form site, the step after `hermet new`: a contact page, the form's handler and a thank-you page. No storage.
+- [examples/knowledge-base](https://github.com/toshi-kuji/hermet/tree/main/examples/knowledge-base): Cached articles, search with a Client Island and a GET API, a download that needs login, and posting with an editor's review.
+- [examples/status](https://github.com/toshi-kuji/hermet/tree/main/examples/status): Pages rendered at build time and pages rendered on each request in one site, with D1 tables made by `hermet d1 migrate`.
+- [examples/shop](https://github.com/toshi-kuji/hermet/tree/main/examples/shop): A shop with a product list, product pages, a cart, members-only pages, offers per member type and login. Server Islands and Client Islands together.
+- [examples/law](https://github.com/toshi-kuji/hermet/tree/main/examples/law): A large site for reading statutes: Japanese fonts, audio and webhooks.
+- [examples/guide](https://github.com/toshi-kuji/hermet/tree/main/examples/guide): Static generation with the render program in a package of its own.
+- [examples/prerender-worker](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker): Static generation with the render program in the site's own package.
