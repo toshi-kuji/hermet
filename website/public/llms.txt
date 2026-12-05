@@ -33,6 +33,7 @@ Hermet is an early prototype and its API will change. The guide below is for peo
 ## Reference
 
 - [README](https://github.com/toshi-kuji/hermet/blob/main/README.md): The full rules of every feature, including the ones the guide leaves out: webhooks, middleware, scheduled jobs, `redirect_with`, trusted HTML, audio and video, the settings in `cloudflare.rs`.
+- [The whole guide in one file](https://hermet.build/llms-full.txt): Every chapter above as one Markdown file, for reading the guide in a single request.
 - [Guide front page](https://hermet.build/guide): The contents of the guide as a web page.
 
 ## Samples
