@@ -1,0 +1,56 @@
+# The site's Service Worker (examples/offline, Issue #39) in Firefox and WebKit. CI (ci.yml) runs the same test,
+# tests/offline.cjs, in Chromium on every pull request; this workflow runs it in the two other engines, with the
+# browsers Playwright ships: Firefox on Linux, WebKit on Linux and on macOS (the engine of Safari; not Safari itself).
+# Nothing is deployed and no Cloudflare token is used: the test starts hermet dev and makes its deploys by editing the site.
+#
+# When it runs: by hand (workflow_dispatch), and on a pull request that changes the test or this file. Not on every
+# pull request: it builds the site eight times in each of three jobs.
+name: Offline pages in Firefox and WebKit
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/offline-browsers.yml"
+      - "examples/offline/tests/offline.cjs"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The version ci.yml uses
+  PLAYWRIGHT_VERSION: 1.63.0
+
+jobs:
+  offline:
+    name: ${{ matrix.browser }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, browser: firefox }
+          - { os: ubuntu-latest, browser: webkit }
+          - { os: macos-latest, browser: webkit }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Rust, worker-build and hermet (on PATH)
+      - uses: ./.github/actions/hermet-tools
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Playwright and ${{ matrix.browser }}
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps "${{ matrix.browser }}"
+      - name: Offline - the site's Service Worker in ${{ matrix.browser }} (tests/offline.cjs)
+        working-directory: examples/offline
+        env:
+          BROWSER: ${{ matrix.browser }}
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs

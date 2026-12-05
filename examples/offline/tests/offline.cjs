@@ -1,5 +1,7 @@
-// Chromium checks of the site's Service Worker (Config::service_worker; Issue #39) on hermet dev. Needs Playwright.
+// Browser checks of the site's Service Worker (Config::service_worker; Issue #39) on hermet dev. Needs Playwright.
 // Usage (in examples/offline; hermet on PATH, which installs the worker-build it needs on the first build): node tests/offline.cjs
+// The browser is Chromium; BROWSER=firefox or BROWSER=webkit runs the same checks in Playwright's Firefox or WebKit
+// (.github/workflows/offline-browsers.yml).
 //
 // The test starts hermet dev itself and makes eight deploys of this test site by editing its files (hermet dev builds and
 // serves each change); the files are put back as they were. The browser reaches hermet dev through a small proxy of
@@ -25,7 +27,9 @@ const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
 const path = require("path");
-const { chromium } = require("playwright");
+const playwright = require("playwright");
+const engine = process.env.BROWSER || "chromium";
+if (!["chromium", "firefox", "webkit"].includes(engine)) throw new Error(`BROWSER is ${engine}: chromium, firefox or webkit`);
 
 const root = path.join(__dirname, "..");
 const DEV = 8795, PORT = 8796;
@@ -97,7 +101,8 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     return versionOf(now);
   };
   await new Promise((r) => proxy.listen(PORT, "127.0.0.1", r));
-  const browser = await chromium.launch();
+  const browser = await playwright[engine].launch();
+  console.log(`${engine} ${browser.version()}\n`);
   try {
     const context = await browser.newContext();
     const errors = [];
