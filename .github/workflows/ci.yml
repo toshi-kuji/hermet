@@ -314,6 +314,17 @@ jobs:
           hermet build
           hermet-check-public
           sh ../../scripts/with-hermet-dev.sh 8791 / default python3 tests/refused.py
+      # The contact form that sends email (examples/contact): the checks of its input and the email's text, the build, and
+      # the form against hermet dev (tests/local.py): the email that is kept as a file, the answers that send none, the
+      # count in D1 (429 with Retry-After) and the brake at the entrance (Rate Limiting, 429 before the body is read).
+      # Mode local: addresses that exist nowhere and local storage; nothing is sent
+      - name: Contact form - tests, hermet build, and the email, the count and the brake in a running Worker (tests/local.py)
+        working-directory: examples/contact
+        run: |
+          HERMET_MODE=local cargo test --locked -p hermet-contact
+          hermet build --mode local
+          hermet-check-public
+          sh ../../scripts/with-hermet-dev.sh 8794 / local python3 tests/local.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind
