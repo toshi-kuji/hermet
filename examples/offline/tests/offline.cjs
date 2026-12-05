@@ -1,7 +1,8 @@
 // Browser checks of the site's Service Worker (Config::service_worker; Issue #39) on hermet dev. Needs Playwright.
 // Usage (in examples/offline; hermet on PATH, which installs the worker-build it needs on the first build): node tests/offline.cjs
 // The browser is Chromium; BROWSER=firefox or BROWSER=webkit runs the same checks in Playwright's Firefox or WebKit
-// (.github/workflows/offline-browsers.yml).
+// (.github/workflows/offline-browsers.yml). PROFILE=1 gives the browser a profile folder (kept on disk for the run), as
+// a browser a person uses has; without it the pages are in a context that keeps nothing on disk.
 //
 // The test starts hermet dev itself and makes eight deploys of this test site by editing its files (hermet dev builds and
 // serves each change); the files are put back as they were. The browser reaches hermet dev through a small proxy of
@@ -101,7 +102,9 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     return versionOf(now);
   };
   await new Promise((r) => proxy.listen(PORT, "127.0.0.1", r));
-  const browser = await playwright[engine].launch();
+  const profile = process.env.PROFILE ? fs.mkdtempSync(path.join(require("os").tmpdir(), "offline-profile-")) : "";
+  const kept = profile ? await playwright[engine].launchPersistentContext(profile) : null;
+  const browser = kept ? { newContext: async () => kept, close: () => kept.close(), version: () => `${kept.browser()?.version() || ""} (with a profile folder)` } : await playwright[engine].launch();
   console.log(`${engine} ${browser.version()}\n`);
   try {
     const context = await browser.newContext();
@@ -227,7 +230,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     net.down = true;
     const still = await open("/docs/b/");
     const b2 = still.response ? await shown(still.page) : {};
-    check("the previous version keeps working offline", whole(b2, "edition one", "#1f6feb", "ready one"), still.error ? { error: still.error, held: await held(keeper.page), stored: await keeper.page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), `hermet-sw / ${v1}`) } : b2);
+    check("the previous version keeps working offline", whole(b2, "edition one", "#1f6feb", "ready one"), still.error ? { error: still.error, held: await held(keeper.page), entries: await keeper.page.evaluate(async () => { const out = {}; for (const name of await caches.keys()) out[name] = (await (await caches.open(name)).keys()).length; return out; }) } : b2);
     net.down = false;
     await still.page.close();
     errors.length = 0;

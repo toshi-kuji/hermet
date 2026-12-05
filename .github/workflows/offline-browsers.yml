@@ -35,6 +35,9 @@ jobs:
           # For this pull request only: the same job twice more, to see a failure that depends on timing
           - { os: macos-latest, browser: webkit, again: 2 }
           - { os: macos-latest, browser: webkit, again: 3 }
+          - { os: macos-latest, browser: webkit, again: "with a profile folder", profile: "1" }
+          - { os: macos-latest, browser: webkit, again: "with a profile folder 2", profile: "1" }
+          - { os: macos-latest, browser: webkit, again: "with a profile folder 3", profile: "1" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -57,4 +60,5 @@ jobs:
         working-directory: examples/offline
         env:
           BROWSER: ${{ matrix.browser }}
+          PROFILE: ${{ matrix.profile }}
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs

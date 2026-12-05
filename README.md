@@ -2132,7 +2132,8 @@ Limits and what was checked:
 - Offline, a stored page opens at its own URL, with or without a query string (`/docs/a/?utm_source=x`). The URL that redirects to it online (`/docs/a`) does not open offline.
 - It is per mode. `hermet dev` serves it as production does (`http://127.0.0.1` is enough for a Service Worker).
 - Not there: push notifications, writing while offline, and removing the caches of an earlier Service Worker of the site's own.
-- Checked in Chromium on `hermet dev` (`examples/offline`, `tests/offline.cjs`: eight deploys, with the network cut and with answers from another deploy). Not checked yet: Firefox and Safari, and Cloudflare itself. A Cloudflare feature that rewrites a file other than HTML on its way out would keep a version from being installed.
+- Checked on `hermet dev` in Chromium, Firefox and WebKit (`examples/offline`, `tests/offline.cjs`: eight deploys, with the network cut and with answers from another deploy; Firefox and WebKit by `.github/workflows/offline-browsers.yml`), on Cloudflare with a workers.dev address in Chromium, and by hand in Safari on a Mac and an iPhone (the first installation and pages opened offline). Not checked yet: a proxied domain with Web Analytics on. A Cloudflare feature that rewrites a file other than HTML on its way out would keep a version from being installed.
+- In Safari on a Mac, the first page opened after the network is turned off can take a few seconds (about 5 when it was measured), once: a page is asked from the network first, and Safari takes that long to report the failure. Chrome on the same Mac and Safari on an iPhone open it at once.
 
 ### Deployment settings
 
@@ -2160,7 +2161,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
-| `examples/offline` | Test site for the site's Service Worker (`tests/offline.cjs`; never deployed) |
+| `examples/offline` | Test site for the site's Service Worker (`tests/offline.cjs`; deployed only to check it on Cloudflare) |
 | `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` (https://hermet.build) |
 | `docs/verification.md` | Verification records and edge-case rules |
 | `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand with the version, and publishes the crates and the website (the steps, and where the version is written, are at the top of the file) |
