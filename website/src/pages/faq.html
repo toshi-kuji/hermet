@@ -161,7 +161,7 @@
       </section>
       <section class="qa" id="service-worker">
         <h3><a class="anchor" href="#service-worker">Why does a Service Worker need generated pages?</a></h3>
-        <p>Hermet's Service Worker stores, on the visitor's device, the pages that change only when you deploy, so that they open offline. Hermet writes <code>/sw.js</code> itself. A <code>sw.js</code> of the site's own is not accepted, because a Service Worker can answer any request with a response it makes, headers included: it could change a page's Content-Security-Policy.</p>
+        <p>Hermet's Service Worker stores, on the visitor's device, the pages that change only when you deploy, so that they open offline. Hermet writes <code>/sw.js</code> itself. A site that declares it cannot place a <code>sw.js</code> of its own, because a Service Worker can answer any request with a response it makes, headers included: it could change a page's Content-Security-Policy. A site that does not declare it can place its own; what that Service Worker answers is outside Hermet's checks.</p>
         <p>A page that the Worker renders on request cannot be stored on the device either way. A page with content per person (a Server Island, <code>only_for</code>, <code>redirect_with</code>) would leave one person's screen on the device after logout. A page that is the same for everyone but cached for a time (<code>Cache::Ttl</code>) would stay as it was while its data changes.</p>
         <p>So only the pages generated at build time can be stored, and on a site without any, the Service Worker has nothing to do. The one exception is the Service Worker that removes an earlier one.</p>
         <p class="more">More: <a href="/guide/static">Static files and static generation</a>.</p>

@@ -2088,7 +2088,9 @@ Config::new().build(Build::prerender()).service_worker(ServiceWorker::scope("/")
 
 After a visitor's first visit, every generated page under the scope opens offline as it does online, a page the visitor has not opened included: its text, styles, fonts, images and Client Islands. Only what talks to the server (a form, an API call) does not work offline.
 
-Hermet writes `/sw.js` itself, during static generation; a site does not write one. A Service Worker can answer any request in its scope with a response it makes, headers included: one of the site's own would be the one place where site code could change a page's Content Security Policy, or keep on the device a page sent with `private, no-store`.
+With the declaration, Hermet writes `/sw.js` itself, during static generation; the site does not write one, and a `/sw.js` of the site's own stops the build. A Service Worker can answer any request in its scope with a response it makes, headers included: one of the site's own would be the one place where site code could change a page's Content Security Policy, or keep on the device a page sent with `private, no-store`.
+
+A site without the declaration can place a `/sw.js` of its own (its render program or `assemble` writes it, as in `examples/guide`). What that Service Worker answers is outside Hermet's checks: the policy Hermet gives a page is not kept for a response the Service Worker makes in its place.
 
 **What is stored** is decided at build time, from the finished pages (after the render program and `assemble`, before the checks):
 
