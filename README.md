@@ -2157,7 +2157,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/guide` | Static generation sample (render program in a package of its own) |
 | `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
-| `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by a count in D1 |
+| `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by a count in D1 and a Rate Limiting brake at the form's entrance |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
