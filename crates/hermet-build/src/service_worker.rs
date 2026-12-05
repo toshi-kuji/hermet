@@ -52,9 +52,10 @@ pub fn registration_hash(scope: &str) -> String {
     format!("'sha256-{}'", base64(&sha256(registration_script(scope).as_bytes())))
 }
 
-/// `csp` with what a page that registers the Service Worker needs: the registration script's hash in `script-src`,
-/// the Trusted Types policy [`TRUSTED_TYPES_POLICY`] in place of `'none'`, and `'self'` in `worker-src` (in place of `'none'`). A policy that has
-/// them already comes back unchanged.
+/// `csp` with what a page that registers the Service Worker needs: the registration script's hash in `script-src`
+/// (a policy with `default-src` and no `script-src` gets a `script-src` with the words of `default-src` and the
+/// hash), the Trusted Types policy [`TRUSTED_TYPES_POLICY`] in place of `'none'`, and `'self'` in `worker-src` (in
+/// place of `'none'`). A policy that has them already comes back unchanged.
 pub fn page_csp(csp: &str, script_hash: &str) -> String {
     csp.split(',').map(|policy| one_policy(policy.trim(), script_hash)).collect::<Vec<_>>().join(", ")
 }
@@ -92,6 +93,19 @@ fn one_policy(policy: &str, script_hash: &str) -> String {
             _ => continue,
         }
         *d = words.join(" ");
+    }
+    // No script-src of its own: scripts fall back to default-src, which a hash cannot join without allowing more than
+    // scripts. The policy gets a script-src with the words of default-src (so the page's scripts are allowed as they
+    // were) and the hash
+    if !directives.iter().any(|d| matches!(name(d).as_str(), "script-src" | "script-src-elem")) {
+        if let Some(at) = directives.iter().position(|d| name(d) == "default-src") {
+            let mut words: Vec<&str> = directives[at].split(' ').skip(1).filter(|w| !w.eq_ignore_ascii_case("'none'")).collect();
+            if !words.contains(&script_hash) {
+                words.push(script_hash);
+            }
+            let script_src = format!("script-src {}", words.join(" "));
+            directives.insert(at + 1, script_src);
+        }
     }
     if !worker_src {
         directives.push("worker-src 'self'".to_string());
@@ -474,6 +488,12 @@ mod tests {
         // A policy of the site's own beside it that does not restrict scripts is left alone; a worker-src the site
         // wrote gets 'self' (in place of 'none', or beside what it has) and is not written twice
         assert_eq!(page_csp("frame-ancestors 'none', default-src 'none'; script-src 'none'; worker-src 'none'", HASH), "frame-ancestors 'none', default-src 'none'; script-src 'sha256-X'; worker-src 'self'");
+        // A policy with default-src and no script-src gets one: the words of default-src and the hash (review of 29ba945)
+        assert_eq!(page_csp("default-src 'self'", HASH), "default-src 'self'; script-src 'self' 'sha256-X'; worker-src 'self'");
+        assert_eq!(page_csp("default-src 'none'", HASH), "default-src 'none'; script-src 'sha256-X'; worker-src 'self'");
+        assert_eq!(page_csp("img-src *; DEFAULT-SRC 'self' https:; style-src 'self'", HASH), "img-src *; DEFAULT-SRC 'self' https:; script-src 'self' https: 'sha256-X'; style-src 'self'; worker-src 'self'");
+        let twice = page_csp("default-src 'self'", HASH);
+        assert_eq!(page_csp(&twice, HASH), twice);
         assert_eq!(page_csp("script-src 'none'; worker-src blob:", HASH), "script-src 'sha256-X'; worker-src blob: 'self'");
         assert_eq!(page_csp("script-src 'sha256-X'; worker-src 'self' blob:", HASH), "script-src 'sha256-X'; worker-src 'self' blob:");
     }
