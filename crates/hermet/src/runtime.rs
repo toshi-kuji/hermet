@@ -641,6 +641,8 @@ pub struct Deps {
     sessions: SessionCtl,
     /// The purge queue D1 (`App::purge_queue`)
     queue: Option<&'static str>,
+    /// The connecting IP (`cf-connecting-ip`), for the counts Hermet keeps per client (wrong sign-in codes)
+    ip: Option<String>,
 }
 
 impl Deps {
@@ -1258,6 +1260,314 @@ fn form_response(fut: Option<Boxed<std::result::Result<Redirect, Reject>>>) -> B
         }
         Ok(Response::empty()?.with_status(303).with_headers(headers))
     })
+}
+
+/// Who an address is, from the site's function of a sign-in flow ([`EmailSignIn::member`]): the user, the member type
+/// and the small values of the session that starts.
+pub struct SignedIn {
+    user: crate::User,
+    member: Member,
+    values: Vec<(String, String)>,
+}
+
+impl SignedIn {
+    pub fn new(user: crate::User, member: Member) -> Self {
+        SignedIn { user, member, values: Vec::new() }
+    }
+
+    /// A value of the session (`Session::value`), as the third argument of `sessions().start` gives.
+    pub fn value(mut self, key: &str, value: &str) -> Self {
+        self.values.push((key.to_string(), value.to_string()));
+        self
+    }
+}
+
+type AskPageFn = Box<dyn Fn(&str) -> InvalidPage>;
+type CodePageFn = Box<dyn Fn(crate::CodeRefused) -> InvalidPage>;
+type SignInMessageFn = Box<dyn Fn(&crate::SignInCode) -> crate::SignInMessage>;
+type SignInMemberFn = Box<dyn Fn(Deps, String) -> Boxed<std::result::Result<SignedIn, Reject>>>;
+
+/// Signing in with a one-time code sent by email, with no password stored. Declared in the manifest with
+/// [`App::sign_in`]; Hermet adds the two forms and runs them.
+///
+/// ```ignore
+/// .sessions(Sessions::kv(SESSIONS).members([MEMBER]))
+/// .page(Page::at("/signin", pages::signin::load).until_deploy())
+/// .page(Page::at("/signin/code", pages::code::load).until_deploy())
+/// .sign_in(
+///     EmailSignIn::new(DB, MAIL)
+///         .secret("SIGN_IN_KEY")                         // a secret of the Worker: what is stored of a code needs it
+///         .from_var("SIGN_IN_FROM")                      // the variable that holds the sender's address
+///         .ask_at("/signin", pages::signin::refused)     // POST /signin: the form with the field `email`
+///         .code_at("/signin/code", pages::code::refused) // POST /signin/code: the form with the field `code`
+///         .message(signin::message)                      // the email's subject and text
+///         .member(signin::member)                        // who the address is, once its code was typed
+///         .then("/account"),                             // where a signed-in visitor goes
+/// )
+/// ```
+///
+/// 1. `POST` to the first form with `email`: a request is stored in D1, a code of six digits is sent to the address,
+///    and the browser is sent (303) to the page at the second form's path, with a cookie that holds the request's ID.
+///    An address that is not one shows the site's page again (422). A field `next` (a same-site path) is where the
+///    visitor goes after signing in, in place of `then`.
+/// 2. `POST` to the second form with `code`: the right code ends the request, the site's function says who the address
+///    is, a session starts (`sessions().start`), and the browser is sent to `next` or `then`. A wrong code shows the
+///    site's page again (422, [`crate::CodeRefused::Wrong`]); when there is no code to answer any more, the page says so
+///    ([`crate::CodeRefused::Gone`]).
+///
+/// What holds, and the numbers: see [`crate::SIGN_IN_TABLES_SQL`] for the tables the site's migrations make, and the
+/// constants `SIGN_IN_*`. The first form does the same for every address, so its answer does not say whether an
+/// address is a member; the site's function is called only once the code of the address was typed.
+///
+/// Every part is needed: `App::sign_in` stops at startup when one is missing. Sessions are needed as well
+/// (`App::sessions`).
+pub struct EmailSignIn {
+    db: crate::D1,
+    mail: crate::Email,
+    secret: Option<&'static str>,
+    from_var: Option<&'static str>,
+    ask: Option<(String, AskPageFn)>,
+    code: Option<(String, CodePageFn)>,
+    message: Option<SignInMessageFn>,
+    member: Option<SignInMemberFn>,
+    then: Option<crate::LocalUrl>,
+    minutes: u32,
+    limits: Vec<crate::Limit>,
+}
+
+impl EmailSignIn {
+    /// `db`: the D1 database that holds the requests and the counts (its migrations make `hermet::SIGN_IN_TABLES_SQL`
+    /// and `hermet::LIMITS_TABLE_SQL`). `mail`: the binding that sends (`bindings::send_email()`), which must be
+    /// allowed to send to any address.
+    pub fn new(db: impl Into<crate::D1>, mail: impl Into<crate::Email>) -> Self {
+        EmailSignIn { db: db.into(), mail: mail.into(), secret: None, from_var: None, ask: None, code: None, message: None, member: None, then: None, minutes: crate::SIGN_IN_MINUTES, limits: Vec::new() }
+    }
+
+    /// The name of a secret of the Worker (a long random value; locally a line of `.dev.vars`). What is stored of a
+    /// code is an HMAC under it, so that the database alone cannot be used to sign in. Changing it ends the requests
+    /// that are open.
+    pub fn secret(mut self, name: &'static str) -> Self {
+        self.secret = Some(name);
+        self
+    }
+
+    /// The name of the variable that holds the address the codes are sent from (an address the binding may send from).
+    pub fn from_var(mut self, name: &'static str) -> Self {
+        self.from_var = Some(name);
+        self
+    }
+
+    /// The first form: `POST` to `path` with the field `email` (and optionally `next`). `refused` makes the page
+    /// shown again (422) when what was typed is not an address; it gets what was typed.
+    pub fn ask_at<F: Fn(&str) -> InvalidPage + 'static>(mut self, path: &str, refused: F) -> Self {
+        self.ask = Some((path.to_string(), Box::new(refused)));
+        self
+    }
+
+    /// The second form: `POST` to `path` with the field `code`. A page must answer `GET` at the same path: the first
+    /// form sends the browser there. `refused` makes the page shown again (422) for a wrong code and for a code that
+    /// is gone.
+    pub fn code_at<F: Fn(crate::CodeRefused) -> InvalidPage + 'static>(mut self, path: &str, refused: F) -> Self {
+        assert!(crate::LocalUrl::new(path).is_some(), "EmailSignIn::code_at: the path must be a same-site path: {path:?}");
+        self.code = Some((path.to_string(), Box::new(refused)));
+        self
+    }
+
+    /// The email that carries the code: its subject and its plain text, from the code and the minutes it can be used.
+    pub fn message<F: Fn(&crate::SignInCode) -> crate::SignInMessage + 'static>(mut self, message: F) -> Self {
+        self.message = Some(Box::new(message));
+        self
+    }
+
+    /// Who an address is. Called once the code sent to the address was typed, with the address (trimmed, lower case).
+    /// A site anyone may join makes the member here when the address is new; a site by invitation answers
+    /// `Err(Reject::Forbidden)`, or `Err(Reject::Invalid(..))` with a page of its own, for an address it does not know.
+    /// The code is used either way.
+    pub fn member<F, Fut>(mut self, member: F) -> Self
+    where
+        F: Fn(Deps, String) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<SignedIn, Reject>> + 'static,
+    {
+        self.member = Some(Box::new(move |deps, address| Box::pin(member(deps, address))));
+        self
+    }
+
+    /// Where the browser goes once signed in, when the first form named no `next`.
+    pub fn then(mut self, path: &str) -> Self {
+        self.then = Some(crate::LocalUrl::new(path).unwrap_or_else(|| panic!("EmailSignIn::then: the path must be a same-site path: {path:?}")));
+        self
+    }
+
+    /// For how many minutes a code can be used (default 10; from 1 to 60).
+    pub fn minutes(mut self, minutes: u32) -> Self {
+        assert!((1..=60).contains(&minutes), "EmailSignIn::minutes must be between 1 and 60 (got {minutes})");
+        self.minutes = minutes;
+        self
+    }
+
+    /// A limit at the entrance of both forms, as `Form::limit`: a brake per client keeps a flood from D1 and from
+    /// the sender. The numbers that must hold (codes per address, wrong codes) are counted by the flow itself.
+    pub fn limit(mut self, limit: crate::Limit) -> Self {
+        self.limits.push(limit);
+        self
+    }
+}
+
+/// The first form of [`EmailSignIn`]: stores a request and sends its code. The same work for every address.
+async fn sign_in_ask(flow: std::rc::Rc<EmailSignIn>, deps: Deps, form: FormData) -> std::result::Result<Redirect, Reject> {
+    let typed = form.get("email").unwrap_or_default();
+    let Some(address) = crate::sign_in_address(typed) else {
+        let (_, page) = flow.ask.as_ref().expect("checked by App::sign_in");
+        return Err(Reject::Invalid(page(typed)));
+    };
+    let next = form.get("next").and_then(crate::LocalUrl::new);
+    let secret = deps.bindings.secret(flow.secret.expect("checked by App::sign_in"))?;
+    let from = deps.bindings.var(flow.from_var.expect("checked by App::sign_in"))?;
+    // Before anything is stored or sent: the inbox is what this number protects, and with it the number of codes that
+    // can be guessed at for one address
+    deps.limit_exact(crate::Limit::exact(flow.db, crate::SIGN_IN_CODES_PER_HOUR, crate::Per::Hour), &format!("hermet sign-in code to {address}")).await?;
+
+    let id = crate::session_id_from(&random_16()?);
+    let digits = loop {
+        if let Some(digits) = crate::sign_in_code_from(&random_16()?) {
+            break digits;
+        }
+    };
+    let key = crate::sign_in_request_key(&id);
+    let now = now_secs();
+    let db = deps.bindings.d1(flow.db)?;
+    let store = vec![
+        db.prepare(crate::SIGN_IN_SWEEP_ANSWERS_SQL).bind(&[JsValue::from(now as f64)])?,
+        db.prepare(crate::SIGN_IN_SWEEP_SQL).bind(&[JsValue::from(now as f64)])?,
+        db.prepare(crate::SIGN_IN_ASK_SQL).bind(&[
+            JsValue::from(key.as_str()),
+            JsValue::from(address.as_str()),
+            JsValue::from((now + flow.minutes as u64 * 60) as f64),
+            next.as_ref().map_or(JsValue::NULL, |n| JsValue::from(n.as_str())),
+        ])?,
+        db.prepare(crate::SIGN_IN_ANSWER_SQL).bind(&[
+            JsValue::from(key.as_str()),
+            JsValue::from(crate::SIGN_IN_KIND_CODE),
+            JsValue::from(crate::sign_in_mac(&secret, &key, crate::SIGN_IN_KIND_CODE, &digits)),
+        ])?,
+    ];
+    db.batch(store).await.map_err(|e| sign_in_d1_error(&e))?;
+
+    let message = (flow.message.as_ref().expect("checked by App::sign_in"))(&crate::SignInCode::new(digits, flow.minutes));
+    let email = SendEmailBuilder::builder(&from, &address, &message.subject).text(&message.text).build();
+    if let Err(error) = deps.bindings.email(flow.mail.name())?.send_with_builder(&email).await {
+        // The request cannot be answered: its code never left. The address is not logged
+        sign_in_drop(&db, &key).await;
+        let code = worker::js_sys::Reflect::get(&error, &JsValue::from("code")).ok().and_then(|c| c.as_string()).unwrap_or_else(|| "no code".to_string());
+        return Err(Reject::Internal(Error::RustError(format!("sign-in: the code was not sent ({code})"))));
+    }
+    let (code_path, _) = flow.code.as_ref().expect("checked by App::sign_in");
+    let to = crate::LocalUrl::new(code_path).ok_or(Reject::BadRequest)?;
+    let cookie = Cookie::new(crate::SIGN_IN_COOKIE, &id).ok_or(Reject::BadRequest)?.max_age(flow.minutes * 60);
+    Ok(Redirect::to(to).set_cookie(cookie))
+}
+
+/// The second form of [`EmailSignIn`]: counts the answer, compares it, and on the right code uses the request and
+/// starts the session.
+async fn sign_in_check(flow: std::rc::Rc<EmailSignIn>, deps: Deps, form: FormData) -> std::result::Result<Redirect, Reject> {
+    #[derive(serde::Deserialize)]
+    struct Tried {
+        address: String,
+        tries: u32,
+        next: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        mac: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Used {
+        #[allow(dead_code)]
+        id: String,
+    }
+    let (_, page) = flow.code.as_ref().expect("checked by App::sign_in");
+    let refused = |why: crate::CodeRefused| Reject::Invalid(page(why));
+    let Some(id) = deps.cookie(crate::SIGN_IN_COOKIE).filter(|id| crate::sign_in_id_ok(id)) else {
+        return Err(refused(crate::CodeRefused::Gone));
+    };
+    // Not six digits: not an answer, and not counted
+    let Some(typed) = crate::sign_in_code_typed(form.get("code").unwrap_or_default()) else {
+        return Err(refused(crate::CodeRefused::Wrong));
+    };
+    let secret = deps.bindings.secret(flow.secret.expect("checked by App::sign_in"))?;
+    let key = crate::sign_in_request_key(&id);
+    let db = deps.bindings.d1(flow.db)?;
+    // The answer is counted before it is compared, in the statement that checks the number
+    let results = db
+        .batch(vec![
+            db.prepare(crate::SIGN_IN_TRY_SQL).bind(&[JsValue::from(key.as_str()), JsValue::from(now_secs() as f64), JsValue::from(crate::SIGN_IN_CODE_TRIES)])?,
+            db.prepare(crate::SIGN_IN_READ_ANSWER_SQL).bind(&[JsValue::from(key.as_str()), JsValue::from(crate::SIGN_IN_KIND_CODE)])?,
+        ])
+        .await
+        .map_err(|e| sign_in_d1_error(&e))?;
+    let tried: Option<Tried> = results.first().map(|r| r.results::<Tried>()).transpose()?.and_then(|rows| rows.into_iter().next());
+    let answer: Option<Answer> = results.get(1).map(|r| r.results::<Answer>()).transpose()?.and_then(|rows| rows.into_iter().next());
+    let (Some(tried), Some(answer)) = (tried, answer) else {
+        // Unknown, over, or out of answers: whatever is left of it goes
+        sign_in_drop(&db, &key).await;
+        return Err(refused(crate::CodeRefused::Gone));
+    };
+
+    let want = crate::sign_in_mac(&secret, &key, crate::SIGN_IN_KIND_CODE, &typed);
+    if !crate::constant_time_eq(want.as_bytes(), answer.mac.as_bytes()) {
+        // A wrong code counts for the address and for the client, in each hour. Both are counted, whatever the first says
+        let for_address = sign_in_wrong_passes(&deps, flow.db, &format!("hermet sign-in wrong code for {}", tried.address)).await?;
+        let for_client = sign_in_wrong_passes(&deps, flow.db, &format!("hermet sign-in wrong code from {}", deps.ip.as_deref().unwrap_or("unknown"))).await?;
+        if tried.tries >= crate::SIGN_IN_CODE_TRIES || !for_address || !for_client {
+            sign_in_drop(&db, &key).await;
+            console_warn!("sign-in: a code was removed after wrong codes");
+            return Err(refused(crate::CodeRefused::Gone));
+        }
+        return Err(refused(crate::CodeRefused::Wrong));
+    }
+
+    // The right code. The request is used by the statement that removes it: of two at once, one gets it
+    let results = db
+        .batch(vec![db.prepare(crate::SIGN_IN_USE_SQL).bind(&[JsValue::from(key.as_str())])?, db.prepare(crate::SIGN_IN_DROP_ANSWERS_SQL).bind(&[JsValue::from(key.as_str())])?])
+        .await
+        .map_err(|e| sign_in_d1_error(&e))?;
+    let used = results.first().map(|r| r.results::<Used>()).transpose()?.unwrap_or_default();
+    if used.is_empty() {
+        return Err(refused(crate::CodeRefused::Gone));
+    }
+    let signed = (flow.member.as_ref().expect("checked by App::sign_in"))(deps.clone(), tried.address).await?;
+    let values: Vec<(&str, &str)> = signed.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let session = deps.sessions().start(signed.user, signed.member, &values).await?;
+    let to = tried.next.as_deref().and_then(crate::LocalUrl::new).or_else(|| flow.then.clone()).ok_or(Reject::BadRequest)?;
+    let done = Cookie::new(crate::SIGN_IN_COOKIE, "").ok_or(Reject::BadRequest)?.max_age(0);
+    Ok(Redirect::to(to).set_cookie(session).set_cookie(done))
+}
+
+/// Counts a wrong code under `key` in the hour. `false`: the hour's number was used up before this one. An error of
+/// D1 refuses the request (503): a count that cannot be taken must not let guesses pass uncounted.
+async fn sign_in_wrong_passes(deps: &Deps, db: crate::D1, key: &str) -> std::result::Result<bool, Reject> {
+    match exact_passes(&deps.bindings.env, crate::Limit::exact(db, crate::SIGN_IN_WRONG_PER_HOUR, crate::Per::Hour), key).await {
+        Ok(over) => Ok(over.is_none()),
+        Err(e) => {
+            console_error!("sign-in: wrong codes cannot be counted in {}: {e}", db.name());
+            Err(Reject::Unavailable)
+        }
+    }
+}
+
+/// Removes a request and what answers it. A failure is logged and not passed on: the request ends at its time anyway.
+async fn sign_in_drop(db: &D1Database, key: &str) {
+    let removed = async {
+        let statements = vec![db.prepare(crate::SIGN_IN_USE_SQL).bind(&[JsValue::from(key)])?, db.prepare(crate::SIGN_IN_DROP_ANSWERS_SQL).bind(&[JsValue::from(key)])?];
+        db.batch(statements).await.map(|_| ())
+    };
+    if let Err(e) = removed.await {
+        console_error!("sign-in: a request could not be removed: {e}");
+    }
+}
+
+fn sign_in_d1_error(e: &Error) -> Reject {
+    Reject::Internal(Error::RustError(format!("sign-in: {e} (the tables hermet_signins and hermet_signin_answers come from the site's migrations: hermet::SIGN_IN_TABLES_SQL)")))
 }
 
 type ReadFn = Box<dyn Fn(GetDeps, Option<Session>, Query) -> Boxed<std::result::Result<Response, Reject>>>;
@@ -2748,6 +3058,35 @@ impl App {
         self
     }
 
+    /// Signing in with a one-time code sent by email ([`EmailSignIn`]). Adds its two forms; they are forms like any
+    /// other (the Origin check, the limits at the entrance), run by Hermet. Stops at startup when a part of the
+    /// declaration is missing, or when a form or a POST API is already at one of the two paths.
+    pub fn sign_in(self, flow: EmailSignIn) -> Self {
+        let missing: Vec<&str> = [
+            ("secret", flow.secret.is_none()),
+            ("from_var", flow.from_var.is_none()),
+            ("ask_at", flow.ask.is_none()),
+            ("code_at", flow.code.is_none()),
+            ("message", flow.message.is_none()),
+            ("member", flow.member.is_none()),
+            ("then", flow.then.is_none()),
+        ]
+        .into_iter()
+        .filter_map(|(name, missing)| missing.then_some(name))
+        .collect();
+        assert!(missing.is_empty(), "App::sign_in: the EmailSignIn has no {}", missing.join(", "));
+        let flow = std::rc::Rc::new(flow);
+        let (ask_path, code_path) = (flow.ask.as_ref().expect("checked above").0.clone(), flow.code.as_ref().expect("checked above").0.clone());
+        let (asks, checks) = (flow.clone(), flow.clone());
+        let mut ask = Form::at(&ask_path, move |deps, _session, form| sign_in_ask(asks.clone(), deps, form));
+        let mut check = Form::at(&code_path, move |deps, _session, form| sign_in_check(checks.clone(), deps, form));
+        for limit in &flow.limits {
+            ask = ask.limit(*limit);
+            check = check.limit(*limit);
+        }
+        self.form(ask).form(check)
+    }
+
     /// The login link an Island may show on the page at `path` (`GetDeps::login_url`): the login page, with `next`
     /// (that page's path and query) to come back to. `None` without a login page, and on the login page itself, where
     /// the link would lead to the page it is on. `path` is a request's path that matched a route, so it is in the
@@ -3422,6 +3761,8 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
             return Ok(refused);
         }
     }
+    // For the counts Hermet keeps per client in a handler (wrong sign-in codes). Only this header is read for it
+    let client_ip = headers.get("cf-connecting-ip")?;
     // Count while reading and cut off beyond the limit, so the limit also applies to transfers without Content-Length (chunked)
     let Some(body) = read_limited(&mut req, BODY_LIMIT).await? else {
         return plain(413, "Payload Too Large");
@@ -3429,7 +3770,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
 
     let sessions = app.session_ctl(&env, session_id, session.clone());
     let for_islands = (session.clone(), cookie_header.clone());
-    match handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.purge_queue }, session, body).await {
+    match handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.purge_queue, ip: client_ip }, session, body).await {
         Ok(response) if is_form => form_redirect_guard(app, path, response),
         Ok(response) => Ok(response),
         Err(Reject::Invalid(page)) if is_form => invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, referer.as_deref(), &self_origin).await,
@@ -3792,7 +4133,7 @@ async fn webhook(app: &App, mut req: Request, env: Env, renderer: Fetcher, path:
         return plain(400, "Bad Request");
     }
     let sessions = app.session_ctl(&env, None, None);
-    let deps = WebhookDeps { inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer, sessions, queue: app.purge_queue } };
+    let deps = WebhookDeps { inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer, sessions, queue: app.purge_queue, ip: None } };
     match (hook.handle)(deps, WebhookBody(body)).await {
         Ok(()) => Ok(Response::empty()?.with_headers(write_headers()?)),
         Err(reject) => reject_response(path, reject),

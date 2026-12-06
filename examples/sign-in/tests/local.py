@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# Signing in with a code sent by email, on the sample served by hermet dev (no Node.js, no Wrangler; nothing is sent,
+# nothing reaches Cloudflare):
+#   hermet build --mode local && sh ../../scripts/with-hermet-dev.sh 8801 / local python3 tests/local.py
+# (python3 tests/local.py [base URL]; default http://127.0.0.1:8801). hermet dev keeps each email as a file under
+# .hermet/dev/local/mail/MAIL/, which this reads for the code. Run it on fresh local storage (--fresh, as the script
+# above does).
+#  1. A guest who opens the page for members is sent to the sign-in page
+#  2. Not an address: 422 with the page and what was typed, no email
+#  3. An address: 303 to the code page with the request's cookie, and one email with a code of six digits
+#  4. The code form without the cookie, with a wrong code, with something that is not a code: 422, not signed in
+#  5. The right code: 303 to the account page with a session; the page shows the address; the code cannot be used again
+#  6. From another site: 403
+#  7. A new address and one that is a member get the same answer from the first form
+#  8. Five answers to one request: the fifth wrong code removes it, and the right code then finds nothing
+#  9. `next`: a same-site path is where the browser goes after signing in; another site's URL is not
+# 10. Five codes to one address in an hour; the sixth request gets 429 with Retry-After and no email
+# 11. Ten wrong codes from one client in an hour; the next wrong code removes the code it was typed for
+# 12. Signing out ends the session
+# 13. The local database holds no code
+import glob, http.client, json, os, re, sys, time
+from urllib.parse import urlencode, urlsplit
+B = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8801").rstrip("/")
+HOST = urlsplit(B).netloc
+HERE = os.path.dirname(os.path.abspath(__file__))
+DEV = os.path.join(HERE, "..", ".hermet", "dev", "local")
+MAIL = os.path.join(DEV, "mail", "MAIL")
+ng = 0
+def check(name, ok, extra=""):
+    global ng
+    ng += not ok
+    print(("OK  " if ok else "NG  ") + name + ((" | " + extra) if extra else ""))
+def call(method, path, data=None, cookies=None, origin=None):
+    """One request. Returns the status, the headers (lower-case names; set-cookie as a list) and the body."""
+    headers = {"accept-encoding": "identity"}
+    body = None
+    if data is not None:
+        body = urlencode(data).encode()
+        headers["content-type"] = "application/x-www-form-urlencoded"
+        headers["origin"] = origin or B
+    if cookies:
+        headers["cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
+    conn = http.client.HTTPConnection(HOST, timeout=60)
+    conn.request(method, path, body=body, headers=headers)
+    r = conn.getresponse()
+    text = r.read().decode("utf-8")
+    h = {}
+    for k, v in r.getheaders():
+        k = k.lower()
+        if k == "set-cookie":
+            h.setdefault(k, []).append(v)
+        else:
+            h[k] = v
+    conn.close()
+    return r.status, h, text
+def set_cookies(h):
+    """name -> (value, the attributes as written) of the response's Set-Cookie headers"""
+    out = {}
+    for line in h.get("set-cookie", []):
+        pair, _, attrs = line.partition(";")
+        name, _, value = pair.partition("=")
+        out[name.strip()] = (value.strip(), attrs)
+    return out
+def mails(to=None):
+    all_ = [json.load(open(f, encoding="utf-8")) for f in sorted(glob.glob(os.path.join(MAIL, "*.json")), key=os.path.getmtime)]
+    return [m for m in all_ if to is None or m.get("to") == [{"email": to}]]
+def code_of(mail):
+    found = re.findall(r"(?m)^(\d{6})$", mail.get("text", ""))
+    return found[0] if len(found) == 1 else None
+def other(code):
+    return "%06d" % ((int(code) + 1) % 1000000)
+SIGNIN, SESSION = "__Host-hermet-signin", "__Host-hermet-session"
+def ask(address, **more):
+    """Asks for a code. Returns the status, the headers, the request's cookie value and the code in the newest email to the address."""
+    before = len(mails())
+    s, h, _ = call("POST", "/signin", {"email": address, **more})
+    cookie = set_cookies(h).get(SIGNIN, (None, ""))[0]
+    sent = mails()[before:]
+    return s, h, cookie, (code_of(sent[-1]) if sent else None)
+def answer(cookie, code):
+    return call("POST", "/signin/code", {"code": code}, cookies={SIGNIN: cookie} if cookie else None)
+
+# The counts are per hour of the clock: a run that crosses the hour would count in two. Wait when the hour is about to turn
+left = 3600 - int(time.time()) % 3600
+if left < 90:
+    print(f"waiting {left + 2} s for the hour to turn")
+    time.sleep(left + 2)
+
+check("fresh local storage: no email kept yet", len(mails()) == 0, f"{len(mails())}")
+
+# 1. For members only
+s, h, _ = call("GET", "/account")
+check("a guest at /account: sent to the sign-in page with next", s in (302, 303) and h.get("location") == "/signin?next=/account", f"{s} {h.get('location')}")
+
+# 2. Not an address
+s, h, body = call("POST", "/signin", {"email": "ada at example"})
+check("not an address: 422 with the page and what was typed, no cookie, no email", s == 422 and 'value="ada at example"' in body and "not an email address" in body and SIGNIN not in set_cookies(h) and len(mails()) == 0, f"{s} {len(mails())}")
+
+# 3. An address (the capitals and the spaces go)
+s, h, cookie, code = ask("  Ada@Example.com ")
+attrs = set_cookies(h).get(SIGNIN, (None, ""))[1]
+check("an address: 303 to the code page", s == 303 and h.get("location") == "/signin/code", f"{s} {h.get('location')}")
+check("the request's cookie: 22 characters, HttpOnly, Secure, SameSite=Lax, 10 minutes", bool(cookie) and len(cookie) == 22 and all(a in attrs for a in ("HttpOnly", "Secure", "SameSite=Lax", "Path=/", "Max-Age=600")), f"{cookie!r} {attrs}")
+kept = mails()
+m = kept[0] if kept else {}
+check("one email, from the site's sender to the address in lower case", len(kept) == 1 and m.get("from") == {"email": "signin@example.com"} and m.get("to") == [{"email": "ada@example.com"}], f"{len(kept)} {m.get('from')} {m.get('to')}")
+check("the email: the subject, a code of six digits, plain text only", m.get("subject") == "Your sign-in code" and code is not None and "html" not in m, f"{m.get('subject')!r} {code!r}")
+s, _, body = call("GET", "/signin/code")
+check("the code page: the form, the same for everyone", s == 200 and 'action="/signin/code"' in body and 'autocomplete="one-time-code"' in body and "ada@example.com" not in body, f"{s}")
+
+# 4. Not signed in
+s, h, body = answer(None, code)
+check("the right code without the request's cookie: 422, no code to use, no session", s == 422 and "no code to use" in body and SESSION not in set_cookies(h), f"{s}")
+s, h, body = answer(cookie, "12345")
+check("not six digits: 422, typed again (not counted as an answer)", s == 422 and "not the code" in body and SESSION not in set_cookies(h), f"{s}")
+s, h, body = answer(cookie, other(code))
+check("a wrong code: 422, typed again, no session", s == 422 and "not the code" in body and SESSION not in set_cookies(h), f"{s}")
+
+# 5. Signed in
+s, h, _ = answer(cookie, f"{code[:3]} {code[3:]}")
+got = set_cookies(h)
+session = got.get(SESSION, (None, ""))[0]
+check("the right code (typed with a space): 303 to the account page with a session", s == 303 and h.get("location") == "/account" and bool(session), f"{s} {h.get('location')} {bool(session)}")
+check("the request's cookie is removed", got.get(SIGNIN, ("x", ""))[0] == "" and "Max-Age=0" in got.get(SIGNIN, ("", ""))[1], f"{got.get(SIGNIN)}")
+s, _, body = call("GET", "/account", cookies={SESSION: session})
+check("the account page: 200, and it shows the address", s == 200 and "Signed in as <strong>ada@example.com</strong>" in body, f"{s}")
+s, h, body = answer(cookie, code)
+check("the code again: 422, no code to use (used once)", s == 422 and "no code to use" in body and SESSION not in set_cookies(h), f"{s}")
+
+# 6. From another site
+s, h, _ = call("POST", "/signin", {"email": "ada@example.com"}, origin="https://attacker.example")
+check("the first form from another site: 403, no email", s == 403 and len(mails()) == 1, f"{s} {len(mails())}")
+s, h, _ = call("POST", "/signin/code", {"code": code}, cookies={SIGNIN: cookie}, origin="https://attacker.example")
+check("the second form from another site: 403", s == 403, f"{s}")
+
+# 7. The first form says nothing about who is a member
+s1, h1, c1, code1 = ask("ada@example.com")   # a member
+s2, h2, c2, code2 = ask("bob@example.com")   # new
+same = lambda a, b: {k: v for k, v in a.items() if k not in ("set-cookie", "date")} == {k: v for k, v in b.items() if k not in ("set-cookie", "date")}
+check("a member and a new address: the same status, headers and cookie form, and each gets a code", (s1, s2) == (303, 303) and same(h1, h2) and len(c1) == len(c2) == 22 and c1 != c2 and code1 and code2, f"{s1} {s2}")
+s, h, _ = answer(c2, code2)
+bob = set_cookies(h).get(SESSION, (None, ""))[0]
+s2, _, body = call("GET", "/account", cookies={SESSION: bob or "none"})
+check("the new address signs in and is a member", s == 303 and s2 == 200 and "bob@example.com" in body, f"{s} {s2}")
+s, h, _ = answer(c1, code2)
+check("a code answers its own request only", s == 422, f"{s}")   # the 2nd wrong code of this run
+
+# 8. Five answers to one request
+s, _, cookie, code = ask("carol@example.com")
+results = [answer(cookie, other(code)) for _ in range(5)]   # wrong codes 3 to 7
+check("four wrong codes: typed again each time", all(r[0] == 422 and "not the code" in r[2] for r in results[:4]), f"{[r[0] for r in results[:4]]}")
+check("the fifth wrong code: no code to use any more", results[4][0] == 422 and "no code to use" in results[4][2], f"{results[4][0]}")
+s, h, body = answer(cookie, code)
+check("the right code after that: 422, not signed in", s == 422 and "no code to use" in body and SESSION not in set_cookies(h), f"{s}")
+
+# 9. next
+s, _, cookie, code = ask("dave@example.com", next="/?from=signin")
+s, h, _ = answer(cookie, code)
+check("next, a same-site path: where the browser goes after signing in", s == 303 and h.get("location") == "/?from=signin", f"{s} {h.get('location')}")
+s, _, cookie, code = ask("dave@example.com", next="https://attacker.example/")
+s, h, _ = answer(cookie, code)
+check("next, another site's URL: not used", s == 303 and h.get("location") == "/account", f"{s} {h.get('location')}")
+
+# 10. Five codes to one address in an hour (ada has had two)
+for _ in range(3):
+    s, _, cookie, code = ask("ada@example.com")
+    check("a code within the hour's five", s == 303 and code is not None, f"{s}")
+before = len(mails())
+s, h, _ = call("POST", "/signin", {"email": "ada@example.com"})
+retry = h.get("retry-after", "")
+check("the sixth request for the address: 429 with Retry-After, no cookie, no email", s == 429 and retry.isdigit() and 1 <= int(retry) <= 3600 and SIGNIN not in set_cookies(h) and len(mails()) == before, f"{s} retry-after={retry!r} {len(mails()) - before}")
+s, h, _ = answer(cookie, code)
+check("the last code that was sent still signs in", s == 303 and SESSION in set_cookies(h), f"{s}")
+ada = set_cookies(h).get(SESSION, (None, ""))[0]
+
+# 11. Ten wrong codes from one client in an hour (seven so far; hermet dev has no connecting IP, so every client is one)
+s, _, cookie, code = ask("erin@example.com")
+results = [answer(cookie, other(code)) for _ in range(3)]   # wrong codes 8 to 10
+check("up to the tenth wrong code of the hour: typed again", all(r[0] == 422 and "not the code" in r[2] for r in results), f"{[r[0] for r in results]}")
+s, _, cookie, code = ask("frank@example.com")
+s, _, body = answer(cookie, other(code))                    # the 11th
+check("the next wrong code, the first for its request: the code is removed", s == 422 and "no code to use" in body, f"{s}")
+s, h, _ = answer(cookie, code)
+check("and the right code finds nothing", s == 422 and SESSION not in set_cookies(h), f"{s}")
+s, _, cookie, code = ask("grace@example.com")
+s, h, _ = answer(cookie, code)
+check("a right code is not held back by the count of wrong ones", s == 303 and SESSION in set_cookies(h), f"{s}")
+
+# 12. Signing out
+s, h, _ = call("POST", "/signout", {}, cookies={SESSION: ada})
+check("signing out: 303 to the top page", s == 303 and h.get("location") == "/", f"{s} {h.get('location')}")
+s, h, _ = call("GET", "/account", cookies={SESSION: ada})
+check("the session is over: sent to the sign-in page", s in (302, 303) and (h.get("location") or "").startswith("/signin"), f"{s} {h.get('location')}")
+
+# 13. What the database holds. Every code of this run was sent in an email; none is in the files of the local D1
+codes = [c for c in (code_of(m) for m in mails()) if c]
+files = [f for f in glob.glob(os.path.join(DEV, "**", "*"), recursive=True) if os.path.isfile(f) and os.sep + "mail" + os.sep not in f]
+stored = b"".join(open(f, "rb").read() for f in files)
+check("the local storage was read", len(codes) >= 10 and b"hermet_signins" in stored, f"{len(codes)} codes, {len(files)} files")
+# A six-digit number can be in a database file by chance (a timestamp holds some): all of them there would not be chance
+found = [c for c in codes if c.encode() in stored]
+check("the codes are not in the database", len(found) <= 1, f"{len(found)} of {len(codes)} found")
+
+print("NG:", ng)
+sys.exit(1 if ng else 0)

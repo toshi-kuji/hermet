@@ -37,6 +37,9 @@ pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Cl
 mod limit;
 pub use limit::{combined_limits, limit_key, limit_key_hash, Brake, Counted, Exact, ExactWindow, Limit, LimitFor, Per, LIMITS_SWEEP_SQL, LIMITS_TABLE_SQL, LIMITS_TAKE_SQL};
 
+mod signin;
+pub use signin::{sign_in_address, sign_in_code_from, sign_in_code_typed, sign_in_id_ok, sign_in_mac, sign_in_request_key, CodeRefused, SignInCode, SignInMessage, SIGN_IN_ADDRESS_MAX, SIGN_IN_ANSWER_SQL, SIGN_IN_ASK_SQL, SIGN_IN_CODES_PER_HOUR, SIGN_IN_CODE_DIGITS, SIGN_IN_CODE_TRIES, SIGN_IN_COOKIE, SIGN_IN_DROP_ANSWERS_SQL, SIGN_IN_KIND_CODE, SIGN_IN_MINUTES, SIGN_IN_READ_ANSWER_SQL, SIGN_IN_SWEEP_ANSWERS_SQL, SIGN_IN_SWEEP_SQL, SIGN_IN_TABLES_SQL, SIGN_IN_TRY_SQL, SIGN_IN_USE_SQL, SIGN_IN_WRONG_PER_HOUR};
+
 mod runtime;
 pub use runtime::*;
 
