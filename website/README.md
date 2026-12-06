@@ -89,7 +89,7 @@ The guide names the version of Hermet it is written for; the top of `.github/wor
 
 ## Where it is served
 
-https://hermet.build , by Cloudflare: the Worker `hermet-website` and its Static Assets. Every page is a file there, so
+[hermet.build](https://hermet.build), by Cloudflare: the Worker `hermet-website` and its Static Assets. Every page is a file there, so
 a request for a page does not run the Worker; it answers only for a URL that has no file (404). The headers Hermet
 writes for each page (`_headers`: the Content Security Policy among them) are applied.
 

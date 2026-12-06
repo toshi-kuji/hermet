@@ -59,7 +59,7 @@ pub fn index(manuscript: &str, groups: &[(&str, Vec<Entry>)]) -> Result<String, 
             if entry.summary.contains('\n') {
                 return Err(format!("{}: the summary is more than one line", entry.path));
             }
-            out.push_str(&format!("- [{}]({ORIGIN}{}): {}\n", text(entry.name), entry.path, entry.summary));
+            out.push_str(&format!("- {}: {ORIGIN}{}\n  {}\n", text(entry.name), entry.path, entry.summary));
         }
         out.push('\n');
     }
@@ -377,8 +377,9 @@ fn inline_node(node: &Node, path: &str, out: &mut String) -> Result<(), String> 
                     _ if href.starts_with("https://") => href.to_string(),
                     _ => return Err(format!("<a href=\"{href}\">: neither a path of this site, a #heading, nor an https:// URL")),
                 };
-                // < > around the URL: it may hold characters that would end a bare link target
-                out.push_str(&format!("[{}](<{url}>)", inline(children, path)?));
+                // The URL is written bare and a space follows it: a file read as plain text takes a URL up to the
+                // next space, so nothing may be written right after it
+                out.push_str(&format!("{}: {url} ", inline(children, path)?));
             }
             other => return Err(format!("<{other}> inside a line of text")),
         },
@@ -433,7 +434,7 @@ mod tests {
 
     #[test]
     fn links_are_written_in_full() {
-        assert_eq!(md("<p><a href=\"/guide/deploy#api-token\">Deploying</a>, <a href=\"#rules\">rules</a>, <a href=\"https://example.com/&lt;path&gt;\">there</a></p>"), "[Deploying](<https://hermet.build/guide/deploy#api-token>), [rules](<https://hermet.build/guide/x#rules>), [there](<https://example.com/<path>>)");
+        assert_eq!(md("<p><a href=\"/guide/deploy#api-token\">Deploying</a>, <a href=\"#rules\">rules</a>, <a href=\"https://example.com/&lt;path&gt;\">there</a></p>"), "Deploying: https://hermet.build/guide/deploy#api-token , rules: https://hermet.build/guide/x#rules , there: https://example.com/<path>");
         assert!(markdown("<p><a href=\"javascript:x\">a</a></p>", "/guide/x").is_err());
     }
 
@@ -462,11 +463,11 @@ mod tests {
 
     #[test]
     fn the_index_and_the_full_file_share_the_manuscript() {
-        let manuscript = "# Site\n\n> Summary.\n\nNote.\n\n<!-- chapters -->\n\n## Reference\n\n- [R](https://example.com/r): r\n";
+        let manuscript = "# Site\n\n> Summary.\n\nNote.\n\n<!-- chapters -->\n\n## Reference\n\n- R: https://example.com/r\n  r\n";
         let groups = [("First [group]", vec![Entry { name: "A", path: "/guide/a".to_string(), summary: "What `a` is." }]), ("Second", vec![Entry { name: "B", path: "/guide/b".to_string(), summary: "B." }])];
         assert_eq!(
             index(manuscript, &groups).unwrap(),
-            "# Site\n\n> Summary.\n\nNote.\n\n## First \\[group\\]\n\n- [A](https://hermet.build/guide/a): What `a` is.\n\n## Second\n\n- [B](https://hermet.build/guide/b): B.\n\n## Reference\n\n- [R](https://example.com/r): r\n"
+            "# Site\n\n> Summary.\n\nNote.\n\n## First \\[group\\]\n\n- A: https://hermet.build/guide/a\n  What `a` is.\n\n## Second\n\n- B: https://hermet.build/guide/b\n  B.\n\n## Reference\n\n- R: https://example.com/r\n  r\n"
         );
         // The place of the chapters: once, on a line of its own
         for broken in ["# Site\n", "<!-- chapters -->\na\n<!-- chapters -->\n"] {

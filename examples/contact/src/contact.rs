@@ -12,16 +12,9 @@ pub const MESSAGE_MAX: usize = 2000;
 /// The subject of every email: the site's own words. Nothing a visitor writes goes into the subject or an address.
 pub const SUBJECT: &str = "New message from the contact form";
 
-/// The length of one time window of the count, in seconds (one hour)
-pub const WINDOW_SECONDS: u64 = 3600;
-/// How many emails the site sends to the owner in one window. The form answers 429 from there to the window's end.
+/// How many emails the site sends to the owner in one hour of the clock. The form answers 429 from there to the
+/// hour's end.
 pub const SENDS_PER_WINDOW: u32 = 20;
-
-/// Reserves one send in the window's row, in one statement. A row comes back when the send was reserved. At the limit
-/// the `WHERE` leaves the row as it is: nothing comes back and nothing is written, so requests past the limit do not
-/// become writes. ?1 the recipient, ?2 the window's number, ?3 the limit.
-pub const RESERVE: &str = "INSERT INTO sends (recipient, window, count) VALUES (?1, ?2, 1) \
-ON CONFLICT (recipient, window) DO UPDATE SET count = count + 1 WHERE count < ?3 RETURNING count";
 
 /// A message that passed the checks
 #[derive(Debug, PartialEq)]
@@ -79,38 +72,16 @@ impl Contact {
     }
 }
 
-/// The number of the window `now` (Unix seconds) is in.
-pub fn window(now: u64) -> u64 {
-    now / WINDOW_SECONDS
-}
-
-/// The seconds from `now` (Unix seconds) to the end of its window: the `Retry-After` of the 429. At least 1.
-pub fn seconds_left(now: u64) -> u32 {
-    (WINDOW_SECONDS - now % WINDOW_SECONDS) as u32
-}
-
-/// The oldest window whose row is kept at `now`: the one before the current window. Older rows are removed.
-pub fn oldest_kept(now: u64) -> u64 {
-    window(now).saturating_sub(1)
-}
-
-/// One row of `RESERVE`'s answer
-#[cfg(target_arch = "wasm32")]
-#[derive(serde::Deserialize)]
-struct Reserved {
-    #[allow(dead_code)]
-    count: u32,
-}
-
 /// `POST /`: checks the input, reserves one send in the count, sends the email to the owner, and sends the browser to
 /// `/thanks` (303).
 ///
 /// 1. Input that fails the checks is not accepted: the contact page is shown again (422) with what was sent and the
 ///    reason. It uses none of the allowance.
-/// 2. One send is reserved in D1 (`RESERVE`). At the limit nothing is reserved and the answer is 429 with `Retry-After`,
-///    the seconds to the end of the window; no email is sent.
+/// 2. One send is taken from the hour's number, counted in D1 by Hermet's exact limit (`Limit::exact`, with the
+///    recipient as the key). At the limit nothing is taken and the answer is 429 with `Retry-After`, the seconds to
+///    the end of the hour; no email is sent.
 /// 3. The email is sent through the `MAIL` binding. If Cloudflare refuses it, the reason goes to the log (its `code`,
-///    never the visitor's text) and the answer is 500; the reserved send stays used, so a failure that repeats cannot
+///    never the visitor's text) and the answer is 500; the place taken stays used, so a failure that repeats cannot
 ///    be driven without limit either.
 #[cfg(target_arch = "wasm32")]
 pub async fn receive(deps: hermet::Deps, _session: Option<hermet::Session>, form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
@@ -125,17 +96,9 @@ pub async fn receive(deps: hermet::Deps, _session: Option<hermet::Session>, form
 
     let bindings = deps.bindings();
     let (from, to) = (bindings.var("MAIL_FROM")?, bindings.var("MAIL_TO")?);
-    let now = worker::Date::now().as_millis() / 1000;
-    let db = bindings.d1(crate::bindings::LIMITS)?;
-    // The window's number is far below 2^53, so it is exact as a JS number
-    let reserved: Vec<Reserved> = db.prepare(RESERVE).bind(&[JsValue::from(to.as_str()), JsValue::from(window(now) as f64), JsValue::from(SENDS_PER_WINDOW)])?.all().await?.results()?;
-    if reserved.is_empty() {
-        return Err(Reject::RetryAfter(seconds_left(now)));
-    }
-    // Rows of windows long over are of no use. The window before this one is kept: a request that read the clock just
-    // before the hour may reserve in it after this runs, and without its row that reservation would start a new count
-    // of 1 in a window whose allowance was already used. If this fails, the next send removes them
-    let _ = db.prepare("DELETE FROM sends WHERE window < ?1").bind(&[JsValue::from(oldest_kept(now) as f64)])?.run().await;
+    // After the checks, so that input answered with 422 uses none of the number; before the send, so that the number
+    // holds whatever happens to the send. Counted per recipient: the inbox is what the number protects
+    deps.limit_exact(hermet::Limit::exact(crate::bindings::LIMITS, SENDS_PER_WINDOW, hermet::Per::Hour), &to).await?;
 
     let email = worker::SendEmailBuilder::builder(&from, &to, SUBJECT).text(&contact.text()).build();
     if let Err(error) = deps.email(crate::bindings::MAIL)?.send_with_builder(&email).await {
@@ -188,25 +151,10 @@ mod tests {
         assert!(!SUBJECT.contains(['\r', '\n']));
     }
 
+    /// The table of Hermet's exact limit is in the migrations, as Hermet gives it
     #[test]
-    fn the_window_and_the_seconds_left_in_it() {
-        assert_eq!((window(0), window(3599), window(3600)), (0, 0, 1));
-        assert_eq!((seconds_left(0), seconds_left(1), seconds_left(3599), seconds_left(3600)), (3600, 3599, 1, 3600));
-    }
-
-    /// A request that read the clock in the last second of a window still finds that window's row after the hour
-    #[test]
-    fn the_window_just_over_keeps_its_row() {
-        let (before, after) = (2 * WINDOW_SECONDS - 1, 2 * WINDOW_SECONDS);
-        assert!(oldest_kept(after) <= window(before));
-        assert_eq!((oldest_kept(0), oldest_kept(after), oldest_kept(3 * WINDOW_SECONDS)), (0, 1, 2));
-    }
-
-    /// The statement and the table of the migration name the same columns
-    #[test]
-    fn the_reservation_matches_the_table() {
-        let table = include_str!("../db/migrations/LIMITS/0001_sends.sql");
-        assert!(table.contains("PRIMARY KEY (recipient, window)") && RESERVE.contains("ON CONFLICT (recipient, window)"));
-        assert!(RESERVE.contains("WHERE count < ?3 RETURNING count"));
+    fn the_migration_makes_the_table_of_the_exact_limit() {
+        let migration = include_str!("../db/migrations/LIMITS/0002_hermet_limits.sql");
+        assert!(migration.contains(hermet::LIMITS_TABLE_SQL.trim()), "{migration}");
     }
 }

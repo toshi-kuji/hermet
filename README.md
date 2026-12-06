@@ -1471,7 +1471,7 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
 
 - The body is received as `application/json`; `body.json()` deserializes it into a `serde::Deserialize` type that you define.
 - Return `Json::new(value)`, where the value is a `serde::Serialize` type. `.set_cookie(…)` can attach a cookie. The response carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, and `Content-Type: application/json`.
-- To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `RetryAfter(seconds)` 429 with a `Retry-After` header (for a limit the site keeps itself and knows the end of), `Internal(e)` 500 (the reason goes only to the log). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
+- To reject a request, return a `Reject`: `BadRequest` 400, `Login` 401, `Forbidden` 403, `NotFound` 404, `TooManyRequests` 429, `RetryAfter(seconds)` 429 with a `Retry-After` header (for a limit whose end is known: `deps.limit_exact` returns it), `Internal(e)` 500 (the reason goes only to the log), `Unavailable` 503 (something the request needs does not answer now: `deps.limit_exact` returns it when D1 cannot count). Values may be added later (the enum is `#[non_exhaustive]`), so a `match` on a `Reject` in a site needs a `_ =>` arm; a `match` that lists every value does not compile.
 - **An input the form does not accept: `Reject::Invalid`, the page again, 422.** A form that saved something answers 303, so that a reload does not send it twice. A form that saved nothing has no such reason, and a redirect would lose what was typed. Its handler may answer with the page itself, the form holding the input and the reasons:
 
   ```rust
@@ -1618,13 +1618,13 @@ pub async fn receive(deps: Deps, _session: Option<Session>, form: FormData) -> R
 - **The restrictions of the binding are the firm line.** `destination_address` (one recipient) or `allowed_destination_addresses` (a list; a binding has one or the other, and setting both stops the build), and `allowed_sender_addresses`, are enforced by Cloudflare, whatever the site's code does. A form that notifies one inbox should be restricted to that inbox. Each address is checked when the configuration is evaluated: one bare address (`name@example.com`), not empty and not a placeholder.
 - **Keep what a visitor writes out of the addresses and the subject.** Cloudflare refuses a line break in an address (`E_VALIDATION_ERROR`). It keeps a line break in a subject inside the subject, so a subject cannot add a header; Hermet does not refuse or change it. With the recipient, the sender and the subject the site's own, a visitor's text reaches the body only.
 - **A refused message is an error with Cloudflare's `code`**, read with `worker::js_sys::Reflect::get(&error, &"code".into())`. The ones a site is likely to meet: `E_VALIDATION_ERROR` (an address that is not one, neither text nor html), `E_RECIPIENT_NOT_ALLOWED` (outside the binding's restrictions, or not a verified address while no sending domain is onboarded), `E_RECIPIENT_PLAN_RESTRICTED` (not a verified destination address, on a plan that sends to those only), `E_SENDER_NOT_VERIFIED` (outside `allowed_sender_addresses`), `E_SENDER_DOMAIN_NOT_AVAILABLE` (the sender's domain is not the account's, or not onboarded), `E_RATE_LIMIT_EXCEEDED` and `E_DAILY_LIMIT_EXCEEDED`. A message with no recipient at all is a `TypeError` without a code.
-- **A public form that sends email needs a limit of its own**, or anyone can fill the inbox and use up the account's allowance. `examples/contact` keeps a count in D1 (one row per recipient and hour of the clock, reserved in one statement that writes nothing once the limit is reached) and answers 429 with `Retry-After` at the limit (`Reject::RetryAfter`). In front of it, a brake at the form's entrance cuts a flood before D1 is asked (see [Limiting requests](#limiting-requests)).
+- **A public form that sends email needs a limit of its own**, or anyone can fill the inbox and use up the account's allowance. `examples/contact` holds 20 emails an hour with `deps.limit_exact`, which counts in D1 and answers 429 with `Retry-After` at the limit. In front of it, a brake at the form's entrance cuts a flood before D1 is asked (see [Limiting requests](#limiting-requests)).
 - **What the owner sets up at Cloudflare** (dashboard, Email Service): verify the destination address the site sends to; onboard the sender's domain for Email Sending, which adds DNS records to the zone (MX and SPF on a `cf-bounce` name, a DKIM record, and a `_dmarc` record if the zone has none). On Workers Free a site sends to verified destination addresses only; Workers Paid sends to any recipient. `hermet deploy` uploads the binding and does not check any of this: a missing piece shows as one of the codes above at the first send.
 - **Locally nothing is sent**: `hermet dev` keeps each message as a file (see [`hermet dev`](#development-workflow-with-or-without-wrangler)).
 
 ### Limiting requests
 
-A public form or API needs a brake: a contact form must not let one client flood the owner's inbox, and a login form must not be tried without end. Hermet uses Cloudflare's Rate Limiting binding for it.
+A public form or API needs a brake: a contact form must not let one client flood the owner's inbox, and a login form must not be tried without end. Hermet has two limiters for it, with different jobs: a brake, counted by Cloudflare's Rate Limiting binding, which slows a flood down, and an exact limit, counted in the site's D1, which holds a number. The brake comes first here; the exact limit is under [A number that holds](#a-number-that-holds-limitexact).
 
 ```rust
 // cloudflare.rs
@@ -1652,7 +1652,7 @@ pub async fn login(deps: Deps, _session: Option<Session>, form: FormData) -> Res
 }
 ```
 
-- **It is a brake, not a quota.** Cloudflare counts approximately and per location, and says itself that calls can exceed the limit. Measured on Cloudflare (2026-12-05, one key, every call answered by one location): with a limit of 3 per 60 seconds, 50 of 110 calls in 63 seconds passed; with a limit of 100 per 60 seconds, all of 520 calls in 7 seconds passed. So the binding slows a flood down, and a small number is not held by it. For a number that must hold ("20 emails in an hour"), count in D1, as `examples/contact` does.
+- **It is a brake, not a quota.** Cloudflare counts approximately and per location, and says itself that calls can exceed the limit. Measured on Cloudflare (2026-12-05, one key, every call answered by one location): with a limit of 3 per 60 seconds, 50 of 110 calls in 63 seconds passed; with a limit of 100 per 60 seconds, all of 520 calls in 7 seconds passed. So the binding slows a flood down, and a small number is not held by it. For a number that must hold ("20 emails in an hour"), use `Limit::exact`, below.
 - **A limit on the route: `.limit(Limit::brake(BINDING).per_client())` or `.per_route()`**, on `Form`, `Api::post` and `Api::get`. The Gate applies it after the Origin check and `only_for`, and for a POST after the checks of the body's size and type from the headers, before the body is read. A request over the limit gets 429 (plain text, no `Retry-After`: the binding says only whether a call passes) and the handler is not called. Several limits on one route are applied in the order written.
 - **What the count is kept for is always written**; a `Limit::brake(…)` without it does not compile as a limit.
   - `per_client()`: the user's ID when signed in, otherwise the connecting IP. The IP is read from `cf-connecting-ip`, which Cloudflare sets, and from no other header. Many people can share one IP, which is why this suits a loose brake and not a small number.
@@ -1662,6 +1662,54 @@ pub async fn login(deps: Deps, _session: Option<Session>, form: FormData) -> Res
 - **When the binding fails to answer, the request passes** and the error is logged. A brake is best effort; it does not close the form. A name that is not a Rate Limiting binding of the Worker is different: it is a mistake in the site (a misspelled plain name, say), and it answers 500 with the reason in the log, on a declared limit and in `deps.limit` alike, so that a limit that was written is never silently off. The generated constants (`hermet::bindings!()`) cannot be misspelled.
 - **Two bindings with the same namespace share their counts**, across Workers too. Give each binding its own namespace unless that is wanted. (`hermet dev` shares the counts of bindings with the same namespace and the same period.) The namespace, the limit and the period are checked when the configuration is evaluated.
 - **Locally the count is exact**: `hermet dev` counts in memory (see [`hermet dev`](#development-workflow-with-or-without-wrangler)). A test of the site's own flow can rely on it; what Cloudflare lets pass is seen after deploying.
+
+#### A number that holds (`Limit::exact`)
+
+"At most 10 emails an hour" cannot be promised with the brake. `Limit::exact` counts in the site's own D1, and the number holds.
+
+```rust
+// The manifest: a brake against floods first, then the number that must hold
+.form(Form::at("/signup", signup::receive)
+    .limit(Limit::brake(bindings::BRAKE).per_client())
+    .limit(Limit::exact(bindings::DB, 10, Per::Hour).per_route()))
+
+// A handler: after the input is checked, just before the work the number is there to hold
+pub async fn receive(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+    let contact = /* … checked input; Reject::Invalid (422) uses none of the number … */;
+    deps.limit_exact(Limit::exact(bindings::DB, 20, Per::Hour), &to).await?; // 429 with Retry-After at the limit
+    /* … send the email … */
+}
+```
+
+```sql
+-- db/migrations/DB/0002_hermet_limits.sql: the table of the count (hermet::LIMITS_TABLE_SQL), made by the site's migrations
+CREATE TABLE hermet_limits (
+  period INTEGER NOT NULL,
+  window INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  PRIMARY KEY (period, window, key)
+);
+```
+
+| | `Limit::brake` (Rate Limiting binding) | `Limit::exact` (D1) |
+|---|---|---|
+| Count | Approximate, per Cloudflare location | Exact |
+| Window | 10 or 60 seconds | Any: `Per::Minute`, `Per::Hour`, `Per::Day`, `Per::Seconds(n)` |
+| Cost | No storage | One write to D1 for each call that passes; a call at the limit writes nothing |
+| At the limit | 429 | 429 with `Retry-After`, the seconds to the end of the window |
+| When it cannot count | The request passes, and the error is logged | The request is refused with 503 |
+| Job | Cut a flood before it reaches D1 and the handler | Hold "10 emails an hour" |
+
+- **`Limit::exact(DB, limit, per)`**: at most `limit` calls with one key in each window, counted in the D1 database `DB` (the typed constant or a plain name). The statement that checks the count is the one that adds to it (`INSERT … ON CONFLICT DO UPDATE … WHERE count < limit RETURNING`), so two requests at once cannot both take the last place.
+- **As a limit on the route**: `.limit(Limit::exact(…).per_client())` or `.per_route()`, on `Form`, `Api::post` and `Api::get`, applied where a brake is (before the body is read) and in the order written. A request is counted once in each count: exact limits of one route that would share a count (the same database and window length, and both per client or both per route) are applied as one limit with the smallest number, at the place of the first. Write the brake first: a flood is then cut before it becomes a flood of reads and writes in D1. A number that must hold whatever the sender does is `per_route()`: a count per client is passed by changing the IP.
+- **As a call in the handler**: `deps.limit_exact(Limit::exact(…), key).await?`, on `Deps`. Use it when the number is for work that happens only after the input is accepted: a request answered with 422 then uses none of it. The key is used as written; calls with the same database, window length and key share one count.
+- **Windows are fixed.** `Per::Hour` is each hour of the clock (UTC, from :00), `Per::Day` each day from 00:00 UTC, `Per::Seconds(n)` each `n` seconds counted from the Unix epoch. Across the end of a window up to two windows' worth can pass in a short time: 10 just before the hour and 10 just after it.
+- **The answer at the limit is 429 with `Retry-After`** (plain text, `Cache-Control: no-store`), the seconds to the end of the window; from the call it is `Reject::RetryAfter`.
+- **When D1 does not answer, the request is refused**: 503 (`Reject::Unavailable` from the call), with the reason in the log. Letting it pass would do what the limit is there to stop. A missing table is such a failure: the log names `hermet::LIMITS_TABLE_SQL`.
+- **The table is the site's to make**, in the migrations of that database (`db/migrations/<BINDING>/`, applied by `hermet d1 migrate` and by `hermet dev`). The statement is above and in `hermet::LIMITS_TABLE_SQL`. One table serves every exact limit of the database.
+- **What the table holds**: one row per window and key that was used, with the SHA-256 of the key in place of the key (a key can be a user's ID, an IP address or a typed account). Rows of windows that are over are removed when a later call with the same window length is counted; the window just over is kept, for a request that read the clock before it ended.
+- **Locally it is the same count**: `hermet dev` gives the local D1, with the migrations applied. `examples/contact` holds its 20 emails an hour with the call.
 
 ### Webhooks
 
@@ -1902,7 +1950,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 
 #### `examples/shop`: a shop (product list, product pages, cart, members-only pages, offers by member type, login)
 
-[examples/shop/README.md](examples/shop/README.md). Production: https://hermet-shop-step1.zushi323.workers.dev
+[examples/shop/README.md](examples/shop/README.md). Production: [hermet-shop-step1.zushi323.workers.dev](https://hermet-shop-step1.zushi323.workers.dev)
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -1920,7 +1968,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 
 #### `examples/law`: a statute reader (shared data, favorites, audio, public text, webhooks, fonts)
 
-[examples/law/README.md](examples/law/README.md). Production: https://hermet-law.zushi323.workers.dev
+[examples/law/README.md](examples/law/README.md). Production: [hermet-law.zushi323.workers.dev](https://hermet-law.zushi323.workers.dev)
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -1945,7 +1993,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 #### `examples/min-form`: the smallest form site, the step after `hermet new`
 
-[examples/min-form/README.md](examples/min-form/README.md). Production: https://hermet-min-form.zushi323.workers.dev
+[examples/min-form/README.md](examples/min-form/README.md). Production: [hermet-min-form.zushi323.workers.dev](https://hermet-min-form.zushi323.workers.dev)
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -1961,9 +2009,9 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
 | The email binding, restricted to the owner's address and the site's sender, and the D1 of the count | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
-| The checks of the input, the email's text (the visitor's text in the body only), the time window | `src/contact.rs` | `HERMET_MODE=local cargo test -p hermet-contact` (8 tests) | CI, every push |
+| The checks of the input, the email's text (the visitor's text in the body only), the migration that makes the table of the exact limit | `src/contact.rs` | `HERMET_MODE=local cargo test -p hermet-contact` (6 tests) | CI, every push |
 | `Deps::email`: an accepted input sends one email and answers 303; a refused input (422) and a POST from another site (403) send none | `src/contact.rs` | `tests/local.py` | CI, every push (`hermet dev`, which keeps each email as a file) |
-| The count in D1: 20 emails in each hour of the clock, then 429 with `Retry-After` and no email (`Reject::RetryAfter`) | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | CI, every push |
+| `Deps::limit_exact`: 20 emails in each hour of the clock, counted in D1, then 429 with `Retry-After` and no email | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | CI, every push |
 | The brake at the form's entrance (`Form::limit`, `Limit::brake(BRAKE).per_client()`): past it, 429 without `Retry-After` before the body is read | `cloudflare.rs`, `src/manifest.rs` | `tests/local.py` | CI, every push (`hermet dev`, which counts exactly) |
 
 #### `examples/status`: a Hermet demo on Cloudflare's public status data
@@ -1979,7 +2027,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 #### `examples/knowledge-base`: a knowledge base (articles, tag pages, search, your posts as CSV)
 
-[examples/knowledge-base/README.md](examples/knowledge-base/README.md). Production: https://hermet-knowledge-base.zushi323.workers.dev
+[examples/knowledge-base/README.md](examples/knowledge-base/README.md). Production: [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev)
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -2284,13 +2332,13 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/guide` | Static generation sample (render program in a package of its own) |
 | `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
-| `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by a count in D1 and a Rate Limiting brake at the form's entrance |
+| `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
 | `examples/offline` | Test site for the site's Service Worker (`tests/offline.cjs`; deployed only to check it on Cloudflare) |
 | `examples/search` | Test site for a render package of its own with JavaScript: a Client Island and a module made at build time (`tests/search.cjs`; never deployed) |
-| `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` (https://hermet.build) |
+| `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` to [hermet.build](https://hermet.build) |
 | `docs/verification.md` | Verification records and edge-case rules |
 | `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand, and publishes the crates and the website. The version is read from `crates/hermet-cli/Cargo.toml`; one that is typed must be the same (the steps, and where the version is written, are at the top of the file) |
 | `.github/workflows/release-checks.yml` | On a pull request that changes the version: the checks the Release workflow runs before the tag (every place names the version, the tag does not exist yet, the lock files match, the crates can be packaged), from the same script, `.github/scripts/release-checks.sh`. Nothing is released |

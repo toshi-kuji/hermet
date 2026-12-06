@@ -69,7 +69,7 @@ node tests/form-redirect.cjs       # external form redirects (form_redirects): C
 node tests/webhook-or-only.cjs
 ```
 
-Production: https://hermet-law.zushi323.workers.dev (one D1 database, `hermet-law-data`: the statutes and the users' data are tables in it; the session KV is separate from the shop's)
+Production: [hermet-law.zushi323.workers.dev](https://hermet-law.zushi323.workers.dev) (one D1 database, `hermet-law-data`: the statutes and the users' data are tables in it; the session KV is separate from the shop's)
 
 The tables are the files of `db/migrations/DB/` (`hermet d1 migrate DB`; the deploy workflow checks that none is left to apply; the statutes' text, `db/law-kenpo.sql`, is data and is loaded apart). Production's tables were made by hand before there were migration files, so its two files were recorded as applied without being run (`hermet d1 migrate DB --mark-applied`, 2026-11-28: the twelve tables and indexes were the same in the database as in the files).
 
