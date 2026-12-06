@@ -2,7 +2,7 @@
 
 The smallest form site, the step after `hermet new`: a contact page, its form, and a thank-you page. Nothing is stored.
 
-Try it: **https://hermet-min-form.zushi323.workers.dev** (send the form and the browser goes to `/thanks` with a 303).
+Try it: <https://hermet-min-form.zushi323.workers.dev> (send the form and the browser goes to `/thanks` with a 303).
 
 | File | What it is |
 |---|---|
