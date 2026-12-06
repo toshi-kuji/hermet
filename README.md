@@ -12,7 +12,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
-- [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -791,7 +791,7 @@ pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ProductV
   db.batch(vec![/* INSERT INTO articles …, UPDATE posts SET status = 'published' … */]).await?;   // one transaction
   deps.purge(&[Purge::Tag("articles".into())]).await?;
   ```
-  `bindings()` refuses two things only: the session KV (use `deps.sessions()`) and webhook signing secrets.
+  `bindings()` refuses three things only: the session KV (use `deps.sessions()`), webhook signing secrets, and the secret of a login flow (`EmailLogin::secret`).
 - **What Hermet guards here, and what it leaves to the site.** A page's Load receives no session and can only `SELECT`: one visitor's data cannot get into HTML that is cached for everyone, and nothing is written while a page renders. Which tables a Load reads, and which entry points may write which data, are the site's code to decide and its tests to check, as in any application. (Until 2026-11-28 `bindings()` refused a declared D1 or KV, "so that code that handles user input cannot write data served to everyone", and only the scheduled job could write them. That forced two databases on every site, no transaction across them, and publishing through a job, to prevent what a site decides for itself. A site that wants its public data in a database of its own can still have two.)
 
 A Load can also read a KV namespace declared with `App::shared_kv`. `Shared` only reads it:
@@ -1397,6 +1397,109 @@ pub async fn load(_shared: Shared, _params: RouteParams, member: Member) -> Resu
 
 - `per_member` can be used only together with `only_for`. Write `Page::at(…).only_for([…]).cache(…)` in that order; without `only_for` you cannot reach `.cache()` (a compile error).
 - Only the member type name reaches the Renderer entrypoint, never the `User`. Per-user content goes in Server Islands.
+
+### Logging in with a code sent by email
+
+Hermet has no login by password. A site that wants one checks the password in its own form handler and calls `sessions().start(…)`; it then also owns the choice of hash under a Worker's CPU limit, the limit on guesses and the flow for a forgotten password. What Hermet provides is logging in with a one-time code sent by email, with no password stored:
+
+1. the visitor gives an email address in a form;
+2. the site sends a code of six digits to that address;
+3. the visitor types the code into a second form, and a session starts.
+
+A code typed into a form, and not a link in the email: a link is opened by mail scanners before the person sees it, and by a mail app's own browser, where the session would start in the wrong place.
+
+```rust
+// The manifest. The login flow is a set of routes: the two pages the site gives (GET /login, GET /login/code),
+// and the form behind each (POST /login, POST /login/code), which Hermet adds and runs
+App::new(hermet::generated!())
+    .sessions(Sessions::kv(SESSIONS).members([MEMBER]))
+    .login("/login")                                   // guests are sent here when a page requires login
+    .email_login(
+        EmailLogin::new(DB, MAIL)                      // the D1 of the requests, the binding that sends
+            .secret("LOGIN_KEY")                       // a secret of the Worker
+            .from_var("LOGIN_FROM")                    // the variable that holds the sender's address
+            // The page with the field `email`, and fn(&str, Option<&LocalUrl>) -> InvalidPage: not an address (422)
+            .ask(Page::at("/login", pages::login::load).until_deploy(), pages::login::refused)
+            // The page with the field `code`, and fn(CodeRefused) -> InvalidPage: wrong, or gone (422)
+            .code(Page::at("/login/code", pages::code::load).until_deploy(), pages::code::refused)
+            .message(members::message)                 // fn(&LoginCode) -> LoginMessage: subject and text
+            .member(members::of)                       // async fn(Deps, String) -> Result<LoggedIn, Reject>
+            .then("/account")                          // where a logged-in visitor goes
+            .limit(Limit::brake(BRAKE).per_client()),  // at the entrance of both forms
+    )
+
+// The email
+pub fn message(code: &LoginCode) -> LoginMessage {
+    LoginMessage::new("Your login code", format!("Your code:\n\n{}\n\nIt can be used once, for {} minutes.\n", code.digits(), code.minutes()))
+}
+
+// Who an address is, asked once the code sent to it was typed
+pub async fn of(deps: Deps, address: String) -> Result<LoggedIn, Reject> {
+    let id = /* … the member row of the address; a site anyone may join makes it here … */;
+    Ok(LoggedIn::new(User { id }, MEMBER).value("address", &address))
+}
+```
+
+```sql
+-- db/migrations/DB/0003_hermet_logins.sql: the tables of the requests (hermet::LOGIN_TABLES_SQL).
+-- The database also needs the table of the exact limit (hermet::LIMITS_TABLE_SQL)
+CREATE TABLE hermet_logins (
+  id TEXT PRIMARY KEY,
+  address TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  tries INTEGER NOT NULL,
+  next TEXT
+);
+CREATE TABLE hermet_login_answers (
+  login TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  mac TEXT NOT NULL,
+  PRIMARY KEY (login, kind)
+);
+```
+
+**What the two forms do**
+
+- **`POST` to the first form, with `email`.** What was typed is trimmed and put in lower case. If it does not have the shape of an address, the site's page is shown again (422, the function given to `ask`, with what was typed and the `next` that was sent, when that is a same-site path). Otherwise Hermet stores a login request in D1, sends the code, and sends the browser (303) to the second page, with a cookie that holds the request's ID (`__Host-hermet-login`: HttpOnly, Secure, SameSite=Lax, as long as the code lasts). A field `next` with a same-site path is where the visitor goes after logging in, in place of `then`; anything else in it is not used. A guest sent to the login page from a members-only page has that page in the query (`?next=`): the page's form sends it on in a hidden field, and the page shown again puts back the one it was given (`examples/login`, `src/pages/login.html`).
+- **`POST` to the second form, with `code`.** Spaces and hyphens in it are dropped. The right code ends the request; then the site's function (`member`) says who the address is, Hermet starts the session (`sessions().start`) and sends the browser to `next` or `then`. Otherwise the site's page is shown again (422, the function given to `code`): `CodeRefused::Wrong` when the code is not the one that was sent, `CodeRefused::Gone` when there is no code to answer any more (it expired, it was used, too many wrong codes were typed, or this browser did not ask for one).
+- Both are forms like any other: the Gate checks the Origin first, and the limits given with `.limit(…)` are applied before the body is read.
+
+**The two pages**
+
+- `ask` and `code` each take a page and the function for the page shown again. The page answers `GET`, and its form sends `POST` to the page's own path: the path is written once, and `.email_login(…)` adds both routes. The pages are not written again with `.page(…)`.
+- Both are needed. An `EmailLogin` without `ask` or without `code` is another type, which `.email_login(…)` does not take (a compile error).
+- A page of the flow must be one a guest can open, at one path. A path with `{param}`, or a page with `only_for`, stops when the manifest is built: every request answers 500 with the reason in the log, from the first request in `hermet dev`.
+- `.login(…)` stays a line of its own. It says where a guest who opens a members-only page is sent, which is the first page here and can be another page (one that offers several ways to log in).
+
+**What holds**
+
+- **A code is used once and expires.** The statement that uses a request removes it: of two right answers at the same moment, one logs in. A code lasts 10 minutes (`.minutes(n)`, from 1 to 60).
+- **Wrong codes are counted exactly, three ways.** One request takes 5 answers (`LOGIN_CODE_TRIES`); the statement that counts an answer is the one that checks the number. Wrong codes are also counted for the address and for the client (the connecting IP), 10 in each hour of the clock (`LOGIN_WRONG_PER_HOUR`, with `Limit::exact`). Past any of the three the code is gone and the visitor asks for a new one. Something that is not six digits is not an answer and is not counted.
+- **At most 5 codes are sent to one address in each hour** (`LOGIN_CODES_PER_HOUR`). The next request gets 429 with `Retry-After`, for every address alike. With the 5 answers per code, that bounds the guesses at one address's codes.
+- **The answer does not say whether an address is a member.** The first form does the same work for every address: a request, a code, the same answer. The site's function is called only once the code of the address was typed, so "this address is not a member" is said only to someone who reads the address's mail. A site by invitation answers `Err(Reject::Forbidden)` there, or `Err(Reject::Invalid(…))` with a page of its own.
+- **The code is not kept as it was sent.** D1 holds an HMAC-SHA256 of the code under the Worker's secret, and the SHA-256 of the ID in the cookie. Six digits are a million values, so a plain hash would be undone at once; with the secret outside the database, the database alone cannot be used to log in. The address of a request is in D1 as text until the request ends.
+- **`hermet dev` shows the code.** It sends no email and keeps each one as a file (see [`hermet dev`](#development-workflow-with-or-without-wrangler)), so a person or a test reads the code there.
+
+**What a site sets up**
+
+- **The D1 tables**, in the migrations of the database (`db/migrations/<BINDING>/`): the two above (`hermet::LOGIN_TABLES_SQL`) and the table of the exact limit (`hermet::LIMITS_TABLE_SQL`). A missing table answers 500 (503 for the count), with the name of the constant in the log.
+- **The secret**, a long random value: `hermet secret put LOGIN_KEY` after the first deploy, and a line of `.dev.vars` locally. Until it is there, or while it is empty, both forms answer 500. Changing it ends the requests that are open. Only Hermet reads it: `bindings().secret(…)` and `var(…)` refuse its name in the site's code (forms, APIs, Server Islands, middleware, the scheduled job), as they do a webhook's signing secret, so a handler cannot give it away.
+- **The email binding**, one that may send to any address: `bindings::send_email().allowed_sender_addresses([from])`, without `destination_address`. And the sender's address in a variable.
+- **A brake at the entrance** (`.limit(Limit::brake(BRAKE).per_client())`), so that a flood is cut before D1 and before the sender.
+- **Every part of the declaration is needed**: the two pages by the type (above); for the rest, `App::email_login` stops the Worker at startup and names what is missing. So are sessions (`App::sessions`): without them both forms answer 500 with the reason in the log, before a code is counted, sent or used.
+
+**What it costs**
+
+- **Locally, nothing.** `hermet dev` sends none of the emails, so the whole flow can be built and tested with no plan and no sending set up.
+- **Deployed, the Workers Paid plan.** A site whose members are the public sends to any address. Cloudflare's Email Sending does that on the Workers Paid plan, and it is in beta. On the free plan a Worker sends only to the account's verified destination addresses, which is not enough for members. The sender's domain is onboarded for Email Sending (see [Sending email](#sending-email)).
+
+**What it does not do**
+
+- Someone who knows a member's address can use up that address's 5 codes of the hour; the member then logs in in the next hour. The brake slows one client down. It does not stop this.
+- A new request does not end the earlier ones of the same address: each lasts its 10 minutes.
+- The address is compared in lower case, so `Ada@example.com` and `ada@example.com` are one member.
+
+`examples/login` is the whole flow.
 
 ### Redirecting by user preference
 
@@ -2016,6 +2119,19 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | `Deps::limit_exact`: 20 emails in each hour of the clock, counted in D1, then 429 with `Retry-After` and no email | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | CI, every push |
 | The brake at the form's entrance (`Form::limit`, `Limit::brake(BRAKE).per_client()`): past it, 429 without `Retry-After` before the body is read | `cloudflare.rs`, `src/manifest.rs` | `tests/local.py` | CI, every push (`hermet dev`, which counts exactly) |
 
+#### `examples/login`: logging in with a code sent by email
+
+[examples/login/README.md](examples/login/README.md). Not deployed as a demo: sending to any address needs Email Sending on the Workers Paid plan.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| The email binding that may send to any address, from the site's sender only; the key of the codes is not in the configuration | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
+| The email's text; the migrations make the tables Hermet needs (`LOGIN_TABLES_SQL`, `LIMITS_TABLE_SQL`) | `src/members.rs`, `db/migrations/DB/` | `HERMET_MODE=local cargo test -p hermet-login` (2 tests) | CI, every push |
+| `App::email_login`: an address gets a code by email and the request's cookie; the right code starts a session and the page for members opens; a member is made the first time | `src/manifest.rs`, `src/members.rs` | `tests/local.py` | CI, every push (`hermet dev`, which keeps each email as a file) |
+| A code is used once; without the request's cookie, with a wrong code or from another site nobody is logged in; `next` takes a same-site path only | `src/manifest.rs` | `tests/local.py` | CI, every push |
+| The counts: 5 answers to a request, 10 wrong codes an hour for a client, 5 codes an hour to an address (then 429 with `Retry-After`) | `src/manifest.rs`, `db/migrations/DB/` | `tests/local.py` | CI, every push |
+| A member and a new address get the same answer from the first form; the local database holds no code | `src/manifest.rs` | `tests/local.py` | CI, every push |
+
 #### `examples/status`: a Hermet demo on Cloudflare's public status data
 
 Not a status page: it is updated once a week; for Cloudflare's actual status see [cloudflarestatus.com](https://www.cloudflarestatus.com/). [examples/status/README.md](examples/status/README.md)
@@ -2335,6 +2451,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
+| `examples/login` | Logging in with a one-time code sent by email, with no password stored (`EmailLogin`), and a page for members only |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |

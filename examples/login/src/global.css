@@ -1,0 +1,95 @@
+/* Material Design 3 (M3), written as CSS: the baseline color scheme (light and dark), its type scale and shapes, and the
+   components this site uses (small top app bar, outlined text fields, filled and outlined buttons, an outlined card).
+   No Material library and no font files: Roboto where the device has it, the system font otherwise. */
+:root {
+  color-scheme: light dark;
+  --md-primary: #6750a4;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #eaddff;
+  --md-on-primary-container: #21005d;
+  --md-surface: #fef7ff;
+  --md-on-surface: #1d1b20;
+  --md-on-surface-variant: #49454f;
+  --md-surface-container-low: #f7f2fa;
+  --md-surface-container: #f3edf7;
+  --md-outline: #79747e;
+  --md-outline-variant: #cac4d0;
+  --md-error: #b3261e;
+  --md-font: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --md-primary: #d0bcff;
+    --md-on-primary: #381e72;
+    --md-primary-container: #4f378b;
+    --md-on-primary-container: #eaddff;
+    --md-surface: #141218;
+    --md-on-surface: #e6e0e9;
+    --md-on-surface-variant: #cac4d0;
+    --md-surface-container-low: #1d1b20;
+    --md-surface-container: #211f26;
+    --md-outline: #938f99;
+    --md-outline-variant: #49454f;
+    --md-error: #f2b8b5;
+  }
+}
+* { box-sizing: border-box; }
+/* Body large */
+body { margin: 0; background: var(--md-surface); color: var(--md-on-surface); font: 400 16px/24px var(--md-font); letter-spacing: 0.5px; }
+
+/* Small top app bar */
+.top-app-bar { height: 64px; display: flex; align-items: center; padding: 0 16px; background: var(--md-surface-container); }
+.top-app-bar h1 { margin: 0; font: 400 22px/28px var(--md-font); letter-spacing: 0; } /* Title large */
+
+main { max-width: 600px; margin: 0 auto; padding: 24px 16px 48px; }
+h2 { margin: 0 0 8px; font: 400 24px/32px var(--md-font); letter-spacing: 0; } /* Headline small */
+.supporting { margin: 0 0 24px; color: var(--md-on-surface-variant); font-size: 14px; line-height: 20px; letter-spacing: 0.25px; } /* Body medium */
+
+/* Outlined text field: a placeholder of one space lets the label float with :placeholder-shown */
+.text-field { position: relative; margin: 0 0 24px; }
+.text-field input, .text-field textarea {
+  display: block; width: 100%; margin: 0; padding: 16px; border: 1px solid var(--md-outline); border-radius: 4px;
+  background: transparent; color: var(--md-on-surface); font: inherit; letter-spacing: inherit; caret-color: var(--md-primary);
+}
+.text-field input { height: 56px; }
+.text-field textarea { min-height: 144px; resize: vertical; }
+.text-field label {
+  position: absolute; left: 12px; top: 16px; padding: 0 4px; background: var(--md-surface); color: var(--md-on-surface-variant);
+  pointer-events: none; transition: top 0.15s, font-size 0.15s, color 0.15s;
+}
+.text-field input:hover, .text-field textarea:hover { border-color: var(--md-on-surface); }
+.text-field input:focus, .text-field textarea:focus { outline: none; border: 2px solid var(--md-primary); padding: 15px; }
+.text-field :is(input, textarea):is(:focus, :not(:placeholder-shown)) + label { top: -8px; font-size: 12px; line-height: 16px; letter-spacing: 0.4px; }
+.text-field :is(input, textarea):focus + label { color: var(--md-primary); }
+.text-field :is(input, textarea):user-invalid { border-color: var(--md-error); }
+.text-field :is(input, textarea):user-invalid + label { color: var(--md-error); }
+
+/* Buttons: label large, full corner radius, 40px high */
+.button {
+  display: inline-flex; align-items: center; justify-content: center; height: 40px; padding: 0 24px; border-radius: 20px;
+  font: 500 14px/20px var(--md-font); letter-spacing: 0.1px; text-decoration: none; cursor: pointer;
+}
+.button.filled { border: 0; background: var(--md-primary); color: var(--md-on-primary); }
+.button.filled:hover { box-shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 1px 3px 1px rgb(0 0 0 / 15%); }
+.button.outlined { border: 1px solid var(--md-outline); background: transparent; color: var(--md-primary); }
+.button:focus-visible { outline: 3px solid var(--md-primary); outline-offset: 2px; }
+.button:disabled { background: color-mix(in srgb, var(--md-on-surface) 12%, transparent); color: color-mix(in srgb, var(--md-on-surface) 38%, transparent); box-shadow: none; cursor: default; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin: 0; }
+
+/* Outlined card (the review, the thank-you message) */
+.card { margin: 0 0 24px; padding: 16px; border: 1px solid var(--md-outline-variant); border-radius: 12px; background: var(--md-surface); }
+.card h2 { font: 500 16px/24px var(--md-font); letter-spacing: 0.15px; } /* Title medium */
+.card h2:focus { outline: none; }
+.card dl { margin: 0 0 16px; }
+.card dt { margin-top: 12px; color: var(--md-on-surface-variant); font: 500 12px/16px var(--md-font); letter-spacing: 0.5px; } /* Label medium */
+.card dd { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.card p { margin: 0 0 16px; }
+.card .actions { margin: 0; }
+
+/* The form shown again when the server refuses the input (422): a note above the fields, the reason under its field */
+.notice { border: 1px solid #b3261e; border-left-width: 4px; border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; }
+.field-error { color: #b3261e; margin: -8px 0 16px; font-size: 0.92rem; }
+@media (prefers-color-scheme: dark) {
+  .notice { border-color: #f2b8b5; }
+  .field-error { color: #f2b8b5; }
+}

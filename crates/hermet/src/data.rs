@@ -48,17 +48,24 @@ pub fn is_shared(name: &str, shared: &[&str]) -> bool {
 /// - Webhook signing secrets (the secret names given to `Verify`): only Hermet reads them, to verify signatures. Ordinary handlers,
 ///   middleware, and the webhook handler itself cannot read them, so a leak cannot be used to forge notifications (2026-11-21)
 ///
+/// - The secret of a login flow (`EmailLogin::secret`): only Hermet reads it, for what is stored of the codes. With
+///   it and the database, every code that is open could be worked out; a handler or a Server Island that cannot read
+///   it cannot give it away
+///
 /// A D1 or KV the Renderer reads (`App::shared_d1`, `App::shared_kv`) is not refused (2026-11-28): forms, APIs, Server
 /// Islands, webhooks and middleware read and write it like any other. Until then it was, so that "code that carries user
 /// input cannot write data served to everyone"; that made every site keep two databases and publish through a scheduled
 /// job, to prevent what is the site's to decide. What keeps one visitor's data out of the shared HTML is that a page's
 /// load receives no session and can only SELECT.
-pub fn binding_refusal(name: &str, sessions_kv: Option<&str>, webhook_secrets: &[&str]) -> Option<String> {
+pub fn binding_refusal(name: &str, sessions_kv: Option<&str>, webhook_secrets: &[&str], login_secrets: &[&str]) -> Option<String> {
     if sessions_kv == Some(name) {
         return Some(format!("{name} is the session store and cannot be used here (use Deps::sessions)"));
     }
     if webhook_secrets.contains(&name) {
         return Some(format!("{name} is a webhook signing secret and cannot be read here (Hermet verifies the signature)"));
+    }
+    if login_secrets.contains(&name) {
+        return Some(format!("{name} is the secret of the login flow and cannot be read here (Hermet reads it for the codes)"));
     }
     None
 }
@@ -80,18 +87,22 @@ mod tests {
         use super::binding_refusal as refuse;
         let secrets = ["STRIPE_WEBHOOK_SECRET", "STRIPE_WEBHOOK_SECRET_OLD"];
         // The databases and KVs the Renderer reads are the site's to use (2026-11-28: no longer refused)
-        assert_eq!(refuse("CATALOG", Some("SESSIONS"), &secrets), None);
-        assert_eq!(refuse("NOTICES", Some("SESSIONS"), &secrets), None);
-        assert!(refuse("SESSIONS", Some("SESSIONS"), &secrets).unwrap().contains("session store"));
+        assert_eq!(refuse("CATALOG", Some("SESSIONS"), &secrets, &[]), None);
+        assert_eq!(refuse("NOTICES", Some("SESSIONS"), &secrets, &[]), None);
+        assert!(refuse("SESSIONS", Some("SESSIONS"), &secrets, &[]).unwrap().contains("session store"));
         // Neither the first secret nor one added with .or can be read
         for name in secrets {
-            assert!(refuse(name, Some("SESSIONS"), &secrets).unwrap().contains("webhook signing secret"), "{name}");
+            assert!(refuse(name, Some("SESSIONS"), &secrets, &[]).unwrap().contains("webhook signing secret"), "{name}");
         }
         // Other secrets (admin name, external API keys, etc.) can be read. Names are case-sensitive (same as Workers bindings)
-        assert_eq!(refuse("ADMIN_NAME", Some("SESSIONS"), &secrets), None);
-        assert_eq!(refuse("stripe_webhook_secret", Some("SESSIONS"), &secrets), None);
-        assert_eq!(refuse("sessions", Some("SESSIONS"), &secrets), None);
-        assert_eq!(refuse("STRIPE_WEBHOOK_SECRET", None, &[]), None);
+        assert_eq!(refuse("ADMIN_NAME", Some("SESSIONS"), &secrets, &[]), None);
+        assert_eq!(refuse("stripe_webhook_secret", Some("SESSIONS"), &secrets, &[]), None);
+        assert_eq!(refuse("sessions", Some("SESSIONS"), &secrets, &[]), None);
+        assert_eq!(refuse("STRIPE_WEBHOOK_SECRET", None, &[], &[]), None);
+        // The secret of a login flow cannot be read; the same name without the flow can
+        assert!(refuse("LOGIN_KEY", Some("SESSIONS"), &secrets, &["LOGIN_KEY"]).unwrap().contains("login flow"));
+        assert_eq!(refuse("LOGIN_KEY", Some("SESSIONS"), &secrets, &[]), None);
+        assert_eq!(refuse("ADMIN_NAME", Some("SESSIONS"), &secrets, &["LOGIN_KEY"]), None);
     }
 
     #[test]
