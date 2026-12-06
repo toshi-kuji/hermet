@@ -17,7 +17,7 @@ name: CI
 # When it runs (2026-11-23, to cut usage time): not on pushes or PRs that change only files unrelated to these checks.
 # Unrelated: docs (README.md and so on; but the body text in examples/guide/content is input to the guide's generation, so it counts),
 # and other workflows. Two things under .github do count: ci.yml itself and .github/actions. release.yml is read by
-# publish-crates.test.sh, and a change to it alone is checked by release-steps.yml, which runs that one test (from
+# publish-crates.test.sh and release-checks.test.sh, and a change to it alone is checked by release-steps.yml, which runs those two tests (from
 # 2026-12-02 to 2026-12-05 release.yml was in the lists below, and a change to it ran all three jobs here).
 # The website (website/) is a site of its own, built by website.yml (with the crates of the same commit): a change there alone runs none of these.
 # Manual runs (workflow_dispatch) always run everything.
@@ -100,6 +100,8 @@ jobs:
         run: cargo test --locked
       - name: The script that publishes the crates at a release (against a stand-in for crates.io and for cargo)
         run: bash .github/scripts/publish-crates.test.sh
+      - name: The checks before the tag of a release (on copies of the files that name the version)
+        run: bash .github/scripts/release-checks.test.sh
       - name: cargo test (CLI, separate workspace)
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
       - name: cargo test (hermet-build with the experimental feature experimental-island-bundle; used by the shop in production; plan 9.2)
