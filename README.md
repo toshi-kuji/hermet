@@ -2046,7 +2046,7 @@ node crates/hermet/tests/v11_browser.cjs /tmp/v11.jsonl   # requires Playwright
 Each sample's README explains how to run, test, and deploy it. The tables below go from a feature to the code that implements it and to the check that shows it works, and say where that check runs, so you can pick one you can repeat:
 
 - **CI, every push**: the `test` job of `.github/workflows/ci.yml`, when the workflow starts: a push that changes only documentation (`*.md`, such as this README) does not start it. `cargo test` there covers `crates/*` and the CLI.
-- **CI, manual and PR**: the `shop` and `guide` jobs of the same workflow, on manual runs (`workflow_dispatch`) and pull requests only (not on pushes, to save Actions minutes).
+- **CI, manual and PR**: the other jobs of the same workflow (`guide`, `samples`, `browser`, `generator`, `deploy_mock`), on manual runs (`workflow_dispatch`) and pull requests only (not on pushes, to save Actions minutes).
 - **Deploy workflow**: `docs/ci-examples/deploy-<sample>.yml`, the manual workflow that sample is deployed with. It runs the sample's tests and build before deploying. It is kept in this repository as an example to copy and is not run from it ([docs/ci-examples](docs/ci-examples/README.md)).
 - **Local**: by hand on your machine (`cargo test`, or Node.js and Playwright against `hermet dev` or `wrangler dev`). Browser tests of the shop and the law sample also take a deployed URL.
 - **Production, by hand**: run once against the deployed Worker (dates are when it was done).

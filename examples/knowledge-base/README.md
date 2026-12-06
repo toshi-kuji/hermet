@@ -180,7 +180,7 @@ hermet build                                                       # back to the
 - An API whose handler returns `Reject::Invalid` (a form's answer, with a page) answers a bare 422: none of the page.
 - Checked locally 2026-11-28 (21 checks passed).
 
-CI runs the first two of the writing checks and `tests/only-for.py` in its manual runs and on pull requests (`.github/workflows/ci.yml`, the job that builds the samples).
+CI runs the first two of the writing checks and `tests/only-for.py` in its manual runs and on pull requests (`.github/workflows/ci.yml`, the job `samples`).
 
 Checked on [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev) (2026-11-28, after d3b4d57 was deployed, the build with one
 database; `tests/http.py` 42 checks, `tests/browser.cjs` 13, all passed; first after 36f8bd3). The
