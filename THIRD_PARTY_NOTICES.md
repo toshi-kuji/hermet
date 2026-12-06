@@ -5,7 +5,7 @@ are not listed here: Cargo fetches them, with their own licenses, and none of th
 
 ## workers-sdk (Wrangler and Miniflare)
 
-- https://github.com/cloudflare/workers-sdk
+- [github.com/cloudflare/workers-sdk](https://github.com/cloudflare/workers-sdk)
 - License: MIT OR Apache-2.0 (used here under the MIT license below)
 - Used: `hermet dev` runs a site on workerd without Wrangler, with stand-ins of its own for what Wrangler's local mode
   provides: public files (`crates/hermet-cli/src/dev/front.js`), D1 (`d1.js`), KV (`kv.js`) and R2 (`r2.js`). They were
@@ -45,7 +45,7 @@ DEALINGS IN THE SOFTWARE.
 
 ## mime
 
-- https://github.com/broofa/mime
+- [github.com/broofa/mime](https://github.com/broofa/mime)
 - License: MIT
 - Used: the table of file extensions and their types (`crates/hermet-cli/src/mime_table.rs`), generated from the table
   of mime 4.0.7 as bundled in Wrangler 4.162.0, so that a public file gets the same type as with Wrangler.
@@ -76,21 +76,21 @@ SOFTWARE.
 
 ## workerd
 
-- https://github.com/cloudflare/workerd
+- [github.com/cloudflare/workerd](https://github.com/cloudflare/workerd)
 - License: Apache-2.0
 - Not in this repository and not redistributed: `hermet dev` downloads the pinned workerd package from the npm
   registry to the user's cache folder and checks its SHA-256 (`crates/hermet-cli/src/workerd.rs`).
 
 ## Geist
 
-- https://github.com/vercel/geist-font
+- [github.com/vercel/geist-font](https://github.com/vercel/geist-font)
 - License: SIL Open Font License 1.1 (`website/licenses/Geist-OFL.txt`)
 - Used: the website serves the font. `website/static/fonts/geist-latin-wght-normal.woff2` is the latin subset of the
   variable font, taken from the `@fontsource-variable/geist` 5.3.0 package, unchanged.
 
 ## IBM Plex Mono
 
-- https://github.com/IBM/plex
+- [github.com/IBM/plex](https://github.com/IBM/plex)
 - License: SIL Open Font License 1.1 (`website/licenses/IBM-Plex-Mono-OFL.txt`)
 - Used: the website serves the font. `website/static/fonts/ibm-plex-mono-latin-400-normal.woff2` and
   `ibm-plex-mono-latin-500-normal.woff2` are the latin subsets of two weights, taken from the
@@ -101,7 +101,7 @@ SOFTWARE.
 
 ## uPlot
 
-- https://github.com/leeoniya/uPlot
+- [github.com/leeoniya/uPlot](https://github.com/leeoniya/uPlot)
 - License: MIT (`examples/client-loading/licenses/uplot.txt`)
 - Used: the test site `examples/client-loading` draws a chart with it. `examples/client-loading/src/modules/uplot.js`
   is the library's ES module build, v1.6.32.

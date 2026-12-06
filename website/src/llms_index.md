@@ -8,18 +8,30 @@ Hermet is an early prototype and its API will change. The guide below is for peo
 
 ## Reference
 
-- [README](https://github.com/toshi-kuji/hermet/blob/main/README.md): The full rules of every feature, including the ones the guide leaves out: webhooks, middleware, scheduled jobs, `redirect_with`, trusted HTML, audio and video, the settings in `cloudflare.rs`.
-- [The whole guide in one file](https://hermet.build/llms-full.txt): Every chapter above as one Markdown file, for reading the guide in a single request.
-- [Guide front page](https://hermet.build/guide): The contents of the guide as a web page.
-- [Questions and answers](https://hermet.build/faq): Short answers to single questions: what Hermet is for, how the cache and the Islands work, and the tools it needs.
+- README: https://github.com/toshi-kuji/hermet/blob/main/README.md
+  The full rules of every feature, including the ones the guide leaves out: webhooks, middleware, scheduled jobs, `redirect_with`, trusted HTML, audio and video, the settings in `cloudflare.rs`.
+- The whole guide in one file: https://hermet.build/llms-full.txt
+  Every chapter above as one Markdown file, for reading the guide in a single request.
+- Guide front page: https://hermet.build/guide
+  The contents of the guide as a web page.
+- Questions and answers: https://hermet.build/faq
+  Short answers to single questions: what Hermet is for, how the cache and the Islands work, and the tools it needs.
 
 ## Samples
 
-- [examples/min-form](https://github.com/toshi-kuji/hermet/tree/main/examples/min-form): The smallest form site, the step after `hermet new`: a contact page, the form's handler and a thank-you page. No storage.
-- [examples/contact](https://github.com/toshi-kuji/hermet/tree/main/examples/contact): A contact form that notifies the owner by email: the email binding restricted to one inbox, an exact limit in D1 on how many emails are sent (`Limit::exact`), and a Rate Limiting brake at the form's entrance.
-- [examples/knowledge-base](https://github.com/toshi-kuji/hermet/tree/main/examples/knowledge-base): Cached articles, search with a Client Island and a GET API, a download that needs login, and posting with an editor's review.
-- [examples/status](https://github.com/toshi-kuji/hermet/tree/main/examples/status): Pages rendered at build time and pages rendered on each request in one site, with D1 tables made by `hermet d1 migrate`.
-- [examples/shop](https://github.com/toshi-kuji/hermet/tree/main/examples/shop): A shop with a product list, product pages, a cart, members-only pages, offers per member type and login. Server Islands and Client Islands together.
-- [examples/law](https://github.com/toshi-kuji/hermet/tree/main/examples/law): A large site for reading statutes: Japanese fonts, audio and webhooks.
-- [examples/guide](https://github.com/toshi-kuji/hermet/tree/main/examples/guide): Static generation with the render program in a package of its own.
-- [examples/prerender-worker](https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker): Static generation with the render program in the site's own package.
+- examples/min-form: https://github.com/toshi-kuji/hermet/tree/main/examples/min-form
+  The smallest form site, the step after `hermet new`: a contact page, the form's handler and a thank-you page. No storage.
+- examples/contact: https://github.com/toshi-kuji/hermet/tree/main/examples/contact
+  A contact form that notifies the owner by email: the email binding restricted to one inbox, an exact limit in D1 on how many emails are sent (`Limit::exact`), and a Rate Limiting brake at the form's entrance.
+- examples/knowledge-base: https://github.com/toshi-kuji/hermet/tree/main/examples/knowledge-base
+  Cached articles, search with a Client Island and a GET API, a download that needs login, and posting with an editor's review.
+- examples/status: https://github.com/toshi-kuji/hermet/tree/main/examples/status
+  Pages rendered at build time and pages rendered on each request in one site, with D1 tables made by `hermet d1 migrate`.
+- examples/shop: https://github.com/toshi-kuji/hermet/tree/main/examples/shop
+  A shop with a product list, product pages, a cart, members-only pages, offers per member type and login. Server Islands and Client Islands together.
+- examples/law: https://github.com/toshi-kuji/hermet/tree/main/examples/law
+  A large site for reading statutes: Japanese fonts, audio and webhooks.
+- examples/guide: https://github.com/toshi-kuji/hermet/tree/main/examples/guide
+  Static generation with the render program in a package of its own.
+- examples/prerender-worker: https://github.com/toshi-kuji/hermet/tree/main/examples/prerender-worker
+  Static generation with the render program in the site's own package.

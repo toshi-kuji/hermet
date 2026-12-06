@@ -37,7 +37,7 @@ the points that differ.
 
 ## Before you write something these notes do not cover
 
-Read the whole guide first: https://hermet.build/llms-full.txt (for example
-before a form, a login, a Server Island or a deploy). The README of Hermet
-(https://github.com/toshi-kuji/hermet) has the full rules of each feature. When
-`hermet check` or the build stops, its message says what to change.
+Read [the whole guide](https://hermet.build/llms-full.txt) first, for example
+before a form, a login, a Server Island or a deploy. The
+[README of Hermet](https://github.com/toshi-kuji/hermet) has the full rules of
+each feature. When `hermet check` or the build stops, it says what to change.

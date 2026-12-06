@@ -64,7 +64,7 @@ To switch a database that already holds the earlier Japanese product data to the
 
 You can also run `hermet deploy` from your machine. Behind a proxy that rewrites the Authorization header in transit, however, the static file upload fails with 401 (the Claude Code working environment was one such case; production then stays on the previous version).
 
-Production URL: https://hermet-shop-step1.zushi323.workers.dev
+Production URL: [hermet-shop-step1.zushi323.workers.dev](https://hermet-shop-step1.zushi323.workers.dev)
 
 Adding a sold-out product to the cart purges nothing: the form answers the usual 303, and a cached page that still offers the product is replaced when its cache time ends (5 minutes). Purging belongs to whoever changes the stock (`/admin/purge`, or a row in `hermet_purge_queue` written with the update): a form any signed-in visitor can send must not be able to use up the site's purge limit. For two days the form did purge, and migration 0004 added a column for limiting that; migration 0005 drops it again (applied SQL is not edited).
 
