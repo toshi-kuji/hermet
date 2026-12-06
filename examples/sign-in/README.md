@@ -6,7 +6,7 @@ the site sends a code of six digits to it, and typing the code starts a session.
 | File | What it is |
 |---|---|
 | `cloudflare.rs` | The binding that sends (`MAIL`: any recipient, the site's sender only), the D1 database (`DB`), the session store (`SESSIONS`), the brake at the forms' entrance (`BRAKE`, Rate Limiting) and the sender's address. Two modes: `default` (deployed; reads the sender and the IDs from the environment) and `local` (a sender at `example.com`, local storage) |
-| `src/manifest.rs` | The four pages, the sign-in flow (`.sign_in(EmailSignIn::new(DB, MAIL)…)`) and the form that signs out |
+| `src/manifest.rs` | The top page, the sign-in flow (`.sign_in(EmailSignIn::new(DB, MAIL)…)`: its two pages and the form behind each), the page for members and the form that signs out |
 | `src/members.rs` | The member type, the text of the email, and who an address is (`of`: the member row of the address, made the first time it signs in) |
 | `src/pages/` | The views and their HTML. The two pages with a form are also the pages shown again when the input is not accepted |
 | `db/migrations/DB/` | The members, the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`) and the tables of the sign-in requests (`hermet::SIGN_IN_TABLES_SQL`) |
@@ -16,7 +16,9 @@ the site sends a code of six digits to it, and typing the code starts a session.
 
 ## What happens
 
-Hermet adds and runs the two forms. The site's code is the pages, the email's text and `members::of`.
+The sign-in flow is a set of routes in the manifest: the two pages the site gives (`GET /signin`, `GET /signin/code`)
+and the form behind each (`POST` to the same path), which Hermet adds and runs. The site's code is the pages, the
+email's text and `members::of`.
 
 1. `POST /signin` with `email`. What was typed must have the shape of an address, or the sign-in page is shown again
    (422). For an address, Hermet stores a sign-in request in D1 and sends a code to the address, then sends the browser
@@ -31,8 +33,8 @@ Hermet adds and runs the two forms. The site's code is the pages, the email's te
     EmailSignIn::new(DB, MAIL)
         .secret("SIGN_IN_KEY")
         .from_var("SIGN_IN_FROM")
-        .ask_at("/signin", pages::signin::refused)
-        .code_at("/signin/code", pages::code::refused)
+        .ask(Page::at("/signin", pages::signin::load).until_deploy(), pages::signin::refused)
+        .code(Page::at("/signin/code", pages::code::load).until_deploy(), pages::code::refused)
         .message(members::message)
         .member(members::of)
         .then("/account")

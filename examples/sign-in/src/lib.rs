@@ -2,8 +2,8 @@
 //!
 //! - `cloudflare.rs`: the binding that sends (`MAIL`), the D1 database (`DB`), the session store (`SESSIONS`), the brake
 //!   at the forms' entrance (`BRAKE`) and the sender's address
-//! - `src/manifest.rs`: the pages, the sign-in flow (`EmailSignIn`: Hermet adds and runs its two forms) and the form
-//!   that signs out
+//! - `src/manifest.rs`: the top page, the sign-in flow (`EmailSignIn`: its two pages, and the form behind each, which
+//!   Hermet adds and runs), the page for members and the form that signs out
 //! - `src/members.rs`: the member type, the text of the email, and who an address is (a member is made the first time
 //!   an address signs in)
 //! - `db/migrations/DB/`: the members, and the tables Hermet's flow and its counts need
