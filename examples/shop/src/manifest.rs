@@ -19,7 +19,7 @@ pub fn app() -> App {
         // Sessions: the cookie holds only the ID; the contents are in KV (plan 7.3, D9)
         .sessions(Sessions::kv(session::KV).ttl_days(7).members([REGULAR, VIP]))
         // Guests who open an only_for page get a 302 to here (with the original page in ?next=)
-        .login("/login")
+        .guest_redirect("/login")
         // Changes only on deploy (Q3 of the tree in plan chapter 4). Only pages whose Load does not take Shared can choose this
         .page(Page::at("/about", pages::about::page()).until_deploy())
         .page(Page::at("/login", pages::login::page()).until_deploy())

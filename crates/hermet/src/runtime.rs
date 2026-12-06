@@ -619,7 +619,7 @@ pub struct GetDeps {
 
 impl GetDeps {
     /// Where to send the visitor for login. The current page's path and query go into `?next=` (the same form as when `only_for` sends a guest).
-    /// Has a value only inside a page's Server Island. `None` when `App::login` is not set, in `Api::get`, in `Download::private`,
+    /// Has a value only inside a page's Server Island. `None` when `App::guest_redirect` is not set, in `Api::get`, in `Download::private`,
     /// and on the login page itself (2026-11-21. Before, `Deps` had it too, but only Islands have a value, so it is only here now).
     pub fn login_url(&self) -> Option<&Url> {
         self.login_url.as_ref()
@@ -1249,7 +1249,7 @@ impl Form {
     }
 
     /// Only these member types can send it (the same list as a page's `only_for`). The Gate decides before the body is read
-    /// and the handler is called. Another member type gets 403. A guest is sent to the login page with a 303 (`App::login`;
+    /// and the handler is called. Another member type gets 403. A guest is sent to the login page with a 303 (`App::guest_redirect`;
     /// `next` is the page the form was sent from), or gets 401 on a site without one: what was typed is not kept either way.
     /// Without `only_for`, the handler is called for everyone, guests included, and decides itself.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
@@ -2469,7 +2469,7 @@ impl Page {
     }
 
     /// The member types allowed into this page (plan 7.3). The Gate checks before calling the Renderer.
-    /// If not signed in, 302 to the login page (401 if there is no `App::login`). If the member type is not allowed, 403.
+    /// If not signed in, 302 to the login page (401 if there is no `App::guest_redirect`). If the member type is not allowed, 403.
     /// If omitted, the page is served to everyone.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
         self.only_for = Some(members.into_iter().collect());
@@ -3141,10 +3141,16 @@ impl App {
     /// redirects the others to it), so "is this the login page" is a comparison with it. Kept as written, `/login/`
     /// never equalled the `/login` of a request: on the login page itself an Island's `deps.login_url()` was a link
     /// to that same page, `/login/?next=/login` (2026-12-01).
-    pub fn login(mut self, path: &str) -> Self {
+    pub fn guest_redirect(mut self, path: &str) -> Self {
         assert!(crate::access::login_path_ok(path), "the login page must be a same-site path (starting with /, without a query or #): {path:?}");
         self.login = Some(Url::local(&crate::page_path(path)).expect("a path that passed the LocalUrl check"));
         self
+    }
+
+    /// The earlier name of [`App::guest_redirect`]. It does the same.
+    #[deprecated(note = "renamed to App::guest_redirect, which does the same")]
+    pub fn login(self, path: &str) -> Self {
+        self.guest_redirect(path)
     }
 
     /// Logging in with a one-time code sent by email ([`EmailLogin`]): a set of routes. Adds the flow's two pages and
@@ -3210,7 +3216,7 @@ impl App {
     /// The login link an Island may show on the page at `path` (`GetDeps::login_url`): the login page, with `next`
     /// (that page's path and query) to come back to. `None` without a login page, and on the login page itself, where
     /// the link would lead to the page it is on. `path` is a request's path that matched a route, so it is in the
-    /// form [`App::login`] keeps.
+    /// form [`App::guest_redirect`] keeps.
     fn login_link(&self, path: &str, next: &str) -> Option<Url> {
         self.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, next)))
     }
@@ -3611,7 +3617,7 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
             // The login page itself asks for a login: the redirect would lead back here, with a longer `next` each time,
             // until the browser gives up. A manifest that cannot work answers 500 with the reason, like `only_for_mistake`
             if crate::page_path(&path) == crate::page_path(login.as_str()) {
-                console_error!("{path}: this is the login page (App::login) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
+                console_error!("{path}: this is the login page (App::guest_redirect) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
                 return plain(500, "Internal Server Error");
             }
             let headers = write_headers()?;
@@ -3814,7 +3820,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     }
     // only_for: who may send it is decided right after the Origin check, before anything about the body (its size, its
     // type) is looked at. Whatever they sent, another member type gets 403, and a guest is sent to the login page by a
-    // form on a site with App::login (303), or gets 401 (an API, or no login page) (2026-11-28, review)
+    // form on a site with App::guest_redirect (303), or gets 401 (an API, or no login page) (2026-11-28, review)
     // Without only_for the session is read later, after the body's size and type are checked: a request refused for
     // those costs no KV reads, as before
     let cookie_header = headers.get("cookie")?;
@@ -4884,14 +4890,14 @@ mod tests {
         assert_eq!(none.canonical_url(origin, "/draft", &params), None);
     }
 
-    /// The login page is the same page however `App::login` writes its path: on it, an Island gets no login link
+    /// The login page is the same page however `App::guest_redirect` writes its path: on it, an Island gets no login link
     /// (`GetDeps::login_url`), from the page (GET) and from the page shown again for input that was not accepted
     /// (the form's 422), which both ask `login_link` with the path of a request. A request's path that reached a
     /// route is in the Gate's form, so the path is kept in that form.
     #[test]
     fn the_login_page_gets_no_login_link_however_its_path_is_written() {
         for written in ["/login", "/login/", "/%6Cogin", "/lo%67in/"] {
-            let app = App::new(&GENERATED).login(written);
+            let app = App::new(&GENERATED).guest_redirect(written);
             assert_eq!(app.login.as_ref().map(Url::as_str), Some("/login"), "{written}");
             // On the login page itself: no link (it was /login/?next=/login for "/login/")
             assert_eq!(app.login_link("/login", "/login"), None, "{written}");
@@ -4900,8 +4906,12 @@ mod tests {
             assert_eq!(app.login_link("/products", "/products?sort=price").as_ref().map(Url::as_str), Some("/login?next=/products%3Fsort%3Dprice"), "{written}");
         }
         // A longer path keeps its own trailing-/ rule, and the root stays the root
-        assert_eq!(App::new(&GENERATED).login("/members/login/").login.as_ref().map(Url::as_str), Some("/members/login"));
-        assert_eq!(App::new(&GENERATED).login("/").login.as_ref().map(Url::as_str), Some("/"));
+        assert_eq!(App::new(&GENERATED).guest_redirect("/members/login/").login.as_ref().map(Url::as_str), Some("/members/login"));
+        assert_eq!(App::new(&GENERATED).guest_redirect("/").login.as_ref().map(Url::as_str), Some("/"));
+        // The earlier name still sets it
+        #[allow(deprecated)]
+        let earlier = App::new(&GENERATED).login("/members/login/");
+        assert_eq!(earlier.login.as_ref().map(Url::as_str), Some("/members/login"));
         // Without a login page there is no link
         assert_eq!(App::new(&GENERATED).login_link("/products", "/products"), None);
     }
@@ -4911,7 +4921,7 @@ mod tests {
     /// that is the login page, or cannot be known.
     #[test]
     fn the_page_shown_again_for_refused_input_links_to_login_from_where_the_visitor_is() {
-        let app = App::new(&GENERATED).login("/login");
+        let app = App::new(&GENERATED).guest_redirect("/login");
         let origin = "https://shop.example";
         let link = |form: &str, page_at_form: bool, referer: Option<&str>| app.form_login_link(form, form, page_at_form, referer, origin).map(|u| u.as_str().to_string());
         // The login form posted to another path than the login page: no link to the page it is on

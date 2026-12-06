@@ -21,7 +21,7 @@ pub fn app() -> App {
         .purge_queue(articles::DB)
         // Sessions: the cookie holds only the ID; the contents are in KV (plan 7.3, D9)
         .sessions(Sessions::kv(session::KV).ttl_days(7).members(members()))
-        .login("/login")
+        .guest_redirect("/login")
         // The same HTML for everyone, cached; the header (login state) is a Server Island in the layout
         .page(Page::at("/", pages::home::page()).cache(Cache::Ttl(ARTICLE_TTL)).tags(|_| vec![articles::TAG.to_string()]))
         .page(Page::at("/articles/{slug}", pages::article::page()).cache(Cache::Ttl(ARTICLE_TTL)).tags(article_tags).not_found_ttl(60))

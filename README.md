@@ -457,7 +457,7 @@ async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
 pub fn app() -> App {
     App::new(hermet::generated!())
         .sessions(Sessions::kv("SESSIONS").members([REGULAR, VIP]))   // the cookie holds only a user tag and an ID; the data is in KV. Routing looks only at Member
-        .login("/login")             // guests who open a members-only page are sent here
+        .guest_redirect("/login")    // guests who open a members-only page are sent here
         // Every page must choose how long it stays in Workers Cache. The content (Load and Islands) is defined by the page's page()
         .page(Page::at("/about", about::page()).until_deploy())   // about's Load does not take Shared
         .page(
@@ -473,7 +473,7 @@ pub fn app() -> App {
 }
 ```
 
-Only sites with login need `.sessions(…)` and `.login(…)`. A site created with `hermet new` has neither.
+Only sites with login need `.sessions(…)` and `.guest_redirect(…)`. A site created with `hermet new` has neither.
 
 ### Pages
 
@@ -1354,7 +1354,7 @@ deps.sessions().revoke_user(&User { id }).await?;
 
 **How far you can rely on `revoke_user` succeeding**: with KV, older sessions may still be accepted after `revoke_user` succeeds, until the change propagates to every location. Also, if revocations for the same user overlap, the older revocation time can be stored last, leaving sessions issued between the two revocations valid. This applies equally when it is called from several paths, such as an admin action and a webhook. If `Reject::TooManyRequests` is returned, that call failed. For use cases that need immediate, guaranteed forced logout, the KV-based `revoke_user` alone is not sufficient.
 
-A login link can be built in a Server Island with `deps.login_url()` (`GetDeps`). It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::login`, in `Api::get` and `Download::private`, and on the login page itself; `Deps` for forms and `Api::post` does not have this method). On the page a form shows again for input it did not accept (422), the link comes back to where the visitor is: the form's own address when a page answers there, or else the page the form was sent from (the Referer, when it is this site's). There is none when that is the login page, or when neither says where the visitor is (a form at a path with no page, sent with no Referer or from the page shown for an earlier refusal). The login page is the page at the path given to `App::login`, whichever way it is written there: `App::login("/login/")` is the page at `/login`, and the links and redirects go to `/login`. Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
+A login link can be built in a Server Island with `deps.login_url()` (`GetDeps`). It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::guest_redirect`, in `Api::get` and `Download::private`, and on the login page itself; `Deps` for forms and `Api::post` does not have this method). On the page a form shows again for input it did not accept (422), the link comes back to where the visitor is: the form's own address when a page answers there, or else the page the form was sent from (the Referer, when it is this site's). There is none when that is the login page, or when neither says where the visitor is (a form at a path with no page, sent with no Referer or from the page shown for an earlier refusal). The login page is the page at the path given to `App::guest_redirect`, whichever way it is written there: `App::guest_redirect("/login/")` is the page at `/login`, and the links and redirects go to `/login`. Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
 
 ```rust
 let login = deps.login_url().cloned().unwrap_or_else(|| Url::local("/login").unwrap());
@@ -1370,9 +1370,9 @@ On logout, before the session is deleted, a logout marker meaning "this ID is fi
 
 The cookie value is "user tag.session ID". The user tag is the leading part of the SHA-256 of the user ID; the user ID itself is never in the cookie. The Gate reads the session, the logout marker, and the user's revocation marker in parallel, in one step.
 
-For a page with `only_for([...])`, the Gate decides before requesting the page from the Renderer entrypoint. Guests get a 302 to the login page (401 if there is no `.login()`), and a user of the wrong member type gets 403.
+For a page with `only_for([...])`, the Gate decides before requesting the page from the Renderer entrypoint. Guests get a 302 to the login page (401 if there is no `.guest_redirect()`), and a user of the wrong member type gets 403.
 
-`.login()` accepts only a same-site path (the same check as `LocalUrl`) with no query and no `#` (Hermet appends `?next=` later). Anything else stops the Worker when the manifest is built.
+`.guest_redirect()` accepts only a same-site path (the same check as `LocalUrl`) with no query and no `#` (Hermet appends `?next=` later). Anything else stops the Worker when the manifest is built. `.login()` is the earlier name of `.guest_redirect()`: it still works, and the compiler says it is deprecated.
 
 A page chooses one of two ways to render its shared HTML.
 
@@ -1413,7 +1413,7 @@ A code typed into a form, and not a link in the email: a link is opened by mail 
 // and the form behind each (POST /login, POST /login/code), which Hermet adds and runs
 App::new(hermet::generated!())
     .sessions(Sessions::kv(SESSIONS).members([MEMBER]))
-    .login("/login")                                   // guests are sent here when a page requires login
+    .guest_redirect("/login")                          // guests are sent here when a page requires login
     .email_login(
         EmailLogin::new(DB, MAIL)                      // the D1 of the requests, the binding that sends
             .secret("LOGIN_KEY")                       // a secret of the Worker
@@ -1469,7 +1469,7 @@ CREATE TABLE hermet_login_answers (
 - `ask` and `code` each take a page and the function for the page shown again. The page answers `GET`, and its form sends `POST` to the page's own path: the path is written once, and `.email_login(…)` adds both routes. The pages are not written again with `.page(…)`.
 - Both are needed. An `EmailLogin` without `ask` or without `code` is another type, which `.email_login(…)` does not take (a compile error).
 - A page of the flow must be one a guest can open, at one path. A path with `{param}`, or a page with `only_for`, stops when the manifest is built: every request answers 500 with the reason in the log, from the first request in `hermet dev`.
-- `.login(…)` stays a line of its own. It says where a guest who opens a members-only page is sent, which is the first page here and can be another page (one that offers several ways to log in).
+- `.guest_redirect(…)` stays a line of its own. It says where a guest who opens a members-only page is sent, which is the first page here and can be another page (one that offers several ways to log in).
 
 **What holds**
 
@@ -1598,7 +1598,7 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
   - **The page's Islands get no path values.** A form's path is fixed (no `{param}`), so `RouteParams` is empty for the Islands of the page shown. That fits the form's own page, or a page whose Islands read no `{param}`. It does not fit a page of another path whose Islands read its values: a product page (`/products/{id}`) shown by a form at `/cart/add` would have Islands that do not know the product. The shop's form does not use it for that reason, and because there is no typed text to keep there: when a product turns out to be sold out it adds nothing and answers the usual 303, without purging (`examples/shop/src/api/cart.rs` says why).
   - From an API it is a bare 422 (an API answers data, not pages; `tests/only-for.py` of the knowledge base checks it). A site can still show errors in place with a Client Island and `Api::post`; the two do not exclude each other.
   - `examples/min-form` (no login) and the knowledge base's posting form (in the layout, with the header Island) use it. The knowledge base first kept a refused input in a table and showed it on a second page through a Server Island, because a form could answer only 303: 184 lines of the sample went away with this.
-- **Only some member types (`.only_for([…])`).** `Form::at(…)`, `Api::post(…)` and `Api::get(…)` take the same `.only_for([…])` as a page: the Gate decides right after the Origin check, before it looks at the body's size or type or at the query, and the handler is not called for anyone else. Another member type gets 403 (logged with the member type). A guest who sends a form is sent to the login page with a 303, `?next=` being the page the form was sent from (its Referer, when that is this site; otherwise `/`): this also covers a session that ended between opening the page and sending, and a Client Island that falls back to submitting the form. What was typed is not kept. On a site without `App::login`, and for an API, a guest gets 401. Without `only_for`, the handler is called for everyone, guests included, and the session is an `Option` it decides on. An `only_for` that can let no one in (no `App::sessions`, an empty list, or member types that are not in `Sessions::members`) answers 500 with the reason in the log, on a page, a form, an API or a private download alike (2026-11-28; before, a form could only refuse inside its handler, and with no 403 it answered 404).
+- **Only some member types (`.only_for([…])`).** `Form::at(…)`, `Api::post(…)` and `Api::get(…)` take the same `.only_for([…])` as a page: the Gate decides right after the Origin check, before it looks at the body's size or type or at the query, and the handler is not called for anyone else. Another member type gets 403 (logged with the member type). A guest who sends a form is sent to the login page with a 303, `?next=` being the page the form was sent from (its Referer, when that is this site; otherwise `/`): this also covers a session that ended between opening the page and sending, and a Client Island that falls back to submitting the form. What was typed is not kept. On a site without `App::guest_redirect`, and for an API, a guest gets 401. Without `only_for`, the handler is called for everyone, guests included, and the session is an `Option` it decides on. An `only_for` that can let no one in (no `App::sessions`, an empty list, or member types that are not in `Sessions::members`) answers 500 with the reason in the log, on a page, a form, an API or a private download alike (2026-11-28; before, a form could only refuse inside its handler, and with no 403 it answered 404).
   ```rust
   .page(Page::at("/review", pages::review::page()).until_deploy().only_for([EDITOR]))
   .form(Form::at("/review/approve", api::review::approve).only_for([EDITOR]))
