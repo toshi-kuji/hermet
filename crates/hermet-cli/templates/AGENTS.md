@@ -30,6 +30,7 @@ the points that differ.
 ## Commands
 
 - `hermet check`: checks the site without compiling its code. Run it first.
+- `hermet check --full`: compiles the code too. Run it before you finish.
 - `hermet build`: runs the checks and builds the Worker.
 - `hermet dev`: builds the site and serves it on this machine.
 - `hermet update`: moves the site to the version of the installed `hermet`.

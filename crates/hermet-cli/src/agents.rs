@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(named, hash(&lines[1..lines.len() - 1].iter().map(|l| format!("{l}\n")).collect::<String>()));
         assert!(notes.ends_with(" -->\n") && !notes.contains('\r'));
         // Short enough to be read whole each time: the rules, the commands, where the guide is
-        assert!(lines.len() <= 45 && lines[1..lines.len() - 1].iter().all(|l| l.chars().count() <= 80), "{} lines", lines.len());
+        assert!(lines.len() <= 46 && lines[1..lines.len() - 1].iter().all(|l| l.chars().count() <= 80), "{} lines", lines.len());
         // And what this command finds in them is the notes of this version
         assert_eq!(find(&notes), [Found { line: 0, span: (0, notes.len() - 1), crlf: false, state: State::Current }]);
     }
@@ -239,9 +239,12 @@ mod tests {
         let named: Vec<&str> = BODY.split('`').skip(1).step_by(2).collect();
         // Every `hermet <command>` is a command of this CLI
         let commands: Vec<&str> = named.iter().filter_map(|n| n.strip_prefix("hermet ")).collect();
-        assert_eq!(commands, ["check", "build", "dev", "update", "check"]);
+        assert_eq!(commands, ["check", "check --full", "build", "dev", "update", "check"]);
         for command in commands {
-            assert!(crate::USAGE.contains(&format!("\n  hermet {command} ")), "{command}");
+            // The command is the first word; what follows it is a flag of that command, named in the usage too
+            let (name, flag) = command.split_once(' ').unwrap_or((command, ""));
+            assert!(crate::USAGE.contains(&format!("\n  hermet {name} ")), "{command}");
+            assert!(crate::USAGE.contains(flag), "{command}");
         }
         // Every file is one hermet new writes, except the one the notes say not to add
         let written = crate::new::files("site", None).unwrap();

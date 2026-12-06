@@ -43,6 +43,7 @@
         <li><a href="#cache-safety">Can one person's data end up in the shared cache?</a></li>
         <li><a href="#query">Can a page use the query string (<code>?q=…</code>)? How do I build search or filters?</a></li>
         <li><a href="#cache-update">When does the cache change after I update an article?</a></li>
+        <li><a href="#cache-deploy">What happens to cached pages when I deploy?</a></li>
         <li><a href="#island-failure">What happens when a Server Island is slow or fails?</a></li>
         <li><a href="#astro">How is this different from Astro's server islands?</a></li>
         <li><a href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></li>
@@ -119,6 +120,12 @@
         <p>Cloudflare limits how often a site may purge. A purge that is refused for that reason is done later only when the site declares a purge queue (<code>App::purge_queue</code>). Without one, the handler is told (<code>PurgeOutcome::RateLimited</code>) and the page stays as it was until its time is up.</p>
         <p>A page that may never be stale uses <code>.cache(Cache::None)</code> and is rendered every time. A page that changes only when you deploy uses <code>.until_deploy()</code>.</p>
         <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/forms">Forms and APIs</a>.</p>
+      </section>
+      <section class="qa" id="cache-deploy">
+        <h3><a class="anchor" href="#cache-deploy">What happens to cached pages when I deploy?</a></h3>
+        <p>A new Worker version has its own Renderer cache. In each data center, the first request that reaches the new version renders the page again, even if the previous version's <code>Cache::Ttl</code> entry still had time left. You do not need to purge the Renderer cache to publish a template change.</p>
+        <p>Cloudflare's <code>cross_version_cache</code> setting shares cached responses across Worker versions. Hermet leaves it off so that <code>.until_deploy()</code> pages change with the deploy. This also keeps cached HTML in step with its build. Older HTML may reference CSS or JavaScript files that are no longer deployed, and the new build's Content Security Policy may block older inline styles or scripts.</p>
+        <p class="more">More: <a href="/guide/pages">Writing pages</a>.</p>
       </section>
       <section class="qa" id="island-failure">
         <h3><a class="anchor" href="#island-failure">What happens when a Server Island is slow or fails?</a></h3>
