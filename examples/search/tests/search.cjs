@@ -6,8 +6,9 @@
 // second deploy by adding a note (hermet dev builds and serves the change); the note is removed again at the end.
 // The browser reaches hermet dev through a small proxy of this test, which can cut the network.
 //
-//  1. The files: the search box's JS and the index are under /assets/ with a hash in the name, served with a year's
-//     cache; the import map names the index with its integrity; every page has the same policy
+//  1. The files: the search box's JS, the index and the site's CSS (css = "external" in render/Cargo.toml) are under
+//     /assets/ with a hash in the name, served with a year's cache; the import map names the index with its integrity;
+//     every page has the same policy and no <style> of the site's CSS
 //  2. Online, the search finds a note by a word of its text, and the browser reports nothing (no CSP violation)
 //  3. Offline (the site's Service Worker stores the pages and both files), a page that was never opened searches too
 //  4. After a note is added and the site is built again: the index has another name, the file from before is gone,
@@ -45,7 +46,10 @@ const named = (html) => ({
   index: (html.match(/"search-index":"(\/assets\/search-index\.[0-9a-f]{16}\.js)"/) || [])[1] || "",
   integrity: (html.match(/"\/assets\/search-index\.[0-9a-f]{16}\.js":"(sha256-[^"]+)"/) || [])[1] || "",
   box: (html.match(/<script type="module" src="(\/assets\/search\.[0-9a-f]{16}\.js)"/) || [])[1] || "",
+  css: (html.match(/<link rel="stylesheet" href="(\/assets\/site\.[0-9a-f]{16}\.css)" integrity="sha256-[^"]+">/) || [])[1] || "",
 });
+// Whether the site's CSS is applied: the width of <main> (render/src/global.css) and the search box's own style
+const styled = (page) => page.evaluate(() => getComputedStyle(document.querySelector("main")).maxWidth === "720px" && getComputedStyle(document.querySelector("x-search")).display === "block");
 
 (async () => {
   fs.rmSync(added, { force: true });
@@ -108,9 +112,11 @@ const named = (html) => ({
     const [box, index] = [await direct(first.box), await direct(first.index)];
     const aYear = (r) => r.status === 200 && /javascript/.test(r.headers.get("content-type") || "") && r.headers.get("cache-control") === "public, max-age=31536000, immutable" && r.headers.get("x-content-type-options") === "nosniff";
     check("both are served as JavaScript with a year's cache (their names carry the hash of their contents)", aYear(box) && aYear(index), { box: box.status, index: index.status, cache: index.headers.get("cache-control") });
+    const sheet = await direct(first.css);
+    check("the site's CSS is one file that the page links to, served with a year's cache; the page has no <style>", !!first.css && sheet.status === 200 && /text\/css/.test(sheet.headers.get("content-type") || "") && sheet.headers.get("cache-control") === "public, max-age=31536000, immutable" && sheet.body.includes("max-width: 720px") && !home.body.includes("<style"), { css: first.css, status: sheet.status });
     check("the index is the module the render program made", index.body.startsWith("export const pages = [") && index.body.includes('"/notes/gate/"'), index.body.slice(0, 80));
     const csp = (r) => r.headers.get("content-security-policy") || "";
-    check("every page has the same policy, which allows the index by its hash and has no 'unsafe-inline'", csp(home) !== "" && csp(home) === csp(note) && csp(home).includes(`'${first.integrity}'`) && !csp(home).includes("unsafe"), csp(home));
+    check("every page has the same policy, which allows the index by its hash and the CSS file with 'self', and has no 'unsafe-inline'", csp(home) !== "" && csp(home) === csp(note) && csp(home).includes(`'${first.integrity}'`) && /style-src 'self'[ ;]/.test(csp(home)) && !csp(home).includes("unsafe"), csp(home));
 
     // 2. Online
     const online = await open("/");
@@ -118,9 +124,10 @@ const named = (html) => ({
     check("online, the search finds the note whose text has the word", cached.found === "/notes/renderer/" && JSON.stringify(cached.links) === '["The Renderer"]', cached);
     const none = await search(online.page, "nothing-has-this");
     check("a word no note has finds none", none.found === "" && none.links.length === 0, none);
+    check("online, the site's CSS is applied", await styled(online.page));
     check("the first version is installed", await installed(online.page, v1));
     const kept = await online.page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), `hermet-sw / ${v1}`);
-    check("the Service Worker stores the pages, the search box's JS and the index", ["/", "/notes/gate/", "/notes/islands/", "/notes/renderer/", first.box, first.index].every((p) => kept.includes(p)), kept);
+    check("the Service Worker stores the pages, the search box's JS, the index and the CSS file", ["/", "/notes/gate/", "/notes/islands/", "/notes/renderer/", first.box, first.index, first.css].every((p) => kept.includes(p)), kept);
     check("the browser reported nothing (no CSP or Trusted Types violation, no error)", errors.length === 0, errors.join(" / "));
     await closeAll();
     errors.length = 0;
@@ -129,6 +136,7 @@ const named = (html) => ({
     net.down = true;
     const offline = await open("/notes/islands/");
     check("offline, a page that was never opened opens", offline.error === "" && (await offline.page.textContent("h1").catch(() => "")) === "Islands", offline.error);
+    check("offline, the site's CSS is applied (the file comes from the Service Worker)", await styled(offline.page));
     const browserWord = await search(offline.page, "browser");
     check("offline, the search finds the note (the index comes from the Service Worker)", browserWord.found === "/notes/islands/", browserWord);
     check("the browser reported nothing", errors.length === 0, errors.join(" / "));
@@ -141,7 +149,7 @@ const named = (html) => ({
     const v2 = await deployed("deploy 2 (a note added)");
     check("the site with the new note is another version", /^[0-9a-f]{16}$/.test(v2) && v2 !== v1, { v1, v2 });
     const second = named((await direct("/")).body);
-    check("the index has another name, and the search box's JS the same one", !!second.index && second.index !== first.index && second.box === first.box, second);
+    check("the index has another name, and the search box's JS and the CSS file the same ones", !!second.index && second.index !== first.index && second.box === first.box && second.css === first.css, second);
     check("the index from before is no longer served, and the new one is", (await direct(first.index)).status === 404 && (await direct(second.index)).status === 200);
     // The new version takes over once no page of the site is open
     const fresh = async () => { await closeAll(); return open("/"); };

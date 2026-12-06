@@ -5,6 +5,11 @@ edition = "2021"
 publish = false
 description = "Renders the pages of the search test site (examples/search) on the build machine: a Client Island of this package, and a module made from the pages' text. Not part of the production Worker Wasm"
 
+# The site's CSS in one file (/assets/site.<hash>.css) that every page links to, in place of a <style> in each page:
+# the render program writes it with the pages, and the site's Service Worker stores it once
+[package.metadata.hermet]
+css = "external"
+
 [dependencies]
 hermet = { path = "../../../crates/hermet" }
 
