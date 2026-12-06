@@ -40,4 +40,30 @@
 <td data-label="Status"><code>experimental-island-bundle</code> is a feature that bundles the JavaScript of Client Islands. How you use it may change in the future.</td>
 </tr>
 </tbody>
-</table></div>
+</table></div><h2>Moving a site to a newer version</h2><p>A site names the version of Hermet it builds with in its <code>Cargo.toml</code>, as <code>hermet new</code> wrote it. A new release does not change your site by itself. To move a site to it:</p><ol class="doc-steps">
+<li>Install the <code>hermet</code> command of the new version: <code>cargo install hermet-cli --version X.Y.Z --locked</code>. <code>hermet --version</code> shows the one installed.</li>
+<li>In the site folder, run <code>hermet update</code>. It sets the site's dependencies on Hermet (<code>hermet</code>, <code>hermet-build</code>, <code>hermet-config</code> and <code>worker</code>) to that version, in every <code>Cargo.toml</code> of the site, and prints each line it changed.</li>
+<li>Read the <a href="https://github.com/toshi-kuji/hermet/releases">release notes</a> of each version after the one your site was at. When a version asks for a change in your code, its notes say so.</li>
+<li>Run <code>hermet check</code>, then <code>hermet build</code>. Cargo downloads the new crates the first time.</li>
+</ol><p>To see what <code>hermet update</code> would change without writing anything, run <code>hermet update --plan</code>.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>What <code>hermet update</code> does</th>
+<th>Details</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Changes every line, or none</td>
+<td data-label="Details">If a dependency on Hermet is not as <code>hermet new</code> wrote it (a path, a branch, a commit, another repository), the command names the file and the line and writes nothing. Change that line by hand.</td>
+</tr>
+<tr>
+<td>Does not go back</td>
+<td data-label="Details">A site at a newer version than the <code>hermet</code> command is left as it is. The message shows how to install the newer command.</td>
+</tr>
+<tr>
+<td>Leaves your code alone</td>
+<td data-label="Details">It changes <code>Cargo.toml</code> only. It does not use the network and does not build. <code>Cargo.lock</code> follows at the next build.</td>
+</tr>
+</tbody>
+</table></div><div class="doc-note"><b>What a version number promises</b><p>Hermet is at 0.x. A new version can change something your site uses. What you have to change for a version is listed in the release notes of that version.</p></div>

@@ -65,7 +65,7 @@ fn problem(version: &str, source: &str, own: &str, lock: &str) -> Option<Diagnos
             ),
         )
         .fix(format!(
-            "use one version for both. To move the site: in Cargo.toml set the tag of hermet, hermet-build and hermet-config to v{own}, then cargo update -p hermet-build\nTo keep the site as it is: install hermet {version} (hermet --version shows the one installed)"
+            "use one version for both. To move the site to {own}: hermet update (it sets the site's dependencies on Hermet to this hermet's version; then read the release notes and run hermet check)\nTo keep the site as it is: install hermet {version} (cargo install hermet-cli --version {version} --locked; hermet --version shows the one installed)"
         ))
         .warning(),
     )
@@ -95,7 +95,7 @@ mod tests {
         assert!(d.message.contains("builds with Hermet 0.1.0") && d.message.contains("this hermet is 0.2.0") && d.message.contains("(hermet-build, from git+https://github.com/toshi-kuji/hermet?tag=v0.1.0)"), "{}", d.message);
         assert!(!d.message.contains("a2e067e"), "{}", d.message);
         let fix = d.fix.unwrap();
-        assert!(fix.contains("to v0.2.0") && fix.contains("install hermet 0.1.0"), "{fix}");
+        assert!(fix.contains("To move the site to 0.2.0: hermet update") && fix.contains("install hermet 0.1.0"), "{fix}");
         // An older command on a newer site is told the same way
         assert!(problem("0.2.0", SOURCE, "0.1.0", "Cargo.lock").unwrap().message.contains("builds with Hermet 0.2.0"));
     }

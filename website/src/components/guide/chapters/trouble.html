@@ -45,7 +45,7 @@
 </tr>
 <tr>
 <td>A warning <code>site.hermet_version</code> appears</td>
-<td data-label="What to check and how to fix it">The site builds with another version of Hermet than the <code>hermet</code> command you run. Use one version for both: change the tag of <code>hermet</code>, <code>hermet-build</code> and <code>hermet-config</code> in <code>Cargo.toml</code> and run <code>cargo update -p hermet-build</code>, or install the <code>hermet</code> of the site's version. <code>hermet --version</code> shows the one installed. It is a warning: the command still runs.</td>
+<td data-label="What to check and how to fix it">The site builds with another version of Hermet than the <code>hermet</code> command you run. Use one version for both: run <code>hermet update</code> to move the site to the version of the command (see <a href="/guide/changes">What will change</a>), or install the <code>hermet</code> of the site's version. <code>hermet --version</code> shows the one installed. It is a warning: the command still runs.</td>
 </tr>
 <tr>
 <td><code>hermet dev</code> stops with "port 8787 … is in use"</td>

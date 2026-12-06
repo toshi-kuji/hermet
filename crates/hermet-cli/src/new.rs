@@ -12,11 +12,72 @@ use crate::Args;
 
 /// The Hermet repository. Used unless `--hermet-path` is given, at the tag of this CLI's own version ([`HERMET_TAG`]):
 /// the crates a new site builds with are the ones this `hermet` was released with.
-const HERMET_GIT: &str = "https://github.com/toshi-kuji/hermet";
+pub(crate) const HERMET_GIT: &str = "https://github.com/toshi-kuji/hermet";
 /// The tag of this CLI's version in [`HERMET_GIT`] (`v0.2.0` for the CLI of version 0.2.0).
-const HERMET_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
-/// The workers-rs used by the site. Pinned to the same commit as Hermet (the workspace Cargo.toml).
-const WORKER_DEP: &str = r#"{ git = "https://github.com/cloudflare/workers-rs", rev = "123b3a7023db1cea8768c93561eb459d6f273bf0" }"#;
+pub(crate) const HERMET_TAG: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+/// The workers-rs used by the site, pinned to the same commit as Hermet (the workspace Cargo.toml).
+pub(crate) const WORKER_GIT: &str = "https://github.com/cloudflare/workers-rs";
+pub(crate) const WORKER_REV: &str = "123b3a7023db1cea8768c93561eb459d6f273bf0";
+
+/// Where a dependency a new site gets comes from, as it is written in the site's `Cargo.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// `{ git = "…", tag = "…" }`
+    Tag { git: &'static str, tag: &'static str },
+    /// `{ git = "…", rev = "…" }`
+    Rev { git: &'static str, rev: &'static str },
+}
+
+impl Source {
+    pub(crate) fn git(&self) -> &'static str {
+        match self {
+            Source::Tag { git, .. } | Source::Rev { git, .. } => git,
+        }
+    }
+
+    /// The key that holds the version, and its value: what changes from one version of Hermet to the next.
+    pub(crate) fn pin(&self) -> (&'static str, &'static str) {
+        match self {
+            Source::Tag { tag, .. } => ("tag", tag),
+            Source::Rev { rev, .. } => ("rev", rev),
+        }
+    }
+
+    /// The value as `hermet new` writes it.
+    pub(crate) fn written(&self) -> String {
+        let (key, value) = self.pin();
+        format!("{{ git = \"{}\", {key} = \"{value}\" }}", self.git())
+    }
+}
+
+/// The dependencies on Hermet that `hermet new` writes, and where each comes from. `hermet update` brings a site to
+/// exactly this (crate::update): a change of form or of version here is a change of both commands.
+pub(crate) fn sources() -> [(&'static [&'static str], Source); 2] {
+    [(&["hermet", "hermet-build", "hermet-config"], Source::Tag { git: HERMET_GIT, tag: HERMET_TAG }), (&["worker"], Source::Rev { git: WORKER_GIT, rev: WORKER_REV })]
+}
+
+/// The source of one of the dependencies of [`sources`].
+fn source(krate: &str) -> Source {
+    sources().into_iter().find(|(names, _)| names.contains(&krate)).map(|(_, source)| source).expect("a dependency hermet new writes")
+}
+
+/// The `Cargo.toml` of a new site. With `hermet_path`, the three crates of Hermet are taken from that checkout.
+pub(crate) fn cargo_toml(name: &str, hermet_path: Option<&str>) -> Result<String, String> {
+    let hermet = |krate: &str| match hermet_path {
+        // A relative path is taken relative to the current directory, not the generated project, and written as an absolute path
+        Some(p) => {
+            let base = crate::canonical(Path::new(p)).map_err(|e| format!("cannot read --hermet-path ({p}): {e}"))?;
+            let at = base.join("crates").join(krate);
+            if !at.join("Cargo.toml").is_file() {
+                return Err(format!("no crates/{krate} in {}", base.display()));
+            }
+            Ok(format!("{{ path = {:?} }}", at.to_string_lossy()))
+        }
+        None => Ok(source(krate).written()),
+    };
+    Ok(CARGO_TOML.replace("{name}", name).replace("{hermet}", &hermet("hermet")?).replace("{hermet_build}", &hermet("hermet-build")?).replace("{hermet_config}", &hermet("hermet-config")?).replace("{worker}", &source("worker").written()))
+}
+
 /// The configuration of a new site. A real Rust file, so that the test can evaluate it; the Worker name in it stands for
 /// the project's.
 const CLOUDFLARE_RS: &str = include_str!("../templates/cloudflare.rs");
@@ -41,23 +102,8 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
-    let hermet = |krate: &str| match &hermet_path {
-        // A relative path is taken relative to the current directory, not the generated project, and written as an absolute path
-        Some(p) => {
-            let base = crate::canonical(Path::new(p)).map_err(|e| format!("cannot read --hermet-path ({p}): {e}"))?;
-            let at = base.join("crates").join(krate);
-            if !at.join("Cargo.toml").is_file() {
-                return Err(format!("no crates/{krate} in {}", base.display()));
-            }
-            Ok(format!("{{ path = {:?} }}", at.to_string_lossy()))
-        }
-        None => Ok(format!("{{ git = \"{HERMET_GIT}\", tag = \"{HERMET_TAG}\" }}")),
-    };
     let files = [
-        (
-            "Cargo.toml",
-            CARGO_TOML.replace("{name}", name).replace("{hermet}", &hermet("hermet")?).replace("{hermet_build}", &hermet("hermet-build")?).replace("{hermet_config}", &hermet("hermet-config")?).replace("{worker}", WORKER_DEP),
-        ),
+        ("Cargo.toml", cargo_toml(name, hermet_path.as_deref())?),
         ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
         ("build.rs", BUILD_RS.to_string()),
         (".gitignore", GITIGNORE.to_string()),
