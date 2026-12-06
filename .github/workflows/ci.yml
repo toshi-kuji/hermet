@@ -300,6 +300,15 @@ jobs:
           hermet build
           hermet-check-public
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8793 / default node tests/loading.cjs http://127.0.0.1:8793
+      # Footnotes in a converted page (examples/guide, content/guide/sample/footnotes.md), in Chromium against hermet dev:
+      # the Markdown is converted by fhl and given to the template through hermet::built_html, after the render program
+      # adds the c- prefix to the ids and their links and writes two numeric character references as characters. Each
+      # number in the text leads to its note, and the arrow after the note leads back
+      - name: Guide - footnotes of a page converted by fhl, to the note and back (tests/footnotes.cjs)
+        working-directory: examples/guide
+        run: |
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8799 / default node tests/footnotes.cjs http://127.0.0.1:8799
       # The site's Service Worker (examples/offline, Issue #39), in Chromium against hermet dev, which the test starts
       # itself: it makes eight deploys by editing the site's files and puts them back. Generated pages open offline with
       # their font, images and a Client Island loaded later; a version whose files are not all of it is not installed;

@@ -269,8 +269,8 @@ fn generate_is_callable_as_a_library() {
     // 4. Pass the site as a relative path. The assembly only checks that the page exists in HERMET_PRERENDER_OUT (the temporary directory the generator passes)
     //    (it fails otherwise). Both the same-package form and the separate render package
     let check_out = |page: &str| format!(r#"["sh", "-c", "test -f \"$HERMET_PRERENDER_OUT/{page}/index.html\""]"#);
-    //    The guide sample has 3 content pages and 1 table-of-contents page
-    for (sample, page, render, pages) in [("prerender-worker", "notes/hello", None, 1), ("guide", "guide/part3-handlers/3-6-connect-tcp", Some("render"), 4)] {
+    //    The guide sample has 4 content pages and 1 table-of-contents page
+    for (sample, page, render, pages) in [("prerender-worker", "notes/hello", None, 1), ("guide", "guide/part3-handlers/3-6-connect-tcp", Some("render"), 5)] {
         let copy = copy_sample(Path::new(env!("CARGO_TARGET_TMPDIR")), sample, "relative", &check_out(page), render);
         let rel = relative(&copy);
         let outcome = generate_site(&rel, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("{sample} (relative path {rel:?}): {f:?}"));
@@ -309,10 +309,10 @@ fn generate_is_callable_as_a_library() {
         let rules = headers(&copy);
         assert!(html.contains(&mark), "run {round}: the HTML has that run's marker");
         if round == 1 {
-            assert_eq!(outcome.report.html, 4);
+            assert_eq!(outcome.report.html, 5);
             assert!(html_of("3-8-rpc-entrypoint").is_file() && rules.contains("/guide/part3-handlers/3-8-rpc-entrypoint/\n"));
         } else {
-            assert_eq!(outcome.report.html, 3);
+            assert_eq!(outcome.report.html, 4);
             assert!(!html.contains(&previous), "the second HTML does not contain the first run's marker");
             assert!(!html_of("3-8-rpc-entrypoint").exists(), "a page generated only last time is removed");
             assert!(!rules.contains("/guide/part3-handlers/3-8-rpc-entrypoint/"), "the rules of a page generated only last time are removed");

@@ -10,6 +10,7 @@
 //! - `href`: same-site path, https with a host name, or `#c-…` only (`#` and an allowed `id`). The only character reference
 //!   allowed in it is `&amp;` (query separator)
 //! - `<img>`: `src` is a same-site path, and `alt` is required
+//! - `role`: the three values a converter writes on footnotes, each on its own tags (`<a href>`; `<div>`, `<section>`)
 //! - Attributes are quoted with `"`. End tags are required. Only nesting that browsers do not rearrange is allowed
 //! - Comments, `<!`, `<?`, unknown tags such as `<svg>`, unquoted attributes, and unknown character references are rejected as unreadable
 
@@ -53,6 +54,12 @@ const CHILDREN: &[(&str, &[&str])] = &[
 ];
 /// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
 const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label"];
+/// The values of `role`, each with the tags that may carry it: the ones a Markdown converter writes on footnotes
+/// (goldmark's form, as fhl 0.8.0 writes them), from the Digital Publishing WAI-ARIA Module. They say what the element
+/// is to a screen reader: the link to a note, the link back from a note (each an `<a>` with `href`: a link that leads
+/// there), and the section of notes (a `<div>` or `<section>`). A role on another tag (a paragraph called a link), and a
+/// role that changes how an element is operated (`button`, `dialog`) or hides it (`presentation`), do not pass.
+const ROLES: &[(&str, &[&str])] = &[("doc-noteref", &["a"]), ("doc-backlink", &["a"]), ("doc-endnotes", &["div", "section"])];
 /// Attributes allowed per tag.
 const TAG_ATTRS: &[(&str, &[&str])] = &[
     ("a", &["href"]),
@@ -74,7 +81,7 @@ fn allowed_tag(name: &str) -> bool {
 }
 
 fn allowed_attr(tag: &str, attr: &str) -> bool {
-    GLOBAL_ATTRS.contains(&attr) || TAG_ATTRS.iter().any(|(t, a)| *t == tag && a.contains(&attr))
+    GLOBAL_ATTRS.contains(&attr) || (attr == "role" && ROLES.iter().any(|(_, tags)| tags.contains(&tag))) || TAG_ATTRS.iter().any(|(t, a)| *t == tag && a.contains(&attr))
 }
 
 /// Whether a URL is allowed in `href`: a same-site path (starts with `/`, not `//`), https with a host name, or `#c-…`.
@@ -132,6 +139,10 @@ fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
         "src" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} src> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {v}")),
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c- and continue with letters, digits, - _ . or : only: {v}")),
         "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
+        "role" => {
+            let allowed: Vec<&str> = ROLES.iter().filter(|(_, tags)| tags.contains(&tag)).map(|(role, _)| *role).collect();
+            allowed.contains(&v).then_some(()).ok_or_else(|| format!("role on <{tag}> must be {}: {v}", allowed.join(" or ")))
+        }
         "scope" => matches!(v, "row" | "col").then_some(()).ok_or_else(|| "scope must be row or col".to_string()),
         "class" => v.split(' ').all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(()).ok_or_else(|| format!("class must be names of alphanumerics, -, and _ separated by single spaces: {v}")),
         _ => text_ok(v, true),
@@ -251,6 +262,10 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
                 return Err(format!("<{name}> must have the {missing} attribute"));
             }
         }
+        // A role that says "a link to a note" is on a link
+        if name == "a" && attrs.iter().any(|a| a == "role") && !attrs.iter().any(|a| a == "href") {
+            return Err("<a> with role must have the href attribute".into());
+        }
         // Nesting rules
         let parent = stack.last().map(String::as_str);
         if let Some((_, parents)) = PARENT.iter().find(|(t, _)| *t == name) {
@@ -341,6 +356,9 @@ mod tests {
             "<h2 id=\"c-1721-ストレージが2種類あった理由\">1.7.2.1</h2><p><a href=\"#c-1721-ストレージが2種類あった理由\">上へ</a></p>",
             "<p>本文<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" class=\"footnote-ref\">1</a></sup></p><section aria-label=\"Footnotes\"><ol><li id=\"c-fn:1\"><p>脚注 <a href=\"#c-fnref:1\">戻る</a></p></li></ol></section>",
             "<p id=\"c-Section_2.1\">a</p>",
+            "<section role=\"doc-endnotes\" aria-label=\"Footnotes\"><ol><li id=\"c-fn:2\"><p>注 <a role=\"doc-backlink\" href=\"#c-fnref:2\">戻る</a></p></li></ol></section>",
+            // Footnotes as fhl 0.8.0 writes them, with the ids prefixed and the two numeric character references written as characters
+            "<p>本文<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" class=\"footnote-ref\" role=\"doc-noteref\">1</a></sup></p><div class=\"footnotes\" role=\"doc-endnotes\"><hr><ol><li id=\"c-fn:1\"><p>脚注。&nbsp;<a href=\"#c-fnref:1\" class=\"footnote-backref\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p></li></ol></div>",
             "<p><img src=\"/img/fig1.png\" alt=\"図1 構成\" title=\"構成図\" width=\"640\" height=\"480\"></p>",
             "<figure><img src=\"/img/a.png?v=1&amp;w=2\" alt=\"\"><figcaption>図</figcaption></figure>",
             "<a href=\"/x\"><img src=\"/x.png\" alt=\"x\"></a>",
@@ -402,7 +420,23 @@ mod tests {
             "<a href=\"https://例え.jp/\">x</a>",
             "<p aria-label=\"<x>\">a</p>",
             "<p aria-hidden=\"true\">a</p>",
+            // role: the three footnote values alone, one value
             "<p role=\"note\">a</p>",
+            "<a href=\"/x\" role=\"button\">a</a>",
+            "<p role=\"presentation\">a</p>",
+            "<a href=\"#c-x\" role=\"doc-noteref doc-backlink\">a</a>",
+            "<a href=\"#c-x\" role=\"DOC-NOTEREF\">a</a>",
+            "<a href=\"#c-x\" role=\"\">a</a>",
+            // Each value on its own tags: the two links on <a> with href, the section of notes on <div> or <section>
+            "<p role=\"doc-noteref\">a</p>",
+            "<sup role=\"doc-noteref\">1</sup>",
+            "<a role=\"doc-noteref\">1</a>",
+            "<a role=\"doc-backlink\" id=\"c-x\">1</a>",
+            "<a href=\"#c-x\" role=\"doc-endnotes\">a</a>",
+            "<div role=\"doc-noteref\">a</div>",
+            "<section role=\"doc-backlink\">a</section>",
+            "<ol role=\"doc-endnotes\"><li>a</li></ol>",
+            "<article role=\"doc-endnotes\">a</article>",
             "<svg><script>x</script></svg>",
             "<math></math>",
             "<!-- c -->",

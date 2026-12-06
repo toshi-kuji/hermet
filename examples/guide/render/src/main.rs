@@ -8,7 +8,8 @@
 //! 3. Fit each body to the allowlist of trusted HTML (`for_allowlist`): relative links between Markdown files become the
 //!    served URLs (links to pages not copied into the sample, other chapters of learn-workers-rs, are unlinked, keeping
 //!    only the text), each `id` gets the `c-` prefix, and so does each link to one of those ids (on this page or on
-//!    another page of the guide; a link to anything else stays as written), and `data-lang` is dropped
+//!    another page of the guide; a link to anything else stays as written), `data-lang` is dropped, and the two
+//!    numeric character references fhl writes in footnotes become the characters
 //! 4. Render the template for each page and for the index page (`/`) with the title and the body as its values
 //!    (`hermet::write_prerendered`: Hermet's head and CSP, and the canonical URL when the mode declares a public origin).
 //!    The body goes in as checked HTML (`hermet::built_html`: the allowlist that HTML read from D1 passes). Write
@@ -22,7 +23,7 @@
 //! page is applied).
 //!
 //! The body is 3 pages copied from `guide/part3-handlers/` of learn-workers-rs (the workers-rs guide) (2026-11-22,
-//! commit 3c4b2f0). The icons and manifest were copied from `site/tools/pwa/` in the same repository.
+//! commit 3c4b2f0), and one page written for this sample (`guide/sample/footnotes.md`: footnotes, as fhl 0.8.0 writes them). The icons and manifest were copied from `site/tools/pwa/` in the same repository.
 //! Environment variable: `FHL` (the fhl executable; default: fhl on PATH)
 
 use std::{
@@ -111,7 +112,7 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
     }
     // Index page (/): each page's title and link
     let list: String = mds.iter().map(|md| format!("<li><a href=\"{}\">{}</a></li>", url_of(md), converted[md].0)).collect();
-    let index = format!("<h1>workers-rs guide (Hermet sample)</h1>\n<p>{} pages copied from the learn-workers-rs guide.</p>\n<ul>{list}</ul>\n", mds.len());
+    let index = format!("<h1>workers-rs guide (Hermet sample)</h1>\n<p>{} pages: those under part3-handlers are copied from the learn-workers-rs guide.</p>\n<ul>{list}</ul>\n", mds.len());
     write("/", "workers-rs guide (Hermet sample)", &index)?;
     // Static generation passes the mode's public origin (HERMET_PUBLIC_ORIGIN). Without one, this writes nothing
     hermet::write_sitemap(out, hermet::generated!(), &urls.iter().map(String::as_str).collect::<Vec<_>>())?;
@@ -298,6 +299,7 @@ fn ids_of(body: &str) -> BTreeSet<String> {
 ///   A `#x` that names no id of this page is left too, and `built_html` then refuses it: the link leads nowhere
 /// - `data-lang` on `<pre>` is dropped: the allowlist has no `data-*` attribute, and the language is in the class of the
 ///   `<code>` inside (`language-rust`)
+/// - The numeric character references fhl writes in footnotes ([`FOOTNOTE_REFERENCES`]) become what the allowlist takes
 ///
 /// fhl writes `<`, `>` and `"` in text and in attribute values as character references, so a `<` starts a tag and the next
 /// `>` ends it.
@@ -333,8 +335,14 @@ fn for_allowlist(body: &str, url: &str, ids: &BTreeMap<String, BTreeSet<String>>
         rest = &rest[close..];
     }
     out.push_str(rest);
-    out
+    FOOTNOTE_REFERENCES.iter().fold(out, |html, (reference, written)| html.replace(reference, written))
 }
+
+/// The numeric character references fhl 0.8.0 writes in a footnote (before and inside the link back to the text), and
+/// what the body holds instead. The allowlist of trusted HTML takes a short list of character references, and these
+/// are not in it: a no-break space has a name that is, and the arrow is written as the characters themselves (the
+/// arrow, and the selector that keeps it text and not an emoji).
+const FOOTNOTE_REFERENCES: &[(&str, &str)] = &[("&#160;", "&nbsp;"), ("&#x21a9;&#xfe0e;", "\u{21a9}\u{fe0e}")];
 
 /// The text of a title fhl wrote as HTML (the template escapes the value it is given)
 fn unescape(html: &str) -> String {
@@ -499,6 +507,25 @@ mod tests {
         // What fhl wrote does not pass as it is; fitted, it does
         assert!(hermet::built_html(body).is_err());
         assert_eq!(hermet::built_html(fitted.clone()).unwrap().as_str(), fitted);
+        // Footnotes as fhl 0.8.0 writes them: the ids and both links get the prefix, role stays, and the two numeric
+        // character references become what the allowlist takes
+        let notes = concat!(
+            "<p>Text<sup id=\"fnref:1\"><a href=\"#fn:1\" class=\"footnote-ref\" role=\"doc-noteref\">1</a></sup>.</p>\n",
+            "<div class=\"footnotes\" role=\"doc-endnotes\">\n<hr>\n<ol>\n<li id=\"fn:1\">\n",
+            "<p>Note.&#160;<a href=\"#fnref:1\" class=\"footnote-backref\" role=\"doc-backlink\">&#x21a9;&#xfe0e;</a></p>\n</li>\n</ol>\n</div>\n"
+        );
+        let ids: BTreeMap<String, BTreeSet<String>> = [("/n/".to_string(), ids_of(notes))].into();
+        let fitted_notes = for_allowlist(notes, "/n/", &ids);
+        assert_eq!(
+            fitted_notes,
+            concat!(
+                "<p>Text<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" class=\"footnote-ref\" role=\"doc-noteref\">1</a></sup>.</p>\n",
+                "<div class=\"footnotes\" role=\"doc-endnotes\">\n<hr>\n<ol>\n<li id=\"c-fn:1\">\n",
+                "<p>Note.&nbsp;<a href=\"#c-fnref:1\" class=\"footnote-backref\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p>\n</li>\n</ol>\n</div>\n"
+            )
+        );
+        assert!(hermet::built_html(notes).is_err());
+        hermet::built_html(fitted_notes).unwrap();
         // A link to an id this page does not have is left as written, and the check refuses it
         let dangling = for_allowlist("<p><a href=\"#top\">T</a></p>", "/guide/p/a/", &ids);
         assert_eq!(dangling, "<p><a href=\"#top\">T</a></p>");
