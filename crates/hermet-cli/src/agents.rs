@@ -227,8 +227,11 @@ mod tests {
         assert_eq!(named.len(), 64);
         assert_eq!(named, hash(&lines[1..lines.len() - 1].iter().map(|l| format!("{l}\n")).collect::<String>()));
         assert!(notes.ends_with(" -->\n") && !notes.contains('\r'));
-        // Short enough to be read whole each time: the rules, the commands, where the guide is
-        assert!(lines.len() <= 45 && lines[1..lines.len() - 1].iter().all(|l| l.chars().count() <= 80), "{} lines", lines.len());
+        // Short enough to be read whole each time: an agent loads the notes into its context at the start of every
+        // session, beside the owner's own instructions. What costs is the amount of text, so that is what is limited;
+        // how the lines are wrapped does not matter
+        let text: usize = lines[1..lines.len() - 1].iter().map(|l| l.chars().count() + 1).sum();
+        assert!(text <= 3000, "{text} characters");
         // And what this command finds in them is the notes of this version
         assert_eq!(find(&notes), [Found { line: 0, span: (0, notes.len() - 1), crlf: false, state: State::Current }]);
     }
