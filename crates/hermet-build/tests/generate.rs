@@ -309,10 +309,10 @@ fn generate_is_callable_as_a_library() {
         let rules = headers(&copy);
         assert!(html.contains(&mark), "run {round}: the HTML has that run's marker");
         if round == 1 {
-            assert_eq!(outcome.report.html, 4);
+            assert_eq!(outcome.report.html, 5);
             assert!(html_of("3-8-rpc-entrypoint").is_file() && rules.contains("/guide/part3-handlers/3-8-rpc-entrypoint/\n"));
         } else {
-            assert_eq!(outcome.report.html, 3);
+            assert_eq!(outcome.report.html, 4);
             assert!(!html.contains(&previous), "the second HTML does not contain the first run's marker");
             assert!(!html_of("3-8-rpc-entrypoint").exists(), "a page generated only last time is removed");
             assert!(!rules.contains("/guide/part3-handlers/3-8-rpc-entrypoint/"), "the rules of a page generated only last time are removed");
