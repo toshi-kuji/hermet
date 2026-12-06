@@ -281,6 +281,9 @@ fn update_moves_a_site_to_this_hermet_or_changes_nothing() {
     // Not a site, and arguments it does not take
     let (code, _, err) = hermet(&["update"], &dir);
     assert!(code == Some(1) && err.contains("no Cargo.toml in"), "{err}");
+    // A folder that cannot be read is a problem of the site, not of the arguments: 1, without the usage
+    let (code, _, err) = hermet(&["update", "--dir", "no-such-folder"], &dir);
+    assert!(code == Some(1) && err.contains("hermet update: cannot read the site folder no-such-folder") && !err.contains("Usage:"), "{err}");
     let (code, _, err) = hermet(&["update", "--full"], &site);
     assert!(code == Some(2) && err.contains("update: unknown argument: --full"), "{err}");
     let _ = fs::remove_dir_all(&dir);

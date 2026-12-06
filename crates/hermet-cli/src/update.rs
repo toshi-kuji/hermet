@@ -52,18 +52,23 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             a => return Err(format!("update: unknown argument: {a}")),
         }
     }
-    let site = crate::canonical(&dir).map_err(|e| format!("cannot read the site folder {}: {e}", dir.display()))?;
-    if !site.join("Cargo.toml").is_file() {
-        eprintln!("hermet update: no Cargo.toml in {}: run it in the site folder, or give it with --dir.", site.display());
-        return Ok(ExitCode::from(1));
-    }
-    let manifests = match manifests(&site) {
-        Ok(found) => found,
-        Err(e) => {
-            eprintln!("hermet update: {e}");
-            return Ok(ExitCode::from(1));
+    // Past the arguments, a problem is the site's or the disk's, not a wrong use of the command: it is said and the
+    // exit code is 1, without the usage (an `Err` from here would be exit code 2, which is for arguments)
+    match update(&dir, plan_only) {
+        Ok(code) => Ok(code),
+        Err(problem) => {
+            eprintln!("hermet update: {problem}");
+            Ok(ExitCode::from(1))
         }
-    };
+    }
+}
+
+fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
+    let site = crate::canonical(dir).map_err(|e| format!("cannot read the site folder {}: {e}", dir.display()))?;
+    if !site.join("Cargo.toml").is_file() {
+        return Err(format!("no Cargo.toml in {}: run it in the site folder, or give it with --dir.", site.display()));
+    }
+    let manifests = manifests(&site)?;
     let own = env!("CARGO_PKG_VERSION");
     let mut files = Vec::new();
     for (path, cargo_reads) in manifests {
@@ -215,7 +220,7 @@ struct Entry {
 struct Key {
     name: String,
     value: String,
-    /// The line of the value (0-based), and its bytes on that line, without the quotes
+    /// The line of the value (0-based), and its bytes in the file, without the quotes
     line: usize,
     span: (usize, usize),
 }
@@ -226,10 +231,15 @@ impl Entry {
     }
 }
 
-/// The dependencies of a manifest, wherever dependencies are written: `[dependencies]`, `[build-dependencies]`,
-/// `[dev-dependencies]`, `[workspace.dependencies]`, `[target.….dependencies]`, as a line (`name = { … }`, `name = "1"`,
-/// `name.workspace = true`) or as a table of its own (`[dependencies.name]`). The file is read line by line, since it is
-/// written back line by line: comments, order and spacing stay as they are.
+/// The dependencies of a manifest, where Cargo reads dependencies ([`dependency_table`]): as a line (`name = { … }`,
+/// `name = "1"`), as dotted keys (`name.git = "…"`, `name.workspace = true`) or as a table of its own
+/// (`[dependencies.name]`).
+///
+/// The file is not parsed into a document and written again: it is read in place, and each value's bytes are
+/// remembered, so that only those bytes are replaced and comments, order and spacing stay. What is read follows TOML
+/// far enough not to mistake one thing for another: a value is followed to its end over as many lines as it takes (an
+/// inline table or an array written over several lines, a multi-line string), so that what is inside it is never read
+/// as a key or a header of the file.
 fn entries(text: &str) -> Vec<Entry> {
     enum In {
         Other,
@@ -242,23 +252,32 @@ fn entries(text: &str) -> Vec<Entry> {
     let mut at = In::Other;
     // The dependencies of the current table that are written with dotted keys: the name, and its entry in `found`
     let mut dotted: Vec<(String, usize)> = Vec::new();
-    for (number, line) in text.lines().enumerate() {
+    let mut pos = 0;
+    while pos < text.len() {
+        let line_end = text[pos..].find('\n').map_or(text.len(), |n| pos + n);
+        let line = &text[pos..line_end];
         let trimmed = line.trim_start();
-        let indent = line.len() - trimmed.len();
+        let start = pos + (line.len() - trimmed.len());
         if trimmed.starts_with('[') {
             at = match header(trimmed).as_deref().and_then(dependency_table) {
                 Some(None) => In::Dependencies,
                 Some(Some(name)) => {
-                    found.push(Entry { name: name.to_string(), line: number, inherited: false, version_only: false, keys: Vec::new() });
+                    found.push(Entry { name: name.to_string(), line: line_of(text, start), inherited: false, version_only: false, keys: Vec::new() });
                     In::One(found.len() - 1)
                 }
                 None => In::Other,
             };
             dotted.clear();
+            pos = line_end + 1;
             continue;
         }
-        let Some((key, value, value_at)) = key_value(trimmed) else { continue };
-        let value_at = indent + value_at;
+        let Some((key, value_at)) = key_of(trimmed).map(|(key, value)| (key, start + value)) else {
+            pos = line_end + 1;
+            continue;
+        };
+        // The value, to its end: the next thing read is the line after it
+        let mut end = value_end(text, value_at);
+        let number = line_of(text, start);
         match at {
             In::Other => {}
             In::Dependencies => {
@@ -273,44 +292,45 @@ fn entries(text: &str) -> Vec<Entry> {
                             found.len() - 1
                         }
                     };
-                    let entry = &mut found[index];
-                    if sub == "workspace" {
-                        entry.inherited = value.trim_end().starts_with("true");
-                    } else if let Some((text, span)) = string(value, value_at) {
-                        if sub == "package" {
-                            entry.name = text.clone();
-                        }
-                        entry.keys.push(Key { name: sub, value: text, line: number, span });
+                    set(&mut found[index], text, &sub, value_at, end);
+                } else {
+                    let mut entry = Entry { name: unquoted(key), line: number, inherited: false, version_only: false, keys: Vec::new() };
+                    if text[value_at..].starts_with('{') {
+                        let (keys, inherited, after) = inline_table(text, value_at + 1);
+                        entry.keys = keys;
+                        entry.inherited = inherited;
+                        end = after;
+                    } else if string(text, value_at).is_some() {
+                        entry.version_only = true;
                     }
-                    continue;
-                }
-                let mut entry = Entry { name: unquoted(key), line: number, inherited: false, version_only: false, keys: Vec::new() };
-                if let Some(inside) = value.strip_prefix('{') {
-                    let (keys, inherited) = inline_table(inside, number, value_at + 1);
-                    entry.keys = keys;
-                    entry.inherited = inherited;
-                } else if string(value, 0).is_some() {
-                    entry.version_only = true;
-                }
-                if let Some(package) = entry.get("package").map(|k| k.value.clone()) {
-                    entry.name = package;
-                }
-                found.push(entry);
-            }
-            In::One(index) => {
-                let entry = &mut found[index];
-                if key == "workspace" {
-                    entry.inherited = value.trim_end().starts_with("true");
-                } else if let Some((text, span)) = string(value, value_at) {
-                    if key == "package" {
-                        entry.name = text.clone();
+                    if let Some(package) = entry.get("package").map(|k| k.value.clone()) {
+                        entry.name = package;
                     }
-                    entry.keys.push(Key { name: unquoted(key), value: text, line: number, span });
+                    found.push(entry);
                 }
             }
+            In::One(index) => set(&mut found[index], text, &unquoted(key), value_at, end),
         }
+        pos = text[end..].find('\n').map_or(text.len(), |n| end + n + 1);
     }
     found
+}
+
+/// One key of a dependency written on a line of its own (`git = "…"` in the dependency's table, or `name.git = "…"`).
+fn set(entry: &mut Entry, text: &str, key: &str, value_at: usize, value_end: usize) {
+    if key == "workspace" {
+        entry.inherited = text[value_at..value_end].trim() == "true";
+    } else if let Some((value, span)) = string(text, value_at) {
+        if key == "package" {
+            entry.name = value.clone();
+        }
+        entry.keys.push(Key { name: key.to_string(), value, line: line_of(text, span.0), span });
+    }
+}
+
+/// The line (0-based) of a byte of the text.
+fn line_of(text: &str, at: usize) -> usize {
+    text.as_bytes()[..at].iter().filter(|b| **b == b'\n').count()
 }
 
 fn is_dependencies(segment: &str) -> bool {
@@ -325,59 +345,71 @@ fn is_dependencies(segment: &str) -> bool {
 fn dependency_table(parts: &[String]) -> Option<Option<&str>> {
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let rest = match parts.as_slice() {
-        ["target", _, kind, rest @ ..] if is_dependencies(kind) => rest,
-        ["workspace", "dependencies", rest @ ..] => rest,
-        [kind, rest @ ..] if is_dependencies(kind) => rest,
+        ["target", _, kind, rest @ ..] if is_dependencies(kind) => rest.len(),
+        ["workspace", "dependencies", rest @ ..] => rest.len(),
+        [kind, rest @ ..] if is_dependencies(kind) => rest.len(),
         _ => return None,
     };
     match rest {
-        [] => Some(None),
-        [name] => Some(Some(name)),
+        0 => Some(None),
+        1 => Some(parts.last().copied()),
         _ => None,
     }
 }
 
 /// The parts of a table header (`[target.'cfg(unix)'.dependencies.hermet]` is `target`, `cfg(unix)`, `dependencies`,
-/// `hermet`). `None` for an array of tables (`[[bin]]`) or a line that is not a header.
+/// `hermet`). A quoted part is taken as written between its quotes (an escaped quote inside it does not end it). `None`
+/// for an array of tables (`[[bin]]`) or a line that is not a header.
 fn header(line: &str) -> Option<Vec<String>> {
     let inside = line.strip_prefix('[')?;
     if inside.starts_with('[') {
         return None;
     }
+    let spaces = |at: usize| line[at..].len() - line[at..].trim_start().len();
     let mut parts = Vec::new();
-    let mut rest = inside.trim_start();
+    let mut at = 1 + spaces(1);
     loop {
+        let rest = &line[at..];
         let (part, after) = match rest.chars().next()? {
-            quote @ ('"' | '\'') => {
-                let end = rest[1..].find(quote)? + 1;
-                (rest[1..end].to_string(), &rest[end + 1..])
+            '"' | '\'' => {
+                let (part, span) = string(line, at)?;
+                (part, span.1 + 1)
             }
             _ => {
                 let end = rest.find(|c: char| c == '.' || c == ']' || c.is_whitespace())?;
-                (rest[..end].to_string(), &rest[end..])
+                (rest[..end].to_string(), at + end)
             }
         };
+        if part.is_empty() {
+            return None;
+        }
         parts.push(part);
-        rest = after.trim_start();
-        match rest.chars().next()? {
-            '.' => rest = rest[1..].trim_start(),
+        at = after + spaces(after);
+        match line[at..].chars().next()? {
+            '.' => at += 1 + spaces(at + 1),
             ']' => return Some(parts),
             _ => return None,
         }
     }
 }
 
-/// `key = value` of a line: the key as written, the value from its first character, and where the value starts in `line`.
-/// `None` for a blank line, a comment, or a line that is neither.
-fn key_value(line: &str) -> Option<(&str, &str, usize)> {
+/// The key of a `key = value` line, as written, and where the value starts in `line`. `None` for a blank line, a
+/// comment, or a line that is neither. The `=` is the first one outside the key's quotes.
+fn key_of(line: &str) -> Option<(&str, usize)> {
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
-    let equals = line.find('=')?;
+    let mut at = 0;
+    let equals = loop {
+        match line[at..].chars().next()? {
+            '=' => break at,
+            '"' | '\'' => at = string(line, at)?.1 .1 + 1,
+            c => at += c.len_utf8(),
+        }
+    };
     let key = line[..equals].trim();
-    let after = &line[equals + 1..];
-    let value = after.trim_start();
-    (!key.is_empty() && !value.is_empty()).then(|| (key, value, line.len() - value.len()))
+    let value = line[equals + 1..].trim_start();
+    (!key.is_empty() && !value.is_empty()).then(|| (key, line.len() - value.len()))
 }
 
 /// A dotted key of two parts (`hermet.git`, `"hermet-build".tag`): the name and the key under it, without quotes.
@@ -385,85 +417,135 @@ fn key_value(line: &str) -> Option<(&str, &str, usize)> {
 fn dotted_key(key: &str) -> Option<(String, String)> {
     let key = key.trim();
     let (first, rest) = match key.chars().next()? {
-        quote @ ('"' | '\'') => {
-            let end = key[1..].find(quote)? + 1;
-            (&key[1..end], key[end + 1..].trim_start())
+        '"' | '\'' => {
+            let (first, span) = string(key, 0)?;
+            (first, key[span.1 + 1..].trim_start())
         }
         _ => {
             let end = key.find('.')?;
-            (key[..end].trim_end(), &key[end..])
+            (key[..end].trim_end().to_string(), &key[end..])
         }
     };
     let sub = rest.strip_prefix('.')?.trim();
-    (!first.is_empty() && !sub.is_empty() && !sub.contains('.')).then(|| (first.to_string(), unquoted(sub)))
+    (!first.is_empty() && !sub.is_empty() && !sub.contains('.')).then(|| (first, unquoted(sub)))
 }
 
 fn unquoted(key: &str) -> String {
     key.trim().trim_matches(|c| c == '"' || c == '\'').to_string()
 }
 
-/// A string at the start of `text` (`"…"` or `'…'`): its content, and the content's bytes counted from `offset`.
-fn string(text: &str, offset: usize) -> Option<(String, (usize, usize))> {
-    let quote = text.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-    let mut end = 1;
-    let bytes = text.as_bytes();
-    while end < bytes.len() {
-        match bytes[end] {
-            // An escape in a basic string: the next character is part of the string
-            b'\\' if quote == '"' => end += 2,
-            b if b == quote as u8 => return Some((text[1..end].to_string(), (offset + 1, offset + end))),
-            _ => end += 1,
+/// A string on one line that starts at `at` (`"…"` or `'…'`): its content as written, and the content's bytes in `text`.
+/// `None` when there is no string there, when it is not closed on its line, or when it is a multi-line string (`"""`).
+fn string(text: &str, at: usize) -> Option<(String, (usize, usize))> {
+    let rest = &text[at..];
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    if rest.starts_with(r#"""""#) || rest.starts_with("'''") {
+        return None;
+    }
+    let mut chars = rest.char_indices().skip(1);
+    while let Some((index, c)) = chars.next() {
+        match c {
+            '\n' => return None,
+            // An escape in a basic string: the character after it is part of the string, whatever it is
+            '\\' if quote == '"' => {
+                chars.next().filter(|(_, next)| *next != '\n')?;
+            }
+            c if c == quote => return Some((rest[1..index].to_string(), (at + 1, at + index))),
+            _ => {}
         }
     }
     None
 }
 
-/// The string keys of an inline table, from the character after its `{`, and whether it says `workspace = true`.
-/// `offset` is where `inside` starts on the line. Values that are not strings (a list of features, `true`) are passed over.
-fn inline_table(inside: &str, line: usize, offset: usize) -> (Vec<Key>, bool) {
-    let (mut keys, mut inherited) = (Vec::new(), false);
-    let bytes = inside.as_bytes();
-    let mut at = 0;
-    loop {
-        while at < bytes.len() && (bytes[at] == b',' || bytes[at].is_ascii_whitespace()) {
-            at += 1;
-        }
-        if at >= bytes.len() || bytes[at] == b'}' {
-            break;
-        }
-        let Some(equals) = inside[at..].find('=') else { break };
-        let key = unquoted(&inside[at..at + equals]);
-        at += equals + 1;
-        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-            at += 1;
-        }
-        if let Some((value, span)) = string(&inside[at..], offset + at) {
-            at = span.1 - offset + 1;
-            keys.push(Key { name: key, value, line, span });
-            continue;
-        }
-        // Not a string: up to the comma or brace that ends it, outside any string or bracket inside it
-        let start = at;
-        let mut depth = 0usize;
-        while at < bytes.len() {
-            match bytes[at] {
-                b'"' | b'\'' => match string(&inside[at..], 0) {
-                    Some((_, (_, end))) => at += end,
-                    None => at = bytes.len() - 1,
-                },
-                b'[' | b'{' => depth += 1,
-                b']' if depth > 0 => depth -= 1,
-                b'}' if depth > 0 => depth -= 1,
-                b',' | b'}' if depth == 0 => break,
-                _ => {}
+/// Where the value that starts at `at` ends: after its last character. A value goes on over lines while a bracket of it
+/// is open (an array or an inline table written over several lines) and inside a multi-line string; otherwise it ends
+/// with its line, at a comment, or at the comma or bracket of whatever holds it. Strings are passed over, so a bracket
+/// or a `#` inside one counts for nothing.
+fn value_end(text: &str, at: usize) -> usize {
+    let bytes = text.as_bytes();
+    let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |n| at + n);
+    let (mut at, mut depth) = (at, 0usize);
+    while at < bytes.len() {
+        match bytes[at] {
+            quote @ (b'"' | b'\'') => {
+                let triple = if quote == b'"' { r#"""""# } else { "'''" };
+                if text[at..].starts_with(triple) {
+                    // A multi-line string: to its closing quotes (in a basic one, an escape passes over what follows it)
+                    let mut end = at + 3;
+                    at = loop {
+                        if end >= bytes.len() {
+                            return text.len();
+                        }
+                        if quote == b'"' && bytes[end] == b'\\' {
+                            end += 1 + text[end + 1..].chars().next().map_or(0, char::len_utf8);
+                        } else if text[end..].starts_with(triple) {
+                            break end + 3;
+                        } else {
+                            end += text[end..].chars().next().map_or(1, char::len_utf8);
+                        }
+                    };
+                } else {
+                    at = match string(text, at) {
+                        Some((_, span)) => span.1 + 1,
+                        // Not closed on its line: the value ends with the line
+                        None => line_end(at),
+                    };
+                }
             }
-            at += 1;
-        }
-        if key == "workspace" && inside[start..at.min(inside.len())].trim() == "true" {
-            inherited = true;
+            b'[' | b'{' => {
+                depth += 1;
+                at += 1;
+            }
+            b']' | b'}' if depth > 0 => {
+                depth -= 1;
+                at += 1;
+            }
+            b']' | b'}' | b',' | b'\n' | b'#' if depth == 0 => return at,
+            // A comment inside an array or a table written over several lines: to the end of its line
+            b'#' => at = line_end(at),
+            _ => at += text[at..].chars().next().map_or(1, char::len_utf8),
         }
     }
-    (keys, inherited)
+    text.len()
+}
+
+/// The string keys of an inline table, from the byte after its `{`; whether it says `workspace = true`; and where the
+/// table ends (after its `}`). The table may be written over several lines, with comments. Values that are not strings
+/// (a list of features, `true`) are passed over.
+fn inline_table(text: &str, at: usize) -> (Vec<Key>, bool, usize) {
+    let (mut keys, mut inherited) = (Vec::new(), false);
+    let bytes = text.as_bytes();
+    let mut at = at;
+    loop {
+        // To the next key: over spaces, line ends, commas and comments
+        while at < bytes.len() {
+            match bytes[at] {
+                b',' => at += 1,
+                b'#' => at = text[at..].find('\n').map_or(text.len(), |n| at + n),
+                b if b.is_ascii_whitespace() => at += 1,
+                _ => break,
+            }
+        }
+        if at >= bytes.len() {
+            return (keys, inherited, text.len());
+        }
+        if bytes[at] == b'}' {
+            return (keys, inherited, at + 1);
+        }
+        let line_end = text[at..].find('\n').map_or(text.len(), |n| at + n);
+        let Some((key, value)) = key_of(&text[at..line_end]) else {
+            // Not `key = value`: nothing more is read from this table
+            return (keys, inherited, line_end);
+        };
+        let (key, value_at) = (unquoted(key), at + value);
+        let end = value_end(text, value_at);
+        if key == "workspace" {
+            inherited = text[value_at..end].trim() == "true";
+        } else if let Some((value, span)) = string(text, value_at) {
+            keys.push(Key { name: key, value, line: line_of(text, span.0), span });
+        }
+        at = end.max(value_at + 1);
+    }
 }
 
 /// One value to write: the file, the line and bytes of the old value, and the new one.
@@ -578,18 +660,14 @@ fn same_repository(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
-/// The text of a file with its changes applied. Lines keep their endings; nothing else moves.
+/// The text of a file with its changes applied: each value's bytes are replaced, and nothing else moves.
 fn rewritten(text: &str, changes: &[&Change]) -> String {
-    let mut out = String::with_capacity(text.len() + 16);
-    for (number, line) in text.split_inclusive('\n').enumerate() {
-        // From the right, so that an earlier value's place is not moved by a later one on the same line
-        let mut here: Vec<&&Change> = changes.iter().filter(|c| c.line == number).collect();
-        here.sort_by_key(|c| std::cmp::Reverse(c.span.0));
-        let mut line = line.to_string();
-        for change in here {
-            line.replace_range(change.span.0..change.span.1, &change.new);
-        }
-        out.push_str(&line);
+    // From the end, so that an earlier value's place is not moved by a later one
+    let mut order: Vec<&&Change> = changes.iter().collect();
+    order.sort_by_key(|c| std::cmp::Reverse(c.span.0));
+    let mut out = text.to_string();
+    for change in order {
+        out.replace_range(change.span.0..change.span.1, &change.new);
     }
     out
 }
@@ -874,13 +952,57 @@ mod tests {
     }
 
     #[test]
+    fn a_value_written_over_several_lines_is_read_as_one_value() {
+        let (git, tag) = (crate::new::HERMET_GIT, crate::new::HERMET_TAG);
+        // An inline table over several lines (TOML 1.1), with a comment and a comma at the end
+        let old = format!("[dependencies]\nhermet = {{\n  git = \"{git}\", # where\n  tag = \"v0.0.1\",\n  features = [\n    \"a\",\n  ],\n}}\nserde = \"1\"\n");
+        assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
+        let found = entries(&old);
+        assert_eq!(found.iter().map(|e| (e.name.as_str(), e.line)).collect::<Vec<_>>(), [("hermet", 1), ("serde", 8)]);
+        assert_eq!(found[0].get("tag").map(|k| k.line), Some(3));
+
+        // What is inside an array or a multi-line string is not a dependency, and not a header
+        let old = format!(
+            "[dependencies]\nserde = {{ version = \"1\", features = [\n  \"hermet = 1\",\n  # hermet = 2\n] }}\nhermet = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n\n[dependencies.other]\nversion = \"1\"\nfeatures = [\n  [\"dependencies\"],\n  \"hermet-build = 3\",\n]\n\n[package.metadata]\nnote = \"\"\"\n[dependencies]\nhermet = \"9\"\n\\\"\"\"\nhermet-config = \"8\"\n\"\"\"\nlist = [\n[dependencies]\n,\n]\n"
+        );
+        let found = entries(&old);
+        assert_eq!(found.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["serde", "hermet", "other"]);
+        assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
+    }
+
+    #[test]
+    fn a_manifest_that_is_not_well_formed_is_read_without_a_panic() {
+        // An escape at the end of the text, before a character of several bytes, and strings that are not closed
+        assert_eq!(string("\"a\\", 0), None);
+        assert_eq!(string("\"\\あ\" x", 0), Some(("\\あ".to_string(), (1, 5))));
+        assert_eq!((string("\"a\nb\"", 0), string("\"\"\"a\"\"\"", 0), string("x", 0)), (None, None, None));
+        for text in ["[dependencies]\nhermet = \"\\", "[dependencies]\nhermet = { git = \"\\あ", "[dependencies]\nhermet = {", "[dependencies]\nhermet = [\n\"\"\"\\", "[dependencies]\nhermet = { git = 'あ", "[dependencies.\"a\\", "[dependencies]\n\"hermet\\\" = 1\n= 2\nあ.い = 'う'\nhermet = { , = }\nhermet = { あ }"] {
+            let _ = decide(&[file("Cargo.toml", text)]);
+        }
+    }
+
+    #[test]
+    fn quoted_keys_and_quoted_parts_of_a_header() {
+        let (git, tag) = (crate::new::HERMET_GIT, crate::new::HERMET_TAG);
+        // An escaped quote inside a part of a header does not end the part
+        assert_eq!(header("[target.\"cfg(feature = \\\"x\\\")\".dependencies]"), Some(["target", "cfg(feature = \\\"x\\\")", "dependencies"].map(String::from).to_vec()));
+        let old = format!("[target.\"cfg(feature = \\\"x\\\")\".dependencies]\nhermet = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n");
+        assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
+        // `"workspace"` and `"package"` are the keys workspace and package, in a dependency's table and as dotted keys
+        let old = format!("[dependencies.hermet]\n\"workspace\" = true\n\n[dependencies.renamed]\n\"package\" = \"hermet-build\"\n\"git\" = \"{git}\"\n'tag' = \"v0.0.1\"\n\n[dev-dependencies]\nhermet-config.\"workspace\" = true\nother.\"package\" = \"hermet-syntax\"\nother.git = \"{git}\"\nother.tag = \"v0.0.1\"\n");
+        let found = entries(&old);
+        assert_eq!(found.iter().map(|e| (e.name.as_str(), e.inherited)).collect::<Vec<_>>(), [("hermet", true), ("hermet-build", false), ("hermet-config", true), ("hermet-syntax", false)]);
+        assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
+    }
+
+    #[test]
     fn the_parts_of_a_header_and_of_a_line() {
         assert_eq!(header("[dependencies]"), Some(vec!["dependencies".to_string()]));
         assert_eq!(header("[ target.'cfg(unix)'.\"build-dependencies\" . hermet ] # x"), Some(["target", "cfg(unix)", "build-dependencies", "hermet"].map(String::from).to_vec()));
         assert_eq!(header("[[bin]]"), None);
-        assert_eq!(key_value("  # a comment"), None);
-        assert_eq!(key_value("a = 1"), Some(("a", "1", 4)));
-        assert_eq!(string("\"a\\\"b\" rest", 10), Some(("a\\\"b".to_string(), (11, 15))));
+        assert_eq!((key_of("# a comment"), key_of(""), key_of("a"), key_of("a =")), (None, None, None, None));
+        assert_eq!((key_of("a = 1"), key_of("\"a = b\".c='d'")), (Some(("a", 4)), Some(("\"a = b\".c", 10))));
+        assert_eq!(string("x = \"a\\\"b\" rest", 4), Some(("a\\\"b".to_string(), (5, 9))));
         assert_eq!(version("v1.2.3"), Some((1, 2, 3)));
         assert_eq!((version("1.2.3"), version("v1.2"), version("v1.2.3.4"), version("v1.2.x")), (None, None, None, None));
         assert!(same_repository("https://github.com/A/b", "https://github.com/a/B.git/") && !same_repository("https://github.com/a/b", "https://github.com/a/bc"));
