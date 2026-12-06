@@ -10,6 +10,7 @@
 //!
 //! The first form answers the same for every address. Who the address is, is asked only once its code was typed.
 
+pub mod components;
 pub mod members;
 pub mod pages;
 

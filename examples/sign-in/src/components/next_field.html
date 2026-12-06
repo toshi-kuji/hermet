@@ -1,0 +1,13 @@
+<x-next-field><input type="hidden" name="next" value="{next}"></x-next-field>
+<script type="module">
+// Where to go after signing in. A guest sent here from a members-only page has it in the query (?next=), and this page
+// is the same for everyone, so the browser puts it into the form. The server uses it only when it is a same-site path.
+// On the page shown again (422) the server has already written the value, and the query is no longer there.
+customElements.define("x-next-field", class extends HTMLElement {
+  connectedCallback() {
+    const field = this.querySelector("input");
+    const next = new URLSearchParams(location.search).get("next");
+    if (next && !field.value) field.value = next;
+  }
+});
+</script>

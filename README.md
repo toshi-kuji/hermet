@@ -1417,7 +1417,7 @@ App::new(hermet::generated!())
         EmailSignIn::new(DB, MAIL)                          // the D1 of the requests, the binding that sends
             .secret("SIGN_IN_KEY")                          // a secret of the Worker
             .from_var("SIGN_IN_FROM")                       // the variable that holds the sender's address
-            .ask_at("/signin", pages::signin::refused)      // fn(&str) -> InvalidPage: not an address (422)
+            .ask_at("/signin", pages::signin::refused)      // fn(&str, Option<&LocalUrl>) -> InvalidPage: not an address (422)
             .code_at("/signin/code", pages::code::refused)  // fn(CodeRefused) -> InvalidPage: wrong, or gone (422)
             .message(members::message)                      // fn(&SignInCode) -> SignInMessage: subject and text
             .member(members::of)                            // async fn(Deps, String) -> Result<SignedIn, Reject>
@@ -1457,7 +1457,7 @@ CREATE TABLE hermet_signin_answers (
 
 **What the two forms do**
 
-- **`POST` to the first form, with `email`.** What was typed is trimmed and put in lower case. If it does not have the shape of an address, the site's page is shown again (422, the function given to `ask_at`, with what was typed). Otherwise Hermet stores a sign-in request in D1, sends the code, and sends the browser (303) to the page at the second form's path, with a cookie that holds the request's ID (`__Host-hermet-signin`: HttpOnly, Secure, SameSite=Lax, as long as the code lasts). A field `next` with a same-site path is where the visitor goes after signing in, in place of `then`; anything else in it is not used.
+- **`POST` to the first form, with `email`.** What was typed is trimmed and put in lower case. If it does not have the shape of an address, the site's page is shown again (422, the function given to `ask_at`, with what was typed and the `next` that was sent, when that is a same-site path). Otherwise Hermet stores a sign-in request in D1, sends the code, and sends the browser (303) to the page at the second form's path, with a cookie that holds the request's ID (`__Host-hermet-signin`: HttpOnly, Secure, SameSite=Lax, as long as the code lasts). A field `next` with a same-site path is where the visitor goes after signing in, in place of `then`; anything else in it is not used. A guest sent to the login page from a members-only page has that page in the query (`?next=`): the page's form sends it on in a hidden field, and the page shown again puts back the one it was given (`examples/sign-in`, `src/pages/signin.html`).
 - **`POST` to the second form, with `code`.** Spaces and hyphens in it are dropped. The right code ends the request; then the site's function (`member`) says who the address is, Hermet starts the session (`sessions().start`) and sends the browser to `next` or `then`. Otherwise the site's page is shown again (422, the function given to `code_at`): `CodeRefused::Wrong` when the code is not the one that was sent, `CodeRefused::Gone` when there is no code to answer any more (it expired, it was used, too many wrong codes were typed, or this browser did not ask for one).
 - Both are forms like any other: the Gate checks the Origin first, and the limits given with `.limit(…)` are applied before the body is read. A page must answer `GET` at each form's path.
 
@@ -1476,7 +1476,7 @@ CREATE TABLE hermet_signin_answers (
 - **The secret**, a long random value: `hermet secret put SIGN_IN_KEY` after the first deploy, and a line of `.dev.vars` locally. Until it is there, both forms answer 500. Changing it ends the requests that are open.
 - **The email binding**, one that may send to any address: `bindings::send_email().allowed_sender_addresses([from])`, without `destination_address`. And the sender's address in a variable.
 - **A brake at the entrance** (`.limit(Limit::brake(BRAKE).per_client())`), so that a flood is cut before D1 and before the sender.
-- **Every part of the declaration is needed**: `App::sign_in` stops the Worker at startup and names what is missing. So are sessions (`App::sessions`).
+- **Every part of the declaration is needed**: `App::sign_in` stops the Worker at startup and names what is missing. So are sessions (`App::sessions`): without them both forms answer 500 with the reason in the log, before a code is counted, sent or used.
 
 **What it costs**
 

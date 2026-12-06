@@ -13,6 +13,7 @@
 <h2>Sign in</h2>
 <p class="supporting">Type your email address. We send a code to it; the next page asks for the code. An address that is new here becomes a member.</p>
 <form method="post" action="/signin">
+{next_field}
 <div class="text-field">
 <input id="email" name="email" type="email" value="{email}" required maxlength="254" autocomplete="email" placeholder=" " aria-invalid="{invalid}" aria-describedby="email-error">
 <label for="email">Email address</label>

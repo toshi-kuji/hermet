@@ -96,6 +96,13 @@ check("a guest at /account: sent to the sign-in page with next", s in (302, 303)
 s, h, body = call("POST", "/signin", {"email": "ada at example"})
 check("not an address: 422 with the page and what was typed, no cookie, no email", s == 422 and 'value="ada at example"' in body and "not an email address" in body and SIGNIN not in set_cookies(h) and len(mails()) == 0, f"{s} {len(mails())}")
 
+s, _, body = call("GET", "/signin")
+check("the sign-in page: the hidden field next, empty, and the script that fills it from the query", s == 200 and '<input type="hidden" name="next" value="">' in body and "x-next-field" in body, f"{s}")
+s, h, body = call("POST", "/signin", {"email": "ada at example", "next": "/account?from=mail"})
+check("not an address, with next: the page shown again has it in the hidden field", s == 422 and '<input type="hidden" name="next" value="/account?from=mail">' in body, f"{s}")
+s, h, body = call("POST", "/signin", {"email": "ada at example", "next": "https://attacker.example/"})
+check("not an address, with another site's URL in next: not put back", s == 422 and '<input type="hidden" name="next" value="">' in body, f"{s}")
+
 # 3. An address (the capitals and the spaces go)
 s, h, cookie, code = ask("  Ada@Example.com ")
 attrs = set_cookies(h).get(SIGNIN, (None, ""))[1]

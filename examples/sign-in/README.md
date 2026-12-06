@@ -11,6 +11,8 @@ the site sends a code of six digits to it, and typing the code starts a session.
 | `src/pages/` | The views and their HTML. The two pages with a form are also the pages shown again when the input is not accepted |
 | `db/migrations/DB/` | The members, the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`) and the tables of the sign-in requests (`hermet::SIGN_IN_TABLES_SQL`) |
 | `tests/local.py` | The whole flow on `hermet dev`, reading each code from the email that is kept as a file |
+| `src/components/next_field.html` | The hidden field `next` of the sign-in form: the browser fills it from the query (`?next=`), and the page shown again (422) has the value the form sent |
+| `tests/next.cjs` | In Chromium (Playwright): a guest sent here from a members-only page is back on that page after signing in |
 
 ## What happens
 
@@ -63,7 +65,7 @@ is in its `text`. The local mode writes its key in `cloudflare.rs`, since it pro
 ```sh
 HERMET_MODE=local cargo test --locked -p hermet-sign-in   # the email's text, the migrations (2 tests)
 hermet build --mode local
-sh ../../scripts/with-hermet-dev.sh 8801 / local python3 tests/local.py
+sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'python3 tests/local.py && node tests/next.cjs http://127.0.0.1:8801'   # next.cjs needs Playwright
 ```
 
 ## Deploy it

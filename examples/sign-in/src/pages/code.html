@@ -15,7 +15,7 @@
 {notice}
 <form method="post" action="/signin/code">
 <div class="text-field">
-<input id="code" name="code" required inputmode="numeric" pattern="[0-9 -]*" maxlength="12" autocomplete="one-time-code" placeholder=" " aria-invalid="{invalid}">
+<input id="code" name="code" required inputmode="numeric" pattern="[0-9 \-]*" maxlength="12" autocomplete="one-time-code" placeholder=" " aria-invalid="{invalid}">
 <label for="code">Code</label>
 </div>
 <p class="actions"><button class="button filled" type="submit">Sign in</button> <a class="button outlined" href="/signin">Send a new code</a></p>

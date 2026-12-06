@@ -392,6 +392,12 @@ impl SessionCtl {
         self.cfg.as_deref().ok_or_else(|| Reject::Internal(Error::RustError("App::sessions is not declared".into())))
     }
 
+    /// `Err` (500) when the manifest has no `App::sessions`. For Hermet's own handlers that end in `start`: asked
+    /// before their first step, so that nothing is sent or used when the session could not be started.
+    fn declared(&self) -> std::result::Result<(), Reject> {
+        self.cfg().map(|_| ())
+    }
+
     fn kv(&self) -> std::result::Result<worker::kv::KvStore, Reject> {
         Ok(self.env.kv(self.cfg()?.kv)?)
     }
@@ -1282,7 +1288,7 @@ impl SignedIn {
     }
 }
 
-type AskPageFn = Box<dyn Fn(&str) -> InvalidPage>;
+type AskPageFn = Box<dyn Fn(&str, Option<&crate::LocalUrl>) -> InvalidPage>;
 type CodePageFn = Box<dyn Fn(crate::CodeRefused) -> InvalidPage>;
 type SignInMessageFn = Box<dyn Fn(&crate::SignInCode) -> crate::SignInMessage>;
 type SignInMemberFn = Box<dyn Fn(Deps, String) -> Boxed<std::result::Result<SignedIn, Reject>>>;
@@ -1320,7 +1326,8 @@ type SignInMemberFn = Box<dyn Fn(Deps, String) -> Boxed<std::result::Result<Sign
 /// address is a member; the site's function is called only once the code of the address was typed.
 ///
 /// Every part is needed: `App::sign_in` stops at startup when one is missing. Sessions are needed as well
-/// (`App::sessions`).
+/// (`App::sessions`, before or after `App::sign_in`): without them both forms answer 500 before a code is counted,
+/// sent or used.
 pub struct EmailSignIn {
     db: crate::D1,
     mail: crate::Email,
@@ -1357,9 +1364,11 @@ impl EmailSignIn {
         self
     }
 
-    /// The first form: `POST` to `path` with the field `email` (and optionally `next`). `refused` makes the page
-    /// shown again (422) when what was typed is not an address; it gets what was typed.
-    pub fn ask_at<F: Fn(&str) -> InvalidPage + 'static>(mut self, path: &str, refused: F) -> Self {
+    /// The first form: `POST` to `path` with the field `email` (and optionally `next`, where to go after signing in:
+    /// the login redirect puts it in the page's query, and the page's form sends it on). `refused` makes the page shown
+    /// again (422) when what was typed is not an address; it gets what was typed and the `next` that was sent, when
+    /// that is a same-site path, to put back into the form.
+    pub fn ask_at<F: Fn(&str, Option<&crate::LocalUrl>) -> InvalidPage + 'static>(mut self, path: &str, refused: F) -> Self {
         self.ask = Some((path.to_string(), Box::new(refused)));
         self
     }
@@ -1415,12 +1424,15 @@ impl EmailSignIn {
 
 /// The first form of [`EmailSignIn`]: stores a request and sends its code. The same work for every address.
 async fn sign_in_ask(flow: std::rc::Rc<EmailSignIn>, deps: Deps, form: FormData) -> std::result::Result<Redirect, Reject> {
+    // Without sessions the second form could not sign anyone in: stop before a code is counted and sent
+    deps.sessions().declared()?;
     let typed = form.get("email").unwrap_or_default();
+    // Only a same-site path is kept, and only that is given back to the page
+    let next = form.get("next").and_then(crate::LocalUrl::new);
     let Some(address) = crate::sign_in_address(typed) else {
         let (_, page) = flow.ask.as_ref().expect("checked by App::sign_in");
-        return Err(Reject::Invalid(page(typed)));
+        return Err(Reject::Invalid(page(typed, next.as_ref())));
     };
-    let next = form.get("next").and_then(crate::LocalUrl::new);
     let secret = deps.bindings.secret(flow.secret.expect("checked by App::sign_in"))?;
     let from = deps.bindings.var(flow.from_var.expect("checked by App::sign_in"))?;
     // Before anything is stored or sent: the inbox is what this number protects, and with it the number of codes that
@@ -1485,6 +1497,8 @@ async fn sign_in_check(flow: std::rc::Rc<EmailSignIn>, deps: Deps, form: FormDat
         #[allow(dead_code)]
         id: String,
     }
+    // Without sessions the right code would be used and no one signed in: stop before an answer is counted
+    deps.sessions().declared()?;
     let (_, page) = flow.code.as_ref().expect("checked by App::sign_in");
     let refused = |why: crate::CodeRefused| Reject::Invalid(page(why));
     let Some(id) = deps.cookie(crate::SIGN_IN_COOKIE).filter(|id| crate::sign_in_id_ok(id)) else {
@@ -1507,8 +1521,14 @@ async fn sign_in_check(flow: std::rc::Rc<EmailSignIn>, deps: Deps, form: FormDat
         .map_err(|e| sign_in_d1_error(&e))?;
     let tried: Option<Tried> = results.first().map(|r| r.results::<Tried>()).transpose()?.and_then(|rows| rows.into_iter().next());
     let answer: Option<Answer> = results.get(1).map(|r| r.results::<Answer>()).transpose()?.and_then(|rows| rows.into_iter().next());
-    let (Some(tried), Some(answer)) = (tried, answer) else {
-        // Unknown, over, or out of answers: whatever is left of it goes
+    let Some(tried) = tried else {
+        // Unknown, over, or out of answers. Nothing is removed here: an answer that was let in may still be on its
+        // way to the statement that uses the request, and the last answer let in removes it (a request that is over
+        // goes at the next sweep)
+        return Err(refused(crate::CodeRefused::Gone));
+    };
+    let Some(answer) = answer else {
+        // A request with nothing to compare with cannot be answered
         sign_in_drop(&db, &key).await;
         return Err(refused(crate::CodeRefused::Gone));
     };

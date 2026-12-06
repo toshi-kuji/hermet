@@ -353,14 +353,16 @@ jobs:
       # Signing in with a code sent by email (examples/sign-in): the email's text and the migrations, the build, and the
       # whole flow against hermet dev (tests/local.py): the code read from the email kept as a file, the session, a
       # code used once, the counts of wrong codes and of codes per address, and that the database holds no code.
+      # Then in Chromium (tests/next.cjs): a guest sent to the sign-in page from a members-only page is back on that
+      # page after signing in, also when the first form was shown again (422).
       # Mode local: a sender that exists nowhere and local storage; nothing is sent
-      - name: Sign-in - tests, hermet build, and the flow with a code sent by email in a running Worker (tests/local.py)
+      - name: Sign-in - tests, hermet build, and the flow with a code sent by email in a running Worker (tests/local.py, tests/next.cjs)
         working-directory: examples/sign-in
         run: |
           HERMET_MODE=local cargo test --locked -p hermet-sign-in
           hermet build --mode local
           hermet-check-public
-          sh ../../scripts/with-hermet-dev.sh 8801 / local python3 tests/local.py
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'python3 tests/local.py && node tests/next.cjs http://127.0.0.1:8801'
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind
