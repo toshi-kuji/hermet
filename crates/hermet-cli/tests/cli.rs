@@ -183,6 +183,85 @@ fn another_hermet_version_in_the_site_is_a_warning() {
     assert_eq!((code, codes.is_empty()), (Some(0), true), "{json}");
 }
 
+/// `hermet update` on sites as `hermet new` makes them: one at an older tag is moved, in every manifest of its workspace
+/// or in none; `--plan` writes nothing; a site that is a path dependency is named and left. Calls no network: the site
+/// is never built here.
+#[test]
+fn update_moves_a_site_to_this_hermet_or_changes_nothing() {
+    let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-update", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let hermet = |args: &[&str], at: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(at).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let own = env!("CARGO_PKG_VERSION");
+
+    // A site as hermet new writes it (the tag of this version): nothing to change
+    let (code, _, err) = hermet(&["new", "site"], &dir);
+    assert_eq!(code, Some(0), "{err}");
+    let site = dir.join("site");
+    let manifest = site.join("Cargo.toml");
+    let new = fs::read_to_string(&manifest).unwrap();
+    let (code, out, err) = hermet(&["update"], &site);
+    assert!(code == Some(0) && out.contains(&format!("already at Hermet {own} (4 dependencies in 1 file)")), "{out}{err}");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), new);
+
+    // The same site at an older version, with a render package in its workspace at one older still
+    let old = new.replace(&format!("tag = \"v{own}\""), "tag = \"v0.0.2\"").replace("[workspace]\n", "[workspace]\nmembers = [\"render\"]\n");
+    assert!(old != new && old.matches("v0.0.2").count() == 3, "{old}");
+    fs::write(&manifest, &old).unwrap();
+    fs::create_dir_all(site.join("render/src")).unwrap();
+    fs::write(site.join("render/src/main.rs"), "fn main() {}\n").unwrap();
+    let render = "[package]\nname = \"render\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n# the site's pages\nhermet = { git = \"https://github.com/toshi-kuji/hermet\", tag = \"v0.0.1\", features = [] }\n";
+    fs::write(site.join("render/Cargo.toml"), render).unwrap();
+
+    // --plan names each line and writes nothing
+    let (code, out, err) = hermet(&["update", "--plan"], &site);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for line in [format!("Cargo.toml:11  hermet         v0.0.2 -> v{own}"), format!("Cargo.toml:15  hermet-build   v0.0.2 -> v{own}"), format!("Cargo.toml:17  hermet-config  v0.0.2 -> v{own}"), format!("render/Cargo.toml:8  hermet         v0.0.1 -> v{own}")] {
+        assert!(out.contains(&line), "missing {line:?} in:\n{out}");
+    }
+    assert!(out.contains("Nothing was written (--plan).") && !out.contains("worker"), "{out}");
+    assert_eq!((fs::read_to_string(&manifest).unwrap(), fs::read_to_string(site.join("render/Cargo.toml")).unwrap()), (old.clone(), render.to_string()));
+
+    // Without it, both files are written, and what to do next is said (the oldest version the site was at)
+    let (code, out, err) = hermet(&["update"], &site);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(out.contains("Changed 4 lines in 2 files.") && out.contains(&format!("each version after 0.0.1, up to {own}")) && out.contains("https://github.com/toshi-kuji/hermet/releases") && out.contains("hermet check"), "{out}");
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), new.replace("[workspace]\n", "[workspace]\nmembers = [\"render\"]\n"));
+    assert_eq!(fs::read_to_string(site.join("render/Cargo.toml")).unwrap(), render.replace("v0.0.1", &format!("v{own}")));
+    assert!(!site.join("Cargo.toml.hermet-update").exists() && !site.join("Cargo.lock").exists());
+    // From another folder, with --dir; a second run has nothing to do
+    let (code, out, _) = hermet(&["update", "--dir", "site"], &dir);
+    assert!(code == Some(0) && out.contains(&format!("already at Hermet {own} (5 dependencies in 2 files)")), "{out}");
+
+    // One line the owner changed (a branch in the render package): it is named, and the good lines are not written either
+    fs::write(&manifest, &old).unwrap();
+    let branch = render.replace("tag = \"v0.0.1\"", "branch = \"main\"");
+    fs::write(site.join("render/Cargo.toml"), &branch).unwrap();
+    let (code, out, err) = hermet(&["update"], &site);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(err.contains("nothing was changed") && err.contains("render/Cargo.toml:8: hermet is pinned by branch; expected hermet = { git = \"https://github.com/toshi-kuji/hermet\", tag = \"v") && !err.contains("Usage:"), "{err}");
+    assert_eq!((fs::read_to_string(&manifest).unwrap(), fs::read_to_string(site.join("render/Cargo.toml")).unwrap()), (old, branch));
+
+    // A site made with --hermet-path: its three crates of Hermet are paths
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (code, _, err) = hermet(&["new", "local", "--hermet-path", repo.to_str().unwrap()], &dir);
+    assert_eq!(code, Some(0), "{err}");
+    let before = fs::read_to_string(dir.join("local/Cargo.toml")).unwrap();
+    let (code, _, err) = hermet(&["update"], &dir.join("local"));
+    assert!(code == Some(1) && err.matches(" is a path; expected ").count() == 3, "{err}");
+    assert_eq!(fs::read_to_string(dir.join("local/Cargo.toml")).unwrap(), before);
+
+    // Not a site, and arguments it does not take
+    let (code, _, err) = hermet(&["update"], &dir);
+    assert!(code == Some(1) && err.contains("no Cargo.toml in"), "{err}");
+    let (code, _, err) = hermet(&["update", "--full"], &site);
+    assert!(code == Some(2) && err.contains("update: unknown argument: --full"), "{err}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `hermet --version` and `-V`: three lines on standard output, exit 0. The first is `hermet <the version of this crate>`,
 /// which is the tag `hermet new` writes into a site (`v<version>`); the others name the pinned workerd and worker-build.
 #[test]

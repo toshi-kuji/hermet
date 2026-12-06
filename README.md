@@ -13,7 +13,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
 - [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
-- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
+- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
 - Verification records and edge-case rules live in a separate document: [docs/verification.md](docs/verification.md)
@@ -139,7 +139,7 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 
 Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from nothing else: it does not read `wrangler.toml`, `wrangler.json` or `wrangler.jsonc`, and every `hermet` command stops before anything else when one of them is next to `cloudflare.rs` (`config.wrangler_file`) or when there is no `cloudflare.rs` (`config.missing`). The cache settings for the Gate and the Renderer entrypoint, `main`, and the public directory (once you add a Client Island or files under `static/`) are not written in `cloudflare.rs`: Hermet adds them. For `wrangler dev`, the build writes a configuration Wrangler reads (`.hermet/wrangler/<mode>.json`; see [Development workflow](#development-workflow-with-or-without-wrangler)).
 
-- `hermet new` writes the site's dependencies on Hermet as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`), so the site builds with the same version of Hermet as the command. Working in a clone of this repository instead, pass it with `--hermet-path <path to the clone>`: the dependencies are then written as paths into that checkout. A clone can be ahead of the last release: the tag of its version may not exist yet, or may be an earlier Hermet than the files the command writes (between a change to the settings and the release that carries it, the `cloudflare.rs` it writes does not compile against that tag). Without the flag the new site would name that tag.
+- `hermet new` writes the site's dependencies on Hermet as this repository's git URL at the tag of the `hermet` that ran (`v<version>`; see `hermet --version`), so the site builds with the same version of Hermet as the command (to move the site to a later version, see [Moving a site to a newer version](#moving-a-site-to-a-newer-version-hermet-update)). Working in a clone of this repository instead, pass it with `--hermet-path <path to the clone>`: the dependencies are then written as paths into that checkout. A clone can be ahead of the last release: the tag of its version may not exist yet, or may be an earlier Hermet than the files the command writes (between a change to the settings and the release that carries it, the `cloudflare.rs` it writes does not compile against that tag). Without the flag the new site would name that tag.
 - To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
 - To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
 
@@ -2028,6 +2028,7 @@ hermet check --deploy                       # also checks that hermet deploy can
 hermet check --format json                  # for each problem: a stable error code, the file, the config key, and how to fix it
 hermet check --full                         # then runs cargo check as well (also catches mistakes that the macros reject)
 hermet --version                            # which hermet this is (also -V)
+hermet update                               # moves the site to the version of this hermet (see "Moving a site to a newer version" below)
 ```
 
 - `hermet --version` prints three lines and exits 0. The first, `hermet <version>`, is the one for scripts and reports; a site made by `hermet new` without `--hermet-path` depends on Hermet at the tag `v<version>`. The other two are the pins compiled into this `hermet`, the versions it is tested with: the workerd that `hermet dev` downloads, and the commit of workers-rs whose worker-build `hermet` installs for itself. They are not read from what runs. With `HERMET_WORKERD_BIN` set, `hermet dev` runs that executable whatever its version, and a build uses a worker-build found on `PATH` when it has the expected version number, also one whose origin cannot be verified (with the warning `tool.worker_build_unverified`), so a report from such a machine should name those as well.
@@ -2039,11 +2040,39 @@ hermet --version                            # which hermet this is (also -V)
 
 - `check` calls the same diagnostics (`hermet-build`) as the build (`build.rs`). Everything under [Mistakes the build catches](#mistakes-the-build-catches) is found without compiling, except what the macros reject (misspelled template fields, Load arguments, and so on). It reports all problems rather than stopping at the first.
 - Exit codes: 0 for no problems, 1 for problems found, 2 for invalid arguments and the like.
-- The site and the `hermet` command are two installs of Hermet: the site's `build.rs` runs the `hermet-build` its `Cargo.toml` names, and the command runs its own. "The same diagnostics" holds while they are the same version. `check`, `build`, `dev` and `deploy` warn when the `hermet-build` the site's build script is built with is another version than the command (`site.hermet_version`, with both versions and what to change; `dev` says it once, not at each rebuild). Which one that is comes from Cargo (`cargo metadata` in the site folder, after it has brought `Cargo.lock` in step with the manifests), so in a workspace each site is compared with its own copy. It is a warning: trying a newer `hermet` on an older site stays possible. Path dependencies (`hermet new --hermet-path`, the samples here) are not compared. Only the version numbers are compared, not a branch or a commit against the tag. `secret put` and `d1 migrate` do not give the warning.
+- The site and the `hermet` command are two installs of Hermet: the site's `build.rs` runs the `hermet-build` its `Cargo.toml` names, and the command runs its own. "The same diagnostics" holds while they are the same version. `check`, `build`, `dev` and `deploy` warn when the `hermet-build` the site's build script is built with is another version than the command (`site.hermet_version`, with both versions and what to do: `hermet update` to move the site to the command's version, or the install line of the site's version; `dev` says it once, not at each rebuild). Which one that is comes from Cargo (`cargo metadata` in the site folder, after it has brought `Cargo.lock` in step with the manifests), so in a workspace each site is compared with its own copy. It is a warning: trying a newer `hermet` on an older site stays possible. Path dependencies (`hermet new --hermet-path`, the samples here) are not compared. Only the version numbers are compared, not a branch or a commit against the tag. `secret put` and `d1 migrate` do not give the warning.
 - `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>]` serves a mode's build on this machine with workerd alone: see workflow B under [Development workflow](#development-workflow-with-or-without-wrangler).
 - With `--deploy` (or `--mode <name>`), it also checks that `hermet deploy` can create a Worker that matches the configuration of that mode (`default` without `--mode`). It stops on any of: an unusable Worker name; a placeholder value left as is (`<…>`); an unsupported setting. The `worker-build` version (0.9.0) and where it was installed from are checked in this mode, and by `hermet build` and `hermet deploy` (when it builds); plain `hermet check` does not need `worker-build`.
 - Before anything else, `check` (and `build`, `deploy`, `secret put`) stops when the site has no `cloudflare.rs` (`config.missing`) or has `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` next to it (`config.wrangler_file`, with that file's name). `.hermet/wrangler/<mode>.json`, which the build writes for `wrangler dev`, is not at the site root and is fine.
 - Hermet's runtime is not released on crates.io (the crates named `hermet` and `hermet-macros` there are placeholders, 0.0.1, without code; only the `hermet` command and the three crates it is made of are released there). `hermet new` writes dependencies on this repository's git URL at the tag of the `hermet` that ran (`v<version>`). With `--hermet-path <checkout>`, it writes paths into that checkout instead, for working on Hermet itself, where the tag of the checkout's version may not exist yet.
+
+### Moving a site to a newer version (`hermet update`)
+
+A site names the version of Hermet it builds with in its `Cargo.toml`, as `hermet new` wrote it: `hermet`, `hermet-build` and `hermet-config` at a tag of this repository, and `worker` at a commit of workers-rs. A new release of Hermet does not change a site by itself. To move a site to it:
+
+```sh
+cargo install hermet-cli --version X.Y.Z --locked   # 1. the hermet command of the new version
+cd my-site
+hermet update                                       # 2. the site's dependencies on Hermet, to that version
+                                                    # 3. read the release notes (below)
+hermet check                                        # 4. then hermet build
+```
+
+1. **Install the new `hermet` command.** `hermet --version` shows the one installed.
+2. **Run `hermet update` in the site.** It sets the site's dependencies on Hermet to what `hermet new` of that `hermet` writes, and prints each line it changed with the old and the new value, then what to do next. `hermet update --plan` (or `--dry-run`) prints the same lines and writes nothing. `--dir <site folder>` names a site in another folder.
+3. **Read the release notes** of each version after the one the site was at, up to the new one: <https://github.com/toshi-kuji/hermet/releases>. When a version asks for a change in a site's code, the notes of that version say so. `hermet update` does not touch the site's code.
+4. **Run `hermet check`, then `hermet build`.** Cargo downloads the new crates the first time. The warning `site.hermet_version`, which every command gave between steps 1 and 2 (the command was newer than the site), is gone.
+
+What `hermet update` does and does not do:
+
+- **Every `Cargo.toml` of the site**: the packages of the workspace the site is in (a render package for static generation among them) and the workspace's root (`[workspace.dependencies]`). A dependency is read wherever it is written: as a line (`hermet = { … }`), as a table of its own (`[dependencies.hermet]`), under `[target.….dependencies]`, under another name (`package = "hermet"`). Another crate taken from this repository (`hermet-syntax`, say) is moved with the three. Only the value of the tag or the commit is replaced: comments, order and spacing stay.
+- **All of them or none.** Every line is decided before a file is written. A dependency that is not as `hermet new` wrote it is named, with its file and line and the form that was expected, and nothing is written anywhere: a path (`hermet new --hermet-path`), a branch, a commit, another repository, a version from a registry. Change those by hand.
+- **Not to an older version.** A site at a newer tag than the `hermet` that is run is not moved back: the message gives the install line of the newer `hermet`.
+- **No network and no build.** It reads and writes `Cargo.toml` and nothing else. `Cargo.lock` follows at the next build or `hermet check`, when Cargo resolves the new tag.
+- **A site already at the command's version** is told so, and nothing is written.
+- Exit codes: 0 when the site was moved, was already there, or with `--plan`; 1 when nothing could be changed (a dependency named as above, no `Cargo.toml`, no dependency on Hermet); 2 for an argument it does not take.
+
+**What a version number promises.** Hermet is at 0.x: a new version can change something a site uses. What a site has to change for a version is listed in the release notes of that version.
 
 ### hermet deploy
 

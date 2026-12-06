@@ -25,6 +25,7 @@ mod mime_table;
 mod new;
 mod record;
 mod site_version;
+mod update;
 mod worker_build;
 mod workerd;
 
@@ -42,6 +43,13 @@ const USAGE: &str = "Usage:
       with and downloads; not read from the executables that run, which HERMET_WORKERD_BIN or the build command can change)
   hermet new <project> [--hermet-path <path to the Hermet repository>]
       Create a minimal Hermet project in the folder <project>
+  hermet update [--plan] [--dir <site folder>]
+      Move the site to the version of this hermet: in every Cargo.toml of the site (the packages of its workspace and
+      the workspace's root), set the dependencies on Hermet to what hermet new of this version writes (the tag of
+      hermet, hermet-build and hermet-config, the commit of worker). All of them or none: a dependency that is not as
+      hermet new wrote it (a path, a branch, a commit, another repository) or is at a newer tag is named, and nothing
+      is written. --plan (or --dry-run) shows the lines and writes nothing. Calls no network and builds nothing;
+      Cargo.lock follows at the next build. The site's code is not touched: read the release notes, then hermet check
   hermet check [--deploy] [--mode <name>] [--format text|json] [--full] [--dir <site folder>]
       Check the site (its own code is not compiled). --mode <name> checks that mode and, as --deploy does, also checks
       that hermet deploy can deploy it; without --mode every mode of cloudflare.rs is evaluated and the site-wide checks
@@ -174,6 +182,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     };
     match command.as_str() {
         "new" => new::run(rest),
+        "update" => update::run(rest),
         "check" => check(rest),
         "build" => deploy::build(rest),
         // The check of the public folder that static generation runs, on its own (also the hermet-check-public command)
