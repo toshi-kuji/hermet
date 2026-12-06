@@ -2259,6 +2259,7 @@ Limits and what was checked:
 - It is per mode. `hermet dev` serves it as production does (`http://127.0.0.1` is enough for a Service Worker).
 - Not there: push notifications, writing while offline, and removing the caches of an earlier Service Worker of the site's own.
 - Checked on `hermet dev` in Chromium, Firefox and WebKit (`examples/offline`, `tests/offline.cjs`: eight deploys, with the network cut and with answers from another deploy; Firefox and WebKit by `.github/workflows/offline-browsers.yml`), on Cloudflare with a workers.dev address in Chromium, and by hand in Safari on a Mac and an iPhone (the first installation and pages opened offline). Not checked yet: a proxied domain with Web Analytics on. A Cloudflare feature that rewrites a file other than HTML on its way out would keep a version from being installed.
+- That a Client Island or a module of the site cannot create the policy `hermet-sw` before Hermet does is checked in Chromium (`crates/hermet-build/tests/sw_policy_browser.cjs`, run by CI): a module that tries is refused, with and without `navigator.serviceWorker`, and the Service Worker is still registered and becomes active. Before 0.8.0 the policy was created at `load`, after the site's modules had run.
 - In Safari on a Mac, the first page opened after the network is turned off can take a few seconds (about 5 when it was measured), once: a page is asked from the network first, and Safari takes that long to report the failure. Chrome on the same Mac and Safari on an iPhone open it at once.
 
 ### Deployment settings
