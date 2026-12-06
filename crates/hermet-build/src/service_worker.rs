@@ -128,8 +128,8 @@ fn one_policy(policy: &str, script_hash: &str) -> String {
 /// the browser runs; `Err` when the page has no `<head>…</head>` to put it in.
 ///
 /// The page is read as a document, not searched as text (`hermet_syntax::insert_head_script`): a `</head>` in a
-/// comment, or the script's text in a comment, an attribute value or a `<template>`, would otherwise leave the page
-/// with a script the browser never runs, and the build would not say so.
+/// comment or in the title, or the script's text in a comment, an attribute value or a `<template>`, would otherwise
+/// leave the page with a script the browser never runs, and the build would not say so.
 fn with_registration(html: &str, script: &str) -> Result<Option<String>, String> {
     hermet_syntax::insert_head_script(html, script).map_err(|e| format!("{e}, so the script that registers the Service Worker cannot be added"))
 }
@@ -719,7 +719,7 @@ mod tests {
         assert_eq!(fs::read_to_string(out.join("docs/a/index.html")).unwrap(), with);
 
         // A generated page with </head> in a comment of its head, and with the script's text where the browser does not
-        // run it (a comment, an attribute value, a <template>): the script goes before the head's own end tag, once, and
+        // run it (a comment, an attribute value, a <template>, the title): the script goes before the head's own end tag, once, and
         // what the page had stays as it was. A second pass over the same output writes nothing more.
         // (2026-12-06: both were searches for the text. The script went inside the comment, or was taken as there
         // already, and the build said nothing: the page then never registered, and never created the policy)
@@ -728,7 +728,7 @@ mod tests {
         let cases = [
             ("docs/a/index.html", "<!-- the head ends with </head> --><title>a</title>".to_string()),
             ("docs/b/index.html", format!("<!-- <script>{script}</script> --><meta name=\"note\" content='<script>{script}</script>'><title>b</title>")),
-            ("index.html", format!("<template><script>{script}</script></head></template><title>top</title>")),
+            ("index.html", format!("<template><script>{script}</script></head></template><title>top: </head> and <script>{script}</script></title>")),
         ];
         for (file, head) in &cases {
             fs::write(out.join(file), page(head)).unwrap();
