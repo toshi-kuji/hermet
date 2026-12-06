@@ -10,6 +10,7 @@
 //! - `href`: same-site path, https with a host name, or `#c-…` only (`#` and an allowed `id`). The only character reference
 //!   allowed in it is `&amp;` (query separator)
 //! - `<img>`: `src` is a same-site path, and `alt` is required
+//! - `role`: the three values a converter writes on footnotes
 //! - Attributes are quoted with `"`. End tags are required. Only nesting that browsers do not rearrange is allowed
 //! - Comments, `<!`, `<?`, unknown tags such as `<svg>`, unquoted attributes, and unknown character references are rejected as unreadable
 
@@ -52,7 +53,13 @@ const CHILDREN: &[(&str, &[&str])] = &[
     ("tr", &["td", "th"]),
 ];
 /// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
-const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label"];
+/// `role` takes the values in [`ROLES`] alone.
+const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label", "role"];
+/// The values of `role`: the ones a Markdown converter writes on footnotes (goldmark's form, as fhl 0.8.0 writes them),
+/// from the Digital Publishing WAI-ARIA Module. They say what the element is to a screen reader: the link to a note,
+/// the section of notes, the link back from a note. A role that changes how an element is operated (`button`, `dialog`)
+/// or hides it (`presentation`) is not here.
+const ROLES: &[&str] = &["doc-noteref", "doc-endnotes", "doc-backlink"];
 /// Attributes allowed per tag.
 const TAG_ATTRS: &[(&str, &[&str])] = &[
     ("a", &["href"]),
@@ -132,6 +139,7 @@ fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
         "src" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} src> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {v}")),
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c- and continue with letters, digits, - _ . or : only: {v}")),
         "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
+        "role" => ROLES.contains(&v).then_some(()).ok_or_else(|| format!("role must be one of {}: {v}", ROLES.join(", "))),
         "scope" => matches!(v, "row" | "col").then_some(()).ok_or_else(|| "scope must be row or col".to_string()),
         "class" => v.split(' ').all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(()).ok_or_else(|| format!("class must be names of alphanumerics, -, and _ separated by single spaces: {v}")),
         _ => text_ok(v, true),
@@ -341,6 +349,8 @@ mod tests {
             "<h2 id=\"c-1721-ストレージが2種類あった理由\">1.7.2.1</h2><p><a href=\"#c-1721-ストレージが2種類あった理由\">上へ</a></p>",
             "<p>本文<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" class=\"footnote-ref\">1</a></sup></p><section aria-label=\"Footnotes\"><ol><li id=\"c-fn:1\"><p>脚注 <a href=\"#c-fnref:1\">戻る</a></p></li></ol></section>",
             "<p id=\"c-Section_2.1\">a</p>",
+            // Footnotes as fhl 0.8.0 writes them, with the ids prefixed and the two numeric character references written as characters
+            "<p>本文<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" class=\"footnote-ref\" role=\"doc-noteref\">1</a></sup></p><div class=\"footnotes\" role=\"doc-endnotes\"><hr><ol><li id=\"c-fn:1\"><p>脚注。&nbsp;<a href=\"#c-fnref:1\" class=\"footnote-backref\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p></li></ol></div>",
             "<p><img src=\"/img/fig1.png\" alt=\"図1 構成\" title=\"構成図\" width=\"640\" height=\"480\"></p>",
             "<figure><img src=\"/img/a.png?v=1&amp;w=2\" alt=\"\"><figcaption>図</figcaption></figure>",
             "<a href=\"/x\"><img src=\"/x.png\" alt=\"x\"></a>",
@@ -402,7 +412,13 @@ mod tests {
             "<a href=\"https://例え.jp/\">x</a>",
             "<p aria-label=\"<x>\">a</p>",
             "<p aria-hidden=\"true\">a</p>",
+            // role: the three footnote values alone, one value
             "<p role=\"note\">a</p>",
+            "<a href=\"/x\" role=\"button\">a</a>",
+            "<p role=\"presentation\">a</p>",
+            "<p role=\"doc-noteref doc-backlink\">a</p>",
+            "<p role=\"DOC-NOTEREF\">a</p>",
+            "<p role=\"\">a</p>",
             "<svg><script>x</script></svg>",
             "<math></math>",
             "<!-- c -->",

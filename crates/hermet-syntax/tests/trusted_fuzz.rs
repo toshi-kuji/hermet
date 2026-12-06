@@ -32,6 +32,7 @@ const FRAGMENTS: &[&str] = &[
     "<p id=\"c-見出し\">", "<p id=\"c-fn:1\">", "<p id=\"c-A_b.c\">", "<p id=\"見出し\">", "<p id=\"c-a b\">", "<p id=\"c-a&amp;b\">", "<p id=\"c-%41\">",
     "<a href=\"#c-見出し\">", "<a href=\"#c-fn:1\">", "<a href=\"#見出し\">", "<a href=\"#c-a b\">", "<a href=\"/記事\">", "<a href=\"#c-a?b\">", "<a href=\"#c-a/b\">",
     "<section aria-label=\"Footnotes\">", "<p aria-label=\"注 &amp; 記\">", "<p aria-hidden=\"true\">", "<p role=\"note\">",
+    "<a href=\"#c-fn:1\" role=\"doc-noteref\">", "<div role=\"doc-endnotes\">", "<a href=\"#c-fnref:1\" role=\"doc-backlink\">", "<p role=\"button\">", "<p role=\"doc-noteref x\">", "<p role=\"\">",
     "<img src=\"/img/a.png\" alt=\"図\">", "<img src=\"/img/a.png\" alt=\"\" width=\"10\" height=\"20\">", "<img src=\"/a.png\">", "<img alt=\"x\">",
     "<img src=\"https://example.com/a.png\" alt=\"x\">", "<img src=\"//evil.example/a.png\" alt=\"x\">", "<img src=\"a.png\" alt=\"x\">", "<img src=\"/a.png\" alt=\"x\" onerror=\"x\">",
     "<img src=\"/a.png\" alt=\"x\" srcset=\"/b.png 2x\">", "<img src=\"/a.png\" alt=\"x\"/>", "</img>",
@@ -178,6 +179,7 @@ fn attrs(rng: &mut Rng, tag: &str) -> String {
         1 => a.push_str(&format!(" id=\"c-{}\"", IDS[(rng.next() % IDS.len() as u64) as usize])),
         _ => {}
     }
+    if rng.next() % 8 == 0 { a.push_str(&format!(" role=\"{}\"", ["doc-noteref", "doc-endnotes", "doc-backlink"][(rng.next() % 3) as usize])); }
     if rng.next() % 8 == 0 { a.push_str(" aria-label=\"脚注 &amp; Footnotes\""); }
     if rng.next() % 4 == 0 { a.push_str(" class=\"note small\""); }
     if rng.next() % 6 == 0 { a.push_str(" title=\"&amp; &quot;注&quot;\""); }

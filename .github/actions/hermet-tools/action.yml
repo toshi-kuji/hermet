@@ -16,13 +16,13 @@ runs:
   using: composite
   steps:
     # fhl: download the release executable, verify its SHA-256, and install it. The hash is the
-    # fhl_v0.7.2_linux_amd64.tar.gz line of the release's SHA256SUMS (same version as learn-workers-rs)
+    # fhl_v0.8.0_linux_amd64.tar.gz line of the release's SHA256SUMS
     - name: Install fhl
       if: inputs.fhl == 'true'
       shell: bash
       env:
-        FHL_VERSION: v0.7.2
-        FHL_SHA256: 87e5e5c7ec6803cb3fdc78ac4627ea4bd7323b00cc1ae92a77441307e7326b72
+        FHL_VERSION: v0.8.0
+        FHL_SHA256: 8d55bf4527348aa9cedd2bdaa9e0f9c48cb79b9dc8dd74e00921a7b6e59b1d91
       run: |
         dir="$RUNNER_TEMP/fhl"
         mkdir -p "$dir"
