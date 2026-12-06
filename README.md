@@ -2236,7 +2236,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `docs/ci-examples/` | The workflows the samples are deployed with (`hermet deploy --no-build` across two jobs), as examples to copy: they are not run from this repository |
 | `scripts/` | Dependency allowlist check (`check-deps.cjs`), running a command against a site served by `hermet dev` (`with-hermet-dev.sh`), and other scripts |
 
-The only external dependencies that end up in a site's Wasm are workers-rs and crates it already uses (serde, wasm-bindgen, url, and so on). `hermet-build`, which runs only at build time, uses `toml` and `url` (plus `oxc` only when the experimental JS bundling feature is enabled). `hermet-cli`, which runs on your machine, uses `reqwest` and `blake3`. All of them are managed by the allowlist in `scripts/check-deps.cjs`.
+The only external dependencies that Hermet brings into a site's Wasm are workers-rs and the crates workers-rs already uses (serde, wasm-bindgen, url, and so on); what a site adds in its own `Cargo.toml` is the site's to choose. `hermet-build`, which runs only at build time, uses `toml` and `url` (plus `oxc` only when the experimental JS bundling feature is enabled). `hermet-cli`, which runs on your machine, uses `reqwest` and `blake3`. All of them are managed by the allowlist in `scripts/check-deps.cjs`, which this repository's CI runs.
 
 ## License
 
