@@ -291,7 +291,8 @@ fn ids_of(body: &str) -> BTreeSet<String> {
 /// - An `id` gets the `c-` prefix the allowlist requires: ids starting with `c-` are reserved for such content, and the
 ///   site's templates and Client Islands use other ids
 /// - A link to one of those ids gets the prefix too, and only such a link: `#x` when this page (`url`) has the id `x`, and
-///   `/page/#x` when `/page/` is a page of the guide (a key of `ids`) that has it. fhl writes a fragment percent-encoded
+///   `/page/#x` when `/page/` is a page of the guide (a key of `ids`) that has it (the path alone names the page: a
+///   query before the `#` is kept and not looked up). fhl writes a fragment percent-encoded
 ///   (`#%E8%A6%8B…` for a heading in Japanese): a link to this page is written as the id itself, which is the form the
 ///   allowlist takes. A link to another place (`/about#team`, a page Hermet renders with its own ids) stays as written.
 ///   A `#x` that names no id of this page is left too, and `built_html` then refuses it: the link leads nowhere
@@ -320,7 +321,8 @@ fn for_allowlist(body: &str, url: &str, ids: &BTreeMap<String, BTreeSet<String>>
             let href = &tag[start..end];
             let fixed = match href.find('#') {
                 Some(0) if has(url, &href[1..]) => Some(format!("#c-{}", percent_decode(&href[1..]))),
-                Some(hash) if href.starts_with('/') && has(&href[..hash], &href[hash + 1..]) => Some(format!("{}#c-{}", &href[..hash], &href[hash + 1..])),
+                // The page is named by the path: a query (/page/?view=compact#x) is not part of it, and stays in the link
+                Some(hash) if href.starts_with('/') && has(href[..hash].split('?').next().unwrap_or(""), &href[hash + 1..]) => Some(format!("{}#c-{}", &href[..hash], &href[hash + 1..])),
                 _ => None,
             };
             if let Some(fixed) = fixed {
@@ -472,7 +474,8 @@ mod tests {
         let body = concat!(
             "<h1 id=\"見出し-一\">見出し 一</h1>\n",
             "<p><a href=\"#%E8%A6%8B%E5%87%BA%E3%81%97-%E4%B8%80\">上へ</a> <a href=\"/guide/p/b/#x\">B</a> <a href=\"/guide/p/b/#%E7%AF%80\">B2</a> ",
-            "<a href=\"/guide/p/b/#gone\">B3</a> <a href=\"/about#team\">A</a> <a href=\"/about#x\">A2</a> <a href=\"https://e.example/#x\">E</a> a &lt; b</p>\n",
+            "<a href=\"/guide/p/b/#gone\">B3</a> <a href=\"/about#team\">A</a> <a href=\"/about#x\">A2</a> <a href=\"https://e.example/#x\">E</a> a &lt; b ",
+            "<a href=\"/guide/p/b/?view=compact&amp;n=1#x\">Q</a> <a href=\"/about?p=/guide/p/b/#x\">Q2</a></p>\n",
             "<pre class=\"highlight\" data-lang=\"rust\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
         );
         let other = "<h2 id=\"x\">X</h2><h2 id=\"節\">節</h2>";
@@ -487,7 +490,9 @@ mod tests {
             concat!(
                 "<h1 id=\"c-見出し-一\">見出し 一</h1>\n",
                 "<p><a href=\"#c-見出し-一\">上へ</a> <a href=\"/guide/p/b/#c-x\">B</a> <a href=\"/guide/p/b/#c-%E7%AF%80\">B2</a> ",
-                "<a href=\"/guide/p/b/#gone\">B3</a> <a href=\"/about#team\">A</a> <a href=\"/about#x\">A2</a> <a href=\"https://e.example/#x\">E</a> a &lt; b</p>\n",
+                "<a href=\"/guide/p/b/#gone\">B3</a> <a href=\"/about#team\">A</a> <a href=\"/about#x\">A2</a> <a href=\"https://e.example/#x\">E</a> a &lt; b ",
+                // A query is kept and is not part of the page's name
+                "<a href=\"/guide/p/b/?view=compact&amp;n=1#c-x\">Q</a> <a href=\"/about?p=/guide/p/b/#x\">Q2</a></p>\n",
                 "<pre class=\"highlight\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
             )
         );
