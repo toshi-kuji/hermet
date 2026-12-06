@@ -28,6 +28,13 @@ const FRAGMENTS: &[&str] = &[
     "<a href=\" /x\">", "<a href=\"/\tx\">", "<a href=\"https://ex ample.com/\">", "<a href=\"/x\\y\">",
     "<p id=\"c-x1\">", "<p id=\"main\">", "<p class=\"a b\">", "<p class=\"a  b\">", "<p title=\"&amp;&lt;\">", "<p title=\"&quot;\">", "<p title=\"&#34;\">", "<p lang=\"ja\">",
     "<td colspan=\"2\">", "<th scope=\"row\">", "<ol start=\"3\">", "<time datetime=\"2026-01-01\">", "</time>",
+    // Issue #128: ids in another script and with : . _, aria-label, <img>
+    "<p id=\"c-見出し\">", "<p id=\"c-fn:1\">", "<p id=\"c-A_b.c\">", "<p id=\"見出し\">", "<p id=\"c-a b\">", "<p id=\"c-a&amp;b\">", "<p id=\"c-%41\">",
+    "<a href=\"#c-見出し\">", "<a href=\"#c-fn:1\">", "<a href=\"#見出し\">", "<a href=\"#c-a b\">", "<a href=\"/記事\">", "<a href=\"#c-a?b\">", "<a href=\"#c-a/b\">",
+    "<section aria-label=\"Footnotes\">", "<p aria-label=\"注 &amp; 記\">", "<p aria-hidden=\"true\">", "<p role=\"note\">",
+    "<img src=\"/img/a.png\" alt=\"図\">", "<img src=\"/img/a.png\" alt=\"\" width=\"10\" height=\"20\">", "<img src=\"/a.png\">", "<img alt=\"x\">",
+    "<img src=\"https://example.com/a.png\" alt=\"x\">", "<img src=\"//evil.example/a.png\" alt=\"x\">", "<img src=\"a.png\" alt=\"x\">", "<img src=\"/a.png\" alt=\"x\" onerror=\"x\">",
+    "<img src=\"/a.png\" alt=\"x\" srcset=\"/b.png 2x\">", "<img src=\"/a.png\" alt=\"x\"/>", "</img>",
     "<p onclick=\"x\">", "<p style=\"x\">", "<p data-island=\"h\">", "<img src=\"/x\">", "<svg>", "</svg>", "<math>", "<script>", "</script>",
     "<template>", "<!-- c -->", "<!x>", "<?x?>", "<P>", "</P>", "<p >", "<p title='x'>", "<p title=x>", "<br/>", "</p x>",
     "text", " ", "\n", "日本語", "第一条", "&amp;", "&lt;", "&gt;", "&nbsp;", "&copy;", "&#60;", "&", "<", ">", "\"", "'", "</", "<1",
@@ -132,7 +139,15 @@ const HREFS: &[&str] = &[
     // : in a same-site path (added 2026-11-18)
     "/articles/2026:01",
     "/search?time=12:00#c-r",
+    // Links to an id on the page (IDS below; Issue #128)
+    "#c-見出し-2",
+    "#c-fn:1",
+    "#c-fnref:1",
+    "#c-Section_2.1",
+    "#c-1721-ストレージが2種類あった理由",
 ];
+/// What follows `c-` in an id: other scripts, uppercase, and `:` `.` `_` (Issue #128). A link above names each.
+const IDS: &[&str] = &["見出し-2", "fn:1", "fnref:1", "Section_2.1", "1721-ストレージが2種類あった理由", "제목", "заголовок", "عنوان"];
 
 fn gen_phrasing(rng: &mut Rng, depth: u32, out: &mut String) {
     for _ in 0..1 + rng.next() % 3 {
@@ -144,6 +159,7 @@ fn gen_phrasing(rng: &mut Rng, depth: u32, out: &mut String) {
                 out.push_str(TEXTS[(rng.next() % TEXTS.len() as u64) as usize]);
                 out.push_str("</a>");
             }
+            4 if rng.next() % 2 == 0 => out.push_str("<img src=\"/img/fig-1.png?v=2&amp;w=640\" alt=\"図1 &quot;構成&quot;\" width=\"640\" height=\"480\">"),
             4 => out.push_str("<ruby>漢<rp>(</rp><rt>かん</rt><rp>)</rp></ruby>"),
             _ => {
                 let t = ["em", "strong", "span", "code", "b", "i", "small", "mark", "sub", "sup", "q", "cite", "abbr"][(rng.next() % 13) as usize];
@@ -157,7 +173,12 @@ fn gen_phrasing(rng: &mut Rng, depth: u32, out: &mut String) {
 
 fn attrs(rng: &mut Rng, tag: &str) -> String {
     let mut a = String::new();
-    if rng.next() % 4 == 0 { a.push_str(&format!(" id=\"c-x{}\"", rng.next() % 100)); }
+    match rng.next() % 8 {
+        0 => a.push_str(&format!(" id=\"c-x{}\"", rng.next() % 100)),
+        1 => a.push_str(&format!(" id=\"c-{}\"", IDS[(rng.next() % IDS.len() as u64) as usize])),
+        _ => {}
+    }
+    if rng.next() % 8 == 0 { a.push_str(" aria-label=\"脚注 &amp; Footnotes\""); }
     if rng.next() % 4 == 0 { a.push_str(" class=\"note small\""); }
     if rng.next() % 6 == 0 { a.push_str(" title=\"&amp; &quot;注&quot;\""); }
     if (tag == "td" || tag == "th") && rng.next() % 3 == 0 { a.push_str(" colspan=\"2\""); }

@@ -2,6 +2,9 @@
 // Loads the HTML that passed the check with the browser's DOMParser (Chromium by default) and checks that
 //  - the element skeleton the check expects (depth, tag, attribute names) matches the one the browser builds (nothing is rearranged)
 //  - every link resolves to https after the browser parses it (a same-site path becomes https://site.test)
+//  - a link written as #c-… stays on the page and names that id, and where the id is in the HTML, it is the element the
+//    browser goes to (Issue #128: an id may hold letters of any script and : . _)
+//  - every image is loaded from the same site
 // Exits with status 1 if there is any difference.
 //
 // Usage: HERMET_TRUSTED_OUT=/path/trusted.jsonl cargo test -p hermet-syntax --test trusted_fuzz
@@ -37,13 +40,39 @@ const cases = fs.readFileSync(process.argv[2], "utf8").trim().split("\n").filter
       .map((a) => ({ raw: a.getAttribute("href"), url: new URL(a.href) }))
       .filter(({ raw, url }) => url.protocol !== "https:" || (!raw.startsWith("https://") && url.host !== "site.test"))
       .map(({ raw, url }) => `${raw} -> ${url.href}`);
+    // A link to a place on the page: the browser stays on the page, and the fragment it goes to is the id as written.
+    // Where an element has that id, it is the one found (the first, as for any id written twice)
+    const badFragments = [...root.querySelectorAll("a[href]")]
+      .map((a) => ({ raw: a.getAttribute("href"), a }))
+      .filter(({ raw }) => raw.startsWith("#"))
+      .filter(({ raw, a }) => {
+        const id = raw.slice(1);
+        const first = [...root.querySelectorAll("[id]")].find((e) => e.getAttribute("id") === id);
+        return a.href.split("#")[0] !== "https://site.test/page" || decodeURIComponent(a.hash) !== raw || (first && doc.getElementById(id) !== first);
+      })
+      .map(({ raw, a }) => `${raw} -> ${a.href}`);
+    const badImages = [...root.querySelectorAll("img")]
+      .map((img) => ({ raw: img.getAttribute("src"), url: new URL(img.src) }))
+      .filter(({ raw, url }) => url.origin !== "https://site.test" || !raw.startsWith("/"))
+      .map(({ raw, url }) => `${raw} -> ${url.href}`);
     const same = sk.join("|") === c.skeleton.join("|");
-    return { case: c.case, html: c.html, ok: same && !leaked && badLinks.length === 0, same, leaked, badLinks, browser: sk, checker: c.skeleton };
+    const ok = same && !leaked && badLinks.length === 0 && badFragments.length === 0 && badImages.length === 0;
+    return { case: c.case, html: c.html, ok, same, leaked, badLinks, badFragments, badImages, browser: sk, checker: c.skeleton };
   }), cases);
+  // Going to a link in a real page (not DOMParser): the element with that id becomes the target
+  const ids = ["c-見出し-2", "c-fn:1", "c-fnref:1", "c-Section_2.1", "c-1721-ストレージが2種類あった理由", "c-제목", "c-заголовок", "c-عنوان", "c-x1"];
+  const notReached = [];
+  for (const id of ids) {
+    await page.setContent(`<!doctype html><title>t</title><p><a href="#${id}">go</a></p><p id="c-other">x</p><h2 id="${id}">h</h2>`);
+    await page.click("a");
+    const target = await page.evaluate(() => document.querySelector(":target")?.getAttribute("id") ?? null);
+    if (target !== id) notReached.push(`${id} -> ${target}`);
+  }
   const version = browser.version();
   await browser.close();
   const bad = results.filter((r) => !r.ok);
-  console.log(`browser: ${browserName} ${version}\ncases: ${results.length}, differences: ${bad.length}`);
+  console.log(`browser: ${browserName} ${version}\ncases: ${results.length}, differences: ${bad.length}\nlinks followed to an id: ${ids.length}, not reached: ${notReached.length}`);
+  for (const n of notReached) console.log(n);
   for (const r of bad.slice(0, 8)) console.log(JSON.stringify(r));
-  process.exit(bad.length ? 1 : 0);
+  process.exit(bad.length || notReached.length ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(2); });

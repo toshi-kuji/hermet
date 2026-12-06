@@ -819,7 +819,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - When the mode declares the site's public origin (`Config::public_origin`), every generated page names its canonical URL, and `sitemap.xml` is written with the generated pages ([canonical URLs and `sitemap.xml`](#canonical-urls-and-sitemapxml)).
   - A mode with static generation always serves `.hermet/public` (Hermet adds it to the configuration).
   - Generated URLs may contain only alphanumerics, `-._~`, and `/`. `hermet::write_prerendered` rejects a URL whose file was already written in the run, and URLs under paths Hermet reserves (such as `/assets/`). With the render program in the site's own package, the URLs come from the manifest itself (`.prerender(paths)`), so the generated files and the pages the Gate answers 404 for cannot differ.
-  - For site-specific post-processing, such as inserting body content, set `[package.metadata.hermet.prerender] assemble = ["<command>", "<arg>", …]` in Cargo.toml. (When rendering natively, you can do this inside the render program instead, as `examples/guide` does.) The rendered pages and `_headers` are in a temporary directory (the `HERMET_PRERENDER_OUT` environment variable), and the post-processing step edits them there. The build command can be changed with `build` (default `["worker-build", "--release"]`).
+  - For site-specific post-processing of the finished files, set `[package.metadata.hermet.prerender] assemble = ["<command>", "<arg>", …]` in Cargo.toml. (When rendering natively, you can do this inside the render program instead, as `examples/guide` does for its `<head>`. Body content converted at build time needs no post-processing: see `hermet::built_html` below.) The rendered pages and `_headers` are in a temporary directory (the `HERMET_PRERENDER_OUT` environment variable), and the post-processing step edits them there. The build command can be changed with `build` (default `["worker-build", "--release"]`).
   - After post-processing, the finished HTML that will actually be served is checked. If any check fails (including a rendering failure), generation fails.
     - The `_headers` rule for the URL includes `content-security-policy`.
     - Every `<script>` and `<style>` in the page is allowed by a hash in the CSP.
@@ -944,25 +944,40 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
 
     The module is written as `/assets/search-index.<hash>.js`, joins the import map with its `integrity`, and is allowed in every page's policy by its hash, as a file in `src/modules/` is; a Client Island loads it where it is used, with `const { pages } = await import("search-index")`. It is checked the same way (its name; no static `import`; not the name of another module or of a Client Island's file). Every page still has the same policy, so the page rules of `_headers` fold as before, and nothing is written into `_headers` by hand. A page written with another `Generated` than the first one stops the render program. `hermet::built_modules` works in a site's own render program too (`App::new` takes what it returns), for the generated pages.
   - The check site `examples/search` has both: a search box that is a Client Island of its render package, and the index it reads (`tests/search.cjs` opens it in Chromium, online and offline, and again after a note is added).
+  - **HTML made at build time** (`hermet::built_html`): a render program that converts its pages from another source (Markdown, for example) hands the converted HTML to the template as a value. `built_html` checks it against the allowlist of [Trusted HTML](#trusted-html) and returns a `TrustedHtml`, which a template's `{field}` takes as element content without escaping.
+
+    ```rust
+    struct GuidePage { title: String, body: hermet::TrustedHtml }
+    hermet::template!(GuidePage, "pages/guide.html");
+
+    let body = hermet::built_html(converted)?; // Err names what did not pass
+    hermet::write_prerendered(out, hermet::generated!(), url, &GuidePage { title, body })?;
+    ```
+
+    It is the check HTML read from D1 and KV passes, with the same list. Only a render program has `built_html` (the Worker's Wasm does not: there, `Shared` stays the one source of `TrustedHtml`). It changes nothing in the HTML. What a converter writes outside the list is the render program's to rewrite before the call: an `id` gets the `c-` prefix (and the links to it), a relative URL becomes a same-site path, an attribute that is not in the list is dropped. `for_allowlist` in `render/src/main.rs` of `examples/guide` does this for what fhl writes.
   - Files served at fixed URLs that `public/` does not take (`/sw.js`), or that the generation itself produces, are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Hermet adds `img-src 'self'` and `manifest-src 'self'` from the declarations in Cargo.toml (see [Web app manifest and icons](#web-app-manifest-and-icons)). Any other CSP directive the pages need for such a file is added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). For a Service Worker, declare it instead: Hermet then writes the file and the directives ([Offline pages](#offline-pages-a-service-worker)). `render/src/main.rs` in `examples/guide` is an example.
   - In `examples/guide`, the production Wasm went from 703,467 to 678,510 bytes (241,315 to 234,523 bytes gzipped), and the template markers, the template's `<meta>`, and the CSS disappeared from the Wasm.
-  - The sample is `examples/guide` (the `render/` package renders the templates and inserts body content converted from Markdown with fhl; the content is three pages copied from the learn-workers-rs guide; no Node.js involved). It is configured in `cloudflare.rs`: generate it with `hermet build`.
+  - The sample is `examples/guide` (the `render/` package converts the Markdown bodies with fhl and renders the templates with each body as a value, through `hermet::built_html`; the content is three pages copied from the learn-workers-rs guide; no Node.js involved). It is configured in `cloudflare.rs`: generate it with `hermet build`.
 - **Place HTML your site has finished itself**: without `prerender`, HTML that your own build has finished can go to the same destination (`.hermet/public`). In static generation's post-processing step, write the HTML to `HERMET_PRERENDER_OUT` and add a rule for its URL (including `content-security-policy`) to `HERMET_PRERENDER_OUT/_headers`. Only output that passes the same checks as prerendered pages is applied. This path does not require conversion to `TrustedHtml`.
   - Headers come only from `_headers` (the Gate does not run). Server Islands, sessions, middleware, and `only_for` have no effect on static pages.
 - **Render on request**: pages and Server Islands that Hermet renders on request use the site's templates and escape interpolated values according to context. Rendered output of shareable pages is cached as configured.
 - **HTML fragments from external sources**: to insert externally sourced data into a template as an HTML fragment, use the `TrustedHtml` check, for example when rendering article bodies imported into D1 as HTML (see [Trusted HTML](#trusted-html) below).
-- **What trust is based on**: who controls the input and the generation process, not where the output is stored. Markdown that the site maintains, and what its converter produces, need no check, because the site is responsible for that process. If you pass through raw HTML from external input, a check is required even at build time. A CSP can restrict script execution, but it does not guarantee that HTML contains only the links and forms you intended.
+- **What trust is based on**: who controls the input and the generation process, not where the output is stored. Markdown that the site maintains, and what its converter produces, need no check, because the site is responsible for that process (a render program can still have it checked, by giving it to the template through `hermet::built_html`). If you pass through raw HTML from external input, a check is required even at build time. A CSP can restrict script execution, but it does not guarantee that HTML contains only the links and forms you intended.
 - **What goes in the Wasm**: the Wasm holds logic such as rendering and checks; files to be served stay outside it as a rule (Client Island JS is also served by Static Assets). A fixed file at a fixed URL (`/robots.txt`, `/favicon.ico`) goes in `public/`, which Static Assets serves too. The exception is small text the code builds, such as a `robots.txt` that names the site's URL: `Download::bundled` serves it from the Wasm (`examples/law/src/feeds.rs`).
 
 ### Trusted HTML
 
-If the database holds pre-converted HTML (article or statute bodies), read it with `Shared::first_html`. The column is checked against an allowlist on every read and, if it passes, becomes `TrustedHtml`. It can be interpolated, unescaped, only in element-content position in a template.
+If the database holds pre-converted HTML (article or statute bodies), read it with `Shared::first_html`. The column is checked against an allowlist on every read and, if it passes, becomes `TrustedHtml`. It can be interpolated, unescaped, only in element-content position in a template. `Shared::kv_html` does the same for a value of a shared-data KV, and `hermet::built_html` for HTML a render program made at build time (static generation). All three use one list.
 
 ```rust
 let row: Option<(Row, TrustedHtml)> = shared.first_html("DB", "SELECT name, details_html FROM products WHERE id = ?", &[id.into()], "details_html").await?;
 ```
 
 - Only body-content tags, and for each tag only its allowed attributes, pass. `href` must be a same-site path, an https URL, or `#c-…`, and `id` must start with `c-`. The only character reference allowed inside `href` is `&amp;` as a query separator (`?id=1&amp;art=2`). A same-site path may contain `:` (`/articles/2026:01`).
+- After `c-`, an `id` holds letters and digits of any script and `-` `_` `.` `:` (`c-ストレージが2種類あった理由`, `c-fn:1`); no whitespace, quote, `<`, `>`, `&` or `%`. A link to a place on the page is `#` and that `id`, written with the same characters (`href="#c-fn:1"`, not percent-encoded), so every `id` can be linked to. The prefix is what keeps an `id` apart from the names the page's JS uses. Until 2026-12-06 the rest was lowercase ASCII letters, digits and `-`.
+- `aria-label` is allowed on every tag, as `title` is (text; `<section aria-label="Footnotes">`).
+- `<img>` is allowed: `src` is a same-site path starting with `/` (the page's policy loads images from the site alone), `alt` is required (`alt=""` for a decorative image), and `width`, `height` (digits) and `title` may be given. Nothing else: no `srcset`, no `loading`.
+- These three were added on 2026-12-06, for what a Markdown converter writes, and apply to HTML read from D1 and KV as well: HTML that passed before still passes, and stored HTML may now use them.
 - If the check fails, the page returns 500 and is not cached. To check content ahead of time from an import tool, use the `hermet-check-html` command.
 
 ```sh
@@ -1888,7 +1903,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
-| Pages rendered at build time by the site's render program (Markdown bodies converted with fhl), Service Worker, web app manifest | `render/src/main.rs`, `src/manifest.rs`, `content/`, `public/` | `cargo test -p hermet-guide-render`, `hermet check --deploy`, `hermet build`, `hermet-check-public` | CI, manual and PR (`guide` job); deploy workflow (`deploy-guide.yml`) |
+| Pages rendered at build time by the site's render program (Markdown bodies converted with fhl and given to the template through `hermet::built_html`), Service Worker, web app manifest | `render/src/main.rs`, `src/manifest.rs`, `content/`, `public/` | `cargo test -p hermet-guide-render`, `hermet check --deploy`, `hermet build`, `hermet-check-public` | CI, manual and PR (`guide` job); deploy workflow (`deploy-guide.yml`) |
 
 #### `examples/min-form`: the smallest form site, the step after `hermet new`
 

@@ -140,7 +140,7 @@ jobs:
       - uses: ./.github/actions/hermet-tools
         with:
           fhl: "true"
-      # Unit tests for render (link rewriting, adding to the CSP, extracting fhl output)
+      # Unit tests for render (link rewriting, fitting the body to the allowlist of trusted HTML, adding to the CSP, extracting fhl output)
       - run: cargo test --locked -p hermet-guide-render
       # Configuration checks (can it be deployed with hermet deploy? No API calls)
       - run: hermet check --deploy

@@ -59,6 +59,20 @@ pub fn write_prerendered(out: &std::path::Path, generated: &crate::Generated, pa
     write_html(out, generated, path, &page.to_html(), canonical.as_deref())
 }
 
+/// HTML the render program made at build time (Markdown it converted, for example), checked against the allowlist of
+/// trusted HTML and made into a [`crate::TrustedHtml`]: a template's `{field}` then takes it as element content, without escaping.
+/// It is the check `Shared::first_html` and `Shared::kv_html` run on HTML read from D1 and KV, with the same list.
+///
+/// Only a render program has it. The Worker's Wasm does not: there, the one source of `TrustedHtml` stays `Shared`, and a
+/// string a Worker received cannot become one.
+///
+/// The error says what did not pass. The HTML is not changed: what a converter writes outside the list (an `id` without
+/// the `c-` prefix, a relative URL) is the render program's to rewrite before the call.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn built_html(html: impl Into<String>) -> Result<crate::TrustedHtml, String> {
+    crate::TrustedHtml::checked(html.into()).map_err(|why| format!("built_html: the HTML does not pass the trusted HTML check: {why}"))
+}
+
 /// `generated` with modules the render program made added to it (name, body): data that exists only once the pages
 /// are read, such as a search index made from their text. Each is written with the pages as `/assets/<name>.<hash>.js`,
 /// joins the import map with its `integrity`, and is allowed in the policy by its hash, as a file in `src/modules/` is.
@@ -294,6 +308,17 @@ macro_rules! render_main {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn built_html_is_the_allowlist_check() {
+        // What Shared::first_html would take from D1, a render program can make from a string
+        let html = "<h2 id=\"c-見出し\">見出し</h2><p><a href=\"#c-見出し\">上へ</a> <img src=\"/img/a.png\" alt=\"図\"></p>";
+        assert_eq!(built_html(html).unwrap().as_str(), html);
+        // Nothing is rewritten: what is outside the list is refused, and the error says what
+        let why = built_html("<h2 id=\"見出し\">a</h2>").unwrap_err();
+        assert!(why.starts_with("built_html: ") && why.contains("id must start with c-"), "{why}");
+        assert!(built_html("<script>x</script>").is_err());
+    }
 
     struct Doc(&'static str);
     impl crate::Islands for Doc {}

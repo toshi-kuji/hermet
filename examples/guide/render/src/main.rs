@@ -4,19 +4,21 @@
 //! not part of the production Worker Wasm. No Node.js (same approach as site-render in learn-workers-rs, 2026-11-22).
 //!
 //! 1. Build the list of pages from the Markdown body files (`../content/guide/**/*.md`). The URL is `/<path without .md>/`
-//! 2. Render the template for each page and for the index page (`/`) (`hermet::write_prerendered`: Hermet's head and CSP,
-//!    and the canonical URL when the mode declares a public origin). The title and body slots hold fixed markers
-//!    (uppercase ASCII letters and _ only). Write `sitemap.xml` with the same URLs (`hermet::write_sitemap`; it writes
-//!    nothing when the mode declares no public origin, as mode default does)
-//! 3. Call fhl (a Markdown-to-HTML CLI that also highlights code) once to convert all the Markdown
-//! 4. Replace the markers with fhl's title and body. Relative links between Markdown files become the served URLs. Links to
-//!    pages not copied into the sample (other chapters of learn-workers-rs) are unlinked, keeping only the text
+//! 2. Call fhl (a Markdown-to-HTML CLI that also highlights code) once to convert all the Markdown
+//! 3. Fit each body to the allowlist of trusted HTML (`for_allowlist`): relative links between Markdown files become the
+//!    served URLs (links to pages not copied into the sample, other chapters of learn-workers-rs, are unlinked, keeping
+//!    only the text), each `id` and each link to one gets the `c-` prefix, and `data-lang` is dropped
+//! 4. Render the template for each page and for the index page (`/`) with the title and the body as its values
+//!    (`hermet::write_prerendered`: Hermet's head and CSP, and the canonical URL when the mode declares a public origin).
+//!    The body goes in as checked HTML (`hermet::built_html`: the allowlist that HTML read from D1 passes). Write
+//!    `sitemap.xml` with the same URLs (`hermet::write_sitemap`; it writes nothing when the mode declares no public
+//!    origin, as mode default does)
 //! 5. Add the icon and manifest links and the Service Worker registration (`pwa/sw-register.js`) to each page's head,
 //!    and fix that page's CSP (`_headers`) (Hermet adds the icon and manifest parts from the declaration in Cargo.toml). Place `/sw.js`.
 //!    The icons and the manifest are files of the site's `public/` (`../public/`): Hermet serves them under their own names
 //!
 //! Static generation then checks the finished HTML and `_headers` and applies them to `.hermet/public` (if a check fails, no
-//! page is applied). The body is output of Markdown and a converter that the site controls, so it does not go through Hermet's D29.
+//! page is applied).
 //!
 //! The body is 3 pages copied from `guide/part3-handlers/` of learn-workers-rs (the workers-rs guide) (2026-11-22,
 //! commit 3c4b2f0). The icons and manifest were copied from `site/tools/pwa/` in the same repository.
@@ -31,10 +33,6 @@ use std::{
 
 use hermet_syntax::{base64, sha256};
 
-/// Title marker. Goes into {title} in pages/guide.html
-const TITLE_MARK: &str = "HERMET_GUIDE_TITLE_MARK";
-/// Body marker. Goes into {body} in pages/guide.html
-const BODY_MARK: &str = "HERMET_GUIDE_BODY_MARK";
 const SW_REGISTER: &str = include_str!("../pwa/sw-register.js");
 const SW_SOURCE: &str = include_str!("../pwa/sw.js");
 /// Icon and manifest links. The manifest uses crossorigin="use-credentials" (it sits behind Cloudflare Access and must be fetched with cookies)
@@ -46,8 +44,10 @@ const PWA_HEAD: &str = concat!(
 const CONTENT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../content");
 
 struct GuideFrame {
-    title: &'static str,
-    body: &'static str,
+    /// Text: the template escapes it
+    title: String,
+    /// The converted body, checked against the allowlist of trusted HTML (`hermet::built_html`)
+    body: hermet::TrustedHtml,
     /// Template marker. CI uses this string to check that this template is not in the production Wasm
     build: &'static str,
 }
@@ -79,13 +79,7 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
     if mds.is_empty() {
         return Err(format!("no Markdown in {}", content.display()));
     }
-    let frame = GuideFrame { title: TITLE_MARK, body: BODY_MARK, build: "hermet-guide" };
     let urls: Vec<String> = std::iter::once("/".to_string()).chain(mds.iter().map(|m| url_of(m))).collect();
-    for url in &urls {
-        hermet::write_prerendered(out, hermet::generated!(), url, &frame)?;
-    }
-    // Static generation passes the mode's public origin (HERMET_PUBLIC_ORIGIN). Without one, this writes nothing
-    hermet::write_sitemap(out, hermet::generated!(), &urls.iter().map(String::as_str).collect::<Vec<_>>())?;
 
     let tmp = std::env::temp_dir().join(format!("hermet-guide-fhl-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -93,19 +87,28 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
     let _ = fs::remove_dir_all(&tmp);
     let converted = converted?;
 
-    // Pages: insert the title and body
+    // Pages: the title and the body are the template's values
     let mut built = BTreeMap::new();
     let mut unlinked = 0;
+    let mut write = |url: &str, title: &str, body: &str| -> Result<(), String> {
+        let body = hermet::built_html(body).map_err(|why| format!("{url}: {why}"))?;
+        let frame = GuideFrame { title: unescape(title), body, build: "hermet-guide" };
+        hermet::write_prerendered(out, hermet::generated!(), url, &frame)?;
+        built.insert(url.to_string(), pwa_head(out, url)?);
+        Ok(())
+    };
     for md in &mds {
         let (title, body) = &converted[md];
         let (body, n) = rewrite_links(body, md, &mds).map_err(|why| format!("{}: {why}", url_of(md)))?;
         unlinked += n;
-        built.insert(url_of(md), fill(out, &url_of(md), title, &body)?);
+        write(&url_of(md), title, &for_allowlist(&body))?;
     }
     // Index page (/): each page's title and link
     let list: String = mds.iter().map(|md| format!("<li><a href=\"{}\">{}</a></li>", url_of(md), converted[md].0)).collect();
     let index = format!("<h1>workers-rs guide (Hermet sample)</h1>\n<p>{} pages copied from the learn-workers-rs guide.</p>\n<ul>{list}</ul>\n", mds.len());
-    built.insert("/".to_string(), fill(out, "/", "workers-rs guide (Hermet sample)", &index)?);
+    write("/", "workers-rs guide (Hermet sample)", &index)?;
+    // Static generation passes the mode's public origin (HERMET_PUBLIC_ORIGIN). Without one, this writes nothing
+    hermet::write_sitemap(out, hermet::generated!(), &urls.iter().map(String::as_str).collect::<Vec<_>>())?;
 
     let version = write_sw(out, &built)?;
     fix_headers(out, &built)?;
@@ -265,18 +268,64 @@ fn url_of(md: &str) -> String {
     format!("/{}/", md.trim_end_matches(".md"))
 }
 
-/// Replace the template markers with the title and body, and add the icon and manifest links and the Service Worker
-/// registration to the head. Returns the finished HTML
-fn fill(out: &Path, url: &str, title: &str, body: &str) -> Result<String, String> {
+/// Fit a body fhl wrote to the allowlist of trusted HTML (`hermet::built_html` checks the result; it changes nothing).
+/// - An `id` gets the `c-` prefix the allowlist requires (it keeps the id apart from the names a page's JS uses), and so
+///   does the fragment of a link to this page or to another page of the guide. fhl writes a fragment percent-encoded
+///   (`#%E8%A6%8B…` for a heading in Japanese): a link to this page is written as the id itself, which is the form the
+///   allowlist takes
+/// - `data-lang` on `<pre>` is dropped: the allowlist has no `data-*` attribute, and the language is in the class of the
+///   `<code>` inside (`language-rust`)
+///
+/// fhl writes `<`, `>` and `"` in text and in attribute values as character references, so a `<` starts a tag and the next
+/// `>` ends it.
+fn for_allowlist(body: &str) -> String {
+    let mut out = String::with_capacity(body.len() + 64);
+    let mut rest = body;
+    while let Some(open) = rest.find('<') {
+        let close = rest[open..].find('>').map_or(rest.len(), |c| open + c + 1);
+        out.push_str(&rest[..open]);
+        let mut tag = rest[open..close].replace(" id=\"", " id=\"c-");
+        if tag.starts_with("<pre ") {
+            if let Some(at) = tag.find(" data-lang=\"") {
+                let end = tag[at + 12..].find('"').map_or(tag.len(), |e| at + 12 + e + 1);
+                tag.replace_range(at..end, "");
+            }
+        }
+        if let Some(at) = tag.find(" href=\"").filter(|_| tag.starts_with("<a ")) {
+            let start = at + 7;
+            let end = tag[start..].find('"').map_or(tag.len(), |e| start + e);
+            let href = &tag[start..end];
+            let fixed = match href.find('#') {
+                Some(0) => Some(format!("#c-{}", percent_decode(&href[1..]))),
+                Some(hash) if href.starts_with('/') => Some(format!("{}#c-{}", &href[..hash], &href[hash + 1..])),
+                _ => None,
+            };
+            if let Some(fixed) = fixed {
+                tag.replace_range(start..end, &fixed);
+            }
+        }
+        out.push_str(&tag);
+        rest = &rest[close..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The text of a title fhl wrote as HTML (the template escapes the value it is given)
+fn unescape(html: &str) -> String {
+    html.replace("&lt;", "<").replace("&gt;", ">").replace("&#34;", "\"").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+}
+
+/// Add the icon and manifest links and the Service Worker registration to the head of a page Hermet has written.
+/// Returns the finished HTML
+fn pwa_head(out: &Path, url: &str) -> Result<String, String> {
     let file = out.join(&url[1..]).join("index.html");
     let frame = fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    for mark in [TITLE_MARK, BODY_MARK, "</head>"] {
-        let n = frame.matches(mark).count();
-        if n != 1 {
-            return Err(format!("{url}: the template has {n} of {mark} (expected 1)"));
-        }
+    let n = frame.matches("</head>").count();
+    if n != 1 {
+        return Err(format!("{url}: the page has {n} of </head> (expected 1)"));
     }
-    let html = frame.replacen(TITLE_MARK, title, 1).replacen(BODY_MARK, body, 1).replacen("</head>", &format!("{PWA_HEAD}<script>{SW_REGISTER}</script>\n</head>"), 1);
+    let html = frame.replacen("</head>", &format!("{PWA_HEAD}<script>{SW_REGISTER}</script>\n</head>"), 1);
     fs::write(&file, &html).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     Ok(html)
 }
@@ -393,6 +442,31 @@ mod tests {
         // A relative link to non-Markdown, and a link outside content, are errors
         assert!(rewrite_links("<a href=\"img.png\">i</a>", "guide/p/a.md", &mds()).is_err());
         assert!(rewrite_links("<a href=\"../../../x.md\">x</a>", "guide/p/a.md", &mds()).is_err());
+    }
+
+    #[test]
+    fn a_body_is_fitted_to_the_allowlist() {
+        let body = concat!(
+            "<h1 id=\"見出し-一\">見出し 一</h1>\n",
+            "<p><a href=\"#%E8%A6%8B%E5%87%BA%E3%81%97-%E4%B8%80\">上へ</a> <a href=\"/guide/p/b/#x\">B</a> <a href=\"https://e.example/#top\">E</a> a &lt; b</p>\n",
+            "<pre class=\"highlight\" data-lang=\"rust\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
+        );
+        let fitted = for_allowlist(body);
+        assert_eq!(
+            fitted,
+            concat!(
+                "<h1 id=\"c-見出し-一\">見出し 一</h1>\n",
+                "<p><a href=\"#c-見出し-一\">上へ</a> <a href=\"/guide/p/b/#c-x\">B</a> <a href=\"https://e.example/#top\">E</a> a &lt; b</p>\n",
+                "<pre class=\"highlight\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
+            )
+        );
+        // What fhl wrote does not pass as it is; fitted, it does
+        assert!(hermet::built_html(body).is_err());
+        assert_eq!(hermet::built_html(fitted.clone()).unwrap().as_str(), fitted);
+        // What is outside the list stays refused: built_html changes nothing
+        let why = hermet::built_html("<p onclick=\"x\">a</p>").unwrap_err();
+        assert!(why.contains("onclick"), "{why}");
+        assert_eq!(unescape("A &amp; B &lt;T&gt; &#34;q&#34;"), "A & B <T> \"q\"");
     }
 
     #[test]
