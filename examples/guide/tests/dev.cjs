@@ -66,6 +66,29 @@ const sameBody = async (res, file) => Buffer.compare(Buffer.from(await res.array
   for (const link of links) { const res = await ask(link); if (res.status !== 200) broken.push(`${link} -> ${res.status}`); }
   check(`the ${links.size} links and files the pages refer to within the site all answer 200`, links.size > 0 && broken.length === 0, broken);
 
+  // 2b. A link to a place on the same page (href="#…") names an id that page has. The render program gives the ids of
+  //     the converted body the c- prefix, and the links to them with it
+  const dangling = [];
+  let fragments = 0;
+  for (const { file, url } of pages) {
+    const html = fs.readFileSync(path.join(pub, file), "utf8");
+    const ids = new Set([...html.matchAll(/ id="([^"]*)"/g)].map((m) => m[1]));
+    for (const m of html.matchAll(/href="#([^"]*)"/g)) { fragments++; if (!ids.has(m[1])) dangling.push(`${url}#${m[1]}`); }
+  }
+  check(`the ${fragments} links to a place on the same page each name an id of that page`, fragments > 0 && dangling.length === 0, dangling);
+
+  // 2c. Footnotes (content/guide/sample/footnotes.md, converted by fhl): each number in the text links to its note, and
+  //     the note links back to the number. The ids are fhl's with the c- prefix, and the roles are as fhl wrote them
+  {
+    const html = fs.readFileSync(path.join(pub, "guide/sample/footnotes/index.html"), "utf8");
+    const refs = [...html.matchAll(/<sup id="(c-fnref:\d+)"><a href="#(c-fn:\d+)" class="footnote-ref" role="doc-noteref">/g)];
+    const notes = [...html.matchAll(/<li id="(c-fn:\d+)">[\s\S]*?<a href="#(c-fnref:\d+)" class="footnote-backref" role="doc-backlink">\u21a9\ufe0e<\/a>/g)];
+    const there = refs.map((m) => `${m[1]}>${m[2]}`).sort().join();
+    const back = notes.map((m) => `${m[2]}>${m[1]}`).sort().join();
+    check("the footnotes page: each of its 2 numbers links to a note, and that note links back to the number", refs.length === 2 && there === back, { there, back });
+    check("the footnotes page: the notes are in a section with role doc-endnotes, and no numeric character reference of fhl is left", html.includes('<div class="footnotes" role="doc-endnotes">') && !html.includes("&#160;") && !html.includes("&#x21a9;"));
+  }
+
   // 3. The other public files (the service worker, the manifest, the icons)
   const types = { ".js": "text/javascript", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json" };
   for (const file of assets) {

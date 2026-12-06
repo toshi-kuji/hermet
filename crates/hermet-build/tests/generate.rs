@@ -269,8 +269,8 @@ fn generate_is_callable_as_a_library() {
     // 4. Pass the site as a relative path. The assembly only checks that the page exists in HERMET_PRERENDER_OUT (the temporary directory the generator passes)
     //    (it fails otherwise). Both the same-package form and the separate render package
     let check_out = |page: &str| format!(r#"["sh", "-c", "test -f \"$HERMET_PRERENDER_OUT/{page}/index.html\""]"#);
-    //    The guide sample has 3 content pages and 1 table-of-contents page
-    for (sample, page, render, pages) in [("prerender-worker", "notes/hello", None, 1), ("guide", "guide/part3-handlers/3-6-connect-tcp", Some("render"), 4)] {
+    //    The guide sample has 4 content pages and 1 table-of-contents page
+    for (sample, page, render, pages) in [("prerender-worker", "notes/hello", None, 1), ("guide", "guide/part3-handlers/3-6-connect-tcp", Some("render"), 5)] {
         let copy = copy_sample(Path::new(env!("CARGO_TARGET_TMPDIR")), sample, "relative", &check_out(page), render);
         let rel = relative(&copy);
         let outcome = generate_site(&rel, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("{sample} (relative path {rel:?}): {f:?}"));
