@@ -57,7 +57,7 @@
         <li><a href="#node-wrangler">Do I need Node.js or Wrangler?</a></li>
         <li><a href="#libraries">There is no npm. Can I use a JavaScript library, such as a chart or an editor?</a></li>
         <li><a href="#build-time">Is the build slow, with Rust?</a></li>
-        <li><a href="#ai-agents">Can an AI coding agent write a Hermet site?</a></li>
+        <li><a href="#ai-agents">Hermet is new. Can an AI coding agent write it well, and is there a guide for agents?</a></li>
         <li><a href="#workers-rs">Why does Hermet depend on workers-rs changes that are not merged yet?</a></li>
       </ul>
     </nav>
@@ -192,9 +192,10 @@
         <p class="more">More: <a href="/guide/setup">What you need</a>.</p>
       </section>
       <section class="qa" id="ai-agents">
-        <h3><a class="anchor" href="#ai-agents">Can an AI coding agent write a Hermet site?</a></h3>
-        <p>Yes, when it reads the guide first. Hermet is new, so an agent does not know it from its training, and it writes what it does not know like what it knows: a page that reads the query string, routes taken from file names, a <code>wrangler.toml</code>.</p>
-        <p>Give it <a href="/llms-full.txt"><code>https://hermet.build/llms-full.txt</code></a>, the whole guide as one Markdown file, before it writes code. <a href="/llms.txt"><code>https://hermet.build/llms.txt</code></a> is the index, with one line for each chapter. After that the build tells it what to change: <code>hermet check</code> needs no compilation and names the file, the line and the fix.</p>
+        <h3><a class="anchor" href="#ai-agents">Hermet is new. Can an AI coding agent write it well, and is there a guide for agents?</a></h3>
+        <p>By itself, not well. An agent has not seen Hermet in its training, and it writes what it does not know like what it knows: a page that reads the query string, routes taken from file names, a <code>wrangler.toml</code>. None of these is how a Hermet site is written, and the build refuses them.</p>
+        <p>There is a guide made for agents, and with it an agent writes Hermet as it should be written. <a href="/llms-full.txt"><code>https://hermet.build/llms-full.txt</code></a> is the whole getting-started guide as one Markdown file: have the agent read it before it writes code. <a href="/llms.txt"><code>https://hermet.build/llms.txt</code></a> is its index, with one line for each chapter and links to the README and the samples.</p>
+        <p>After that the build helps the agent as it helps you: <code>hermet check</code> needs no compilation and names the file, the line and the fix, so a mistake is corrected in the next step and not found in the browser.</p>
         <p class="more">More: <a href="/guide/more">What to read next</a>.</p>
       </section>
       <section class="qa" id="workers-rs">
