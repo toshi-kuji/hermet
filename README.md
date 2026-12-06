@@ -977,7 +977,7 @@ let row: Option<(Row, TrustedHtml)> = shared.first_html("DB", "SELECT name, deta
 - IDs starting with `c-` are reserved for `TrustedHtml` content. Use other IDs in templates and Client Islands.
 - After `c-`, an `id` holds letters and digits of any script and `-` `_` `.` `:` (`c-ストレージが2種類あった理由`, `c-fn:1`); no whitespace, quote, `<`, `>`, `&` or `%`. A link to a place on the page is `#` and that `id`, written with the same characters (`href="#c-fn:1"`, not percent-encoded), so every `id` can be linked to. Until 2026-12-06 the rest was lowercase ASCII letters, digits and `-`.
 - `aria-label` is allowed on every tag, as `title` is (text; `<section aria-label="Footnotes">`).
-- `<img>` is allowed: `src` is a same-site path starting with `/` (the page's policy loads images from the site alone), `alt` is required (`alt=""` for a decorative image), and `width`, `height` (digits) and `title` may be given. Nothing else: no `srcset`, no `loading`.
+- `<img>` is allowed: `src` is a same-site path starting with `/` (a page loads images from the site alone, and only when its policy has `img-src 'self'`: the site has images under `static/`, or declares `images = ["self"]`, see [Web app manifest and icons](#web-app-manifest-and-icons)), `alt` is required (`alt=""` for a decorative image), and `width`, `height` (digits) and `title` may be given. Nothing else: no `srcset`, no `loading`.
 - `role` is allowed with three values, the ones a converter writes on footnotes, each on its own tags: `doc-noteref` (the link to a note) and `doc-backlink` (the link back from a note) on an `<a>` that has `href`, and `doc-endnotes` (the section of notes) on a `<div>` or `<section>`. They tell a screen reader what the element is. No other value and no other tag passes. The check is of the HTML's form: whether a role describes the content well is for the author to see.
 - These four were added on 2026-12-06, for what a Markdown converter writes, and apply to HTML read from D1 and KV as well: HTML that passed before still passes, and stored HTML may now use them.
 - If the check fails, the page returns 500 and is not cached. To check content ahead of time from an import tool, use the `hermet-check-html` command.
@@ -1905,7 +1905,8 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
-| Pages rendered at build time by the site's render program (Markdown bodies converted with fhl and given to the template through `hermet::built_html`), Service Worker, web app manifest | `render/src/main.rs`, `src/manifest.rs`, `content/`, `public/` | `cargo test -p hermet-guide-render`, `hermet check --deploy`, `hermet build`, `hermet-check-public` | CI, manual and PR (`guide` job); deploy workflow (`deploy-guide.yml`) |
+| Pages rendered at build time by the site's render program (Markdown bodies converted with fhl and given to the template through `hermet::built_html`), Service Worker, web app manifest | `render/src/main.rs`, `src/manifest.rs`, `content/`, `public/` | `cargo test -p hermet-guide-render`, `hermet check --deploy`, `hermet build`, `hermet-check-public`, `tests/dev.cjs` (the generated pages on `hermet dev`) | CI, manual and PR (`guide` job); deploy workflow (`deploy-guide.yml`) |
+| A page with footnotes, converted by fhl: each number in the text leads to its note, and the note leads back | `content/guide/sample/footnotes.md`, `for_allowlist` in `render/src/main.rs` | `tests/footnotes.cjs` (Chromium, on `hermet dev`) | CI, manual and PR (`shop` job) |
 
 #### `examples/min-form`: the smallest form site, the step after `hermet new`
 
@@ -2203,6 +2204,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
 | `examples/offline` | Test site for the site's Service Worker (`tests/offline.cjs`; deployed only to check it on Cloudflare) |
+| `examples/search` | Test site for a render package of its own with JavaScript: a Client Island and a module made at build time (`tests/search.cjs`; never deployed) |
 | `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` (https://hermet.build) |
 | `docs/verification.md` | Verification records and edge-case rules |
 | `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand with the version, and publishes the crates and the website (the steps, and where the version is written, are at the top of the file) |
