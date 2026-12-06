@@ -11,7 +11,7 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
 | `src/manifest.rs` | `/` and `/thanks`, and `Form::at("/", contact::receive)` with the brake declared on it (`.limit(Limit::brake(BRAKE).per_client())`) |
 | `src/contact.rs` | The checks of the input, the text of the email (plain Rust, tested natively), and the handler, which counts the emails with `deps.limit_exact` |
 | `src/pages/` | The two views and their HTML. The contact page is also the page shown again when the input is not accepted |
-| `db/migrations/LIMITS/` | The table of the count: `0002_hermet_limits.sql` makes the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`) and removes the table of `0001_sends.sql`, which the sample kept by itself before `Limit::exact` was there |
+| `db/migrations/LIMITS/` | The table of the count: `0002_hermet_limits.sql` makes the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`). The table of `0001_sends.sql`, which the sample kept by itself before `Limit::exact` was there, is no longer used; it stays for a site deployed before (see "Upgrading a deployed site") |
 | `tests/local.py` | The form on `hermet dev`: the email that is kept, the answers that send none, the limit, and the brake |
 
 ## What happens on a POST
@@ -76,5 +76,20 @@ hermet deploy
 ```
 
 On Workers Free a site sends to verified destination addresses only, which is all this sample needs.
+
+### Upgrading a deployed site
+
+A site deployed before the sample used `Limit::exact` counts in the table `sends`. The new Worker counts in
+`hermet_limits`. The count of the current hour is not carried over (the new table holds the SHA-256 of the key, which
+SQL in D1 cannot compute), so the hour of the change can pass up to 20 emails more than the limit.
+
+1. `hermet d1 migrate LIMITS`. It only adds `hermet_limits`. `sends` stays, so the Worker that is live keeps counting
+   until the new one is deployed, and after a deploy that fails.
+2. `hermet deploy`. To keep the hour's number exact, deploy just after an hour begins (:00 UTC), when the old count
+   is at its start as well.
+3. To go back, deploy the previous version: its table is still there. Its count of the hours in between is empty, so
+   the same one-hour allowance applies.
+4. When the new Worker has run for an hour and you will not go back, the old table can go:
+   `DROP TABLE sends;` in a migration of your own.
 The brake needs nothing set up at Cloudflare: its namespace (`"1001"` in `cloudflare.rs`) is a number of the site's
 choosing. If the account already uses that number for another binding, change it, or the two share their counts.

@@ -3992,7 +3992,8 @@ async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Optio
 /// applied, with a 500 for a brake that names a binding the Worker does not have and a 503 for an exact limit whose
 /// count D1 did not take (the reason goes to the log). `method` is the route's (`GET` for a HEAD too).
 async fn refuse_by_limit(env: &Env, method: &str, path: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
-    for limit in limits {
+    // Exact limits that share a row are one check: a request is counted once
+    for limit in &crate::combined_limits(limits) {
         let key = crate::limit_key(method, path, limit.kept_for(), session.map(|s| s.user.id.as_str()), ip);
         // The key is not logged: it holds the user's ID or the IP
         match limit.counted() {

@@ -221,6 +221,27 @@ impl Brake {
     }
 }
 
+/// The limits of one route as they are applied. Exact limits that would count in the same row (the same database, the
+/// same window length, and both per client or both per route) become one limit with the smallest number, at the place
+/// of the first: each request is counted once, and the strictest number holds. A brake is left as written.
+pub fn combined_limits(limits: &[Limit]) -> Vec<Limit> {
+    let mut out: Vec<Limit> = Vec::new();
+    for limit in limits {
+        if let Counted::Exact(new) = limit.counted {
+            let same = out.iter_mut().find_map(|l| match &mut l.counted {
+                Counted::Exact(e) if l.kept_for == limit.kept_for && e.db == new.db && e.per.seconds() == new.per.seconds() => Some(e),
+                _ => None,
+            });
+            if let Some(first) = same {
+                first.limit = first.limit.min(new.limit);
+                continue;
+            }
+        }
+        out.push(*limit);
+    }
+    out
+}
+
 /// The key a declared limit counts under: the method and the route's path first, so that two routes that use one
 /// binding do not share a count, then what the count is kept for. `user` is the signed-in user's ID and `ip` the
 /// connecting IP; a client with neither is counted under one key.
@@ -254,6 +275,30 @@ mod tests {
         assert_ne!(limit_key("GET", "/a", LimitFor::Route, None, None), limit_key("POST", "/a", LimitFor::Route, None, None));
         // A user whose ID looks like an IP is not counted with that IP
         assert_ne!(limit_key("POST", "/a", LimitFor::Client, Some("203.0.113.7"), None), limit_key("POST", "/a", LimitFor::Client, None, Some("203.0.113.7")));
+    }
+
+    // Two exact limits of a route that share a row were each counted: with 3 and 9 an hour, the third request was
+    // refused after two had reached the handler. They are one check, with the smaller number
+    #[test]
+    fn exact_limits_of_a_route_that_share_a_count_are_one_check_with_the_smallest_number() {
+        const DB: D1 = D1::binding("DB");
+        const BRAKE: RateLimit = RateLimit::binding("BRAKE");
+        let brake = Limit::brake(BRAKE).per_client();
+        let limits = [brake, Limit::exact(DB, 9, Per::Hour).per_route(), brake, Limit::exact(DB, 3, Per::Seconds(3600)).per_route(), Limit::exact(DB, 9, Per::Hour).per_route()];
+        assert_eq!(combined_limits(&limits), [brake, Limit::exact(DB, 3, Per::Hour).per_route(), brake]);
+        // Not the same row: another window length, another database, per client and per route
+        let apart = [
+            Limit::exact(DB, 3, Per::Hour).per_route(),
+            Limit::exact(DB, 9, Per::Day).per_route(),
+            Limit::exact("OTHER", 9, Per::Hour).per_route(),
+            Limit::exact(DB, 9, Per::Hour).per_client(),
+        ];
+        assert_eq!(combined_limits(&apart), apart);
+        // With the statement of the count: three requests pass the combined check of 3, and each is counted once
+        let combined = combined_limits(&[Limit::exact(DB, 3, Per::Hour).per_route(), Limit::exact(DB, 9, Per::Hour).per_route()]);
+        let mut count = 0;
+        let passed = (0..4).filter(|_| combined.iter().all(|l| matches!(l.counted(), Counted::Exact(e) if { let ok = count < e.limit(); count += ok as u32; ok }))).count();
+        assert_eq!((passed, count), (3, 3));
     }
 
     #[test]

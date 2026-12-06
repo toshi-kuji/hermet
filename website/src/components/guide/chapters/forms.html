@@ -146,5 +146,6 @@
 <li><strong>At the limit the answer is 429 with <code>Retry-After</code></strong>, the seconds to the end of the window. The statement that checks the count also adds to it, so two requests at once cannot both take the last place.</li>
 <li><strong>When D1 does not answer, the request is refused with 503</strong> and the reason is logged. A missing table is such a failure.</li>
 <li>Each call that passes writes to D1 once; a call at the limit writes nothing. A number that must hold whoever sends is <code>per_route()</code>: a count per client is passed by changing the IP.</li>
+<li>Two exact limits on one route with the same database, window length and <code>per_…</code> share a count. They are applied as one limit with the smaller number, so a request is counted once.</li>
 <li>Locally the count is the same: <code>hermet dev</code> uses the local D1 with your migrations applied.</li>
 </ul>
