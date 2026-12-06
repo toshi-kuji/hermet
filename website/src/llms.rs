@@ -52,7 +52,8 @@ pub struct Entry {
 /// `llms.txt`: the manuscript with the chapters where it says, each group under a `##` heading with one line per chapter.
 pub fn index(manuscript: &str, groups: &[(&str, Vec<Entry>)]) -> Result<String, String> {
     let (before, after) = around(manuscript)?;
-    let mut out = before.to_string();
+    let (before, after) = (plain_links(before)?, plain_links(after)?);
+    let mut out = before;
     for (name, entries) in groups {
         out.push_str(&format!("## {}\n\n", text(name)));
         for entry in entries {
@@ -64,6 +65,27 @@ pub fn index(manuscript: &str, groups: &[(&str, Vec<Entry>)]) -> Result<String, 
         out.push('\n');
     }
     out.push_str(after.trim_start_matches('\n'));
+    Ok(out)
+}
+
+/// The manuscript is Markdown, and its entries are links: `- [name](URL): what it tells`. `llms.txt` is read as plain
+/// text, where a URL ends at the next space, so each entry is written as its name and its URL, with what it tells on
+/// the next line. A link anywhere else stops the build instead of being written as Markdown.
+fn plain_links(manuscript: &str) -> Result<String, String> {
+    let mut out = String::new();
+    for line in manuscript.split_inclusive('\n') {
+        let entry = line.strip_prefix("- [").and_then(|rest| rest.split_once("](")).and_then(|(name, rest)| {
+            let (url, notes) = rest.split_once("): ")?;
+            Some((name, url, notes))
+        });
+        match entry {
+            Some((name, url, notes)) if !url.contains(char::is_whitespace) => {
+                out.push_str(&format!("- {name}: {url}\n  {notes}"));
+            }
+            _ if line.contains("](") => return Err(format!("src/llms_index.md: a link that is not an entry of a list: {}", line.trim_end())),
+            _ => out.push_str(line),
+        }
+    }
     Ok(out)
 }
 
@@ -463,12 +485,14 @@ mod tests {
 
     #[test]
     fn the_index_and_the_full_file_share_the_manuscript() {
-        let manuscript = "# Site\n\n> Summary.\n\nNote.\n\n<!-- chapters -->\n\n## Reference\n\n- R: https://example.com/r\n  r\n";
+        let manuscript = "# Site\n\n> Summary.\n\nNote.\n\n<!-- chapters -->\n\n## Reference\n\n- [R](https://example.com/r): r\n";
         let groups = [("First [group]", vec![Entry { name: "A", path: "/guide/a".to_string(), summary: "What `a` is." }]), ("Second", vec![Entry { name: "B", path: "/guide/b".to_string(), summary: "B." }])];
         assert_eq!(
             index(manuscript, &groups).unwrap(),
             "# Site\n\n> Summary.\n\nNote.\n\n## First \\[group\\]\n\n- A: https://hermet.build/guide/a\n  What `a` is.\n\n## Second\n\n- B: https://hermet.build/guide/b\n  B.\n\n## Reference\n\n- R: https://example.com/r\n  r\n"
         );
+        // A link in the manuscript that is not an entry is not written as Markdown
+        assert!(index("# Site\n\nSee [x](https://example.com/x).\n\n<!-- chapters -->\n", &groups).is_err());
         // The place of the chapters: once, on a line of its own
         for broken in ["# Site\n", "<!-- chapters -->\na\n<!-- chapters -->\n"] {
             assert!(index(broken, &groups).is_err() && intro(broken).is_err(), "{broken}");
