@@ -41,6 +41,13 @@ const REGISTER_JS: &str = include_str!("service_worker/register.js");
 
 /// The inline script that registers the Service Worker with `scope`, once the page has loaded. One form for every page
 /// of the site, so one hash in the policy.
+///
+/// It creates the Trusted Types policy [`TRUSTED_TYPES_POLICY`] when it is evaluated, not at `load` and whether or
+/// not the browser has `navigator.serviceWorker`: the page's policy allows that one name from the start, and a name
+/// can be created once. The script is inline at the end of `<head>`, so it is evaluated while the document is parsed,
+/// before any module of the site (a Client Island) runs; created at `load`, the name was free until then for a
+/// script of the site to take, with rules of its own (2026-12-06; `tests/sw_policy_browser.cjs`). Only the
+/// registration waits for `load`.
 pub fn registration_script(scope: &str) -> String {
     let script = REGISTER_JS.trim().replace("__HERMET_SW_SCOPE__", &json_string(scope));
     assert!(!script.contains("</"), "the registration script containing </ cannot be written directly inside <script>");
