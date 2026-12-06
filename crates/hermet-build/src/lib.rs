@@ -2335,10 +2335,15 @@ mod tests {
         put("src/components/Counter.html", &format!("<script>{COUNTER}</script>"));
         put("src/modules/words.js", "export const words = [];");
         let (code, js, _) = try_generate_parts(&d, Site::Static, ConfigSource::Unavailable).unwrap();
-        let counter = format!("/assets/counter.{}.js", &hex(&sha256(COUNTER.as_bytes()))[..16]);
+        // The Client Island's JS: the component's <script>, or with the bundle the one file of every Client Island
+        let (counter, counter_js) = js[0].clone();
+        #[cfg(not(feature = "experimental-island-bundle"))]
+        assert_eq!((counter.as_str(), counter_js.as_str()), (format!("/assets/counter.{}.js", &hex(&sha256(COUNTER.as_bytes()))[..16]).as_str(), COUNTER));
+        #[cfg(feature = "experimental-island-bundle")]
+        assert!(counter.starts_with("/assets/islands.") && counter_js.contains(COUNTER), "{js:?}");
         let words = format!("/assets/words.{}.js", &hex(&sha256(b"export const words = [];"))[..16]);
         assert_eq!(js.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), [counter.as_str(), words.as_str()]);
-        assert!(code.ends_with(&format!("files: &[({counter:?}, {COUNTER:?}), ({words:?}, \"export const words = [];\")] }}")), "{code}");
+        assert!(code.ends_with(&format!("files: &[({counter:?}, {counter_js:?}), ({words:?}, \"export const words = [];\")] }}")), "{code}");
         assert!(code.contains(&format!("<script type=\\\"importmap\\\">{{\\\"imports\\\":{{\\\"words\\\":\\\"{words}\\\"}}")) && code.contains(&format!("<script type=\\\"module\\\" src=\\\"{counter}\\\"")), "{code}");
         fs::remove_file(d.join("src/components/Counter.html")).unwrap();
         fs::remove_dir_all(d.join("src/modules")).unwrap();
@@ -2417,7 +2422,8 @@ mod tests {
         // <script> in a component is taken out as an asset
         put("src/components/cart.html", &format!("<x-cart><p>{{x}}</p></x-cart>{SCRIPT}"));
         let (_, js, _) = try_generate_parts(&d, Site::Static, ConfigSource::Unavailable).unwrap();
-        assert!(js.len() == 1 && js[0].0.starts_with("/assets/cart.") && js[0].1 == "customElements.define('x-cart', class extends HTMLElement {});", "{js:?}");
+        let name = if cfg!(feature = "experimental-island-bundle") { "/assets/islands." } else { "/assets/cart." };
+        assert!(js.len() == 1 && js[0].0.starts_with(name) && js[0].1.contains("customElements.define('x-cart', class extends HTMLElement {});"), "{js:?}");
         put("src/components/cart.html", "<p>{x}</p>");
 
         // Two components whose <script> would get the same asset name: stopped, naming both files
