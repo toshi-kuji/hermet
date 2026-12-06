@@ -686,6 +686,31 @@ impl Deps {
         }
     }
 
+    /// Counts this call against an exact limit under `key`, in the site's D1, and refuses with 429 and `Retry-After`
+    /// (`Reject::RetryAfter`, the seconds to the end of the window) when the window's number is used up:
+    /// `deps.limit_exact(Limit::exact(DB, 10, Per::Hour), &to).await?`. Call it after the input is checked and just
+    /// before the work the number is there to hold (the email, the write), so that a request answered with 422 does
+    /// not use up a place. A limit at the entrance of a form or an API is declared on the route instead
+    /// (`Form::limit`, `Api::limit`).
+    ///
+    /// The key is used as written (its SHA-256 is what is stored): two routes that call with the same database, window
+    /// length and key share one count. The count is exact: the statement that checks it is the one that adds to it.
+    /// The database needs the table `hermet::LIMITS_TABLE_SQL`, from the site's migrations. If D1 fails (the table is
+    /// missing, say), the call is refused with 503 (`Reject::Unavailable`) and the reason goes to the log: a limit
+    /// that cannot be counted does not let the request pass.
+    pub async fn limit_exact(&self, exact: crate::Exact, key: &str) -> std::result::Result<(), Reject> {
+        let name = exact.db().name();
+        self.bindings.check(name).map_err(Reject::Internal)?;
+        match exact_passes(&self.bindings.env, exact, key).await {
+            Ok(None) => Ok(()),
+            Ok(Some(seconds)) => Err(Reject::RetryAfter(seconds)),
+            Err(e) => {
+                console_error!("the exact limit in {name} cannot be counted: {e}");
+                Err(Reject::Unavailable)
+            }
+        }
+    }
+
     /// Reads shared data (read-only). For a Server Island showing product names, a handler checking stock, and so on.
     pub fn shared(&self) -> Shared {
         self.bindings.shared()
@@ -1026,6 +1051,9 @@ pub enum Reject {
     RetryAfter(u32),
     /// 500: error during processing. Details go only to the log
     Internal(Error),
+    /// 503: something the handler needs did not answer, and going on without it would be wrong (an exact limit whose
+    /// count in D1 cannot be taken)
+    Unavailable,
     /// 422, from a form: the input was not accepted and nothing was saved, and this page is shown in answer, with the
     /// input and the reasons in it ([`InvalidPage`]). From an API (which answers data, not a page) it is a bare 422.
     Invalid(InvalidPage),
@@ -1114,6 +1142,7 @@ impl Reject {
             Reject::NotFound => 404,
             Reject::TooManyRequests | Reject::RetryAfter(_) => 429,
             Reject::Internal(_) => 500,
+            Reject::Unavailable => 503,
             Reject::Invalid(_) => 422,
         }
     }
@@ -3932,23 +3961,64 @@ fn limits_by_client(limits: &[crate::Limit]) -> bool {
     limits.iter().any(|l| l.kept_for() == crate::LimitFor::Client)
 }
 
+/// Takes one place of an exact limit for a call under `key`, in the limit's D1.
+///
+/// `Ok(None)`: the call is within the limit. `Ok(Some(seconds))`: the window's number is used up, with the seconds to
+/// the window's end. `Err`: D1 did not do it (no such binding, no table, an error of the database). The caller refuses
+/// the request then: a limit that cannot be counted must not let everything pass.
+///
+/// The take and the removal of old windows go in one batch. The key is stored as its SHA-256.
+async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Option<u32>> {
+    #[derive(serde::Deserialize)]
+    struct Taken {
+        #[allow(dead_code)]
+        count: u32,
+    }
+    let at = crate::ExactWindow::at(now_secs(), exact.per());
+    if exact.limit() == 0 {
+        return Ok(Some(at.seconds_left));
+    }
+    let db = env.d1(exact.db().name()).map_err(|e| Error::RustError(format!("{} is not a D1 binding of this Worker ({e})", exact.db().name())))?;
+    // The numbers are far below 2^53, so they are exact as JS numbers
+    let take = db.prepare(crate::LIMITS_TAKE_SQL).bind(&[JsValue::from(at.period as f64), JsValue::from(at.window as f64), JsValue::from(crate::limit_key_hash(key)), JsValue::from(exact.limit())])?;
+    let sweep = db.prepare(crate::LIMITS_SWEEP_SQL).bind(&[JsValue::from(at.period as f64), JsValue::from(at.oldest_kept() as f64)])?;
+    let results = db.batch(vec![take, sweep]).await.map_err(|e| Error::RustError(format!("{e} (the table hermet_limits comes from the site's migrations: hermet::LIMITS_TABLE_SQL)")))?;
+    let taken: Vec<Taken> = results.first().ok_or_else(|| Error::RustError("D1 answered nothing".to_string()))?.results()?;
+    Ok(if taken.is_empty() { Some(at.seconds_left) } else { None })
+}
+
 /// The limits declared on a form or an API (`Form::limit`, `Api::limit`), in the order written. `Some`: over a limit, with
-/// the 429 to answer; or the limit names a binding the Worker does not have, with a 500 (the reason goes to the log).
-/// `method` is the route's (`GET` for a HEAD too).
+/// the 429 to answer (with `Retry-After` for an exact limit, whose window's end is known); or the limit cannot be
+/// applied, with a 500 for a brake that names a binding the Worker does not have and a 503 for an exact limit whose
+/// count D1 did not take (the reason goes to the log). `method` is the route's (`GET` for a HEAD too).
 async fn refuse_by_limit(env: &Env, method: &str, path: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
-    for limit in limits {
+    // Exact limits that share a row are one check: a request is counted once
+    for limit in &crate::combined_limits(limits) {
         let key = crate::limit_key(method, path, limit.kept_for(), session.map(|s| s.user.id.as_str()), ip);
-        match brake_passes(env, limit.binding().name(), &key).await {
-            Ok(true) => {}
-            Ok(false) => {
-                // The key is not logged: it holds the user's ID or the IP
-                console_warn!("{method} {path}: over the limit of {}; 429", limit.binding().name());
-                return reject_response(path, Reject::TooManyRequests).map(Some);
-            }
-            Err(e) => {
-                console_error!("{method} {path}: the declared limit cannot be applied: {e}; 500");
-                return plain(500, "Internal Server Error").map(Some);
-            }
+        // The key is not logged: it holds the user's ID or the IP
+        match limit.counted() {
+            crate::Counted::Brake(binding) => match brake_passes(env, binding.name(), &key).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    console_warn!("{method} {path}: over the limit of {}; 429", binding.name());
+                    return reject_response(path, Reject::TooManyRequests).map(Some);
+                }
+                Err(e) => {
+                    console_error!("{method} {path}: the declared limit cannot be applied: {e}; 500");
+                    return plain(500, "Internal Server Error").map(Some);
+                }
+            },
+            crate::Counted::Exact(exact) => match exact_passes(env, exact, &key).await {
+                Ok(None) => {}
+                Ok(Some(seconds)) => {
+                    console_warn!("{method} {path}: over the exact limit of {} per {} s in {}; 429", exact.limit(), exact.per().seconds(), exact.db().name());
+                    return reject_response(path, Reject::RetryAfter(seconds)).map(Some);
+                }
+                Err(e) => {
+                    console_error!("{method} {path}: the exact limit in {} cannot be counted: {e}; 503", exact.db().name());
+                    return reject_response(path, Reject::Unavailable).map(Some);
+                }
+            },
         }
     }
     Ok(None)
@@ -3966,6 +4036,7 @@ fn reject_response(path: &str, reject: Reject) -> Result<Response> {
         404 => "Not Found",
         422 => "Unprocessable Content",
         429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let headers = write_headers()?;

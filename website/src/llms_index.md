@@ -22,7 +22,7 @@ Hermet is an early prototype and its API will change. The guide below is for peo
 - examples/min-form: https://github.com/toshi-kuji/hermet/tree/main/examples/min-form
   The smallest form site, the step after `hermet new`: a contact page, the form's handler and a thank-you page. No storage.
 - examples/contact: https://github.com/toshi-kuji/hermet/tree/main/examples/contact
-  A contact form that notifies the owner by email: the email binding restricted to one inbox, a count in D1 that limits how many emails are sent, and a Rate Limiting brake at the form's entrance.
+  A contact form that notifies the owner by email: the email binding restricted to one inbox, an exact limit in D1 on how many emails are sent (`Limit::exact`), and a Rate Limiting brake at the form's entrance.
 - examples/knowledge-base: https://github.com/toshi-kuji/hermet/tree/main/examples/knowledge-base
   Cached articles, search with a Client Island and a GET API, a download that needs login, and posting with an editor's review.
 - examples/status: https://github.com/toshi-kuji/hermet/tree/main/examples/status
