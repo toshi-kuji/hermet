@@ -1,0 +1,2 @@
+The Gate
+The Gate is the entry point that answers every request first. It checks the session and never caches a response.

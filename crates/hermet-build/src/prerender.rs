@@ -313,6 +313,9 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
         drop_unused_scripts(&out, &list).map_err(at(Step::Assemble))?;
     }
 
+    // The JS a render package wrote with its pages (Issue #125) is served as the JS the site's build writes
+    assets_rule(&out, public).map_err(at(Step::Assemble))?;
+
     // The site's Service Worker (Config::service_worker; Issue #39), from the finished pages: /sw.js with the list of what
     // it stores, the registration in every page, and the headers both need. Before the checks, which then see it all
     if let Some(declared) = &resolved.service_worker {
@@ -327,6 +330,27 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     (opts.progress)(&format!("5-6. checks passed. Applied {} HTML files ({} bytes) and {} _headers rules to .hermet/public", report.html, report.bytes, report.rules));
     let _ = fs::remove_dir_all(staging);
     Ok(Outcome { removed, report })
+}
+
+/// The rule the site's build writes for its Client Island JS (`/assets/*`: a year's cache, nosniff).
+pub(crate) const ASSETS_RULE: &str = "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n";
+
+/// Adds [`ASSETS_RULE`] to `out/_headers` when the output has a file under `assets/` named by the hash of its contents
+/// (the Client Island JS and the modules a render package writes with its pages) and no rule for `/assets/*` is there
+/// yet: the site's own build writes the rule only when the site's package has JS of its own.
+fn assets_rule(out: &Path, public: &Path) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(out.join("assets")) else { return Ok(()) };
+    let named = entries.flatten().any(|e| {
+        let rel = format!("assets/{}", e.file_name().to_string_lossy());
+        fs::read(e.path()).is_ok_and(|bytes| crate::service_worker::names_its_contents(&rel, &hermet_syntax::hex(&hermet_syntax::sha256(&bytes))))
+    });
+    let staged = fs::read_to_string(out.join("_headers")).unwrap_or_default();
+    let has_rule = |text: &str| parse_headers(text).iter().any(|(url, _)| url == "/assets/*");
+    if !named || has_rule(&staged) || has_rule(&fs::read_to_string(public.join("_headers")).unwrap_or_default()) {
+        return Ok(());
+    }
+    let sep = if staged.is_empty() || staged.ends_with('\n') { "" } else { "\n" };
+    fs::write(out.join("_headers"), format!("{staged}{sep}{ASSETS_RULE}")).map_err(|e| format!("cannot write _headers: {e}"))
 }
 
 /// Takes out of every HTML file under `out` the scripts of `list` ([`hermet_syntax::page_scripts_list`]) whose elements
@@ -1574,6 +1598,32 @@ mod tests {
         let problems = reflect_with(&out, &public, true).unwrap_err();
         let said: Vec<&str> = problems.iter().map(|f| f.message.as_str()).filter(|m| m.contains("folded")).collect();
         assert_eq!(said, ["The 120 page rules under /q/ were not folded into /q/:p/. /q/7/ differs from the other pages in content-security-policy."], "{problems:?}");
+    }
+
+    /// The JS a render package writes with its pages gets the rule the site's build writes for its own, once (Issue #125)
+    #[test]
+    fn js_in_the_output_gets_the_assets_rule() {
+        let d = tmp("assets-rule");
+        let (out, public) = (d.join("out"), d.join("public"));
+        let body = "export const pages = [];";
+        let named = format!("assets/index.{}.js", &hermet_syntax::hex(&hermet_syntax::sha256(body.as_bytes()))[..16]);
+        write(&out.join("_headers"), "/a/\n  Cache-Control: no-cache");
+        fs::create_dir_all(&public).unwrap();
+        // No file under assets/, or only one whose name is not the hash of its contents: nothing is added
+        assets_rule(&out, &public).unwrap();
+        write(&out.join("assets/other.0123456789abcdef.js"), "x");
+        assets_rule(&out, &public).unwrap();
+        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), "/a/\n  Cache-Control: no-cache");
+        // With one: the rule, once
+        write(&out.join(&named), body);
+        assets_rule(&out, &public).unwrap();
+        assets_rule(&out, &public).unwrap();
+        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), format!("/a/\n  Cache-Control: no-cache\n{ASSETS_RULE}"));
+        // The site's build wrote the rule already (the site's package has JS of its own): not written twice
+        write(&out.join("_headers"), "/a/\n  Cache-Control: no-cache\n");
+        write(&public.join("_headers"), ASSETS_RULE);
+        assets_rule(&out, &public).unwrap();
+        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), "/a/\n  Cache-Control: no-cache\n");
     }
 
     /// Do not merge when Static Assets also answers URLs with no static file (not_found_handling)

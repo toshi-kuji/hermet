@@ -1,0 +1,2 @@
+Islands
+A Server Island is filled by the Gate for one visitor. A Client Island is a custom element whose JavaScript runs in the browser.

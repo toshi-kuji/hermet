@@ -277,7 +277,7 @@ fn write_island_js(root: &Path, files: &[(String, String)]) -> std::io::Result<(
     }
     let headers = public.join("_headers");
     let mut text = fs::read_to_string(&headers).unwrap_or_default();
-    text.push_str("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n");
+    text.push_str(prerender::ASSETS_RULE);
     fs::write(headers, text)
 }
 
@@ -885,7 +885,10 @@ enum Site {
 /// With the same checks as [`run_site`], builds `{hermet:head}` and the CSP from the templates and CSS and writes them to `$OUT_DIR/hermet_gen.rs`.
 /// It is not a Worker, so it has no Cloudflare configuration and does not write to `.hermet/public`.
 ///
-/// Current limitations (not yet supported on the generator side): Client Island JS and public files in `static/` have nowhere to be written,
+/// Client Island JS and the modules of `src/modules/` have no public folder to go to here, so they are written into `hermet_gen.rs`
+/// (`Generated::files`) and the render program writes them with its pages (`hermet::write_prerendered`; Issue #125).
+///
+/// Current limitation (not yet supported on the generator side): public files in `static/` have nowhere to be written,
 /// so they stop the build. Server Island placeholders (`data-island`) do not work in generated pages (no Gate runs), so they stop the build.
 pub fn run_static() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
@@ -1297,19 +1300,10 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         Err(found) => problems.extend(found),
     }
 
+    let carries_files = site == Site::Static;
     if site == Site::Static {
-        if !modules.is_empty() {
-            problems.push(Diagnostic::new("static_site.module", MODULES_DIR, "a natively rendered static generation package cannot serve modules yet (put them in the Worker site's src/modules/)"));
-        }
         if has_placeholders {
             problems.push(Diagnostic::new("static_site.server_island", "src", "a Server Island placeholder (data-island) is present. Generated pages are served by Static Assets and the Gate does not run, so Server Islands cannot be used"));
-        }
-        #[cfg(feature = "experimental-island-bundle")]
-        let client_js = !bundled.is_empty();
-        #[cfg(not(feature = "experimental-island-bundle"))]
-        let client_js = assets.iter().any(|a| a.kind == Kind::Module) || !later.is_empty();
-        if client_js {
-            problems.push(Diagnostic::new("static_site.client_island", "src", "a natively rendered static generation package cannot emit Client Island JS yet (Client Islands themselves do run on generated pages; for now, use Page::prerender rendered by a Worker)"));
         }
     }
 
@@ -1552,13 +1546,17 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         .iter()
         .filter_map(|(elements, path)| assets.iter().find(|a| a.path == *path).map(|a| format!("::hermet::ElementScript {{ elements: &{elements:?}, src: {:?}, integrity: {:?} }}", a.path, a.integrity)))
         .collect();
-    let code = format!(
-        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}] }}",
-        page_scripts.join(", ")
-    );
     // Only Client Island JS is served (hermet-patch and CSS are written directly in <head>). It is not put into the Gate's Wasm;
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
     let files: Vec<(String, String)> = assets.iter().filter(|a| a.kind == Kind::Module).chain(later.iter().map(|l| &l.asset)).chain(modules.iter().map(|(_, m)| m)).map(|a| (a.path.clone(), a.body.clone())).collect();
+    // A render package of its own has no public folder to write them to (it is built for the build machine, and does
+    // not know the site's folder): its render program carries them and writes them with the pages (Issue #125)
+    let carried: Vec<String> = if carries_files { files.iter().map(|(path, body)| format!("({path:?}, {body:?})")).collect() } else { Vec::new() };
+    let code = format!(
+        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}] }}",
+        page_scripts.join(", "),
+        carried.join(", ")
+    );
     Ok((code, files))
 }
 
@@ -2170,7 +2168,7 @@ pub fn check_client_script(script: &str) -> Option<String> {
 /// There is one CSP for the whole site (hashes of every `<style>` and `<script>` in the site), attached to every page.
 /// Which page renders which template is decided inside Rust functions and cannot be known at build time.
 /// One hash is about 55 bytes, so 8 KB fits about 140. If it goes over, consider combining component `<style>` blocks, etc.
-pub const CSP_LIMIT: usize = 8 * 1024;
+pub const CSP_LIMIT: usize = hermet_syntax::CSP_LIMIT;
 
 /// Checks that the CSP header does not exceed the limit.
 pub fn check_csp_size(csp: &str) -> Result<(), String> {
@@ -2331,10 +2329,19 @@ mod tests {
         put("src/pages/B.html", "<div data-island=\"cart\"></div>");
         assert_eq!(codes(Site::Static), ["static_site.server_island"]);
         fs::remove_file(d.join("src/pages/B.html")).unwrap();
-        // Client Island JS (cannot be written out yet)
-        put("src/components/Counter.html", "<script>customElements.define('x-counter', class extends HTMLElement {});</script>");
-        assert_eq!(codes(Site::Static), ["static_site.client_island"]);
+        // Client Island JS and a module: the package has no public folder, so they go into the generated code, and the
+        // render program writes them with its pages (Issue #125). A Worker site's code carries none: its build writes them
+        const COUNTER: &str = "customElements.define('x-counter', class extends HTMLElement {});";
+        put("src/components/Counter.html", &format!("<script>{COUNTER}</script>"));
+        put("src/modules/words.js", "export const words = [];");
+        let (code, js, _) = try_generate_parts(&d, Site::Static, ConfigSource::Unavailable).unwrap();
+        let counter = format!("/assets/counter.{}.js", &hex(&sha256(COUNTER.as_bytes()))[..16]);
+        let words = format!("/assets/words.{}.js", &hex(&sha256(b"export const words = [];"))[..16]);
+        assert_eq!(js.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), [counter.as_str(), words.as_str()]);
+        assert!(code.ends_with(&format!("files: &[({counter:?}, {COUNTER:?}), ({words:?}, \"export const words = [];\")] }}")), "{code}");
+        assert!(code.contains(&format!("<script type=\\\"importmap\\\">{{\\\"imports\\\":{{\\\"words\\\":\\\"{words}\\\"}}")) && code.contains(&format!("<script type=\\\"module\\\" src=\\\"{counter}\\\"")), "{code}");
         fs::remove_file(d.join("src/components/Counter.html")).unwrap();
+        fs::remove_dir_all(d.join("src/modules")).unwrap();
         // Public files in static/ (cannot be written out yet)
         put("static/img/dot.png", "png");
         assert_eq!(codes(Site::Static), ["static_site.static_files"]);
@@ -2407,10 +2414,10 @@ mod tests {
         assert!(found[0].2.contains("src/components/"), "{found:?}");
         remove("src/pages/buy.html");
 
-        // <script> in a component is taken out as an asset (a static generation package cannot write it out yet, which
-        // is how this test sees that it was taken: static_site.client_island)
+        // <script> in a component is taken out as an asset
         put("src/components/cart.html", &format!("<x-cart><p>{{x}}</p></x-cart>{SCRIPT}"));
-        assert_eq!(problems().iter().map(|p| p.0).collect::<Vec<_>>(), ["static_site.client_island"]);
+        let (_, js, _) = try_generate_parts(&d, Site::Static, ConfigSource::Unavailable).unwrap();
+        assert!(js.len() == 1 && js[0].0.starts_with("/assets/cart.") && js[0].1 == "customElements.define('x-cart', class extends HTMLElement {});", "{js:?}");
         put("src/components/cart.html", "<p>{x}</p>");
 
         // Two components whose <script> would get the same asset name: stopped, naming both files
@@ -3312,11 +3319,11 @@ type = "worker"
         put("src/components/chart.html", &format!("<script type=\"module\">{chart}</script>"));
         // Without for: nothing listed, and the head and policy a site got before
         let before = generate(&root);
-        assert!(before.contains("page_scripts: &[] }"), "{before}");
+        assert!(before.contains("page_scripts: &[], files: &[] }"), "{before}");
         put("src/components/chart.html", &format!("<script type=\"module\" for=\"x-chart x-chart-legend\">{chart}</script>"));
         let code = generate(&root);
         let (hash, integrity) = (hex(&sha256(chart.as_bytes()))[..16].to_string(), base64(&sha256(chart.as_bytes())));
-        let listed = format!("page_scripts: &[::hermet::ElementScript {{ elements: &[\"x-chart\", \"x-chart-legend\"], src: \"/assets/chart.{hash}.js\", integrity: \"{integrity}\" }}] }}");
+        let listed = format!("page_scripts: &[::hermet::ElementScript {{ elements: &[\"x-chart\", \"x-chart-legend\"], src: \"/assets/chart.{hash}.js\", integrity: \"{integrity}\" }}], files: &[] }}");
         assert!(code.ends_with(&listed), "{code}");
         // The head and the policy are the ones from before: every page may get the script, so the policy allows it on all
         let upto = |code: &str| code.split(", page_scripts: ").next().unwrap().to_string();
@@ -3482,10 +3489,14 @@ type = "worker"
         // A regular expression that starts a statement after a line break ended `break` (from the review of PR #64)
         put("src/components/part.html", "<script type=\"module\">\nwhile (ready) {\n  break\n  /;import \"chart\"/.test(label);\n}</script>");
         assert_eq!(found(), []);
-        // A natively rendered static generation package serves no modules
+        // A natively rendered static generation package is checked the same way, and carries its modules
         put("src/components/part.html", "<p>x</p>");
+        let (code, _, _) = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable).unwrap();
+        assert!(code.contains("files: &[(\"/assets/") && code.contains("/assets/table."), "{code}");
+        put("src/modules/bad.js", "import \"table\";\n");
         let codes: Vec<_> = try_generate_parts(&root, Site::Static, ConfigSource::Unavailable).err().unwrap_or_default().into_iter().map(|d| d.code).collect();
-        assert_eq!(codes, ["static_site.module"]);
+        assert_eq!(codes, ["module.static_import"]);
+        fs::remove_file(root.join("src/modules/bad.js")).unwrap();
         // A site without modules: the check of Client Island <script>s is not run. A static import there loads nothing in
         // any browser, as before modules existed (with the bundle, the parser refuses import declarations, as it did)
         fs::remove_dir_all(root.join("src/modules")).unwrap();

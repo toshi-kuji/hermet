@@ -62,9 +62,16 @@ pub struct Generated {
     /// Renderer takes the others out of a page's `<head>`, and the Gate sends one ahead of a Server Island's fragment
     /// that has the element. Empty for a site that declares none: its pages are sent as they were rendered
     pub page_scripts: &'static [ElementScript<'static>],
+    /// The JS files the render program writes with its pages, as (URL, body): the Client Island JS and the modules of
+    /// a render package of its own (`run_static`), whose build has no public folder to write them to, and the modules
+    /// the render program made ([`built_modules`]). Empty in a site's own package: its build writes them
+    /// (the Worker does not carry them)
+    pub files: &'static [(&'static str, &'static str)],
 }
 
 pub use hermet_syntax::ElementScript;
+#[cfg(not(target_arch = "wasm32"))]
+pub use prerender::built_modules;
 
 static HEAD: OnceLock<&'static str> = OnceLock::new();
 

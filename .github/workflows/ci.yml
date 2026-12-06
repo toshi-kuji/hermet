@@ -307,6 +307,13 @@ jobs:
       - name: Offline - the site's Service Worker in Chromium, across eight deploys (tests/offline.cjs)
         working-directory: examples/offline
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
+      # A render package of its own with JavaScript (examples/search, Issue #125), in Chromium against hermet dev, which
+      # the test starts itself: the search box (a Client Island of the render package) and the search index (a module
+      # the render program makes) are written with the pages; the search works online and offline; after a note is
+      # added and the site is built again, the new index is found, offline too
+      - name: Search - a Client Island and a built module from a render package, online and offline (tests/search.cjs)
+        working-directory: examples/search
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/search.cjs
       # The smallest form site (examples/min-form): the checks of its input, the build, and its HTTP answers against
       # hermet dev (tests/refused.py: the 303 to /thanks, the 422 with the page for an input that is not accepted, Hermet's
       # refusal of a POST from another site). It stores nothing. No Node.js and no Wrangler (2026-11-29; before, wrangler dev)

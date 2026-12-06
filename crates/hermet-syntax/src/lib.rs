@@ -1410,8 +1410,122 @@ pub fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The largest Content-Security-Policy header Hermet writes, in bytes.
+pub const CSP_LIMIT: usize = 8 * 1024;
+
+/// A module the render program made at build time, as the import map names it (Issue #125).
+pub struct BuiltModule<'a> {
+    /// The name a Client Island loads it by: `import("name")`
+    pub name: &'a str,
+    /// Its URL: `/assets/<name>.<hash>.js`
+    pub path: &'a str,
+    /// The base64 SHA-256 of its body
+    pub integrity: &'a str,
+}
+
+/// The URL and the integrity of a module with this name and body, formed as the build forms them for a file in
+/// `src/modules/`: `/assets/<name>.<first 16 hex digits of the SHA-256>.js`, and the base64 of the SHA-256.
+pub fn module_asset(name: &str, body: &str) -> (String, String) {
+    let digest = sha256(body.as_bytes());
+    (format!("/assets/{name}.{}.js", &hex(&digest)[..16]), base64(&digest))
+}
+
+/// The opening of the import map in a `<head>` the build wrote.
+const IMPORT_MAP_OPEN: &str = "<script type=\"importmap\">";
+
+/// `head` and `csp` as the build wrote them, with `modules` added to the import map (name → URL, and the URL's
+/// integrity) and their hashes, and the new import map's, allowed in `script-src`. A head without an import map gets
+/// one, before its first module script (a browser reads no import map after a module has started to load).
+///
+/// The import map is read in the one form the build writes (`{"imports":{…},"integrity":{…}}`); an error says so if it is not.
+pub fn add_modules(head: &str, csp: &str, modules: &[BuiltModule]) -> Result<(String, String), String> {
+    if modules.is_empty() {
+        return Ok((head.to_string(), csp.to_string()));
+    }
+    let imports: Vec<String> = modules.iter().map(|m| format!("{:?}:{:?}", m.name, m.path)).collect();
+    let integrity: Vec<String> = modules.iter().map(|m| format!("{:?}:\"sha256-{}\"", m.path, m.integrity)).collect();
+    let (imports, integrity) = (imports.join(","), integrity.join(","));
+    let allow = |map: &str| format!("'sha256-{}'", base64(&sha256(map.as_bytes())));
+    let mut tokens: Vec<String> = modules.iter().map(|m| format!("'sha256-{}'", m.integrity)).collect();
+    let (head, old) = match head.find(IMPORT_MAP_OPEN) {
+        Some(at) => {
+            let from = at + IMPORT_MAP_OPEN.len();
+            let end = from + head[from..].find("</script>").ok_or("the import map in the <head> is not closed")?;
+            let map = &head[from..end];
+            let odd = || format!("the import map in the <head> is not in the form the build writes: {map}");
+            let rest = map.strip_prefix("{\"imports\":{").ok_or_else(odd)?;
+            let middle = "},\"integrity\":{";
+            let cut = rest.find(middle).ok_or_else(odd)?;
+            let (had_imports, had_integrity) = (&rest[..cut], rest[cut + middle.len()..].strip_suffix("}}").ok_or_else(odd)?);
+            let both = |new: &str, had: &str| if had.is_empty() { new.to_string() } else { format!("{had},{new}") };
+            let new = format!("{{\"imports\":{{{}}},\"integrity\":{{{}}}}}", both(&imports, had_imports), both(&integrity, had_integrity));
+            tokens.insert(0, allow(&new));
+            (format!("{}{new}{}", &head[..from], &head[end..]), Some(allow(map)))
+        }
+        None => {
+            let new = format!("{{\"imports\":{{{imports}}},\"integrity\":{{{integrity}}}}}");
+            tokens.insert(0, allow(&new));
+            let at = head.find("<script type=\"module\"").unwrap_or(head.len());
+            (format!("{}{IMPORT_MAP_OPEN}{new}</script>{}", &head[..at], &head[at..]), None)
+        }
+    };
+    // script-src: the old import map's hash goes, the new one's and the modules' come
+    let mut found = false;
+    let directives: Vec<String> = csp
+        .split(';')
+        .map(|d| {
+            let mut words: Vec<&str> = d.split_ascii_whitespace().collect();
+            if words.first() != Some(&"script-src") {
+                return d.trim().to_string();
+            }
+            found = true;
+            words.retain(|w| *w != "'none'" && Some(*w) != old.as_deref());
+            words.extend(tokens.iter().map(String::as_str));
+            words.join(" ")
+        })
+        .collect();
+    if !found {
+        return Err("the Content-Security-Policy has no script-src to allow the modules in".to_string());
+    }
+    Ok((head, directives.join("; ")))
+}
+
 #[cfg(test)]
 mod tests {
+    /// Modules made at build time join the import map and the policy the build wrote (Issue #125)
+    #[test]
+    fn built_modules_join_the_import_map_and_the_policy() {
+        use super::{add_modules, base64, module_asset, sha256, BuiltModule};
+        let allow = |s: &str| format!("'sha256-{}'", base64(&sha256(s.as_bytes())));
+        let (path, integrity) = module_asset("search-index", "export const pages = [];");
+        assert!(path.starts_with("/assets/search-index.") && path.ends_with(".js") && path.len() == "/assets/search-index..js".len() + 16, "{path}");
+        let m = [BuiltModule { name: "search-index", path: &path, integrity: &integrity }];
+        let policy = |script: &str| format!("default-src 'none'; script-src {script}; style-src 'none'; trusted-types 'none'");
+        // A head with an import map: the entries are added after the ones it has, and the map's hash is exchanged
+        let old = "{\"imports\":{\"uplot\":\"/assets/uplot.0123456789abcdef.js\"},\"integrity\":{\"/assets/uplot.0123456789abcdef.js\":\"sha256-AAAA\"}}";
+        let head = format!("<style>a{{}}</style><script type=\"importmap\">{old}</script><script type=\"module\" src=\"/assets/x.js\"></script>");
+        let (new_head, csp) = add_modules(&head, &policy(&format!("{} 'sha256-AAAA' 'sha256-X'", allow(old))), &m).unwrap();
+        let new = format!("{{\"imports\":{{\"uplot\":\"/assets/uplot.0123456789abcdef.js\",\"search-index\":\"{path}\"}},\"integrity\":{{\"/assets/uplot.0123456789abcdef.js\":\"sha256-AAAA\",\"{path}\":\"sha256-{integrity}\"}}}}");
+        assert_eq!(new_head, format!("<style>a{{}}</style><script type=\"importmap\">{new}</script><script type=\"module\" src=\"/assets/x.js\"></script>"));
+        assert_eq!(csp, policy(&format!("'sha256-AAAA' 'sha256-X' {} 'sha256-{integrity}'", allow(&new))));
+        // An import map with Client Island JS loaded later only (no imports yet)
+        let later = "{\"imports\":{},\"integrity\":{\"/assets/c.js\":\"sha256-C\"}}";
+        let (h, _) = add_modules(&format!("<script type=\"importmap\">{later}</script>"), &policy(&allow(later)), &m).unwrap();
+        assert!(h.contains(&format!("{{\"imports\":{{\"search-index\":\"{path}\"}},\"integrity\":{{\"/assets/c.js\":\"sha256-C\",\"{path}\"")), "{h}");
+        // No import map: one is written before the first module script; without any script, at the end ('none' goes)
+        let only = format!("{{\"imports\":{{\"search-index\":\"{path}\"}},\"integrity\":{{\"{path}\":\"sha256-{integrity}\"}}}}");
+        let (h, csp) = add_modules("<style>a{}</style><script type=\"module\" src=\"/assets/x.js\"></script>", &policy("'sha256-X'"), &m).unwrap();
+        assert_eq!(h, format!("<style>a{{}}</style><script type=\"importmap\">{only}</script><script type=\"module\" src=\"/assets/x.js\"></script>"));
+        assert_eq!(csp, policy(&format!("'sha256-X' {} 'sha256-{integrity}'", allow(&only))));
+        let (h, csp) = add_modules("<style>a{}</style>", &policy("'none'"), &m).unwrap();
+        assert_eq!(h, format!("<style>a{{}}</style><script type=\"importmap\">{only}</script>"));
+        assert_eq!(csp, policy(&format!("{} 'sha256-{integrity}'", allow(&only))));
+        // Nothing to add: unchanged. A map in another form, or a policy without script-src, is an error
+        assert_eq!(add_modules("<b>", "x", &[]).unwrap(), ("<b>".to_string(), "x".to_string()));
+        assert!(add_modules("<script type=\"importmap\">{}</script>", &policy("'none'"), &m).unwrap_err().contains("not in the form"));
+        assert!(add_modules("", "default-src 'none'", &m).unwrap_err().contains("no script-src"));
+    }
+
     /// A page's <head> keeps the scripts of the elements the page has, and loses the others (Issue #53)
     #[test]
     fn scripts_follow_the_elements_of_the_page() {

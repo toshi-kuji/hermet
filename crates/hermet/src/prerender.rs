@@ -51,8 +51,76 @@ pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_memb
 pub fn write_prerendered(out: &std::path::Path, generated: &crate::Generated, path: &str, page: &impl crate::Template) -> Result<(), String> {
     // Before the page is rendered: {hermet:head} in its template reads this
     crate::set_head(generated.head);
+    // {hermet:head} is set once: a page written with another Generated would carry the first one's <head> under its own policy
+    if crate::head() != generated.head {
+        return Err(format!("{path}: this page is written with another Generated than the first page. Call hermet::built_modules once, before the first page, and write every page with what it returns"));
+    }
     let canonical = public_origin(generated).map(|origin| format!("{origin}{path}"));
     write_html(out, generated, path, &page.to_html(), canonical.as_deref())
+}
+
+/// `generated` with modules the render program made added to it (name, body): data that exists only once the pages
+/// are read, such as a search index made from their text. Each is written with the pages as `/assets/<name>.<hash>.js`,
+/// joins the import map with its `integrity`, and is allowed in the policy by its hash, as a file in `src/modules/` is.
+/// A Client Island loads it where it is used, with `const { … } = await import("name")`.
+///
+/// Call it once, before the first page is written, and write every page with what it returns
+/// ([`write_prerendered`]): the pages of a site share one `<head>` and one policy.
+///
+/// A module is checked as a file in `src/modules/` is: its name (lowercase letters, digits, `-` and `_`) must not be
+/// the name of another module or of a Client Island's JS, and it cannot have a static `import`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn built_modules(generated: &crate::Generated, modules: &[(&str, &str)]) -> Result<&'static crate::Generated, String> {
+    let mut files: Vec<(&'static str, &'static str)> = generated.files.to_vec();
+    let mut added: Vec<(String, String, String)> = Vec::new();
+    for (name, body) in modules {
+        if !hermet_syntax::asset_name_ok(name) {
+            return Err(format!("module {name:?}: a module's name is lowercase letters, digits, - and _ (64 at most)"));
+        }
+        // The names in the import map, and the files served as /assets/<name>.<hash>.js (Client Island JS among them)
+        let taken = generated.head.contains(&format!("{name:?}:\"/assets/")) || files.iter().any(|(path, _)| path.strip_prefix("/assets/").and_then(|f| f.split('.').next()) == Some(name));
+        if taken || added.iter().any(|(n, _, _)| n == name) {
+            return Err(format!("module {name:?}: the site already has a module or a Client Island of this name (both would be served as /assets/{name}.<hash>.js). Rename one"));
+        }
+        if let Some(found) = hermet_syntax::js::static_imports(body).first() {
+            return Err(format!("module {name:?}, line {}: {} is a static import, and a module cannot have one: Safari stops the imported file under Hermet's Content-Security-Policy (scripts are allowed by hash only). Load it where it is used, with await import(\"<its name>\")", found.line, found.form));
+        }
+        let (path, integrity) = hermet_syntax::module_asset(name, body);
+        files.push((path.clone().leak(), body.to_string().leak()));
+        added.push((name.to_string(), path, integrity));
+    }
+    let list: Vec<hermet_syntax::BuiltModule> = added.iter().map(|(name, path, integrity)| hermet_syntax::BuiltModule { name, path, integrity }).collect();
+    let (head, csp) = hermet_syntax::add_modules(generated.head, generated.csp, &list)?;
+    if csp.len() > hermet_syntax::CSP_LIMIT {
+        return Err(format!("the CSP header is {} bytes with these modules, over the limit of {} bytes", csp.len(), hermet_syntax::CSP_LIMIT));
+    }
+    // A render program runs once and ends: the values live as long as it does
+    Ok(Box::leak(Box::new(crate::Generated {
+        head: head.leak(),
+        csp: csp.leak(),
+        form_redirects: generated.form_redirects,
+        fixed_files: generated.fixed_files,
+        public_origin: generated.public_origin,
+        page_scripts: generated.page_scripts,
+        files: files.leak(),
+    })))
+}
+
+/// Writes the JS files of `generated` ([`crate::Generated::files`]) to `out`, each once: a file that is there with the same body is left.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_files(out: &std::path::Path, generated: &crate::Generated) -> Result<(), String> {
+    for (path, body) in generated.files {
+        let file = out.join(path.trim_start_matches('/'));
+        match std::fs::read(&file) {
+            Ok(there) if there == body.as_bytes() => continue,
+            Ok(_) => return Err(format!("{path} is already in the output folder with another body")),
+            Err(_) => {}
+        }
+        let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
+        std::fs::create_dir_all(file.parent().unwrap_or(out)).map_err(io)?;
+        std::fs::write(&file, body).map_err(io)?;
+    }
+    Ok(())
 }
 
 /// The name of the environment variable static generation passes the mode's public origin in, to the render program.
@@ -141,6 +209,7 @@ fn write_html_with(out: &std::path::Path, generated: &crate::Generated, path: &s
         Some(url) => hermet_syntax::insert_canonical(&body, url).map_err(|why| format!("{path}: {why}"))?,
         None => body,
     };
+    write_files(out, generated)?;
     let html = format!("{body}{TAIL}");
     let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
     std::fs::create_dir_all(file.parent().unwrap_or(out)).map_err(io)?;
@@ -240,7 +309,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[] };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[] };
         write_prerendered(&out, &generated, "/guide/a/", &Doc("<!doctype html><html><head></head><body><p>a</p>\n</body>\n</html>\n")).unwrap();
         write_prerendered(&out, &generated, "/about", &Doc("<!doctype html><html><head></head><body>b</body></html>")).unwrap();
         // Cut everything after the last </body> and append the closing tags the Gate streams (same as rendered in the Worker)
@@ -259,11 +328,55 @@ mod tests {
         // Under static generation (Issue #75): the list of the scripts that are for certain elements goes to the file it
         // named, for the step after the assembly, and the page is written whole
         static SCRIPTS: [crate::ElementScript<'static>; 1] = [crate::ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" }];
-        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS };
+        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS, files: &[] };
         let list = out.join("page-scripts");
         write_html_with(&out, &with_scripts, "/listed", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n");
         assert_eq!(std::fs::read_to_string(out.join("listed.html")).unwrap(), "<!doctype html><html><head></head><body>c</body></html>\n");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A render package's Client Island JS and modules are written with its pages, and a module the render program
+    /// made joins them, the import map and the policy (Issue #125)
+    #[test]
+    fn the_render_program_writes_its_js_and_the_modules_it_made() {
+        use hermet_syntax::{base64, sha256};
+        let out = std::env::temp_dir().join(format!("hermet-built-modules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        const HEAD: &str = "<script type=\"module\" src=\"/assets/search.0123456789abcdef.js\" integrity=\"sha256-S\"></script>";
+        let generated = crate::Generated { head: HEAD, csp: "default-src 'none'; script-src 'sha256-S'; trusted-types 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[("/assets/search.0123456789abcdef.js", "search()")] };
+        let index = "export const pages = [\"a\"];";
+        let with = built_modules(&generated, &[("search-index", index)]).unwrap();
+        let (path, integrity) = hermet_syntax::module_asset("search-index", index);
+        let map = format!("{{\"imports\":{{\"search-index\":\"{path}\"}},\"integrity\":{{\"{path}\":\"sha256-{integrity}\"}}}}");
+        assert_eq!(with.head, format!("<script type=\"importmap\">{map}</script>{HEAD}"));
+        assert_eq!(with.csp, format!("default-src 'none'; script-src 'sha256-S' 'sha256-{}' 'sha256-{integrity}'; trusted-types 'none'", base64(&sha256(map.as_bytes()))));
+        assert_eq!(with.files, [("/assets/search.0123456789abcdef.js", "search()"), (path.as_str(), index)]);
+        // Every page writes the files once, and its rule carries the new policy
+        for url in ["/a/", "/b/"] {
+            write_html_with(&out, with, url, "<!doctype html><html><head></head><body>c</body></html>", None, None).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(out.join("assets/search.0123456789abcdef.js")).unwrap(), "search()");
+        assert_eq!(std::fs::read_to_string(out.join(path.trim_start_matches('/'))).unwrap(), index);
+        assert_eq!(std::fs::read_to_string(out.join("_headers")).unwrap().matches(&format!("content-security-policy: {}", with.csp)).count(), 2);
+        // A file of that name with another body is not overwritten
+        std::fs::write(out.join("assets/search.0123456789abcdef.js"), "other").unwrap();
+        assert!(write_html_with(&out, with, "/c/", "<!doctype html><html><head></head><body>c</body></html>", None, None).unwrap_err().contains("another body"));
+        // The checks of a module: its name, a name that is taken (a Client Island's JS, a module, one given twice), a static import
+        let err = |modules: &[(&str, &str)]| built_modules(with, modules).err().unwrap();
+        assert!(err(&[("Search Index", "x")]).contains("lowercase letters"));
+        assert!(err(&[("search", "x")]).contains("already has"), "a Client Island's JS");
+        assert!(err(&[("search-index", "x")]).contains("already has"), "a module in the import map");
+        assert!(err(&[("words", "x"), ("words", "y")]).contains("already has"));
+        let import = err(&[("words", "export const a = 1;\nimport { b } from \"search-index\";\n")]);
+        assert!(import.contains("module \"words\", line 2") && import.contains("static import"), "{import}");
+        // No modules: the same values
+        let same = built_modules(&generated, &[]).unwrap();
+        assert_eq!((same.head, same.csp, same.files), (generated.head, generated.csp, generated.files));
+        // A page written with another Generated than the first one would carry the first one's <head>: stopped
+        crate::set_head("");
+        assert!(write_prerendered(&out, with, "/d/", &Doc("x")).unwrap_err().contains("another Generated"));
         let _ = std::fs::remove_dir_all(&out);
     }
 
@@ -277,7 +390,7 @@ mod tests {
         }
     }
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[] };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[] };
 
     fn out_dir(name: &str) -> std::path::PathBuf {
         let out = std::env::temp_dir().join(format!("hermet-manifest-prerender-{name}-{}", std::process::id()));
@@ -324,7 +437,7 @@ mod tests {
         }
     }
 
-    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[] };
+    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[] };
 
     /// With a public origin: every generated page names its canonical URL (its own address, as it is served), and
     /// sitemap.xml lists the pages whose canonical URL is their own. Page::canonical names another URL, or none.

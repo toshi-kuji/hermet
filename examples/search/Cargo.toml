@@ -1,0 +1,22 @@
+[package]
+name = "hermet-search"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Test site for tests/search.cjs: a render package of its own with a Client Island (a search box) that reads a module the render program made at build time (the search index). The site declares a Service Worker, so the search works offline"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }
+
+# Static generation (cloudflare.rs chooses it with Build::prerender()): the pages are rendered by the package in render/
+[package.metadata.hermet.prerender]
+native = "hermet-search-render"
