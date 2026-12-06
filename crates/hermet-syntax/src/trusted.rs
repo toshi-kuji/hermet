@@ -4,7 +4,8 @@
 //! It does not try to interpret and sanitize. It only accepts a narrow syntax that Hermet and browsers read the same way.
 //!
 //! - Tags: only those used in body text (the list below). Attributes: only those allowed for each tag
-//! - `id` must start with `c-` (so it cannot collide with names the page's JS uses; prevents DOM clobbering). After the
+//! - `id` must start with `c-`: the prefix is reserved for this content, and the site's templates and Client Islands use
+//!   other ids, so an id here is not one the page's JS looks for (DOM clobbering). After the
 //!   prefix: letters and digits of any script, and `-` `_` `.` `:` (a heading id in Japanese, a footnote id such as `c-fn:1`)
 //! - `href`: same-site path, https with a host name, or `#c-…` only (`#` and an allowed `id`). The only character reference
 //!   allowed in it is `&amp;` (query separator)
@@ -114,9 +115,10 @@ fn trusted_src_ok(v: &str) -> bool {
     v.starts_with('/') && trusted_href_ok(v)
 }
 
-/// An `id`: `c-`, then letters and digits of any script and `-` `_` `.` `:`. The prefix keeps it apart from the names the
-/// page's JS uses, whatever follows. None of the characters ends an attribute value or starts a character reference, and
-/// none is whitespace (an `id` with whitespace cannot be linked to).
+/// An `id`: `c-`, then letters and digits of any script and `-` `_` `.` `:`. The prefix is reserved for this content
+/// whatever follows it: the site's templates and Client Islands use other ids (nothing checks that they do). None of
+/// the characters ends an attribute value or starts a character reference, and none is whitespace (an `id` with
+/// whitespace cannot be linked to).
 ///
 /// Until 2026-12-06 the rest was lowercase ASCII letters, digits and `-`. A heading id made from a heading in another
 /// script (`c-ストレージが2種類あった理由`) and a footnote id as goldmark writes it (`c-fn:1`) did not pass (Issue #128).

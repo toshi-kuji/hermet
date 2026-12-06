@@ -7,7 +7,8 @@
 //! 2. Call fhl (a Markdown-to-HTML CLI that also highlights code) once to convert all the Markdown
 //! 3. Fit each body to the allowlist of trusted HTML (`for_allowlist`): relative links between Markdown files become the
 //!    served URLs (links to pages not copied into the sample, other chapters of learn-workers-rs, are unlinked, keeping
-//!    only the text), each `id` and each link to one gets the `c-` prefix, and `data-lang` is dropped
+//!    only the text), each `id` gets the `c-` prefix, and so does each link to one of those ids (on this page or on
+//!    another page of the guide; a link to anything else stays as written), and `data-lang` is dropped
 //! 4. Render the template for each page and for the index page (`/`) with the title and the body as its values
 //!    (`hermet::write_prerendered`: Hermet's head and CSP, and the canonical URL when the mode declares a public origin).
 //!    The body goes in as checked HTML (`hermet::built_html`: the allowlist that HTML read from D1 passes). Write
@@ -25,7 +26,7 @@
 //! Environment variable: `FHL` (the fhl executable; default: fhl on PATH)
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -97,11 +98,16 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
         built.insert(url.to_string(), pwa_head(out, url)?);
         Ok(())
     };
+    // Links first, for every page: the ids of all the pages are known before any link to one is rewritten
+    let mut linked = Vec::new();
     for md in &mds {
-        let (title, body) = &converted[md];
-        let (body, n) = rewrite_links(body, md, &mds).map_err(|why| format!("{}: {why}", url_of(md)))?;
+        let (body, n) = rewrite_links(&converted[md].1, md, &mds).map_err(|why| format!("{}: {why}", url_of(md)))?;
         unlinked += n;
-        write(&url_of(md), title, &for_allowlist(&body))?;
+        linked.push(body);
+    }
+    let ids: BTreeMap<String, BTreeSet<String>> = mds.iter().zip(&linked).map(|(md, body)| (url_of(md), ids_of(body))).collect();
+    for (md, body) in mds.iter().zip(&linked) {
+        write(&url_of(md), &converted[md].0, &for_allowlist(body, &url_of(md), &ids))?;
     }
     // Index page (/): each page's title and link
     let list: String = mds.iter().map(|md| format!("<li><a href=\"{}\">{}</a></li>", url_of(md), converted[md].0)).collect();
@@ -268,17 +274,34 @@ fn url_of(md: &str) -> String {
     format!("/{}/", md.trim_end_matches(".md"))
 }
 
+/// The ids in a body fhl wrote (the values of `id="…"`, as written)
+fn ids_of(body: &str) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let mut rest = body;
+    while let Some(at) = rest.find(" id=\"") {
+        rest = &rest[at + 5..];
+        let end = rest.find('"').unwrap_or(rest.len());
+        ids.insert(rest[..end].to_string());
+        rest = &rest[end..];
+    }
+    ids
+}
+
 /// Fit a body fhl wrote to the allowlist of trusted HTML (`hermet::built_html` checks the result; it changes nothing).
-/// - An `id` gets the `c-` prefix the allowlist requires (it keeps the id apart from the names a page's JS uses), and so
-///   does the fragment of a link to this page or to another page of the guide. fhl writes a fragment percent-encoded
+/// - An `id` gets the `c-` prefix the allowlist requires: ids starting with `c-` are reserved for such content, and the
+///   site's templates and Client Islands use other ids
+/// - A link to one of those ids gets the prefix too, and only such a link: `#x` when this page (`url`) has the id `x`, and
+///   `/page/#x` when `/page/` is a page of the guide (a key of `ids`) that has it. fhl writes a fragment percent-encoded
 ///   (`#%E8%A6%8B…` for a heading in Japanese): a link to this page is written as the id itself, which is the form the
-///   allowlist takes
+///   allowlist takes. A link to another place (`/about#team`, a page Hermet renders with its own ids) stays as written.
+///   A `#x` that names no id of this page is left too, and `built_html` then refuses it: the link leads nowhere
 /// - `data-lang` on `<pre>` is dropped: the allowlist has no `data-*` attribute, and the language is in the class of the
 ///   `<code>` inside (`language-rust`)
 ///
 /// fhl writes `<`, `>` and `"` in text and in attribute values as character references, so a `<` starts a tag and the next
 /// `>` ends it.
-fn for_allowlist(body: &str) -> String {
+fn for_allowlist(body: &str, url: &str, ids: &BTreeMap<String, BTreeSet<String>>) -> String {
+    let has = |page: &str, fragment: &str| ids.get(page).is_some_and(|of| of.contains(&percent_decode(fragment)));
     let mut out = String::with_capacity(body.len() + 64);
     let mut rest = body;
     while let Some(open) = rest.find('<') {
@@ -296,8 +319,8 @@ fn for_allowlist(body: &str) -> String {
             let end = tag[start..].find('"').map_or(tag.len(), |e| start + e);
             let href = &tag[start..end];
             let fixed = match href.find('#') {
-                Some(0) => Some(format!("#c-{}", percent_decode(&href[1..]))),
-                Some(hash) if href.starts_with('/') => Some(format!("{}#c-{}", &href[..hash], &href[hash + 1..])),
+                Some(0) if has(url, &href[1..]) => Some(format!("#c-{}", percent_decode(&href[1..]))),
+                Some(hash) if href.starts_with('/') && has(&href[..hash], &href[hash + 1..]) => Some(format!("{}#c-{}", &href[..hash], &href[hash + 1..])),
                 _ => None,
             };
             if let Some(fixed) = fixed {
@@ -448,21 +471,33 @@ mod tests {
     fn a_body_is_fitted_to_the_allowlist() {
         let body = concat!(
             "<h1 id=\"見出し-一\">見出し 一</h1>\n",
-            "<p><a href=\"#%E8%A6%8B%E5%87%BA%E3%81%97-%E4%B8%80\">上へ</a> <a href=\"/guide/p/b/#x\">B</a> <a href=\"https://e.example/#top\">E</a> a &lt; b</p>\n",
+            "<p><a href=\"#%E8%A6%8B%E5%87%BA%E3%81%97-%E4%B8%80\">上へ</a> <a href=\"/guide/p/b/#x\">B</a> <a href=\"/guide/p/b/#%E7%AF%80\">B2</a> ",
+            "<a href=\"/guide/p/b/#gone\">B3</a> <a href=\"/about#team\">A</a> <a href=\"/about#x\">A2</a> <a href=\"https://e.example/#x\">E</a> a &lt; b</p>\n",
             "<pre class=\"highlight\" data-lang=\"rust\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
         );
-        let fitted = for_allowlist(body);
+        let other = "<h2 id=\"x\">X</h2><h2 id=\"節\">節</h2>";
+        let ids: BTreeMap<String, BTreeSet<String>> = [("/guide/p/a/".to_string(), ids_of(body)), ("/guide/p/b/".to_string(), ids_of(other))].into();
+        assert_eq!(ids["/guide/p/b/"], ["x", "節"].map(String::from).into());
+        let fitted = for_allowlist(body, "/guide/p/a/", &ids);
+        // The prefix goes on the ids, and on the links to them alone: a heading of this page and of another page of the
+        // guide. A fragment that page does not have, a page that is not the guide's (/about, even with a fragment that is
+        // an id elsewhere) and another site stay as written
         assert_eq!(
             fitted,
             concat!(
                 "<h1 id=\"c-見出し-一\">見出し 一</h1>\n",
-                "<p><a href=\"#c-見出し-一\">上へ</a> <a href=\"/guide/p/b/#c-x\">B</a> <a href=\"https://e.example/#top\">E</a> a &lt; b</p>\n",
+                "<p><a href=\"#c-見出し-一\">上へ</a> <a href=\"/guide/p/b/#c-x\">B</a> <a href=\"/guide/p/b/#c-%E7%AF%80\">B2</a> ",
+                "<a href=\"/guide/p/b/#gone\">B3</a> <a href=\"/about#team\">A</a> <a href=\"/about#x\">A2</a> <a href=\"https://e.example/#x\">E</a> a &lt; b</p>\n",
                 "<pre class=\"highlight\"><code class=\"language-rust\"><span class=\"s\">&#34;id=&#34;</span></code></pre>\n"
             )
         );
         // What fhl wrote does not pass as it is; fitted, it does
         assert!(hermet::built_html(body).is_err());
         assert_eq!(hermet::built_html(fitted.clone()).unwrap().as_str(), fitted);
+        // A link to an id this page does not have is left as written, and the check refuses it
+        let dangling = for_allowlist("<p><a href=\"#top\">T</a></p>", "/guide/p/a/", &ids);
+        assert_eq!(dangling, "<p><a href=\"#top\">T</a></p>");
+        assert!(hermet::built_html(dangling).unwrap_err().contains("#top"));
         // What is outside the list stays refused: built_html changes nothing
         let why = hermet::built_html("<p onclick=\"x\">a</p>").unwrap_err();
         assert!(why.contains("onclick"), "{why}");
