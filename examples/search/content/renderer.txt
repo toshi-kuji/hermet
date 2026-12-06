@@ -1,0 +1,2 @@
+The Renderer
+The Renderer builds the shared HTML of a page. Its responses can be cached, because they hold nothing about one visitor.

@@ -1,0 +1,31 @@
+<x-search class="search">
+  <label>{label} <input type="search" autocomplete="off"></label>
+  <ul></ul>
+</x-search>
+<style>
+  .search { display: block; margin: 24px 0; }
+</style>
+<script type="module">
+// The search box. The index is a module the render program made from the pages' text (render/src/main.rs,
+// hermet::built_modules): it is loaded by its name when the first letter is typed, and is in the import map with its
+// integrity, so the site's policy allows it and the site's Service Worker stores it.
+customElements.define("x-search", class extends HTMLElement {
+  connectedCallback() {
+    const input = this.querySelector("input"), list = this.querySelector("ul");
+    let pages = null;
+    input.addEventListener("input", async () => {
+      if (!pages) ({ pages } = await import("search-index"));
+      const word = input.value.trim().toLowerCase();
+      const found = word ? pages.filter((page) => page.text.includes(word)) : [];
+      list.replaceChildren(...found.map((page) => {
+        const item = document.createElement("li"), link = document.createElement("a");
+        link.href = page.url;
+        link.textContent = page.title;
+        item.append(link);
+        return item;
+      }));
+      this.dataset.found = found.map((page) => page.url).join(" ");
+    });
+  }
+});
+</script>

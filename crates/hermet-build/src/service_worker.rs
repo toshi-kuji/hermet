@@ -254,6 +254,11 @@ fn hashed_name(rel: &str) -> bool {
     !ext.is_empty() && !stem.is_empty() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Whether the hash in the name of the file at `rel` ([`hashed_name`]) is the start of `sum`, the SHA-256 of its contents in hex.
+pub(crate) fn names_its_contents(rel: &str, sum: &str) -> bool {
+    hashed_name(rel) && rel.rsplit('/').next().unwrap_or("").rsplitn(3, '.').nth(1).is_some_and(|hash| sum.starts_with(hash))
+}
+
 /// What the Service Worker of one build stores.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Stored {
@@ -363,8 +368,9 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     }
     for (rel, bytes) in &needed {
         let sum = hex(&sha256(bytes));
-        // A hash in the name counts only for a file the build wrote: one the render program or the assembly placed is in the output
-        let hashed = hashed_name(rel) && !out.join(rel).exists();
+        // A hash in the name counts for a file the build wrote. One in the output was placed by the render program or the
+        // assembly: there it counts only when it is the hash of the contents (the JS a render package writes with its pages)
+        let hashed = hashed_name(rel) && (!out.join(rel).exists() || names_its_contents(rel, &sum));
         hash_input.push_str(&format!("{} /{rel} {sum}\n", if hashed { "hashed" } else { "fixed" }));
         if hashed { &mut stored.hashed } else { &mut stored.fixed }.push((format!("/{rel}"), sum));
     }
@@ -630,6 +636,22 @@ mod tests {
         assert!(["/static/fonts.0123456789abcdef.css", "/static/fonts/x.0123456789abcdef.woff2", "/static/img/a.0123456789abcdef.png"].iter().all(|f| hashed.contains(f)) && !hashed.contains("logo"), "{hashed}");
         let fixed = js.lines().find(|l| l.starts_with("const FIXED")).unwrap();
         assert_eq!(fixed, format!("const FIXED = new Map([[\"/logo.svg\",\"{}\"]]);", hex(&sha256(b"<svg/>"))));
+        // A file in the output under a name with a hash: kept by name only when the hash is the one of its contents
+        // (the JS a render package writes with its pages; Issue #125). Any other is compared by its contents, as before
+        let (out2, public2) = site("named", CSP);
+        let body = "export const pages = [];";
+        let named = format!("assets/index.{}.js", &hex(&sha256(body.as_bytes()))[..16]);
+        fs::create_dir_all(out2.join("assets")).unwrap();
+        fs::write(out2.join(&named), body).unwrap();
+        fs::write(out2.join("assets/other.0123456789abcdef.js"), "x").unwrap();
+        let page = out2.join("docs/a/index.html");
+        fs::write(&page, fs::read_to_string(&page).unwrap().replace("</head>", &format!("<script type=\"module\" src=\"/{named}\"></script><script type=\"module\" src=\"/assets/other.0123456789abcdef.js\"></script></head>"))).unwrap();
+        apply(&out2, &public2, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let js2 = fs::read_to_string(out2.join("sw.js")).unwrap();
+        let line = |start: &str| js2.lines().find(|l| l.starts_with(start)).unwrap().to_string();
+        assert!(line("const HASHED").contains(&named) && !line("const HASHED").contains("other."), "{js2}");
+        assert!(line("const FIXED").contains("/assets/other.0123456789abcdef.js") && !line("const FIXED").contains(&named), "{js2}");
+        assert!(names_its_contents(&named, &hex(&sha256(body.as_bytes()))) && !names_its_contents(&named, &hex(&sha256(b"y"))) && !names_its_contents("logo.svg", "00"));
         // Every page registers, in the scope or not, and its rule's policy allows it
         let script = registration_script("/docs/");
         for file in ["index.html", "docs/a/index.html", "docs/b/index.html"] {

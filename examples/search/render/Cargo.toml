@@ -1,0 +1,12 @@
+[package]
+name = "hermet-search-render"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Renders the pages of the search test site (examples/search) on the build machine: a Client Island of this package, and a module made from the pages' text. Not part of the production Worker Wasm"
+
+[dependencies]
+hermet = { path = "../../../crates/hermet" }
+
+[build-dependencies]
+hermet-build = { path = "../../../crates/hermet-build" }
