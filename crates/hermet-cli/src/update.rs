@@ -13,7 +13,10 @@
 //!   branch, a commit or another repository is not what `hermet new` wrote. The command names the line and what it
 //!   expected, and writes nothing in the site.
 //! - **All or nothing.** Every manifest is read and every line decided before any file is written. If a file cannot be
-//!   written, the ones written before it are put back.
+//!   written, the ones written before it are put back. A manifest can be written in more ways than the lines are read
+//!   in here, so what was found is compared with what Cargo reads: a dependency on Hermet that Cargo reports for a
+//!   manifest and that was not found in it stops the command (2026-12-06, review: dotted keys were passed over, and
+//!   the rest of the site was moved without them).
 //! - **Every manifest of the site**: the packages of the workspace the site is in, and the workspace's root (for
 //!   `[workspace.dependencies]`). Cargo names them (`cargo metadata --no-deps`, which resolves nothing and needs no
 //!   network).
@@ -63,11 +66,11 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     };
     let own = env!("CARGO_PKG_VERSION");
     let mut files = Vec::new();
-    for path in manifests {
+    for (path, cargo_reads) in manifests {
         let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         let shown = shown(&site, &path);
         let found = entries(&text);
-        files.push(File { path, shown, text, found });
+        files.push(File { path, shown, text, found, cargo_reads });
     }
     let decided = decide(&files);
 
@@ -136,8 +139,9 @@ fn shown(site: &Path, path: &Path) -> String {
 }
 
 /// The manifests of the site: the root of the workspace it is in, and each package of that workspace. The site's own
-/// comes first, then the others in the order of their paths.
-fn manifests(site: &Path) -> Result<Vec<PathBuf>, String> {
+/// comes first, then the others in the order of their paths. With each, the dependencies on Hermet that Cargo reads in
+/// it (their package names): what [`entries`] must find in the file ([`decide`]).
+fn manifests(site: &Path) -> Result<Vec<(PathBuf, Vec<String>)>, String> {
     let output = credentials::command("cargo")
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(site)
@@ -150,16 +154,35 @@ fn manifests(site: &Path) -> Result<Vec<PathBuf>, String> {
     let unreadable = || "cannot read what cargo metadata printed".to_string();
     let json = String::from_utf8(output.stdout).ok().and_then(|text| Json::parse(&text)).ok_or_else(unreadable)?;
     let root = json.get("workspace_root").and_then(Json::str).ok_or_else(unreadable)?;
-    let mut found = vec![Path::new(root).join("Cargo.toml")];
+    let mut found = vec![(Path::new(root).join("Cargo.toml"), Vec::new())];
     for package in json.get("packages").ok_or_else(unreadable)?.list() {
-        found.push(PathBuf::from(package.get("manifest_path").and_then(Json::str).ok_or_else(unreadable)?));
+        let path = PathBuf::from(package.get("manifest_path").and_then(Json::str).ok_or_else(unreadable)?);
+        let dependencies = package.get("dependencies").ok_or_else(unreadable)?.list();
+        let mut read: Vec<String> = dependencies
+            .iter()
+            .filter_map(|dependency| {
+                let name = dependency.get("name").and_then(Json::str)?;
+                is_hermets(name, dependency.get("source").and_then(Json::str)).then(|| name.to_string())
+            })
+            .collect();
+        read.sort();
+        read.dedup();
+        found.push((path, read));
     }
     // Cargo prints the paths its own way; they are compared as the system resolves them
-    let mut found: Vec<PathBuf> = found.into_iter().map(|path| crate::canonical(&path).unwrap_or(path)).collect();
+    let mut found: Vec<(PathBuf, Vec<String>)> = found.into_iter().map(|(path, read)| (crate::canonical(&path).unwrap_or(path), read)).collect();
     let own = site.join("Cargo.toml");
-    found.sort_by(|a, b| (a != &own, a).cmp(&(b != &own, b)));
-    found.dedup();
+    // A workspace's root that is also a package comes twice: the one with what Cargo reads in it is kept
+    found.sort_by(|a, b| (a.0 != own, &a.0, a.1.is_empty()).cmp(&(b.0 != own, &b.0, b.1.is_empty())));
+    found.dedup_by(|later, first| later.0 == first.0);
     Ok(found)
+}
+
+/// Whether a dependency as Cargo reports it (its package name, and its source: `git+https://…?tag=v0.1.0`, or none for a
+/// path) is one of Hermet's: a name `hermet new` writes, or a repository it writes.
+fn is_hermets(name: &str, source: Option<&str>) -> bool {
+    let repository = source.and_then(|s| s.strip_prefix("git+")).map(|s| s.split(['?', '#']).next().unwrap_or(s));
+    sources().iter().any(|(names, target)| names.contains(&name) || repository.is_some_and(|r| same_repository(target.git(), r)))
 }
 
 /// One manifest of the site.
@@ -168,6 +191,9 @@ struct File {
     shown: String,
     text: String,
     found: Vec<Entry>,
+    /// The dependencies on Hermet that Cargo reads in this manifest (package names). Each must be among `found`: a
+    /// manifest can be written in ways this file does not read, and a dependency passed over would stay at the old version
+    cargo_reads: Vec<String>,
 }
 
 /// One dependency of a manifest, as far as this command reads it: its keys that are strings, and where each value is.
@@ -214,19 +240,21 @@ fn entries(text: &str) -> Vec<Entry> {
     }
     let mut found: Vec<Entry> = Vec::new();
     let mut at = In::Other;
+    // The dependencies of the current table that are written with dotted keys: the name, and its entry in `found`
+    let mut dotted: Vec<(String, usize)> = Vec::new();
     for (number, line) in text.lines().enumerate() {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
         if trimmed.starts_with('[') {
-            let header = header(trimmed);
-            at = match header.as_deref().map(|h| h.split_last()) {
-                Some(Some((last, _))) if is_dependencies(last) => In::Dependencies,
-                Some(Some((last, before))) if before.last().is_some_and(|b| is_dependencies(b)) => {
-                    found.push(Entry { name: last.clone(), line: number, inherited: false, version_only: false, keys: Vec::new() });
+            at = match header(trimmed).as_deref().and_then(dependency_table) {
+                Some(None) => In::Dependencies,
+                Some(Some(name)) => {
+                    found.push(Entry { name: name.to_string(), line: number, inherited: false, version_only: false, keys: Vec::new() });
                     In::One(found.len() - 1)
                 }
-                _ => In::Other,
+                None => In::Other,
             };
+            dotted.clear();
             continue;
         }
         let Some((key, value, value_at)) = key_value(trimmed) else { continue };
@@ -234,9 +262,26 @@ fn entries(text: &str) -> Vec<Entry> {
         match at {
             In::Other => {}
             In::Dependencies => {
-                // name.workspace = true
-                if let Some(name) = key.strip_suffix(".workspace") {
-                    found.push(Entry { name: unquoted(name), line: number, inherited: value.trim_end().starts_with("true"), version_only: false, keys: Vec::new() });
+                // A dotted key: `hermet.git = "…"` and `hermet.tag = "…"` are one dependency, written key by key
+                // (`hermet.workspace = true` is the same form). The lines of one name in this table are one entry
+                if let Some((name, sub)) = dotted_key(key) {
+                    let index = match dotted.iter().find(|(known, _)| *known == name) {
+                        Some((_, index)) => *index,
+                        None => {
+                            found.push(Entry { name: name.clone(), line: number, inherited: false, version_only: false, keys: Vec::new() });
+                            dotted.push((name, found.len() - 1));
+                            found.len() - 1
+                        }
+                    };
+                    let entry = &mut found[index];
+                    if sub == "workspace" {
+                        entry.inherited = value.trim_end().starts_with("true");
+                    } else if let Some((text, span)) = string(value, value_at) {
+                        if sub == "package" {
+                            entry.name = text.clone();
+                        }
+                        entry.keys.push(Key { name: sub, value: text, line: number, span });
+                    }
                     continue;
                 }
                 let mut entry = Entry { name: unquoted(key), line: number, inherited: false, version_only: false, keys: Vec::new() };
@@ -270,6 +315,26 @@ fn entries(text: &str) -> Vec<Entry> {
 
 fn is_dependencies(segment: &str) -> bool {
     matches!(segment, "dependencies" | "dev-dependencies" | "build-dependencies")
+}
+
+/// Whether a table header is one where Cargo reads dependencies, by its whole path: `Some(None)` for a table of
+/// dependencies, `Some(Some(name))` for the table of one dependency, `None` for any other table. The tables are
+/// `dependencies`, `dev-dependencies` and `build-dependencies`, at the top or under `target.<…>`, and
+/// `workspace.dependencies`. A table that only ends the same way (`[package.metadata.dependencies]`, which is the site's
+/// own data) is not one.
+fn dependency_table(parts: &[String]) -> Option<Option<&str>> {
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let rest = match parts.as_slice() {
+        ["target", _, kind, rest @ ..] if is_dependencies(kind) => rest,
+        ["workspace", "dependencies", rest @ ..] => rest,
+        [kind, rest @ ..] if is_dependencies(kind) => rest,
+        _ => return None,
+    };
+    match rest {
+        [] => Some(None),
+        [name] => Some(Some(name)),
+        _ => None,
+    }
 }
 
 /// The parts of a table header (`[target.'cfg(unix)'.dependencies.hermet]` is `target`, `cfg(unix)`, `dependencies`,
@@ -313,6 +378,24 @@ fn key_value(line: &str) -> Option<(&str, &str, usize)> {
     let after = &line[equals + 1..];
     let value = after.trim_start();
     (!key.is_empty() && !value.is_empty()).then(|| (key, value, line.len() - value.len()))
+}
+
+/// A dotted key of two parts (`hermet.git`, `"hermet-build".tag`): the name and the key under it, without quotes.
+/// `None` for a plain key, and for a key of more parts (nothing Cargo reads in a dependency is written that deep).
+fn dotted_key(key: &str) -> Option<(String, String)> {
+    let key = key.trim();
+    let (first, rest) = match key.chars().next()? {
+        quote @ ('"' | '\'') => {
+            let end = key[1..].find(quote)? + 1;
+            (&key[1..end], key[end + 1..].trim_start())
+        }
+        _ => {
+            let end = key.find('.')?;
+            (key[..end].trim_end(), &key[end..])
+        }
+    };
+    let sub = rest.strip_prefix('.')?.trim();
+    (!first.is_empty() && !sub.is_empty() && !sub.contains('.')).then(|| (first.to_string(), unquoted(sub)))
 }
 
 fn unquoted(key: &str) -> String {
@@ -469,6 +552,13 @@ fn decide(files: &[File]) -> Decided {
             }
         }
         decided.files_seen += usize::from(seen_here);
+        // What Cargo reads here and the lines above did not show: it is written in a form this command does not read
+        // (a dotted key at the top of the file, say). Moving the rest would leave it at the old version
+        for name in &file.cargo_reads {
+            if !file.found.iter().any(|entry| &entry.name == name) {
+                decided.refused.push(format!("{}: Cargo reads a dependency on {name} in this file, and hermet update cannot tell where it is written; write it as hermet new does ({name} = {{ … }} under [dependencies] or [build-dependencies])", file.shown));
+            }
+        }
     }
     decided
 }
@@ -525,13 +615,35 @@ fn write_all(files: &[File], changes: &[Change], changed_files: &[usize]) -> Res
     Ok(())
 }
 
-/// Replaces a file's content in one step: the new text goes to a file beside it, which then takes its name.
+/// Replaces a file's content in one step: the new text goes to a new file beside it, which then takes its name.
+///
+/// The file beside it is made by this call and by no one else: it is created only if no file of that name exists (a
+/// file the owner keeps there, a backup say, is never opened or removed), under a name that carries this process's ID,
+/// and it is the only thing removed when the step fails. It is given the permissions of the file it replaces before it
+/// takes its name.
 fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
-    let beside = path.with_extension("toml.hermet-update");
-    fs::write(&beside, text)?;
-    fs::rename(&beside, path).inspect_err(|_| {
+    use std::io::Write;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut tries = 0;
+    let (beside, mut file) = loop {
+        let beside = path.with_file_name(format!(".{name}.hermet-update-{}-{tries}", std::process::id()));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&beside) {
+            Ok(file) => break (beside, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = (|| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::set_permissions(&beside, fs::metadata(path)?.permissions())?;
+        fs::rename(&beside, path)
+    })();
+    if written.is_err() {
         let _ = fs::remove_file(&beside);
-    })
+    }
+    written
 }
 
 #[cfg(test)]
@@ -539,7 +651,7 @@ mod tests {
     use super::*;
 
     fn file(shown: &str, text: &str) -> File {
-        File { path: PathBuf::from(shown), shown: shown.to_string(), text: text.to_string(), found: entries(text) }
+        File { path: PathBuf::from(shown), shown: shown.to_string(), text: text.to_string(), found: entries(text), cargo_reads: Vec::new() }
     }
 
     /// The manifest `hermet new` writes, at another tag and another commit of workers-rs.
@@ -626,6 +738,119 @@ mod tests {
         // The expected form is the one hermet new writes
         let refused = apply("[dependencies]\nhermet = { path = \"x\" }\n").unwrap_err();
         assert!(refused[0].ends_with(&format!("expected hermet = {{ git = \"{git}\", tag = \"{tag}\" }}")), "{refused:?}");
+    }
+
+    /// A dependency written with dotted keys is one dependency: it is moved with the others, or it stops them.
+    #[test]
+    fn dotted_keys_are_one_dependency() {
+        let (git, tag) = (crate::new::HERMET_GIT, crate::new::HERMET_TAG);
+        let old = format!(
+            "[dependencies]\nhermet.git = \"{git}\"\nserde = \"1\"\nhermet.tag = \"v0.0.1\"   # here\n\"hermet-config\" . tag = 'v0.0.1'\n\"hermet-config\".git = \"{git}\"\n\n[build-dependencies]\nhermet-build = {{ git = \"{git}\", tag = \"v0.0.1\" }}\nhermet.workspace = true\n"
+        );
+        let files = [file("Cargo.toml", &old)];
+        let decided = decide(&files);
+        assert!(decided.refused.is_empty(), "{:?}", decided.refused);
+        assert_eq!(decided.changes.iter().map(|c| (c.name.as_str(), c.line)).collect::<Vec<_>>(), [("hermet", 3), ("hermet-config", 4), ("hermet-build", 8)]);
+        // The one under [build-dependencies] that only says workspace = true is another entry, and is not counted
+        assert_eq!(decided.seen, 3);
+        assert_eq!(apply(&old).unwrap(), old.replace("v0.0.1", tag));
+
+        // The same manifest with the dotted one on a branch: the inline one beside it is not moved either
+        let refused = apply(&format!("[dependencies]\nhermet.git = \"{git}\"\nhermet.branch = \"main\"\nhermet-build = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n")).unwrap_err();
+        assert!(refused.len() == 1 && refused[0].starts_with("Cargo.toml:2: hermet is pinned by branch"), "{refused:?}");
+        // Half of one (the tag alone, or the repository alone) is not what hermet new writes
+        let refused = apply("[dependencies]\nhermet.tag = \"v0.0.1\"\n").unwrap_err();
+        assert!(refused[0].contains("hermet is not from a git repository"), "{refused:?}");
+        let refused = apply(&format!("[dependencies]\nhermet.git = \"{git}\"\n")).unwrap_err();
+        assert!(refused[0].contains("hermet is without a tag"), "{refused:?}");
+
+        assert_eq!(dotted_key("hermet.git"), Some(("hermet".to_string(), "git".to_string())));
+        assert_eq!(dotted_key("'a.b' . \"tag\""), Some(("a.b".to_string(), "tag".to_string())));
+        assert_eq!((dotted_key("hermet"), dotted_key("\"a.b\""), dotted_key("a.b.c"), dotted_key("a.")), (None, None, None, None));
+    }
+
+    /// Only the tables Cargo reads dependencies from are read: a table of the site's own that ends the same way is not.
+    #[test]
+    fn a_table_that_only_ends_in_dependencies_is_not_one() {
+        let (git, tag) = (crate::new::HERMET_GIT, crate::new::HERMET_TAG);
+        let old = format!(
+            "[dependencies]\nhermet = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n\n[package.metadata.dependencies]\nhermet = {{ git = \"{git}\", tag = \"v0.0.1\" }}\nhermet-build = {{ path = \"x\" }}\n\n[package.metadata.dependencies.hermet-config]\npath = \"y\"\n\n[patch.crates-io.dependencies]\nhermet = {{ path = \"z\" }}\n\n[workspace.metadata.dependencies]\nhermet.tag = \"v0.0.1\"\n"
+        );
+        let files = [file("Cargo.toml", &old)];
+        let decided = decide(&files);
+        assert!(decided.refused.is_empty(), "{:?}", decided.refused);
+        assert_eq!((decided.seen, decided.changes.iter().map(|c| c.line).collect::<Vec<_>>()), (1, vec![1]));
+        assert_eq!(apply(&old).unwrap(), old.replacen("v0.0.1", tag, 1));
+
+        let table = |line: &str| header(line).as_deref().and_then(dependency_table).map(|name| name.map(str::to_string));
+        for header in ["[dependencies]", "[dev-dependencies]", "[build-dependencies]", "[workspace.dependencies]", "[target.'cfg(unix)'.dependencies]", "[target.x86_64-unknown-linux-gnu.build-dependencies]"] {
+            assert_eq!(table(header), Some(None), "{header}");
+        }
+        for header in ["[dependencies.hermet]", "[workspace.dependencies.hermet]", "[target.'cfg(unix)'.dev-dependencies.hermet]"] {
+            assert_eq!(table(header), Some(Some("hermet".to_string())), "{header}");
+        }
+        for header in ["[package.metadata.dependencies]", "[package.metadata.dependencies.hermet]", "[workspace.dev-dependencies]", "[workspace.metadata.dependencies]", "[target.dependencies]", "[dependencies.hermet.features]", "[patch.crates-io]", "[features]"] {
+            assert_eq!(table(header), None, "{header}");
+        }
+    }
+
+    /// The file beside the manifest is this call's own: a file the owner keeps there is neither written nor removed,
+    /// and the manifest keeps its permissions.
+    #[test]
+    fn replacing_a_file_touches_no_other_file_and_keeps_its_permissions() {
+        let dir = std::env::temp_dir().join(format!("hermet-update-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("Cargo.toml");
+        fs::write(&manifest, "old\n").unwrap();
+        // Files of the names a replacement could use, the first of this process's own among them
+        let mine = dir.join(format!(".Cargo.toml.hermet-update-{}-0", std::process::id()));
+        for kept in [dir.join("Cargo.toml.hermet-update"), mine.clone()] {
+            fs::write(kept, "the owner's backup\n").unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&manifest, fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        replace_file(&manifest, "new\n").unwrap();
+        assert_eq!(fs::read_to_string(&manifest).unwrap(), "new\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&manifest).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+        let mut names: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, [mine.file_name().unwrap().to_string_lossy().into_owned(), "Cargo.toml".to_string(), "Cargo.toml.hermet-update".to_string()]);
+        assert_eq!((fs::read_to_string(dir.join("Cargo.toml.hermet-update")).unwrap(), fs::read_to_string(&mine).unwrap()), ("the owner's backup\n".to_string(), "the owner's backup\n".to_string()));
+
+        // A step that fails (the manifest is gone, so its permissions cannot be read) leaves nothing of its own behind
+        fs::remove_file(&manifest).unwrap();
+        assert!(replace_file(&manifest, "new\n").is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A dependency Cargo reads and the lines did not show stops everything: the rest is not moved without it.
+    #[test]
+    fn a_dependency_cargo_reads_and_this_command_does_not_find_stops_everything() {
+        let git = crate::new::HERMET_GIT;
+        // Written at the top of the file with a dotted key: valid, and not a form the lines are read in
+        let text = format!("dependencies.hermet = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n\n[build-dependencies]\nhermet-build = {{ git = \"{git}\", tag = \"v0.0.1\" }}\n");
+        let mut files = [file("Cargo.toml", &text)];
+        assert_eq!(decide(&files).changes.len(), 1);
+        files[0].cargo_reads = vec!["hermet".to_string(), "hermet-build".to_string()];
+        let decided = decide(&files);
+        assert!(decided.refused.len() == 1 && decided.refused[0].starts_with("Cargo.toml: Cargo reads a dependency on hermet in this file"), "{:?}", decided.refused);
+        // One that only says workspace = true is found
+        let mut files = [file("Cargo.toml", "[dependencies]\nhermet.workspace = true\n")];
+        files[0].cargo_reads = vec!["hermet".to_string()];
+        assert!(decide(&files).refused.is_empty());
+
+        assert!(is_hermets("hermet", None) && is_hermets("worker", Some("registry+https://github.com/rust-lang/crates.io-index")));
+        assert!(is_hermets("hermet-syntax", Some("git+https://github.com/toshi-kuji/hermet?tag=v0.1.0")) && is_hermets("x", Some("git+https://github.com/Toshi-Kuji/hermet.git#abc")));
+        assert!(!is_hermets("serde", Some("registry+https://github.com/rust-lang/crates.io-index")) && !is_hermets("x", Some("git+https://github.com/toshi-kuji/hermet-other?tag=v1")) && !is_hermets("x", None));
     }
 
     #[test]

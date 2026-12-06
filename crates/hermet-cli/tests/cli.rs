@@ -231,7 +231,14 @@ fn update_moves_a_site_to_this_hermet_or_changes_nothing() {
     assert!(out.contains("Changed 4 lines in 2 files.") && out.contains(&format!("each version after 0.0.1, up to {own}")) && out.contains("https://github.com/toshi-kuji/hermet/releases") && out.contains("hermet check"), "{out}");
     assert_eq!(fs::read_to_string(&manifest).unwrap(), new.replace("[workspace]\n", "[workspace]\nmembers = [\"render\"]\n"));
     assert_eq!(fs::read_to_string(site.join("render/Cargo.toml")).unwrap(), render.replace("v0.0.1", &format!("v{own}")));
-    assert!(!site.join("Cargo.toml.hermet-update").exists() && !site.join("Cargo.lock").exists());
+    // Nothing else is left in the two folders: no file of the replacement, no lock file
+    let files = |at: &Path| {
+        let mut names: Vec<String> = fs::read_dir(at).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(files(&site.join("render")), ["Cargo.toml", "src"]);
+    assert!(files(&site).iter().all(|name| !name.contains("hermet-update") && name != "Cargo.lock"), "{:?}", files(&site));
     // From another folder, with --dir; a second run has nothing to do
     let (code, out, _) = hermet(&["update", "--dir", "site"], &dir);
     assert!(code == Some(0) && out.contains(&format!("already at Hermet {own} (5 dependencies in 2 files)")), "{out}");
@@ -243,7 +250,24 @@ fn update_moves_a_site_to_this_hermet_or_changes_nothing() {
     let (code, out, err) = hermet(&["update"], &site);
     assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
     assert!(err.contains("nothing was changed") && err.contains("render/Cargo.toml:8: hermet is pinned by branch; expected hermet = { git = \"https://github.com/toshi-kuji/hermet\", tag = \"v") && !err.contains("Usage:"), "{err}");
-    assert_eq!((fs::read_to_string(&manifest).unwrap(), fs::read_to_string(site.join("render/Cargo.toml")).unwrap()), (old, branch));
+    assert_eq!((fs::read_to_string(&manifest).unwrap(), fs::read_to_string(site.join("render/Cargo.toml")).unwrap()), (old.clone(), branch));
+
+    // Valid manifests in forms that are easy to pass over. Dotted keys under [dependencies] are one dependency and are
+    // moved with the rest; a table of the site's own that ends in "dependencies" is not read
+    fs::write(&manifest, &old).unwrap();
+    let dotted = "[package]\nname = \"render\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nhermet.git = \"https://github.com/toshi-kuji/hermet\"\nhermet.tag = \"v0.0.1\"\n\n[package.metadata.dependencies]\nhermet = { git = \"https://github.com/toshi-kuji/hermet\", tag = \"v0.0.1\" }\n";
+    fs::write(site.join("render/Cargo.toml"), dotted).unwrap();
+    let (code, out, err) = hermet(&["update"], &site);
+    assert!(code == Some(0) && out.contains(&format!("render/Cargo.toml:8  hermet         v0.0.1 -> v{own}")) && out.contains("Changed 4 lines in 2 files."), "{out}{err}");
+    assert_eq!(fs::read_to_string(site.join("render/Cargo.toml")).unwrap(), dotted.replacen("v0.0.1", &format!("v{own}"), 1));
+    // A dependency Cargo reads and the command cannot place (a dotted key at the top of the file): nothing is written
+    fs::write(&manifest, &old).unwrap();
+    let top = "dependencies.hermet = { git = \"https://github.com/toshi-kuji/hermet\", tag = \"v0.0.1\" }\n\n[package]\nname = \"render\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    fs::write(site.join("render/Cargo.toml"), top).unwrap();
+    let (code, out, err) = hermet(&["update"], &site);
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    assert!(err.contains("render/Cargo.toml: Cargo reads a dependency on hermet in this file, and hermet update cannot tell where it is written"), "{err}");
+    assert_eq!((fs::read_to_string(&manifest).unwrap(), fs::read_to_string(site.join("render/Cargo.toml")).unwrap()), (old.clone(), top.to_string()));
 
     // A site made with --hermet-path: its three crates of Hermet are paths
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
