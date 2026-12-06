@@ -239,14 +239,14 @@ mod tests {
         let named: Vec<&str> = BODY.split('`').skip(1).step_by(2).collect();
         // Every `hermet <command>` is a command of this CLI
         let commands: Vec<&str> = named.iter().filter_map(|n| n.strip_prefix("hermet ")).collect();
-        assert_eq!(commands, ["check", "build", "dev", "check"]);
+        assert_eq!(commands, ["check", "build", "dev", "update", "check"]);
         for command in commands {
             assert!(crate::USAGE.contains(&format!("\n  hermet {command} ")), "{command}");
         }
         // Every file is one hermet new writes, except the one the notes say not to add
         let written = crate::new::files("site", None).unwrap();
         let files: Vec<&str> = named.iter().copied().filter(|n| [".rs", ".html", ".toml", ".md"].iter().any(|end| n.ends_with(end))).collect();
-        assert_eq!(files, ["src/pages/home.html", "src/pages/home.rs", "src/manifest.rs", "cloudflare.rs", "wrangler.toml"]);
+        assert_eq!(files, ["src/pages/home.html", "src/pages/home.rs", "src/manifest.rs", "cloudflare.rs", "wrangler.toml", "Cargo.toml"]);
         for file in files.iter().filter(|f| **f != "wrangler.toml") {
             assert!(written.iter().any(|(name, _)| name == file), "{file}");
         }

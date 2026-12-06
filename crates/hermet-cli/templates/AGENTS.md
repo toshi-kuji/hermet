@@ -32,6 +32,8 @@ the points that differ.
 - `hermet check`: checks the site without compiling its code. Run it first.
 - `hermet build`: runs the checks and builds the Worker.
 - `hermet dev`: builds the site and serves it on this machine.
+- `hermet update`: moves the site to the version of the installed `hermet`.
+  Do not edit the Hermet lines of `Cargo.toml` by hand.
 
 ## Before you write something these notes do not cover
 
