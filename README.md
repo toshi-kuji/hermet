@@ -954,6 +954,24 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     hermet::write_prerendered(out, hermet::generated!(), url, &GuidePage { title, body })?;
     ```
 
+    `built_html` checks one page and returns at the first thing it refuses. A render program that stops at the first `Err` shows one page a build. To see every page that does not pass in one build, check them all before the first is written, and stop with the list:
+
+    ```rust
+    let mut passed = Vec::new();
+    let mut refused = Vec::new();
+    for (url, title, body) in pages {
+        match hermet::built_html(body) {
+            Ok(body) => passed.push((url, title, body)),
+            Err(why) => refused.push(format!("  {url}: {why}")),
+        }
+    }
+    if !refused.is_empty() {
+        return Err(format!("{} pages do not pass the trusted HTML check:\n{}", refused.len(), refused.join("\n")));
+    }
+    ```
+
+    Each line names a page and the first thing refused in it, which is enough to see what the conversion has to rewrite. `checked` in `render/src/main.rs` of `examples/guide` is this.
+
     It is the check HTML read from D1 and KV passes, with the same list. Only a render program has `built_html` (the Worker's Wasm does not: there, `Shared` stays the one source of `TrustedHtml`). It changes nothing in the HTML. What a converter writes outside the list is the render program's to rewrite before the call: an `id` gets the `c-` prefix, and so does a link to that `id` (only such a link: a link to another place, `/about#team`, stays as written); a relative URL becomes a same-site path; an attribute that is not in the list is dropped. `for_allowlist` in `render/src/main.rs` of `examples/guide` does this for what fhl 0.8.0 writes on the sample's pages. Converted HTML is not expected to pass as it is: in the footnotes fhl 0.8.0 writes, for example, the ids and the links pass once prefixed and the `role` attributes pass as written, but the character references `&#160;` and `&#x21a9;&#xfe0e;` are not in the list, and the render program writes them as `&nbsp;` and as the characters. The sample has a page with footnotes (`content/guide/sample/footnotes.md`). On a site that is already published, the prefix changes the address of each heading (`#install` becomes `#c-install`), and links from other sites to the old address no longer reach it.
   - Files served at fixed URLs that `public/` does not take (`/sw.js`), or that the generation itself produces, are placed in the temporary directory by your post-processing step (`assemble`) or the render program. Hermet adds `img-src 'self'` and `manifest-src 'self'` from the declarations in Cargo.toml (see [Web app manifest and icons](#web-app-manifest-and-icons)). Any other CSP directive the pages need for such a file is added by you, to that page's rule in `_headers` (Hermet's CSP starts from `default-src 'none'`). For a Service Worker, declare it instead: Hermet then writes the file and the directives ([Offline pages](#offline-pages-a-service-worker)). `render/src/main.rs` in `examples/guide` is an example.
   - In `examples/guide`, the production Wasm went from 703,467 to 678,510 bytes (241,315 to 234,523 bytes gzipped), and the template markers, the template's `<meta>`, and the CSS disappeared from the Wasm.
