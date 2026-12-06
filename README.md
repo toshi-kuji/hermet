@@ -522,9 +522,11 @@ If the build produces any JS or CSS (that is, if the site has a `data-island`, a
 
 | Manifest | Use it when |
 |---|---|
-| `.until_deploy()` | The page changes only when you deploy. The Worker version is part of the cache key, so the cache starts empty after each deploy. Only pages whose Load does not take `Shared` (`PageBody::bundled`) can choose this |
+| `.until_deploy()` | The page changes only when you deploy. Only pages whose Load does not take `Shared` (`PageBody::bundled`) can choose this |
 | `.cache(Cache::Ttl(seconds))` | You can state the acceptable staleness in seconds |
 | `.cache(Cache::None)` | No staleness is acceptable (the Renderer entrypoint renders it every time) |
+
+**A new version of the Worker does not reuse what the version before cached.** This holds for every response the Renderer caches (pages, and the text and files of `Download`), whichever of the three is chosen: Cloudflare puts the Worker version in the cache key. So a `Cache::Ttl` page is rendered again at its first request after a deploy, even when its seconds have not passed, and a change to a template shows at once. Files served by Static Assets and a browser's own copy are not part of this. Sharing the cache across versions (`cross_version_cache` in a Wrangler configuration) is not used, and `cloudflare.rs` has no setting for it: it is a setting of the whole Worker, and with it an until-deploy page would outlive the deploy. Leaving it off also keeps cached HTML in step with its build: older HTML can name CSS or JS files that are no longer deployed, and the Gate sends the new build's Content-Security-Policy, which can refuse the older inline styles and scripts.
 
 An until-deploy cache entry is rendered separately in each data center, whenever the first request arrives there. If Load could read a database, each data center could keep different content until the next deploy, so writing `.until_deploy()` on a page whose Load takes `Shared` is a compile error. Data that ships with the deploy is read directly, from Rust constants or `include_str!`.
 
