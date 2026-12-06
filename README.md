@@ -90,12 +90,12 @@ cargo install hermet-cli --version 0.7.0 --locked   # installs hermet
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
 
-**With an AI coding agent.** Hermet is new, and an agent does not know it from its training: left to itself it writes a site in the shape of another framework. Have it read the guide first. The website serves it in two files made for that:
+**With an AI coding agent.** Hermet is new, and an agent can fall back on the conventions of the frameworks it knows. Give it the guide first, so that it writes routes in the manifest and the configuration in `cloudflare.rs`. The website serves the guide in two files made for that:
 
 - `https://hermet.build/llms-full.txt` is the whole getting-started guide as one Markdown file;
 - `https://hermet.build/llms.txt` is its index, one line per chapter, with links to this README and the samples.
 
-Both are made from the guide when the website is built, so they say what the guide of the last release says.
+Both are made from the same guide that hermet.build publishes, when the website is built.
 
 **worker-build is installed for you.** A site's build runs `worker-build`, and the one Hermet needs is not a release yet: it is a commit of workers-rs (pull request #1079, which includes #1078). The worker-build of crates.io (`cargo install worker-build`) has the same version number, 0.9.0, but does not emit the Renderer entrypoint. So `hermet` keeps its own: the first `hermet build`, `hermet dev` or `hermet deploy` installs that commit with Cargo under the cache folder (`$XDG_CACHE_HOME` or `~/.cache`, then `hermet/worker-build/<commit>/`; `%LOCALAPPDATA%` on Windows) and runs it from there. A worker-build on your `PATH` that is that same commit is used instead (nothing is installed); one that is not (the crates.io one, say) is passed over. `hermet check --deploy` installs nothing: before the first build it says, as a warning, that the build will. A build command in `cloudflare.rs` that names a path to a worker-build is run as written and checked as before (its version, and where it was installed from; a warning when that cannot be told). `hermet deploy --no-build` builds nothing, so it does not look at worker-build.
 
