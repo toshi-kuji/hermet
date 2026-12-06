@@ -637,6 +637,12 @@ Write styles in a `<style>` element in the HTML of the page or component they be
 ```
 
 - The build merges every `<style>` and `global.css` into one stylesheet, emitted as a single `<style>` in `{hermet:head}`. However many times a component is rendered, its CSS appears once.
+- **One file in place of the `<style>`: `[package.metadata.hermet] css = "external"`** in Cargo.toml (default `"inline"`). The same stylesheet goes into a content-hashed file, `/assets/site.<hash>.css`, and `{hermet:head}` links to it (`<link rel="stylesheet">` with the file's `integrity`). `'self'` is added to `style-src` in the CSP, in place of the stylesheet's hash.
+  - It is for a site with many generated pages. With the `<style>`, every generated file carries the whole stylesheet: on a test site of 468 generated pages with 18 KB of CSS, the pages were 19.7 MB with it and 11.1 MB with the file. A site's Service Worker then stores the CSS once, as a file the pages name, not once per page.
+  - The cost: on a first visit the first paint waits for one more file. For pages the Worker renders and caches, the `<style>` saves that request, which is why it is the default.
+  - Nothing in the CSS changes meaning in a file. The only `url(…)` a site's CSS can have is a font in `@font-face`, which the build has rewritten to the font's served path (`/static/fonts/…`), not a path relative to the page.
+  - With `font_css` (below), which decides whether the `@font-face` rules are split off: with `"inline"` they stay in the stylesheet, so they are in `/assets/site.<hash>.css`; with `"external"` or `"deferred"` they are in their own file as before, and the page links to both.
+  - In a render package of its own the setting goes in that package's Cargo.toml, as its templates and CSS are there; the render program writes the file with the pages. The check site `examples/search` is built this way.
 - Classes defined in a file's own CSS (local classes) are renamed per file, for example to `counter_1a2b3c`. The `class` attributes in the HTML are renamed to match, so they never collide with `.counter` in another file. Classes in `global.css` keep their names.
 - The cascade order is `@layer global, layout, components, pages`. Component and page rules beat `global.css` regardless of specificity. `!important` is allowed only in `global.css`.
 - Express state with `data-*` or `aria-*` and select on the attribute in CSS (`[data-open]`). Do not toggle classes from JS; the build renames them, so the selector would not match.
@@ -2111,16 +2117,16 @@ A site without the declaration can place a `/sw.js` of its own (its render progr
 **What is stored** is decided at build time, from the finished pages (after the render program and `assemble`, before the checks):
 
 - the generated pages under the scope;
-- the same-site files they name: the font CSS file (`font_css = "external"` or `"deferred"`) and the fonts of `@font-face`, images (`<img src>`, `srcset`, `<video poster>`), Client Island JS, the modules and the JS loaded later that the import map names, icons, and the web app manifest with its icons.
+- the same-site files they name: the site's CSS file (`css = "external"`), the font CSS file (`font_css = "external"` or `"deferred"`) and the fonts of `@font-face`, images (`<img src>`, `srcset`, `<video poster>`), Client Island JS, the modules and the JS loaded later that the import map names, icons, and the web app manifest with its icons.
 - Not stored: a page the Worker renders on request, a page outside the scope, audio and video, and a file a page only links to (`<a href="/report.pdf">`).
 
-`hermet build` says what it wrote: `Service Worker: /sw.js (scope /, version 2a4fb80b52ab28dc) stores 3 generated pages and 6 files they need`.
+`hermet build` says what it wrote: `Service Worker: /sw.js (scope /, version 2a4fb80b52ab28dc) stores 3 generated pages and 6 files they need: 21503 bytes (21.5 kB) before compression, downloaded at a first visit`. The size is the total of those pages and files as they are written; they are sent compressed, so a visitor downloads less (Cloudflare chooses the compression, so the build does not guess that number).
 
 **How a request is answered** once the Service Worker is installed:
 
 | Request | Answer |
 |---|---|
-| A file whose URL carries a hash of its contents (a file of `static/`, Client Island JS and modules, the font CSS file) | From the stored copy; from the network when there is none (a new page names new files) |
+| A file whose URL carries a hash of its contents (a file of `static/`, Client Island JS and modules, the site's CSS file, the font CSS file) | From the stored copy; from the network when there is none (a new page names new files) |
 | A stored page, or a stored file at a fixed URL (a file of `public/`, a file the render program placed) | From the network; from the stored copy only when the network cannot be reached |
 | Everything else | The network, untouched |
 
@@ -2136,7 +2142,7 @@ So online, everything except files that cannot change comes from the server as i
 
 **Registration and the policy.** Every page registers the Service Worker when it has loaded, generated or rendered on request, in the scope or not; being registered does not mean a page is stored. The policy of every page gets what registering needs: the hash of the registration script in `script-src` (a policy with `default-src` and no `script-src` gets a `script-src` with the words of `default-src` and the hash), `worker-src 'self'` (a `worker-src` the policy has already gets `'self'`, in place of `'none'`), and `trusted-types hermet-sw` in place of `trusted-types 'none'` (one Trusted Types policy, which passes `/sw.js` and nothing else). A render package of its own (`hermet_build::run_static`) needs nothing: static generation adds the script and the policy to the pages it wrote.
 
-**The scope** is `"/"` or a folder that starts and ends with `/` (`"/guide/"`). The browser keeps the Service Worker away from every URL outside it. Installation fetches every stored page and file, so the scope also decides how much a visitor downloads on the first visit. A scope with no generated page under it (a misspelled one, most likely) stops the build.
+**The scope** is `"/"` or a folder that starts and ends with `/` (`"/guide/"`). The browser keeps the Service Worker away from every URL outside it. Installation fetches every stored page and file, so the scope also decides how much a visitor downloads on the first visit: the build's line gives the size. On a site with many generated pages, [`css = "external"`](#styles-css) keeps the site's CSS out of every stored page. A scope with no generated page under it (a misspelled one, most likely) stops the build.
 
 **Changing or removing it.**
 

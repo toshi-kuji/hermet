@@ -273,8 +273,9 @@ pub struct Stored {
 /// What [`apply`] did, for the progress line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Applied {
-    /// A Service Worker of `scope` and `version` that stores this many pages and files
-    Stores { scope: String, version: String, pages: usize, files: usize },
+    /// A Service Worker of `scope` and `version` that stores this many pages and files. `bytes` is their total size as
+    /// written (before the compression they are sent with): what a first visit downloads into the cache
+    Stores { scope: String, version: String, pages: usize, files: usize, bytes: u64 },
     /// The Service Worker that removes itself
     Removes,
 }
@@ -282,9 +283,20 @@ pub enum Applied {
 impl Applied {
     pub fn line(&self) -> String {
         match self {
-            Applied::Stores { scope, version, pages, files } => format!("Service Worker: /sw.js (scope {scope}, version {version}) stores {pages} generated pages and {files} files they need"),
+            Applied::Stores { scope, version, pages, files, bytes } => {
+                format!("Service Worker: /sw.js (scope {scope}, version {version}) stores {pages} generated pages and {files} files they need: {} before compression, downloaded at a first visit", size_text(*bytes))
+            }
             Applied::Removes => "Service Worker: /sw.js removes the Service Worker registered before (ServiceWorker::removed)".to_string(),
         }
+    }
+}
+
+/// A size in bytes, with megabytes or kilobytes (of 1,000) beside it from 1 kB up: `19600000 bytes (19.6 MB)`.
+fn size_text(bytes: u64) -> String {
+    match bytes {
+        0..=999 => format!("{bytes} bytes"),
+        1_000..=999_999 => format!("{bytes} bytes ({:.1} kB)", bytes as f64 / 1e3),
+        _ => format!("{bytes} bytes ({:.1} MB)", bytes as f64 / 1e6),
     }
 }
 
@@ -341,8 +353,10 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     let mut stored = Stored::default();
     let mut needed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut hash_input = String::new();
+    let mut bytes = 0u64;
     for (url, html) in pages.iter().filter(|(url, _)| url.starts_with(scope.as_str())) {
         stored.pages.push(url.clone());
+        bytes += html.len() as u64;
         hash_input.push_str(&format!("page {url} {}\n", hex(&sha256(html.as_bytes()))));
         let mut wanted = page_files(url, html);
         while let Some(rel) = wanted.pop() {
@@ -366,6 +380,7 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
             needed.insert(rel, bytes);
         }
     }
+    bytes += needed.values().map(|b| b.len() as u64).sum::<u64>();
     for (rel, bytes) in &needed {
         let sum = hex(&sha256(bytes));
         // A hash in the name counts for a file the build wrote. One in the output was placed by the render program or the
@@ -383,7 +398,7 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     headers = with_version_header(&headers, &listed, &version);
     push_rule(&mut headers, &script_rule());
     fs::write(&headers_file, headers).map_err(|e| format!("cannot write _headers: {e}"))?;
-    Ok(Applied::Stores { scope: scope.clone(), version, pages: stored.pages.len(), files: stored.hashed.len() + stored.fixed.len() })
+    Ok(Applied::Stores { scope: scope.clone(), version, pages: stored.pages.len(), files: stored.hashed.len() + stored.fixed.len(), bytes })
 }
 
 /// The `_headers` rule of `/sw.js`: looked up again at every check for an update (so a new version and the removal
@@ -626,9 +641,14 @@ mod tests {
     fn static_generation_writes_the_service_worker() {
         let (out, public) = site("scope", CSP);
         let applied = apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
-        let Applied::Stores { scope, version, pages, files } = &applied else { panic!("{applied:?}") };
+        let Applied::Stores { scope, version, pages, files, bytes } = &applied else { panic!("{applied:?}") };
         assert_eq!((scope.as_str(), *pages, *files), ("/docs/", 2, 4), "{applied:?}");
-        assert!(applied.line().contains("scope /docs/") && applied.line().contains("2 generated pages and 4 files"), "{}", applied.line());
+        // The size: the two stored pages as written (with the registration) and the four files, before compression (Issue #127)
+        let on_disk = |dir: &Path, rel: &str| fs::metadata(dir.join(rel)).unwrap().len();
+        let total = on_disk(&out, "docs/a/index.html") + on_disk(&out, "docs/b/index.html") + ["static/fonts.0123456789abcdef.css", "static/fonts/x.0123456789abcdef.woff2", "static/img/a.0123456789abcdef.png", "logo.svg"].map(|f| on_disk(&public, f)).iter().sum::<u64>();
+        assert_eq!(*bytes, total);
+        assert!(applied.line().contains("scope /docs/") && applied.line().ends_with(&format!("stores 2 generated pages and 4 files they need: {total} bytes ({:.1} kB) before compression, downloaded at a first visit", total as f64 / 1e3)), "{}", applied.line());
+        assert_eq!([0, 999, 1_000, 15_071, 999_999, 1_000_000, 19_600_000].map(size_text), ["0 bytes", "999 bytes", "1000 bytes (1.0 kB)", "15071 bytes (15.1 kB)", "999999 bytes (1000.0 kB)", "1000000 bytes (1.0 MB)", "19600000 bytes (19.6 MB)"]);
         // /sw.js: the pages under the scope, the files they need (the font through the CSS file), by kind; not the page outside, not the missing file
         let js = fs::read_to_string(out.join("sw.js")).unwrap();
         assert!(js.contains(&format!("const VERSION = \"{version}\";")) && js.contains("const SCOPE = \"/docs/\";") && js.contains(r#"const PAGES = new Set(["/docs/a/","/docs/b/"]);"#), "{js}");
