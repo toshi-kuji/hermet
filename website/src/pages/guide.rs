@@ -149,7 +149,7 @@ mod tests {
         let full = llms_full().unwrap();
         let html: String = CHAPTERS.iter().map(|c| (c.body)().to_html()).collect();
         for c in &CHAPTERS {
-            assert_eq!(full.matches(&format!("\nSource: https://hermet.build/guide/{}\n", c.slug)).count(), 1, "{}", c.slug);
+            assert_eq!(full.matches(&format!("\nSource: [hermet.build/guide/{0}](<https://hermet.build/guide/{0}>)\n", c.slug)).count(), 1, "{}", c.slug);
         }
         assert_eq!(full.lines().filter(|line| line.starts_with("## ")).count(), CHAPTERS.len());
         // A fence opens and closes: two lines per sample (none of the samples holds a fence itself)

@@ -145,7 +145,7 @@ On 2026-12-03, Chrome 158, Firefox 160 and 161, and Safari 27.2 were driven thro
 
 - The two candidates did not differ in any browser. The one chosen is Static Assets' own default, and it says the response is not per-user.
 - In Firefox, Back to the first page of the session showed the browser's copy without a request, and was not a restore from the back-forward cache (`pageshow` with `persisted` false); Forward was one. A page without any `Cache-Control` did the same, so this is not an effect of the value.
-- The same Back and Forward on https://hermet.build as it was served that day (`private, no-store`): Chrome restored both pages from the back-forward cache; Firefox and Safari downloaded both again in full.
+- The same Back and Forward on [hermet.build](https://hermet.build) as it was served that day (`private, no-store`): Chrome restored both pages from the back-forward cache; Firefox and Safari downloaded both again in full.
 - Static Assets answers a conditional request for a generated page with 304: `GET https://hermet.build/` with `If-None-Match` set to the page's `ETag` (also in its weak form) gave 304, and another value gave 200 (2026-12-03).
 
 Not checked: Safari on an iPhone, and the new value on real Cloudflare delivery (it is the value Static Assets already gives the other files of a site).

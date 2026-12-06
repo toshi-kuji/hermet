@@ -21,7 +21,7 @@ pub fn full(intro: &str, sections: &[Section]) -> Result<String, String> {
     let mut out = format!("{}\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n", intro.trim_end());
     for section in sections {
         let body = markdown(&section.html, &section.path).map_err(|why| format!("{}: {why}", section.path))?;
-        out.push_str(&format!("\n## {}\n\nSource: {ORIGIN}{}\n\n{body}\n", text(section.title), section.path));
+        out.push_str(&format!("\n## {}\n\nSource: [{host}{path}](<{ORIGIN}{path}>)\n\n{body}\n", text(section.title), host = ORIGIN.trim_start_matches("https://"), path = section.path));
     }
     Ok(out)
 }
@@ -476,7 +476,7 @@ mod tests {
         let sections = [Section { title: "First [one]", path: "/guide/a".to_string(), html: "<p>Text.</p>".to_string() }];
         assert_eq!(
             full(intro, &sections).unwrap(),
-            "# Site\n\n> Summary.\n\nNote.\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n\n## First \\[one\\]\n\nSource: https://hermet.build/guide/a\n\nText.\n"
+            "# Site\n\n> Summary.\n\nNote.\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n\n## First \\[one\\]\n\nSource: [hermet.build/guide/a](<https://hermet.build/guide/a>)\n\nText.\n"
         );
         let broken = [Section { title: "B", path: "/guide/b".to_string(), html: "<br>".to_string() }];
         assert!(full(intro, &broken).unwrap_err().starts_with("/guide/b: <br>"));
