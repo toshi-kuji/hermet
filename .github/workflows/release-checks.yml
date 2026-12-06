@@ -10,8 +10,11 @@ name: Release checks
 #
 # When the checks run. The workflow starts for a pull request that changes a crate's or the website's Cargo.toml (the
 # version is there), or the checks themselves. The job then looks at what the pull request changes:
-#   - the version in crates/hermet-cli/Cargo.toml is not the one of the pull request's base: all the checks run;
-#   - the version is the same and the script or one of the two workflows changed: the checks run, so that a change to
+#   - a version changes in any of those manifests (a package's own, or where one crate names another): the checks
+#     run. The one for the tag runs when the version in crates/hermet-cli/Cargo.toml, the version of the release,
+#     is among them; a pull request that sets the version elsewhere and leaves that file out is stopped by the
+#     check of the places;
+#   - no version changes and the script or one of the two workflows changed: the checks run, so that a change to
 #     them is tried, except the one for the tag (the version is the released one, and its tag exists);
 #   - neither (a dependency was added to a crate, say): nothing runs, and the job says so.
 # A manual run (workflow_dispatch, on any branch) runs the checks except the one for the tag.
@@ -56,17 +59,33 @@ jobs:
             echo "A manual run: the checks run for $version, except the one for the tag."
             echo "run=yes" >> "$GITHUB_OUTPUT"; echo "tag=no" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          # The version of the base, read the way the script reads it (a base without the file has none)
-          base=$(git show HEAD^1:crates/hermet-cli/Cargo.toml 2>/dev/null | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1)
-          if [ "v$base" != "$version" ]; then
-            echo "The version changes from ${base:-none} to ${version#v}: all the checks run."
-            echo "run=yes" >> "$GITHUB_OUTPUT"; echo "tag=yes" >> "$GITHUB_OUTPUT"; exit 0
+          # The lines that carry the version, in every manifest: the package's own, and where one crate names another
+          # (version = "=X.Y.Z"). Compared with the base, so that a pull request that sets the version in some
+          # manifests and leaves out another (crates/hermet-cli among them) is checked, not passed over
+          version_lines() { grep -E '^version = "|version = "=[0-9]' || true; }
+          changed=""
+          for manifest in crates/*/Cargo.toml website/Cargo.toml; do
+            before=$(git show "HEAD^1:$manifest" 2>/dev/null | version_lines)
+            if [ "$before" != "$(version_lines < "$manifest")" ]; then
+              changed="$changed $manifest"
+            fi
+          done
+          if [ -n "$changed" ]; then
+            echo "The version changes in:$changed"
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+            # The tag is asked for when the version of the release itself changes. When only other manifests
+            # changed, it is still the released one: `places` below names what was left behind
+            case " $changed " in
+              *" crates/hermet-cli/Cargo.toml "*) echo "tag=yes" >> "$GITHUB_OUTPUT" ;;
+              *) echo "tag=no" >> "$GITHUB_OUTPUT" ;;
+            esac
+            exit 0
           fi
           if ! git diff --quiet HEAD^1 HEAD -- .github/scripts/release-checks.sh .github/workflows/release-checks.yml .github/workflows/release.yml; then
-            echo "The version stays ${version#v} and the checks themselves change: they run, except the one for the tag."
+            echo "No version changes (${version#v}) and the checks themselves change: they run, except the one for the tag."
             echo "run=yes" >> "$GITHUB_OUTPUT"; echo "tag=no" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          echo "The version stays ${version#v} and the checks do not change: nothing to check."
+          echo "No version changes (${version#v}) and the checks do not change: nothing to check."
           echo "run=no" >> "$GITHUB_OUTPUT"; echo "tag=no" >> "$GITHUB_OUTPUT"
       - name: The tag does not exist yet
         if: steps.what.outputs.tag == 'yes'
