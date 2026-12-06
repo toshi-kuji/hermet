@@ -4,16 +4,20 @@
 //! It does not try to interpret and sanitize. It only accepts a narrow syntax that Hermet and browsers read the same way.
 //!
 //! - Tags: only those used in body text (the list below). Attributes: only those allowed for each tag
-//! - `id` must start with `c-` (so it cannot collide with names the page's JS uses; prevents DOM clobbering)
-//! - `href`: same-site path, https with a host name, or `#c-…` only. The only character reference allowed in it is `&amp;` (query separator)
+//! - `id` must start with `c-`: the prefix is reserved for this content, and the site's templates and Client Islands use
+//!   other ids, so an id here is not one the page's JS looks for (DOM clobbering). After the
+//!   prefix: letters and digits of any script, and `-` `_` `.` `:` (a heading id in Japanese, a footnote id such as `c-fn:1`)
+//! - `href`: same-site path, https with a host name, or `#c-…` only (`#` and an allowed `id`). The only character reference
+//!   allowed in it is `&amp;` (query separator)
+//! - `<img>`: `src` is a same-site path, and `alt` is required
 //! - Attributes are quoted with `"`. End tags are required. Only nesting that browsers do not rearrange is allowed
 //! - Comments, `<!`, `<?`, unknown tags such as `<svg>`, unquoted attributes, and unknown character references are rejected as unreadable
 
 /// Tags with no content.
-const VOID: &[&str] = &["br", "hr"];
+const VOID: &[&str] = &["br", "hr", "img"];
 /// Phrasing tags (their content must also be phrasing tags only).
 const PHRASING: &[&str] = &[
-    "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "ins", "mark", "q", "ruby", "rp", "rt", "s", "small", "span",
+    "a", "abbr", "b", "br", "cite", "code", "del", "em", "i", "img", "ins", "mark", "q", "ruby", "rp", "rt", "s", "small", "span",
     "strong", "sub", "sup", "time", "u",
 ];
 /// Tags whose content can only be phrasing tags.
@@ -47,16 +51,20 @@ const CHILDREN: &[(&str, &[&str])] = &[
     ("tfoot", &["tr"]),
     ("tr", &["td", "th"]),
 ];
-/// Attributes allowed on every tag.
-const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title"];
+/// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
+const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label"];
 /// Attributes allowed per tag.
 const TAG_ATTRS: &[(&str, &[&str])] = &[
     ("a", &["href"]),
+    ("img", &["src", "alt", "width", "height"]),
     ("td", &["colspan", "rowspan"]),
     ("th", &["colspan", "rowspan", "scope"]),
     ("ol", &["start"]),
     ("time", &["datetime"]),
 ];
+/// Attributes a tag must have. An `<img>` without `src` shows nothing, and one without `alt` gives a screen reader the
+/// file's name (a decorative image says so with `alt=""`).
+const REQUIRED_ATTRS: &[(&str, &[&str])] = &[("img", &["src", "alt"])];
 /// Character references allowed in text and attribute values. `&#34;` is the same `"` as `&quot;` (Go's standard escaping writes it this way: fhl, goldmark, Hugo, etc.
 /// Added 2026-11-21). `href`, `id`, and `class` follow their own rules instead of this list
 const ENTITIES: &[&str] = &["&amp;", "&lt;", "&gt;", "&quot;", "&#34;", "&#39;", "&nbsp;"];
@@ -71,6 +79,8 @@ fn allowed_attr(tag: &str, attr: &str) -> bool {
 
 /// Whether a URL is allowed in `href`: a same-site path (starts with `/`, not `//`), https with a host name, or `#c-…`.
 /// Allowed characters are alphanumerics, `-._~:/?#@!$'()*+,;=%`, and `&amp;` as a query separator (no whitespace, no `\`).
+/// `#c-…` is `#` and an `id` this check allows ([`id_ok`]), so a link on the page can name every `id` on it: its characters
+/// are the `id`'s, not the ones above (2026-12-06, Issue #128).
 ///
 /// Only `&amp;` is decoded back to `&` before checking (we check the value the browser sees after decoding). Other character references (`&#47;` etc.)
 /// and a bare `&` not written as `&amp;` are rejected. Since only `&` is decoded, a `/` or `:` cannot appear from a character reference
@@ -79,6 +89,10 @@ pub fn trusted_href_ok(v: &str) -> bool {
     // `&` may only be written as `&amp;`
     if v.match_indices('&').any(|(i, _)| !v[i..].starts_with("&amp;")) {
         return false;
+    }
+    // A link to a place on the same page: the id, as it is written there (no character reference: & is not in an id)
+    if let Some(frag) = v.strip_prefix('#') {
+        return id_ok(frag);
     }
     let decoded = v.replace("&amp;", "&");
     let v = decoded.as_str();
@@ -90,23 +104,34 @@ pub fn trusted_href_ok(v: &str) -> bool {
         let host = rest.split(['/', '?', '#']).next().unwrap_or("");
         return !host.is_empty() && host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.' || c == b'-') && !host.starts_with('.') && host.contains('.');
     }
-    if let Some(frag) = v.strip_prefix('#') {
-        return id_ok(frag);
-    }
     // Starting with / and not // means a same-site path, which cannot be a scheme. : is allowed in a path or query
     // (/articles/2026:01, /search?time=12:00. Fixed 2026-11-18. Before that, : was rejected and pages with such links returned 500)
     v.starts_with('/') && !v.starts_with("//")
 }
 
+/// Whether a URL is allowed in `<img src>`: a same-site path, by the rules of [`trusted_href_ok`]. The page's policy
+/// loads images from the site alone (`img-src 'self'`), so another site's image would not show.
+fn trusted_src_ok(v: &str) -> bool {
+    v.starts_with('/') && trusted_href_ok(v)
+}
+
+/// An `id`: `c-`, then letters and digits of any script and `-` `_` `.` `:`. The prefix is reserved for this content
+/// whatever follows it: the site's templates and Client Islands use other ids (nothing checks that they do). None of
+/// the characters ends an attribute value or starts a character reference, and none is whitespace (an `id` with
+/// whitespace cannot be linked to).
+///
+/// Until 2026-12-06 the rest was lowercase ASCII letters, digits and `-`. A heading id made from a heading in another
+/// script (`c-ストレージが2種類あった理由`) and a footnote id as goldmark writes it (`c-fn:1`) did not pass (Issue #128).
 fn id_ok(v: &str) -> bool {
-    v.len() > 2 && v.starts_with("c-") && v.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    v.strip_prefix("c-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')))
 }
 
 fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
     match attr {
         "href" => trusted_href_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} href> URL must be a same-site path, https, or #c-… (the only character reference is &amp;; no whitespace): {v}")),
-        "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c- and contain only lowercase letters, digits, and -: {v}")),
-        "colspan" | "rowspan" | "start" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
+        "src" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} src> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {v}")),
+        "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c- and continue with letters, digits, - _ . or : only: {v}")),
+        "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
         "scope" => matches!(v, "row" | "col").then_some(()).ok_or_else(|| "scope must be row or col".to_string()),
         "class" => v.split(' ').all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(()).ok_or_else(|| format!("class must be names of alphanumerics, -, and _ separated by single spaces: {v}")),
         _ => text_ok(v, true),
@@ -221,6 +246,11 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
             attrs.push(attr.to_string());
             j = v_start + len + 1;
         }
+        if let Some((_, required)) = REQUIRED_ATTRS.iter().find(|(t, _)| *t == name) {
+            if let Some(missing) = required.iter().find(|r| !attrs.iter().any(|a| a == *r)) {
+                return Err(format!("<{name}> must have the {missing} attribute"));
+            }
+        }
         // Nesting rules
         let parent = stack.last().map(String::as_str);
         if let Some((_, parents)) = PARENT.iter().find(|(t, _)| *t == name) {
@@ -307,6 +337,13 @@ mod tests {
             "<p><ruby>漢<rt>かん</rt></ruby></p>",
             "<a href=\"https://elaws.e-gov.go.jp/document?lawid=129AC0000000089\">e-Gov</a>",
             "<a href=\"#c-art-2\">下へ</a>",
+            // An id in another script, and a footnote id with a colon; the link to each (Issue #128)
+            "<h2 id=\"c-1721-ストレージが2種類あった理由\">1.7.2.1</h2><p><a href=\"#c-1721-ストレージが2種類あった理由\">上へ</a></p>",
+            "<p>本文<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" class=\"footnote-ref\">1</a></sup></p><section aria-label=\"Footnotes\"><ol><li id=\"c-fn:1\"><p>脚注 <a href=\"#c-fnref:1\">戻る</a></p></li></ol></section>",
+            "<p id=\"c-Section_2.1\">a</p>",
+            "<p><img src=\"/img/fig1.png\" alt=\"図1 構成\" title=\"構成図\" width=\"640\" height=\"480\"></p>",
+            "<figure><img src=\"/img/a.png?v=1&amp;w=2\" alt=\"\"><figcaption>図</figcaption></figure>",
+            "<a href=\"/x\"><img src=\"/x.png\" alt=\"x\"></a>",
             // &#34; is the same " as &quot; (the form Go's standard escaping uses; code blocks in fhl output)
             "<pre class=\"highlight\"><code class=\"language-toml\"><span class=\"s2\">&#34;tcp-socket&#34;</span></code></pre>",
             "<p title=\"a &#34;b&#34;\">x</p>",
@@ -333,7 +370,39 @@ mod tests {
             "<a href=\"data:text/html,x\">x</a>",
             "<a href='/x'>x</a>",
             "<a href=/x>x</a>",
+            // <img>: src and alt are required; src is a same-site path
             "<img src=\"/x\">",
+            "<img alt=\"x\">",
+            "<img src=\"https://example.com/x.png\" alt=\"x\">",
+            "<img src=\"//evil.example/x.png\" alt=\"x\">",
+            "<img src=\"img/x.png\" alt=\"x\">",
+            "<img src=\"#c-x\" alt=\"x\">",
+            "<img src=\"data:image/png;base64,AAAA\" alt=\"x\">",
+            "<img src=\"/x.png\" alt=\"x\" width=\"10px\">",
+            "<img src=\"/x.png\" alt=\"x\" onerror=\"x\">",
+            "<img src=\"/x.png\" alt=\"x\" srcset=\"/y.png 2x\">",
+            "<img src=\"/x.png\" alt=\"x\"></img>",
+            "<ul><img src=\"/x.png\" alt=\"x\"></ul>",
+            // An id needs the prefix, whatever follows; no whitespace, quote, <, >, & or % in it
+            "<p id=\"見出し\">a</p>",
+            "<p id=\"fn:1\">a</p>",
+            "<p id=\"c-a b\">a</p>",
+            "<p id=\"c-a\u{3000}b\">a</p>",
+            "<p id=\"c-a&amp;b\">a</p>",
+            "<p id=\"c-a'b\">a</p>",
+            "<p id=\"c-a>b\">a</p>",
+            "<p id=\"c-%E3%81%82\">a</p>",
+            "<p id=\"c-a\u{200d}b\">a</p>",
+            "<a href=\"#fn:1\">x</a>",
+            "<a href=\"#見出し\">x</a>",
+            "<a href=\"#c-a b\">x</a>",
+            "<a href=\"#\">x</a>",
+            // Another script is for #c-… alone: a path and a host name stay ASCII
+            "<a href=\"/記事\">x</a>",
+            "<a href=\"https://例え.jp/\">x</a>",
+            "<p aria-label=\"<x>\">a</p>",
+            "<p aria-hidden=\"true\">a</p>",
+            "<p role=\"note\">a</p>",
             "<svg><script>x</script></svg>",
             "<math></math>",
             "<!-- c -->",

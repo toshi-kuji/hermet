@@ -71,7 +71,7 @@ pub struct Generated {
 
 pub use hermet_syntax::ElementScript;
 #[cfg(not(target_arch = "wasm32"))]
-pub use prerender::built_modules;
+pub use prerender::{built_html, built_modules};
 
 static HEAD: OnceLock<&'static str> = OnceLock::new();
 

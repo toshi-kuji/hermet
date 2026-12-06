@@ -287,15 +287,16 @@ impl TextValue for Markup {
 
 /// Trusted HTML (plan 10.3, D29). Inserted into element content without escaping.
 ///
-/// Only `Shared` can create it (columns read from the shared-data D1). Every creation runs the allow-list check
-/// (`hermet_syntax::check_trusted_html`); if it fails, nothing is created. It cannot be created from `Deps`, `Session`, forms, or APIs.
+/// In a Worker, only `Shared` can create it (a column read from the shared-data D1, or a value of a shared-data KV). At
+/// build time, a render program creates it from HTML it has made (`hermet::built_html`, which the Worker's Wasm does not have).
+/// Every creation runs the allow-list check (`hermet_syntax::check_trusted_html`); if it fails, nothing is created.
+/// It cannot be created from `Deps`, `Session`, forms, or APIs.
 /// It cannot be inserted into attribute values (it does not implement `AttrValue`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedHtml(String);
 
 impl TrustedHtml {
-    /// Checks and creates. Only called inside Hermet (`Shared`).
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    /// Checks and creates. Only called inside Hermet (`Shared`, and `built_html` at build time).
     pub(crate) fn checked(html: String) -> Result<TrustedHtml, String> {
         hermet_syntax::check_trusted_html(&html)?;
         Ok(TrustedHtml(html))

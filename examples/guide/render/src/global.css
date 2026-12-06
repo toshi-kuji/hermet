@@ -10,7 +10,7 @@ th, td { border: 1px solid #d9d6ce; padding: 4px 8px; text-align: left; }
  * color theme of fhl code blocks: default, both (--theme both:default)
  * Light colors, switched to dark ones when the viewer's device prefers dark (prefers-color-scheme).
  * The colors are collected in the CSS variables of :root (--highlight-*); change the values to change the colors.
- * A code block is <pre class="highlight" data-lang="language name"><code class="language-language name">, and tokens are <span> elements with short class names.
+ * A code block is <pre class="highlight"><code class="language-language name"> (the render program drops the data-lang fhl writes on <pre>), and tokens are <span> elements with short class names.
  */
 :root {
   --highlight-background: #f7fbfd; /* code block background */
