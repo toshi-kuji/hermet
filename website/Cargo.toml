@@ -1,6 +1,6 @@
 [package]
 name = "hermet-website"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 publish = false
 description = "The Hermet website, built with Hermet: the landing page, generated at build time (static generation) with its Client Islands"
