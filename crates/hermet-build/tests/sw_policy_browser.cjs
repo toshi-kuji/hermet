@@ -5,7 +5,9 @@
 // a module script after it, as a Client Island's is. A module runs before `load`, which is when the Service Worker is
 // registered. The module tries to create a policy named hermet-sw:
 //   - it must be refused (the name is taken), in a page with navigator.serviceWorker and in one without it;
-//   - Hermet's own policy passes /sw.js and nothing else, and the registration is still asked for at load.
+//   - Hermet's own policy passes /sw.js and nothing else, and the registration made at load succeeds: the Service
+//     Worker becomes active, with /sw.js as its script and / as its scope, and the page reports no error or warning
+//     (the script's own .catch writes a warning when register() is refused).
 // Before 2026-12-06 the policy was created inside the load listener, and only with navigator.serviceWorker: the module
 // got the name, and Hermet's createPolicy then threw.
 //
@@ -46,13 +48,27 @@ server.listen(0, "127.0.0.1", async () => {
   try {
     {
       const p = await (await browser.newContext()).newPage();
+      const said = [];
+      p.on("pageerror", (e) => said.push("pageerror: " + e.message));
+      p.on("console", (m) => { if (m.type() === "warning" || m.type() === "error") said.push(m.type() + ": " + m.text()); });
       await p.goto(base + "/with", { waitUntil: "load" });
       const taken = await p.evaluate(() => window.taken);
       check("a module of the site cannot create the policy hermet-sw: the name is Hermet's before it runs", taken === "refused", { taken });
       const html = await p.evaluate(() => { try { document.body.innerHTML = "<b>y</b>"; return "assigned"; } catch { return "refused"; } });
       check("a string is still refused by innerHTML", html === "refused", { html });
-      for (let i = 0; i < 50 && registered.length === 0; i++) await p.waitForTimeout(100);
-      check("the Service Worker is still registered at load, through Hermet's policy", registered.length > 0, { registered });
+      // A request for /sw.js alone would only show that the browser began: the registration is done when the Service
+      // Worker is active. In a fresh context nothing was registered before, so the active one is this page's
+      const reg = await p.evaluate(() => Promise.race([
+        navigator.serviceWorker.ready.then((r) => ({ script: new URL(r.active.scriptURL).pathname, scope: new URL(r.scope).pathname })),
+        new Promise((done) => setTimeout(() => done({ timeout: true }), 10000)),
+      ]));
+      check("the Service Worker is registered at load, through Hermet's policy: active, /sw.js, scope /", reg.script === "/sw.js" && reg.scope === "/" && registered.length > 0, { reg, registered });
+      // No exception left uncaught, and no warning from the script's .catch. The two refusals this test asks for (the
+      // module's createPolicy and the innerHTML above) are caught in the page; Chromium reports each as a console
+      // error of the policy all the same, and those are expected
+      const failed = said.filter((line) => line.startsWith("pageerror") || line.includes("Service Worker registration failed"));
+      const refusals = said.filter((line) => !failed.includes(line));
+      check("no uncaught error in the page, and no warning that the registration failed", failed.length === 0 && refusals.every((line) => /TrustedTypePolicy|TrustedHTML/.test(line)), { said });
     }
     {
       const p = await (await browser.newContext()).newPage();

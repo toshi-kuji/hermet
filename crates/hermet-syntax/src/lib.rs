@@ -455,6 +455,51 @@ pub fn insert_canonical(html: &str, url: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// Writes an inline script into a page's rendered HTML: `<script>{script}</script>` as the last thing in `<head>`.
+/// `Ok(None)` when the head already has it, as a script the browser runs.
+///
+/// The document is read as [`insert_canonical`] reads it: comments, the inside of `<style>`, `<script>` and
+/// `<template>`, and attribute values are not tags. So a `</head>` written in a comment does not end the head, and the
+/// script's text in a comment, in an attribute value or inside a `<template>` is not the script.
+/// - "The head already has it": a `<script>` element of the head whose content is `script`, byte for byte, and that
+///   the browser runs while it reads the head (no `src`, no `nomodule`, and no `type` or the type of JavaScript; a
+///   module runs later, so it does not count). The content is read from the HTML itself: the masked copy has the
+///   inside of every `<script>` blanked.
+/// - `Err`, with the reason, for a document without `<head>…</head>`: there is nowhere to write it.
+pub fn insert_head_script(html: &str, script: &str) -> Result<Option<String>, String> {
+    let lower = mask_html(html, true, true).to_ascii_lowercase();
+    let head = find_tag(&lower, "<head", 0).and_then(|open| Some((open, find_tag(&lower, "</head", open)?)));
+    let Some((open, close)) = head else {
+        return Err("the page has no <head>…</head>".into());
+    };
+    let mut from = open;
+    while let Some(tag) = find_tag(&lower, "<script", from).filter(|tag| *tag < close) {
+        // Attribute values are blanked in the copy, so the first > is the end of the start tag
+        let Some(body) = lower[tag..].find('>').map(|e| tag + e + 1) else { break };
+        let end = find_tag(&lower, "</script", body).unwrap_or(lower.len());
+        if &html[body..end] == script && runs_in_head(&html[tag..body]) {
+            return Ok(None);
+        }
+        from = end.max(body);
+    }
+    let mut out = String::with_capacity(html.len() + script.len() + 17);
+    out.push_str(&html[..close]);
+    out.push_str("<script>");
+    out.push_str(script);
+    out.push_str("</script>");
+    out.push_str(&html[close..]);
+    Ok(Some(out))
+}
+
+/// Whether the browser runs an inline script with this start tag where it stands, while it reads the document: a
+/// classic script. Not one with `src` (its content is not run), `nomodule` (a browser with modules skips it), or a
+/// `type` that is not JavaScript's (a module runs after the document is read; any other type is data).
+fn runs_in_head(start_tag: &str) -> bool {
+    let Some(el) = prerender::scan(start_tag).into_iter().next() else { return false };
+    let attr = |name: &str| el.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.trim().to_ascii_lowercase());
+    attr("src").is_none() && attr("nomodule").is_none() && attr("type").is_none_or(|t| matches!(t.as_str(), "" | "text/javascript" | "application/javascript"))
+}
+
 /// `s` with the five characters that end text or an attribute value written as references (`apos`: how `'` is written).
 fn escape_xml(s: &str, apos: &str, out: &mut String) {
     for c in s.chars() {
@@ -1613,6 +1658,54 @@ mod tests {
         assert!(out.ends_with("<title>a</title><link rel=\"canonical\" href=\"https://example.com/\"></head><body>"), "{out}");
         // A link after the template is the document's
         assert!(insert_canonical("<html><head><template><p>x</p></template><link rel=canonical href=/x></head><body>", "https://example.com/").is_err());
+    }
+
+    #[test]
+    fn a_head_script_goes_last_in_head_once() {
+        const JS: &str = "{const u=\"/sw.js\";go(u)}";
+        let tag = format!("<script>{JS}</script>");
+        let once = |html: &str| insert_head_script(html, JS).unwrap().unwrap_or_else(|| panic!("already there: {html}"));
+        // Written twice, the second pass changes nothing; the first one wrote it once, before the head's own end tag
+        let twice = |html: &str, expected: &str| {
+            let out = once(html);
+            assert_eq!(out, expected, "{html}");
+            assert_eq!(insert_head_script(&out, JS), Ok(None), "{html}");
+        };
+        twice("<!doctype html><html><head><title>a</title></HEAD><body><p>x</p>", &format!("<!doctype html><html><head><title>a</title>{tag}</HEAD><body><p>x</p>"));
+        // </head> in a comment, a script, a style, an attribute value or a <template> is not the end of <head>
+        // (2026-12-06: the search was one for the text, and a page with it in a comment got the script inside the comment)
+        for inert in ["<!-- </head> -->", "<script>var a = '</head>';</script>", "<style>a::after{content:'</head>'}</style>", "<meta name=\"description\" content=\"</head>\">", "<template></head></template>"] {
+            twice(&format!("<html><head>{inert}<title>a</title></head><body><header></header>"), &format!("<html><head>{inert}<title>a</title>{tag}</head><body><header></header>"));
+        }
+        // The script's text where the browser does not run it is not the script: the page still gets one that runs,
+        // once, and what it had is left as it was
+        let not_run = [
+            format!("<!-- {tag} -->"),
+            format!("<meta name=\"description\" content=\"{}\">", tag.replace('"', "&quot;")),
+            format!("<meta name=description content='{tag}'>"),
+            format!("<template>{tag}</template>"),
+            format!("<script type=\"text/plain\">{JS}</script>"),
+            format!("<script type=\"module\">{JS}</script>"),
+            format!("<script nomodule>{JS}</script>"),
+            format!("<script src=\"/a.js\">{JS}</script>"),
+            format!("<script>{JS};</script>"),
+            format!("<script> {JS}</script>"),
+            format!("<style>{tag}</style>"),
+        ];
+        for inert in &not_run {
+            twice(&format!("<html><head>{inert}</head><body>"), &format!("<html><head>{inert}{tag}</head><body>"));
+        }
+        // In <body> it runs too late to count
+        twice(&format!("<html><head></head><body>{tag}"), &format!("<html><head>{tag}</head><body>{tag}"));
+        // The forms the browser runs while it reads the head
+        for runs in [tag.clone(), format!("<SCRIPT>{JS}</SCRIPT>"), format!("<script type=\"text/javascript\">{JS}</script>"), format!("<script type=''>{JS}</script >"), format!("<script nonce=\"abc\" >{JS}</script>")] {
+            for around in ["{}", "<!-- </head> -->{}<title>a</title>", "<template>x</template>{}", "<script>a()</script>{}<script>b()</script>"] {
+                let page = format!("<html><head>{}</head><body>", around.replace("{}", &runs));
+                assert_eq!(insert_head_script(&page, JS), Ok(None), "{page}");
+            }
+        }
+        assert!(insert_head_script("<p>a fragment</p>", JS).unwrap_err().contains("no <head>"));
+        assert!(insert_head_script("<html><head><!-- </head> --><body>", JS).unwrap_err().contains("no <head>"));
     }
 
     #[test]
