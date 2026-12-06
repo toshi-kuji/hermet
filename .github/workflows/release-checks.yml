@@ -1,0 +1,86 @@
+name: Release checks
+
+# On a pull request that changes the version: the checks the Release workflow (release.yml) runs before it makes the
+# tag, from the same script (.github/scripts/release-checks.sh). A place left at the old version, a lock file that does
+# not match, a crate that cannot be packaged or a version whose tag exists already shows here, before the merge, and
+# not when the release is run on main and stops.
+#
+# Nothing is released or published here, and no secret is used: the check that the crates.io token is set stays in
+# the Release workflow. Merging the pull request does not release either; the Release workflow is run by hand on main.
+#
+# When the checks run. The workflow starts for a pull request that changes a crate's or the website's Cargo.toml (the
+# version is there), or the checks themselves. The job then looks at what the pull request changes:
+#   - the version in crates/hermet-cli/Cargo.toml is not the one of the pull request's base: all the checks run;
+#   - the version is the same and the script or one of the two workflows changed: the checks run, so that a change to
+#     them is tried, except the one for the tag (the version is the released one, and its tag exists);
+#   - neither (a dependency was added to a crate, say): nothing runs, and the job says so.
+# A manual run (workflow_dispatch, on any branch) runs the checks except the one for the tag.
+on:
+  pull_request:
+    paths:
+      - "crates/*/Cargo.toml"
+      - "website/Cargo.toml"
+      - ".github/scripts/release-checks.sh"
+      - ".github/workflows/release-checks.yml"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# As in CI: a newer commit cancels the run of the commit before it; a run that is run again, and a manual run, get a
+# group of their own
+concurrency:
+  group: release-checks-${{ github.event_name }}-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  checks:
+    name: The checks of a release, before the merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # A pull request is checked out as its merge with the base: the commit before it is the base
+          fetch-depth: 2
+      - name: What the pull request changes
+        id: what
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          version=$(bash .github/scripts/release-checks.sh version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" != pull_request ]; then
+            echo "A manual run: the checks run for $version, except the one for the tag."
+            echo "run=yes" >> "$GITHUB_OUTPUT"; echo "tag=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # The version of the base, read the way the script reads it (a base without the file has none)
+          base=$(git show HEAD^1:crates/hermet-cli/Cargo.toml 2>/dev/null | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1)
+          if [ "v$base" != "$version" ]; then
+            echo "The version changes from ${base:-none} to ${version#v}: all the checks run."
+            echo "run=yes" >> "$GITHUB_OUTPUT"; echo "tag=yes" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! git diff --quiet HEAD^1 HEAD -- .github/scripts/release-checks.sh .github/workflows/release-checks.yml .github/workflows/release.yml; then
+            echo "The version stays ${version#v} and the checks themselves change: they run, except the one for the tag."
+            echo "run=yes" >> "$GITHUB_OUTPUT"; echo "tag=no" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "The version stays ${version#v} and the checks do not change: nothing to check."
+          echo "run=no" >> "$GITHUB_OUTPUT"; echo "tag=no" >> "$GITHUB_OUTPUT"
+      - name: The tag does not exist yet
+        if: steps.what.outputs.tag == 'yes'
+        env:
+          VERSION: ${{ steps.what.outputs.version }}
+        run: bash .github/scripts/release-checks.sh tag "$VERSION"
+      - name: Every place that names the version names this one
+        if: steps.what.outputs.run == 'yes'
+        env:
+          VERSION: ${{ steps.what.outputs.version }}
+        run: bash .github/scripts/release-checks.sh places "$VERSION"
+      - name: The lock files match the crates
+        if: steps.what.outputs.run == 'yes'
+        run: bash .github/scripts/release-checks.sh locks
+      - name: The crates can be packaged
+        if: steps.what.outputs.run == 'yes'
+        run: bash .github/scripts/release-checks.sh package

@@ -1,24 +1,29 @@
 name: Release steps
 
-# The one check a change to the Release workflow needs: .github/scripts/publish-crates.test.sh reads release.yml for the
+# The checks a change to the Release workflow needs. .github/scripts/publish-crates.test.sh reads release.yml for the
 # order of the eight steps that publish the crates, and for which of them get the crates.io token.
+# .github/scripts/release-checks.test.sh reads release.yml and release-checks.yml for the checks before the tag (both
+# run the same ones, in the release before the tag; the pull request's workflow uses no secret), and tries the script
+# on copies of the files that name the version.
 #
 # It is a workflow of its own so that a pull request that changes release.yml alone (a step, or a line of its comment)
-# runs this, in well under a minute, and not the three jobs of CI (2026-12-05: a comment changed there ran them all,
-# about ten minutes, for a test of a few seconds). The test needs bash, curl and python3 and builds nothing.
+# runs these, in well under a minute, and not the three jobs of CI (2026-12-05: a comment changed there ran them all,
+# about ten minutes, for a test of a few seconds). The tests need bash, curl and python3 and build nothing.
 #
-# CI runs the same test in its `test` job, for a change to the script or to the test itself (ci.yml starts for those,
-# as for any file that is not documentation). A pull request that changes release.yml and code runs it in both.
+# CI runs the same tests in its `test` job, for a change to a script or to a test itself (ci.yml starts for those,
+# as for any file that is not documentation). A pull request that changes release.yml and code runs them in both.
 on:
   push:
     branches: [main]
     paths:
       - ".github/workflows/release.yml"
       - ".github/workflows/release-steps.yml"
+      - ".github/workflows/release-checks.yml"
   pull_request:
     paths:
       - ".github/workflows/release.yml"
       - ".github/workflows/release-steps.yml"
+      - ".github/workflows/release-checks.yml"
   workflow_dispatch:
 
 permissions:
@@ -41,3 +46,5 @@ jobs:
           persist-credentials: false
       - name: The script that publishes the crates at a release (against a stand-in for crates.io and for cargo)
         run: bash .github/scripts/publish-crates.test.sh
+      - name: The checks before the tag (on copies of the files that name the version; and which checks the workflows run)
+        run: bash .github/scripts/release-checks.test.sh

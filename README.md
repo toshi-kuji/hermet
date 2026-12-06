@@ -2239,7 +2239,8 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/search` | Test site for a render package of its own with JavaScript: a Client Island and a module made at build time (`tests/search.cjs`; never deployed) |
 | `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` (https://hermet.build) |
 | `docs/verification.md` | Verification records and edge-case rules |
-| `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand with the version, and publishes the crates and the website (the steps, and where the version is written, are at the top of the file) |
+| `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand, and publishes the crates and the website. The version is read from `crates/hermet-cli/Cargo.toml`; one that is typed must be the same (the steps, and where the version is written, are at the top of the file) |
+| `.github/workflows/release-checks.yml` | On a pull request that changes the version: the checks the Release workflow runs before the tag (every place names the version, the tag does not exist yet, the lock files match, the crates can be packaged), from the same script, `.github/scripts/release-checks.sh`. Nothing is released |
 | `docs/ci-examples/` | The workflows the samples are deployed with (`hermet deploy --no-build` across two jobs), as examples to copy: they are not run from this repository |
 | `scripts/` | Dependency allowlist check (`check-deps.cjs`), running a command against a site served by `hermet dev` (`with-hermet-dev.sh`), and other scripts |
 

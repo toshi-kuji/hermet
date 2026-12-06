@@ -1,15 +1,22 @@
 name: Release
 
-# Makes a release and its tag vX.Y.Z on main. Run it by hand on main (Actions → Release → Run workflow, or the API)
-# with the version: the tag is made here, on the commit the run started from, by this workflow's own token. Nobody
-# pushes a tag: a release is made by running this workflow, not with `git push origin vX.Y.Z`.
+# Makes a release and its tag vX.Y.Z on main. Run it by hand on main (Actions → Release → Run workflow, or the API):
+# the tag is made here, on the commit the run started from, by this workflow's own token. Nobody pushes a tag: a
+# release is made by running this workflow, not with `git push origin vX.Y.Z`. Merging the pull request that sets the
+# version does not release.
 #
-# The version must be the one in the crates (crates/hermet-cli/Cargo.toml): `hermet new` writes a new site's dependency
-# on Hermet at the tag of the CLI's own version, and the README's install line names the same version. A tag that does not
-# match would point new sites at the wrong crates.
+# The version is the one in the crates (crates/hermet-cli/Cargo.toml), and the run reads it there: the version input
+# may be left empty. A version that is typed must be that one, or the run stops. `hermet new` writes a new site's
+# dependency on Hermet at the tag of the CLI's own version, and the README's install line names the same version: a
+# tag that does not match would point new sites at the wrong crates.
+#
+# The checks before the tag (.github/scripts/release-checks.sh: the places below name one version, the tag does not
+# exist yet, the lock files match, the crates can be packaged) also run on the pull request that changes the version
+# (release-checks.yml), so a place left at the old version or a crate that cannot be packaged shows there, before the
+# merge. The check that the crates.io token is set runs here only.
 #
 # Where the version is written (all set to the same version, in one pull request, before this workflow is run; the
-# run stops before the tag when a crate or the website has another version):
+# pull request's check, and this run before the tag, stop when a crate or the website has another version):
 #   - `version` in every crates/*/Cargo.toml and in website/Cargo.toml;
 #   - where one crate names another (`version = "=X.Y.Z"` beside `path = …` in crates/hermet-build/Cargo.toml and
 #     crates/hermet-cli/Cargo.toml): the crates on crates.io depend on each other at exactly the version they were
@@ -53,9 +60,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release, vX.Y.Z (the tag is made on main)'
-        required: true
+        description: 'Version to release, vX.Y.Z. May be empty: it is the version in crates/hermet-cli/Cargo.toml (a version typed here must be that one)'
+        required: false
         type: string
+        default: ''
       notes:
         description: 'Notes (Markdown) put above the generated list of changes; may be empty'
         required: false
@@ -68,61 +76,39 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      # vX.Y.Z, as the first step found it: the jobs after this one release that version
+      version: ${{ steps.version.outputs.version }}
     env:
-      # The version and the notes are passed through the environment, never pasted into a script
-      VERSION: ${{ inputs.version }}
+      # What was typed and the notes are passed through the environment, never pasted into a script
+      TYPED: ${{ inputs.version }}
       NOTES: ${{ inputs.notes }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check the version
+      # The checks before the tag are the script's (.github/scripts/release-checks.sh): the same ones run on a pull
+      # request that changes the version (release-checks.yml), so a mistake shows there, before the merge
+      - name: The version of the release
+        id: version
         run: |
           if [ "$GITHUB_REF" != refs/heads/main ]; then
             echo "Run this workflow on main (it ran on $GITHUB_REF)." >&2; exit 1
           fi
-          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "The version must look like v1.2.3 (got \"$VERSION\")." >&2; exit 1
-          fi
-          if [ -n "$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY" "refs/tags/$VERSION")" ]; then
-            echo "The tag $VERSION already exists; choose another version." >&2; exit 1
-          fi
-          # Every crate, and the website that goes out with them, has the version being released
-          for manifest in crates/*/Cargo.toml website/Cargo.toml; do
-            found=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$manifest" | head -1)
-            if [ "v$found" != "$VERSION" ]; then
-              echo "$manifest is version $found, not ${VERSION#v}: set the version in the crates first." >&2; exit 1
-            fi
-          done
-          # Where one crate names another for crates.io (version = "=X.Y.Z" beside its path), it is this version
-          for manifest in crates/hermet-build/Cargo.toml crates/hermet-cli/Cargo.toml; do
-            if grep -E 'version = "=[0-9]' "$manifest" | grep -v -F "version = \"=${VERSION#v}\"" | grep -q .; then
-              echo "$manifest names another Hermet crate at a version that is not ${VERSION#v}: set it there first." >&2; exit 1
-            fi
-          done
-          # The install lines name the version being released (the README's, the website's README, and the one the
-          # website shows). They install from crates.io, where the job `crates` below publishes this version
-          for file in README.md website/README.md website/src/components/start_commands.html; do
-            if ! grep -q -- "cargo install hermet-cli --version ${VERSION#v} --locked" "$file"; then
-              echo "$file does not have the install line with --version ${VERSION#v}: change the version there first." >&2; exit 1
-            fi
-          done
-          # The guide on the website names the version too: in its install line (the code is highlighted there, so the
-          # version stands between two tags), in the output of hermet --version, and where it says what it was written for
-          guide=website/src/components/guide/chapters
-          if ! grep -q -F -- ">${VERSION#v}<" "$guide/setup.html" || ! grep -q -F "<code>hermet ${VERSION#v}</code>" "$guide/setup.html"; then
-            echo "$guide/setup.html does not name ${VERSION#v} in its install line and in the output of hermet --version: change them first." >&2; exit 1
-          fi
-          for file in "$guide/about.html" website/src/pages/guide/index.html website/src/pages/guide/chapter.html; do
-            if ! grep -q -F "(version ${VERSION#v})" "$file"; then
-              echo "$file does not say (version ${VERSION#v}): change the version there first." >&2; exit 1
-            fi
-          done
+          # The one in crates/hermet-cli/Cargo.toml; a version that was typed must be that one
+          version=$(bash .github/scripts/release-checks.sh version "$TYPED")
+          echo "Releasing $version."
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The tag does not exist yet
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash .github/scripts/release-checks.sh tag "$VERSION"
+      - name: Every place that names the version names this one
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash .github/scripts/release-checks.sh places "$VERSION"
       - name: The lock files match the crates
-        run: |
-          cargo metadata --locked --format-version 1 > /dev/null
-          cargo metadata --locked --format-version 1 --manifest-path crates/hermet-cli/Cargo.toml > /dev/null
-          cargo metadata --locked --format-version 1 --manifest-path website/Cargo.toml > /dev/null
+        run: bash .github/scripts/release-checks.sh locks
       # Before the tag is made, where nothing is out yet: two of the things that would stop the crates from being
       # published. This step sees that the secret is there, not that crates.io accepts it (see the top of this file)
       - name: The crates.io token is set
@@ -134,21 +120,12 @@ jobs:
           fi
       # No token of this job is in the environment of these builds (build scripts of dependencies run in them)
       - name: The crates can be packaged
-        run: |
-          # The three of the workspace, built from their packages as crates.io would hold them (the two that
-          # hermet-build needs come from this same run, not from crates.io, where this version is not yet)
-          cargo package --locked -p hermet-syntax -p hermet-config -p hermet-build
-          # hermet-cli has its own lock file, and its three Hermet crates are not on crates.io at this version yet:
-          # they are taken from this checkout in their place, so that its package is made and built here too
-          # (what is only in the package shows: a file the code includes that is left out, a manifest crates.io refuses)
-          cargo package --locked --manifest-path crates/hermet-cli/Cargo.toml \
-            --config "patch.crates-io.hermet-syntax.path=\"$GITHUB_WORKSPACE/crates/hermet-syntax\"" \
-            --config "patch.crates-io.hermet-config.path=\"$GITHUB_WORKSPACE/crates/hermet-config\"" \
-            --config "patch.crates-io.hermet-build.path=\"$GITHUB_WORKSPACE/crates/hermet-build\""
+        run: bash .github/scripts/release-checks.sh package
       - name: Make the release and its tag
         env:
           # Given to this step only
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           notes=()
           if [ -n "$NOTES" ]; then
@@ -167,7 +144,7 @@ jobs:
     permissions:
       contents: read
     env:
-      VERSION: ${{ inputs.version }}
+      VERSION: ${{ needs.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
