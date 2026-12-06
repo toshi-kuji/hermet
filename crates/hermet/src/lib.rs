@@ -35,7 +35,7 @@ pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, Ver
 pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
 
 mod limit;
-pub use limit::{limit_key, Brake, Limit, LimitFor};
+pub use limit::{limit_key, limit_key_hash, Brake, Counted, Exact, ExactWindow, Limit, LimitFor, Per, LIMITS_SWEEP_SQL, LIMITS_TABLE_SQL, LIMITS_TAKE_SQL};
 
 mod runtime;
 pub use runtime::*;

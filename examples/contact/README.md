@@ -9,9 +9,9 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
 |---|---|
 | `cloudflare.rs` | The binding that sends (`MAIL`), restricted to the owner's address and the site's sender; the D1 database of the count (`LIMITS`); the brake at the form's entrance (`BRAKE`, Rate Limiting); the two addresses as variables. Two modes: `default` (deployed; reads the addresses and the database ID from the environment) and `local` (addresses at `example.com`, local storage) |
 | `src/manifest.rs` | `/` and `/thanks`, and `Form::at("/", contact::receive)` with the brake declared on it (`.limit(Limit::brake(BRAKE).per_client())`) |
-| `src/contact.rs` | The checks of the input, the text of the email, the time window (plain Rust, tested natively), and the handler |
+| `src/contact.rs` | The checks of the input, the text of the email (plain Rust, tested natively), and the handler, which counts the emails with `deps.limit_exact` |
 | `src/pages/` | The two views and their HTML. The contact page is also the page shown again when the input is not accepted |
-| `db/migrations/LIMITS/0001_sends.sql` | The table of the count |
+| `db/migrations/LIMITS/` | The table of the count: `0002_hermet_limits.sql` makes the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`) and removes the table of `0001_sends.sql`, which the sample kept by itself before `Limit::exact` was there |
 | `tests/local.py` | The form on `hermet dev`: the email that is kept, the answers that send none, the limit, and the brake |
 
 ## What happens on a POST
@@ -22,19 +22,20 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
    floods the form. It does not hold a number: Cloudflare counts approximately, and more than 30 can pass.
 3. `contact::receive` checks the fields, as `examples/min-form` does. Input that is not accepted gets the contact page
    again (422, `Reject::Invalid`) and uses none of the allowance below.
-4. One send is reserved in D1. The table has one row per recipient and hour of the clock, and the reservation is one statement:
+4. One send is taken from the hour's number, with Hermet's exact limit, counted in D1 under the recipient's address:
 
-   ```sql
-   INSERT INTO sends (recipient, window, count) VALUES (?1, ?2, 1)
-   ON CONFLICT (recipient, window) DO UPDATE SET count = count + 1 WHERE count < ?3 RETURNING count
+   ```rust
+   deps.limit_exact(Limit::exact(LIMITS, SENDS_PER_WINDOW, Per::Hour), &to).await?;
    ```
 
-   A row comes back when the send was reserved. At the limit (20 in each hour that starts at :00) the `WHERE` leaves the row as it is: nothing
-   comes back and nothing is written, so a flood past the limit does not become a flood of writes. The form then
-   answers 429 with `Retry-After`, the seconds to the end of the hour (`Reject::RetryAfter`), and sends nothing.
-   The count starts again with each hour, so across the end of an hour up to 40 can be sent in a short time.
+   The statement that checks the count is the one that adds to it, so two requests at once cannot both take the last
+   place. At the limit (20 in each hour that starts at :00) nothing is written, so a flood past the limit does not
+   become a flood of writes. The form then answers 429 with `Retry-After`, the seconds to the end of the hour, and
+   sends nothing. The count starts again with each hour, so across the end of an hour up to 40 can be sent in a
+   short time. The call is in the handler and not declared on the route, so that input that is not accepted (422)
+   uses none of the number.
 5. The email is sent with `deps.email(MAIL)?` and the workers-rs `SendEmailBuilder`. If Cloudflare refuses it, its
-   `code` goes to the log and the answer is 500. The reserved send stays used.
+   `code` goes to the log and the answer is 500. The place taken stays used.
 6. On success the answer is a 303 to `/thanks`.
 
 ## What a visitor can and cannot reach
@@ -51,7 +52,7 @@ message; the site sends them to one fixed inbox and shows a thank-you page. Noth
 ## Try it locally
 
 ```sh
-HERMET_MODE=local cargo test --locked -p hermet-contact   # the checks, the email's text, the window (8 tests)
+HERMET_MODE=local cargo test --locked -p hermet-contact   # the checks, the email's text, the migration (6 tests)
 hermet build --mode local
 hermet dev --no-build --mode local                        # http://127.0.0.1:8787
 sh ../../scripts/with-hermet-dev.sh 8794 / local python3 tests/local.py   # 16 checks, on fresh local storage
