@@ -392,6 +392,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-sign-in"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "serde",
+ "worker",
+]
+
+[[package]]
 name = "hermet-status"
 version = "0.0.0"
 dependencies = [

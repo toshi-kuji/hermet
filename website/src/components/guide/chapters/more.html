@@ -24,6 +24,10 @@
 <td data-label="When to read it">A contact form that notifies the owner by email. Read it when your site sends email: the binding restricted to one inbox, the visitor's text kept in the body, an exact limit in D1 on how many emails go out (<code>Limit::exact</code>, 429 with <code>Retry-After</code> at the limit), and a Rate Limiting brake at the form's entrance.</td>
 </tr>
 <tr>
+<td><code>examples/sign-in</code></td>
+<td data-label="When to read it">Signing in with a one-time code sent by email, with no password stored. Read it when your site has members: the flow declared in the manifest (<code>EmailSignIn</code>), the pages of its two forms, the function that makes a member the first time an address signs in, the tables it needs, and a page for members only.</td>
+</tr>
+<tr>
 <td><code>examples/knowledge-base</code></td>
 <td data-label="When to read it">A knowledge base: articles (cached pages), search (a Client Island and <code>Api::get</code>), your own posts as CSV (a download that needs login), a Server Island that receives the query, and posting with the editor's review (a form that shows the page again when the input is not accepted). Read it when you want an example of a different entry point for each kind of data. It also shows components placed in separate folders.</td>
 </tr>

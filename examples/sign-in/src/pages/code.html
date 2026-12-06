@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Type the code</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+{hermet:head}
+</head>
+<body>
+<header class="top-app-bar"><h1>Hermet sign-in sample</h1></header>
+<main>
+<h2>Type the code</h2>
+<p class="supporting">If the address can receive email, a code of six digits is on its way. It can be used once, for 10 minutes.</p>
+{notice}
+<form method="post" action="/signin/code">
+<div class="text-field">
+<input id="code" name="code" required inputmode="numeric" pattern="[0-9 \-]*" maxlength="12" autocomplete="one-time-code" placeholder=" " aria-invalid="{invalid}">
+<label for="code">Code</label>
+</div>
+<p class="actions"><button class="button filled" type="submit">Sign in</button> <a class="button outlined" href="/signin">Send a new code</a></p>
+</form>
+</main>
+</body>
+</html>
