@@ -12,7 +12,8 @@
 //!    numeric character references fhl writes in footnotes become the characters
 //! 4. Render the template for each page and for the index page (`/`) with the title and the body as its values
 //!    (`hermet::write_prerendered`: Hermet's head and CSP, and the canonical URL when the mode declares a public origin).
-//!    The body goes in as checked HTML (`hermet::built_html`: the allowlist that HTML read from D1 passes). Write
+//!    The body goes in as checked HTML (`hermet::built_html`: the allowlist that HTML read from D1 passes); every body
+//!    is checked before the first page is written, and the error names every page that does not pass (`checked`). Write
 //!    `sitemap.xml` with the same URLs (`hermet::write_sitemap`; it writes nothing when the mode declares no public
 //!    origin, as mode default does)
 //! 5. Add the icon and manifest links and the Service Worker registration (`pwa/sw-register.js`) to each page's head,
@@ -92,13 +93,6 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
     // Pages: the title and the body are the template's values
     let mut built = BTreeMap::new();
     let mut unlinked = 0;
-    let mut write = |url: &str, title: &str, body: &str| -> Result<(), String> {
-        let body = hermet::built_html(body).map_err(|why| format!("{url}: {why}"))?;
-        let frame = GuideFrame { title: unescape(title), body, build: "hermet-guide" };
-        hermet::write_prerendered(out, hermet::generated!(), url, &frame)?;
-        built.insert(url.to_string(), pwa_head(out, url)?);
-        Ok(())
-    };
     // Links first, for every page: the ids of all the pages are known before any link to one is rewritten
     let mut linked = Vec::new();
     for md in &mds {
@@ -107,19 +101,43 @@ fn run(out: &Path, content: &Path) -> Result<String, String> {
         linked.push(body);
     }
     let ids: BTreeMap<String, BTreeSet<String>> = mds.iter().zip(&linked).map(|(md, body)| (url_of(md), ids_of(body))).collect();
-    for (md, body) in mds.iter().zip(&linked) {
-        write(&url_of(md), &converted[md].0, &for_allowlist(body, &url_of(md), &ids))?;
-    }
+    let mut pages: Vec<(String, String, String)> =
+        mds.iter().zip(&linked).map(|(md, body)| (url_of(md), unescape(&converted[md].0), for_allowlist(body, &url_of(md), &ids))).collect();
     // Index page (/): each page's title and link
     let list: String = mds.iter().map(|md| format!("<li><a href=\"{}\">{}</a></li>", url_of(md), converted[md].0)).collect();
     let index = format!("<h1>workers-rs guide (Hermet sample)</h1>\n<p>{} pages: those under part3-handlers are copied from the learn-workers-rs guide.</p>\n<ul>{list}</ul>\n", mds.len());
-    write("/", "workers-rs guide (Hermet sample)", &index)?;
+    pages.push(("/".to_string(), "workers-rs guide (Hermet sample)".to_string(), index));
+    // Every body is checked before the first page is written, so one build names every page that does not pass
+    for (url, title, body) in checked(pages)? {
+        let frame = GuideFrame { title, body, build: "hermet-guide" };
+        hermet::write_prerendered(out, hermet::generated!(), &url, &frame)?;
+        built.insert(url.clone(), pwa_head(out, &url)?);
+    }
     // Static generation passes the mode's public origin (HERMET_PUBLIC_ORIGIN). Without one, this writes nothing
     hermet::write_sitemap(out, hermet::generated!(), &urls.iter().map(String::as_str).collect::<Vec<_>>())?;
 
     let version = write_sw(out, &built)?;
     fix_headers(out, &built)?;
     Ok(format!("wrote {} pages (including the index) and placed /sw.js (version {version}); unlinked {unlinked} links to pages not copied", built.len()))
+}
+
+/// Check the body of every page (url, title, body) against the allowlist of trusted HTML (`hermet::built_html`), all of
+/// them before any is given up: the error names each page that does not pass, with what the check refused first in
+/// it, and how many of the pages they are. Stopping at the first page would show one page a build.
+fn checked(pages: Vec<(String, String, String)>) -> Result<Vec<(String, String, hermet::TrustedHtml)>, String> {
+    let total = pages.len();
+    let mut passed = Vec::new();
+    let mut refused = Vec::new();
+    for (url, title, body) in pages {
+        match hermet::built_html(body) {
+            Ok(body) => passed.push((url, title, body)),
+            Err(why) => refused.push(format!("  {url}: {why}")),
+        }
+    }
+    if refused.is_empty() {
+        return Ok(passed);
+    }
+    Err(format!("{} of {total} pages do not pass the trusted HTML check:\n{}", refused.len(), refused.join("\n")))
 }
 
 /// The Markdown files under `content` (relative paths with `/` separators, sorted)
@@ -534,6 +552,19 @@ mod tests {
         let why = hermet::built_html("<p onclick=\"x\">a</p>").unwrap_err();
         assert!(why.contains("onclick"), "{why}");
         assert_eq!(unescape("A &amp; B &lt;T&gt; &#34;q&#34;"), "A & B <T> \"q\"");
+    }
+
+    #[test]
+    fn every_page_that_does_not_pass_is_named_at_once() {
+        let page = |url: &str, body: &str| (url.to_string(), "T".to_string(), body.to_string());
+        let ok = checked(vec![page("/a/", "<p>a</p>"), page("/b/", "<p>b</p>")]).unwrap();
+        assert_eq!(ok.iter().map(|(url, _, body)| (url.as_str(), body.as_str())).collect::<Vec<_>>(), [("/a/", "<p>a</p>"), ("/b/", "<p>b</p>")]);
+        // Two of three do not pass: both are named, each with what was refused first in it
+        let why = checked(vec![page("/a/", "<h2 id=\"x\">a</h2>"), page("/b/", "<p>b</p>"), page("/c/", "<p><input></p>")]).unwrap_err();
+        let lines: Vec<&str> = why.lines().collect();
+        assert_eq!(lines[0], "2 of 3 pages do not pass the trusted HTML check:");
+        assert!(lines.len() == 3 && lines[1].starts_with("  /a/: built_html: ") && lines[1].contains("id must start with c-"), "{why}");
+        assert!(lines[2].starts_with("  /c/: built_html: ") && lines[2].contains("<input> is not allowed"), "{why}");
     }
 
     #[test]
