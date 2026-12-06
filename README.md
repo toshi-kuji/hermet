@@ -1902,7 +1902,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 
 #### `examples/shop`: a shop (product list, product pages, cart, members-only pages, offers by member type, login)
 
-[examples/shop/README.md](examples/shop/README.md). Production: https://hermet-shop-step1.zushi323.workers.dev
+[examples/shop/README.md](examples/shop/README.md). Production: [hermet-shop-step1.zushi323.workers.dev](https://hermet-shop-step1.zushi323.workers.dev)
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -1920,7 +1920,7 @@ On every push, `crates/hermet-build/tests/config_rs.rs` also checks every sample
 
 #### `examples/law`: a statute reader (shared data, favorites, audio, public text, webhooks, fonts)
 
-[examples/law/README.md](examples/law/README.md). Production: https://hermet-law.zushi323.workers.dev
+[examples/law/README.md](examples/law/README.md). Production: [hermet-law.zushi323.workers.dev](https://hermet-law.zushi323.workers.dev)
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -1945,7 +1945,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 
 #### `examples/min-form`: the smallest form site, the step after `hermet new`
 
-[examples/min-form/README.md](examples/min-form/README.md). Production: https://hermet-min-form.zushi323.workers.dev
+[examples/min-form/README.md](examples/min-form/README.md). Production: [hermet-min-form.zushi323.workers.dev](https://hermet-min-form.zushi323.workers.dev)
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -1979,7 +1979,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 #### `examples/knowledge-base`: a knowledge base (articles, tag pages, search, your posts as CSV)
 
-[examples/knowledge-base/README.md](examples/knowledge-base/README.md). Production: https://hermet-knowledge-base.zushi323.workers.dev
+[examples/knowledge-base/README.md](examples/knowledge-base/README.md). Production: [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev)
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
@@ -2289,7 +2289,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
 | `examples/offline` | Test site for the site's Service Worker (`tests/offline.cjs`; deployed only to check it on Cloudflare) |
 | `examples/search` | Test site for a render package of its own with JavaScript: a Client Island and a module made at build time (`tests/search.cjs`; never deployed) |
-| `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` (https://hermet.build) |
+| `website/` | The Hermet website, built with the crates of this repository and published with each release: the landing page and the getting-started guide, generated at build time, with their Client Islands ([website/README.md](website/README.md)). `.github/workflows/website.yml` builds it with the `hermet` CLI and publishes it with `hermet deploy` to [hermet.build](https://hermet.build) |
 | `docs/verification.md` | Verification records and edge-case rules |
 | `.github/workflows/release.yml` | Makes a release and its tag `vX.Y.Z` on `main` when run by hand, and publishes the crates and the website. The version is read from `crates/hermet-cli/Cargo.toml`; one that is typed must be the same (the steps, and where the version is written, are at the top of the file) |
 | `.github/workflows/release-checks.yml` | On a pull request that changes the version: the checks the Release workflow runs before the tag (every place names the version, the tag does not exist yet, the lock files match, the crates can be packaged), from the same script, `.github/scripts/release-checks.sh`. Nothing is released |
