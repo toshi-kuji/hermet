@@ -163,7 +163,8 @@ fn shared_kv_err(kv: &str, key: &str, e: impl std::fmt::Display) -> Error {
 /// The entry point to the site's bindings (D1, KV, secrets, variables). Used by `Deps`, `GetDeps`, the scheduled job and
 /// middleware (plan chapter 13, D27).
 ///
-/// Refused: the session KV (use `Deps::sessions`) and webhook signing secrets (Hermet verifies the signature). Everything
+/// Refused: the session KV (use `Deps::sessions`), webhook signing secrets (Hermet verifies the signature) and the
+/// secret of a sign-in flow (`EmailSignIn::secret`; Hermet reads it for the codes). Everything
 /// else is the site's, including a D1 or KV the Renderer reads (`App::shared_d1`, `App::shared_kv`): a form can write the
 /// articles and purge their pages (2026-11-28; before, those were refused here and only the scheduled job could write them).
 #[derive(Clone)]
@@ -175,6 +176,8 @@ pub struct Bindings {
     sessions_kv: Option<&'static str>,
     /// Names of webhook signing secrets. Only Hermet reads them, to verify signatures (2026-11-21)
     webhook_secrets: std::rc::Rc<Vec<&'static str>>,
+    /// Names of the secrets of sign-in flows (`EmailSignIn::secret`). Only Hermet reads them, in the flow's two forms
+    sign_in_secrets: std::rc::Rc<Vec<&'static str>>,
 }
 
 impl Bindings {
@@ -184,7 +187,7 @@ impl Bindings {
     }
 
     fn check(&self, name: &str) -> Result<()> {
-        match crate::binding_refusal(name, self.sessions_kv, &self.webhook_secrets) {
+        match crate::binding_refusal(name, self.sessions_kv, &self.webhook_secrets, &self.sign_in_secrets) {
             Some(why) => Err(Error::RustError(why)),
             None => Ok(()),
         }
@@ -1352,7 +1355,8 @@ impl EmailSignIn {
 
     /// The name of a secret of the Worker (a long random value; locally a line of `.dev.vars`). What is stored of a
     /// code is an HMAC under it, so that the database alone cannot be used to sign in. Changing it ends the requests
-    /// that are open.
+    /// that are open. Only Hermet reads it: `Bindings` refuses the name to the site's code. An empty value is
+    /// refused (500).
     pub fn secret(mut self, name: &'static str) -> Self {
         self.secret = Some(name);
         self
@@ -1422,6 +1426,18 @@ impl EmailSignIn {
     }
 }
 
+/// The flow's secret. Read from the Worker directly: `Bindings` refuses the name to the site's code (as it does a
+/// webhook's signing secret), so a handler or a Server Island cannot give it away. An empty value is refused (500):
+/// an HMAC under an empty key would protect nothing.
+fn sign_in_secret(flow: &EmailSignIn, deps: &Deps) -> std::result::Result<String, Reject> {
+    let name = flow.secret.expect("checked by App::sign_in");
+    let secret = deps.bindings.env.secret(name)?.to_string();
+    if secret.is_empty() {
+        return Err(Reject::Internal(Error::RustError(format!("sign-in: the secret {name} is empty"))));
+    }
+    Ok(secret)
+}
+
 /// The first form of [`EmailSignIn`]: stores a request and sends its code. The same work for every address.
 async fn sign_in_ask(flow: std::rc::Rc<EmailSignIn>, deps: Deps, form: FormData) -> std::result::Result<Redirect, Reject> {
     // Without sessions the second form could not sign anyone in: stop before a code is counted and sent
@@ -1433,7 +1449,7 @@ async fn sign_in_ask(flow: std::rc::Rc<EmailSignIn>, deps: Deps, form: FormData)
         let (_, page) = flow.ask.as_ref().expect("checked by App::sign_in");
         return Err(Reject::Invalid(page(typed, next.as_ref())));
     };
-    let secret = deps.bindings.secret(flow.secret.expect("checked by App::sign_in"))?;
+    let secret = sign_in_secret(&flow, &deps)?;
     let from = deps.bindings.var(flow.from_var.expect("checked by App::sign_in"))?;
     // Before anything is stored or sent: the inbox is what this number protects, and with it the number of codes that
     // can be guessed at for one address
@@ -1508,7 +1524,7 @@ async fn sign_in_check(flow: std::rc::Rc<EmailSignIn>, deps: Deps, form: FormDat
     let Some(typed) = crate::sign_in_code_typed(form.get("code").unwrap_or_default()) else {
         return Err(refused(crate::CodeRefused::Wrong));
     };
-    let secret = deps.bindings.secret(flow.secret.expect("checked by App::sign_in"))?;
+    let secret = sign_in_secret(&flow, &deps)?;
     let key = crate::sign_in_request_key(&id);
     let db = deps.bindings.d1(flow.db)?;
     // The answer is counted before it is compared, in the statement that checks the number
@@ -2836,6 +2852,8 @@ pub struct App {
     cron: Option<CronFn>,
     island_timeout: std::time::Duration,
     own_sitemap: bool,
+    /// The secrets of the sign-in flows (`App::sign_in`): `Bindings` refuses them to the site's code
+    sign_in_secrets: Vec<&'static str>,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -2846,7 +2864,7 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, sign_in_secrets: Vec::new() }
     }
 
     /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
@@ -3014,7 +3032,7 @@ impl App {
 
     fn bindings(&self, env: &Env) -> Bindings {
         let webhook_secrets = self.webhooks.iter().flat_map(|w| w.verify.secrets.iter().copied()).collect();
-        Bindings { env: env.clone(), shared: self.shared.clone(), sessions_kv: self.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets) }
+        Bindings { env: env.clone(), shared: self.shared.clone(), sessions_kv: self.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), sign_in_secrets: std::rc::Rc::new(self.sign_in_secrets.clone()) }
     }
 
     /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
@@ -3081,7 +3099,7 @@ impl App {
     /// Signing in with a one-time code sent by email ([`EmailSignIn`]). Adds its two forms; they are forms like any
     /// other (the Origin check, the limits at the entrance), run by Hermet. Stops at startup when a part of the
     /// declaration is missing, or when a form or a POST API is already at one of the two paths.
-    pub fn sign_in(self, flow: EmailSignIn) -> Self {
+    pub fn sign_in(mut self, flow: EmailSignIn) -> Self {
         let missing: Vec<&str> = [
             ("secret", flow.secret.is_none()),
             ("from_var", flow.from_var.is_none()),
@@ -3095,6 +3113,7 @@ impl App {
         .filter_map(|(name, missing)| missing.then_some(name))
         .collect();
         assert!(missing.is_empty(), "App::sign_in: the EmailSignIn has no {}", missing.join(", "));
+        self.sign_in_secrets.push(flow.secret.expect("checked above"));
         let flow = std::rc::Rc::new(flow);
         let (ask_path, code_path) = (flow.ask.as_ref().expect("checked above").0.clone(), flow.code.as_ref().expect("checked above").0.clone());
         let (asks, checks) = (flow.clone(), flow.clone());

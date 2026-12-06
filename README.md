@@ -789,7 +789,7 @@ pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ProductV
   db.batch(vec![/* INSERT INTO articles …, UPDATE posts SET status = 'published' … */]).await?;   // one transaction
   deps.purge(&[Purge::Tag("articles".into())]).await?;
   ```
-  `bindings()` refuses two things only: the session KV (use `deps.sessions()`) and webhook signing secrets.
+  `bindings()` refuses three things only: the session KV (use `deps.sessions()`), webhook signing secrets, and the secret of a sign-in flow (`EmailSignIn::secret`).
 - **What Hermet guards here, and what it leaves to the site.** A page's Load receives no session and can only `SELECT`: one visitor's data cannot get into HTML that is cached for everyone, and nothing is written while a page renders. Which tables a Load reads, and which entry points may write which data, are the site's code to decide and its tests to check, as in any application. (Until 2026-11-28 `bindings()` refused a declared D1 or KV, "so that code that handles user input cannot write data served to everyone", and only the scheduled job could write them. That forced two databases on every site, no transaction across them, and publishing through a job, to prevent what a site decides for itself. A site that wants its public data in a database of its own can still have two.)
 
 A Load can also read a KV namespace declared with `App::shared_kv`. `Shared` only reads it:
@@ -1473,7 +1473,7 @@ CREATE TABLE hermet_signin_answers (
 **What a site sets up**
 
 - **The D1 tables**, in the migrations of the database (`db/migrations/<BINDING>/`): the two above (`hermet::SIGN_IN_TABLES_SQL`) and the table of the exact limit (`hermet::LIMITS_TABLE_SQL`). A missing table answers 500 (503 for the count), with the name of the constant in the log.
-- **The secret**, a long random value: `hermet secret put SIGN_IN_KEY` after the first deploy, and a line of `.dev.vars` locally. Until it is there, both forms answer 500. Changing it ends the requests that are open.
+- **The secret**, a long random value: `hermet secret put SIGN_IN_KEY` after the first deploy, and a line of `.dev.vars` locally. Until it is there, or while it is empty, both forms answer 500. Changing it ends the requests that are open. Only Hermet reads it: `bindings().secret(…)` and `var(…)` refuse its name in the site's code (forms, APIs, Server Islands, middleware, the scheduled job), as they do a webhook's signing secret, so a handler cannot give it away.
 - **The email binding**, one that may send to any address: `bindings::send_email().allowed_sender_addresses([from])`, without `destination_address`. And the sender's address in a variable.
 - **A brake at the entrance** (`.limit(Limit::brake(BRAKE).per_client())`), so that a flood is cut before D1 and before the sender.
 - **Every part of the declaration is needed**: `App::sign_in` stops the Worker at startup and names what is missing. So are sessions (`App::sessions`): without them both forms answer 500 with the reason in the log, before a code is counted, sent or used.
