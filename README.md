@@ -749,6 +749,13 @@ images = ["self"]
 - The only allowed value is `["self"]` (same site only). An empty array `[]` is the same as omitting the key. Any other value fails the build. Without the declarations, the build still adds `img-src 'self'` whenever `static/` or `public/` contains images, and `manifest-src 'self'` whenever `public/` contains a `.webmanifest`; otherwise neither directive is added.
 - Both declarations apply to pages rendered by the Worker and to statically generated pages. (For other directives, a site using static generation can edit `_headers` itself.) When static generation renders natively, write the declarations in the render package's Cargo.toml (`examples/guide/render/Cargo.toml`).
 - Placing the files and writing the `<link>` are your job. Any site can place them in `public/`; a site that uses static generation can also place files at fixed URLs during generation.
+- **When the manifest's URL needs a login to be fetched** (the site is behind Cloudflare Access, for one), write `crossorigin="use-credentials"` on the link, although the manifest is on the page's own origin:
+
+  ```html
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+  ```
+
+  A browser fetches a manifest without cookies, on the same origin too, unless the link says this. The request then arrives as one from a visitor who is not signed in, and the answer is the login page, or a redirect to it, in place of the manifest. The pages are shown as usual, but the browser has no manifest: it may not offer to install the site, and where the site can still be added to the home screen, the name, the icons and the other settings of the manifest are not used. That a signed-in page is shown says nothing about the manifest; look at the manifest's own request (DevTools: Network). A login page as its response says only that the request was not signed in, which an expired session gives too: look at the cookies the request carried. If the login's cookie is not among them, the link needs the attribute. A redirect to another host can also show in the console as a violation of `manifest-src 'self'`, which is the effect and not the cause. `examples/guide` writes the link this way (`render/src/main.rs`). Where the manifest needs no login, the attribute is not needed.
 - A page that registers a Service Worker also needs `worker-src` and a Trusted Types policy. `Config::service_worker` declares the site's Service Worker, and Hermet writes it and both ([Offline pages](#offline-pages-a-service-worker)). `examples/guide`, written before the declaration, still places its own `/sw.js` and edits `_headers` during generation.
 
 ### Shared data
