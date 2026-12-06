@@ -121,6 +121,10 @@ jobs:
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - name: Differential tests against a browser
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet/tests/v11_browser.cjs "$RUNNER_TEMP/v11.jsonl"
+      # The Trusted Types policy of a site with a Service Worker is created before any script of the site runs: a
+      # module that tries to create a policy of that name is refused, with and without navigator.serviceWorker
+      - name: The Service Worker's Trusted Types policy cannot be taken by a script of the site (Chromium)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/sw_policy_browser.cjs
       - name: Fuzzing of the trusted HTML check (D29) and differential tests against a browser
         run: |
           HERMET_TRUSTED_CASES=60000 HERMET_TRUSTED_OUT="$RUNNER_TEMP/trusted.jsonl" cargo test --locked -p hermet-syntax --test trusted_fuzz -- --nocapture

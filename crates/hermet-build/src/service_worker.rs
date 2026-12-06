@@ -41,6 +41,17 @@ const REGISTER_JS: &str = include_str!("service_worker/register.js");
 
 /// The inline script that registers the Service Worker with `scope`, once the page has loaded. One form for every page
 /// of the site, so one hash in the policy.
+///
+/// It creates the Trusted Types policy [`TRUSTED_TYPES_POLICY`] when it is evaluated, not at `load` and whether or
+/// not the browser has `navigator.serviceWorker`: the page's policy allows that one name from the start, and a name
+/// can be created once. The script is inline at the end of `<head>`, so it is evaluated while the document is parsed,
+/// before any module of the site (a Client Island) runs; created at `load`, the name was free until then for a
+/// script of the site to take, with rules of its own (2026-12-06; `tests/sw_policy_browser.cjs`). Only the
+/// registration waits for `load`.
+///
+/// What runs before it is what stands earlier in the head and is not deferred. In a page Hermet renders that is
+/// Hermet's own inline scripts only: the site's JS is always a module there. In a generated page whose HTML the site
+/// wrote itself (a render package of its own, `assemble`), a classic script of the site's earlier in the head does.
 pub fn registration_script(scope: &str) -> String {
     let script = REGISTER_JS.trim().replace("__HERMET_SW_SCOPE__", &json_string(scope));
     assert!(!script.contains("</"), "the registration script containing </ cannot be written directly inside <script>");
@@ -113,14 +124,14 @@ fn one_policy(policy: &str, script_hash: &str) -> String {
     directives.join("; ")
 }
 
-/// `html` with the registration script at the end of its `<head>`. `None` when the page has it already, `Err` when
-/// the page has no `</head>` to put it before.
+/// `html` with the registration script at the end of its `<head>`. `None` when the head has it already, as a script
+/// the browser runs; `Err` when the page has no `<head>…</head>` to put it in.
+///
+/// The page is read as a document, not searched as text (`hermet_syntax::insert_head_script`): a `</head>` in a
+/// comment or in the title, or the script's text in a comment, an attribute value or a `<template>`, would otherwise
+/// leave the page with a script the browser never runs, and the build would not say so.
 fn with_registration(html: &str, script: &str) -> Result<Option<String>, String> {
-    if html.contains(script) {
-        return Ok(None);
-    }
-    let Some(at) = html.to_ascii_lowercase().find("</head>") else { return Err("the page has no </head>, so the script that registers the Service Worker cannot be added".to_string()) };
-    Ok(Some(format!("{}<script>{script}</script>{}", &html[..at], &html[at..])))
+    hermet_syntax::insert_head_script(html, script).map_err(|e| format!("{e}, so the script that registers the Service Worker cannot be added"))
 }
 
 /// A string as JSON (and as a JavaScript string literal).
@@ -530,7 +541,8 @@ mod tests {
         assert_eq!(with, format!("<!doctype html><html><head><title>x</title><script>{script}</script></HEAD><body></body></html>"));
         // Not twice
         assert_eq!(with_registration(&with, &script), Ok(None));
-        assert!(with_registration("<p>no head</p>", &script).unwrap_err().contains("no </head>"));
+        let e = with_registration("<p>no head</p>", &script).unwrap_err();
+        assert_eq!(e, "the page has no <head>…</head>, so the script that registers the Service Worker cannot be added");
     }
 
     #[test]
@@ -705,6 +717,31 @@ mod tests {
         fs::write(out.join("docs/a/index.html"), &with).unwrap();
         apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
         assert_eq!(fs::read_to_string(out.join("docs/a/index.html")).unwrap(), with);
+
+        // A generated page with </head> in a comment of its head, and with the script's text where the browser does not
+        // run it (a comment, an attribute value, a <template>, the title): the script goes before the head's own end tag, once, and
+        // what the page had stays as it was. A second pass over the same output writes nothing more.
+        // (2026-12-06: both were searches for the text. The script went inside the comment, or was taken as there
+        // already, and the build said nothing: the page then never registered, and never created the policy)
+        let (out, public) = site("structure", CSP);
+        let page = |head: &str| format!("<!doctype html><html><head><meta charset=\"utf-8\">{head}</head><body><p>x</p></body></html>");
+        let cases = [
+            ("docs/a/index.html", "<!-- the head ends with </head> --><title>a</title>".to_string()),
+            ("docs/b/index.html", format!("<!-- <script>{script}</script> --><meta name=\"note\" content='<script>{script}</script>'><title>b</title>")),
+            ("index.html", format!("<template><script>{script}</script></head></template><title>top: </head> and <script>{script}</script></title>")),
+        ];
+        for (file, head) in &cases {
+            fs::write(out.join(file), page(head)).unwrap();
+        }
+        for pass in 1..=2 {
+            // (a second pass is over pages that have the script, as the ones the site's own package rendered do;
+            // the /sw.js of the first pass is taken away, since a /sw.js already there stops the build)
+            let _ = fs::remove_file(out.join(SCRIPT_FILE));
+            apply(&out, &public, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+            for (file, head) in &cases {
+                assert_eq!(fs::read_to_string(out.join(file)).unwrap(), page(&format!("{head}<script>{script}</script>")), "{file}, pass {pass}");
+            }
+        }
     }
 
     #[test]
