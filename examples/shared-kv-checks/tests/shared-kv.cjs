@@ -13,7 +13,7 @@
 //      value and cache it again, which this test cannot show)
 //
 //   7. Not about the KV (it needs a running Gate, a form and a Server Island, which this site has): the login page
-//      whatever way App::login writes its path. The manifest says App::login("/login/"); the page and its form are at
+//      whatever way App::guest_redirect writes its path. The manifest says App::guest_redirect("/login/"); the page and its form are at
 //      /login. On the login page a Server Island gets no login link (GetDeps::login_url is None), from the page (GET)
 //      and from the page its form shows again for input that is not accepted (422). On another page it gets the link
 //      to /login. (Before 2026-12-01 the path was kept as written and never equalled a request's: both showed
@@ -126,7 +126,7 @@ const value = (text) => (text.match(/value=\[([^\]]*)\]/) || [])[1];
     // 7. The login page, written as /login/ in the manifest: no login link on it, from the page and from its form's 422
     const loginLink = (text) => (text.match(/login_url=\[([^\]]*)\]/) || [])[1];
     const loginPage = await get("/login");
-    check("the login page (App::login(\"/login/\"), asked for as /login): its Server Island gets no login link", loginPage.status === 200 && loginLink(loginPage.text) === "NONE", { status: loginPage.status, link: loginLink(loginPage.text) });
+    check("the login page (App::guest_redirect(\"/login/\"), asked for as /login): its Server Island gets no login link", loginPage.status === 200 && loginLink(loginPage.text) === "NONE", { status: loginPage.status, link: loginLink(loginPage.text) });
     const refused = await post("/login", "name=", "application/x-www-form-urlencoded");
     check("the login form's 422 page: its Server Island gets no login link either", refused.status === 422 && loginLink(refused.text) === "NONE", { status: refused.status, link: loginLink(refused.text) });
     const accepted = await post("/login", "name=ada", "application/x-www-form-urlencoded");

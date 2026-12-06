@@ -20,7 +20,7 @@ pub fn app() -> App {
         .shared_r2(api::audio::BUCKET, api::audio::SHARED_PREFIX)
         // Sessions: the cookie holds only the ID; the contents are in KV (plan 7.3, D9)
         .sessions(Sessions::kv(session::KV).ttl_days(7).members([READER]))
-        .login("/login")
+        .guest_redirect("/login")
         .page(Page::at("/laws", pages::law_list::page()).cache(Cache::Ttl(LAW_TTL)).tags(|_| vec!["laws".to_string()]))
         .page(Page::at("/law/{slug}", pages::law_index::page()).cache(Cache::Ttl(LAW_TTL)).tags(law_tags).not_found_ttl(60))
         .page(Page::at("/law/{slug}/{num}", pages::article::page()).cache(Cache::Ttl(LAW_TTL)).tags(law_tags).not_found_ttl(60))

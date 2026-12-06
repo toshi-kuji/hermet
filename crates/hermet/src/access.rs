@@ -75,7 +75,7 @@ pub fn decide(only_for: Option<&[Member]>, member: Option<Member>) -> Access {
     }
 }
 
-/// Whether a path can be used for `App::login`. On top of the `LocalUrl` checks, it must not contain a query or `#` (Hermet appends `?next=` later).
+/// Whether a path can be used for `App::guest_redirect`. On top of the `LocalUrl` checks, it must not contain a query or `#` (Hermet appends `?next=` later).
 ///
 /// Nor a `.` or `..` segment, written out or as `%2E`: a browser resolves them, so the page a guest lands on would have
 /// another path than the one written here, and the Gate compares the two (a login page with `only_for` is refused by

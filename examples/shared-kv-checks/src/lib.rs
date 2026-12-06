@@ -8,7 +8,7 @@
 //!   order: the manifest must stop at startup in both
 //!
 //! It also holds one check that is not about the KV, because it needs a running Gate, a form and a Server Island, which
-//! are here (2026-12-01): the login page whatever way `App::login` writes its path. The manifest says `/login/`; the
+//! are here (2026-12-01): the login page whatever way `App::guest_redirect` writes its path. The manifest says `/login/`; the
 //! page and its form are at `/login`. A Server Island shows the login link it is given (`GetDeps::login_url`): none on
 //! the login page, from the page and from the page its form shows again (422).
 
@@ -35,7 +35,7 @@ mod manifest {
             _ => app.sessions(Sessions::kv(SESSIONS)).shared_kv(NOTICES),
         };
         // The login page, written with a trailing / on purpose: the page and its form are at /login (tests/shared-kv.cjs, part 7)
-        app.login("/login/")
+        app.guest_redirect("/login/")
             .page(Page::at("/login", pages::login::load).until_deploy())
             .form(Form::at("/login", gate::login))
             // The same form at a path where no page answers: the page it shows again (422) is the login page, shown at

@@ -13,7 +13,7 @@ pub fn app() -> App {
     App::new(hermet::generated!())
         .sessions(Sessions::kv(SESSIONS).ttl_days(30).members([MEMBER]))
         // A guest who opens a page for members is sent here, with the page in ?next=
-        .login("/login")
+        .guest_redirect("/login")
         // The pages show the same HTML to everyone, so they stay cached until the next deploy
         .page(Page::at("/", pages::home::load).until_deploy())
         // Logging in with a code sent by email: a set of routes. The site gives the two pages (GET /login and
