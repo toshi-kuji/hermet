@@ -13,7 +13,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
 - [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
-- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
+- [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
 - Verification records and edge-case rules live in a separate document: [docs/verification.md](docs/verification.md)
@@ -97,6 +97,8 @@ cargo install hermet-cli --version 0.7.0 --locked   # installs hermet
 
 Both are made from the same guide that hermet.build publishes, when the website is built.
 
+A site made by `hermet new` carries notes for agents in `AGENTS.md`, a file an agent reads by itself: the rules that differ from other frameworks, the commands, and when to read the guide above. Nothing has to be handed over by hand there. A site that exists already gets the same notes with `hermet agents` (see [Notes for AI coding agents](#notes-for-ai-coding-agents-hermet-agents)).
+
 **worker-build is installed for you.** A site's build runs `worker-build`, and the one Hermet needs is not a release yet: it is a commit of workers-rs (pull request #1079, which includes #1078). The worker-build of crates.io (`cargo install worker-build`) has the same version number, 0.9.0, but does not emit the Renderer entrypoint. So `hermet` keeps its own: the first `hermet build`, `hermet dev` or `hermet deploy` installs that commit with Cargo under the cache folder (`$XDG_CACHE_HOME` or `~/.cache`, then `hermet/worker-build/<commit>/`; `%LOCALAPPDATA%` on Windows) and runs it from there. A worker-build on your `PATH` that is that same commit is used instead (nothing is installed); one that is not (the crates.io one, say) is passed over. `hermet check --deploy` installs nothing: before the first build it says, as a warning, that the build will. A build command in `cloudflare.rs` that names a path to a worker-build is run as written and checked as before (its version, and where it was installed from; a warning when that cannot be told). `hermet deploy --no-build` builds nothing, so it does not look at worker-build.
 
 ### Create a minimal site
@@ -111,7 +113,7 @@ hermet build                # builds the Worker (worker-build) without a Cloudfl
 hermet dev                  # builds and serves it at http://127.0.0.1:8787 with workerd (no Node.js, no Wrangler); Ctrl-C stops it
 ```
 
-This creates a one-page site (9 files) with no login and no database. `hermet build` writes the Worker to `build/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
+This creates a one-page site (10 files) with no login and no database. `hermet build` writes the Worker to `build/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
 
 | File | Contents |
 |---|---|
@@ -121,6 +123,7 @@ This creates a one-page site (9 files) with no login and no database. `hermet bu
 | `src/manifest.rs` | The manifest, with one page (`/`) |
 | `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`), and `mod.rs`, which lists the pages |
 | `.gitignore` | `target/`, `build/`, `.hermet/`, and so on |
+| `AGENTS.md` | Notes for AI coding agents that work on the site: what `hermet agents` prints. Remove the file if you do not want it |
 
 ```rust
 // cloudflare.rs as written by hermet new (its header comment left out). compatibility_date must be 2025-11-17 or later (ctx.exports)
@@ -2029,6 +2032,7 @@ hermet check --format json                  # for each problem: a stable error c
 hermet check --full                         # then runs cargo check as well (also catches mistakes that the macros reject)
 hermet --version                            # which hermet this is (also -V)
 hermet update                               # moves the site to the version of this hermet (see "Moving a site to a newer version" below)
+hermet agents                               # prints the notes for AI coding agents (see "Notes for AI coding agents" below)
 ```
 
 - `hermet --version` prints three lines and exits 0. The first, `hermet <version>`, is the one for scripts and reports; a site made by `hermet new` without `--hermet-path` depends on Hermet at the tag `v<version>`. The other two are the pins compiled into this `hermet`, the versions it is tested with: the workerd that `hermet dev` downloads, and the commit of workers-rs whose worker-build `hermet` installs for itself. They are not read from what runs. With `HERMET_WORKERD_BIN` set, `hermet dev` runs that executable whatever its version, and a build uses a worker-build found on `PATH` when it has the expected version number, also one whose origin cannot be verified (with the warning `tool.worker_build_unverified`), so a report from such a machine should name those as well.
@@ -2068,9 +2072,28 @@ What `hermet update` does and does not do:
 - **Every `Cargo.toml` of the site**: the packages of the workspace the site is in (a render package for static generation among them) and the workspace's root (`[workspace.dependencies]`). A dependency is read where Cargo reads dependencies (`[dependencies]`, `[build-dependencies]`, `[dev-dependencies]`, the same under `[target.<…>]`, and `[workspace.dependencies]`; not a table of the site's own such as `[package.metadata.dependencies]`), as a line (`hermet = { … }`, also when the braces span several lines), as dotted keys (`hermet.git = "…"`, `hermet.tag = "…"`), as a table of its own (`[dependencies.hermet]`), or under another name (`package = "hermet"`). Another crate taken from this repository (`hermet-syntax`, say) is moved with the three. Only the value of the tag or the commit is replaced: comments, order and spacing stay, and so do the file's permissions.
 - **All of them or none.** Every line is decided before a file is written. A dependency that is not as `hermet new` wrote it is named, with its file and line and the form that was expected, and nothing is written anywhere: a path (`hermet new --hermet-path`), a branch, a commit, another repository, a version from a registry. Change those by hand. The lines found are also compared with what Cargo reads (`cargo metadata --no-deps`): a dependency on Hermet that Cargo reads in a file and the command cannot place there (a form it does not read) stops it the same way, so nothing is left behind at the old version.
 - **Not to an older version.** A site at a newer tag than the `hermet` that is run is not moved back: the message gives the install line of the newer `hermet`.
-- **No network and no build.** It reads and writes `Cargo.toml` and nothing else. `Cargo.lock` follows at the next build or `hermet check`, when Cargo resolves the new tag.
-- **A site already at the command's version** is told so, and nothing is written.
-- Exit codes: 0 when the site was moved, was already there, or with `--plan`; 1 when nothing could be changed (a dependency named as above, no `Cargo.toml`, no dependency on Hermet, a file or folder that cannot be read or written); 2 for an argument it does not take.
+- **The notes for AI coding agents follow.** The notes that `hermet new` or `hermet agents` wrote say how a site of their version is written. The ones of an older version are replaced with the ones of the `hermet` that is run, in the same step as the `Cargo.toml` files (all written, or none). They are looked for in every file under the site folder, to its depth (`AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, whatever the name), and only what is between their two lines is replaced. Notes whose text was changed are yours: each is named with its file and line and kept, and the update goes on. See [Notes for AI coding agents](#notes-for-ai-coding-agents-hermet-agents) for what is searched and what is kept.
+- **No network and no build.** It reads and writes the `Cargo.toml` files and the files that hold the notes, and nothing else. `Cargo.lock` follows at the next build or `hermet check`, when Cargo resolves the new tag.
+- **A site already at the command's version** is told so, and nothing is written. That is said after the notes were looked at: a site whose dependencies are at the command's version and whose notes are older gets the new notes.
+- Exit codes: 0 when the site was moved, was already there, or with `--plan` (also when notes were kept because their text was changed); 1 when nothing could be changed (a dependency named as above, no `Cargo.toml`, no dependency on Hermet, a file or folder that cannot be read or written); 2 for an argument it does not take.
+
+### Notes for AI coding agents (`hermet agents`)
+
+Hermet is new, and an AI coding agent does not know it from its training: asked to add a page, it writes what it knows from other frameworks. The notes are a short text for an agent that works on a Hermet site: the rules that differ (a page is a template, a type and a `load`; routes are in the manifest; what a page's `load` receives; what a Server Island and a Client Island are for; the configuration is `cloudflare.rs`), the commands, and when to read the whole guide (`https://hermet.build/llms-full.txt`).
+
+```sh
+hermet new my-site              # writes the notes to my-site/AGENTS.md
+hermet agents > AGENTS.md       # a site that has none
+hermet agents >> CLAUDE.md      # into a file the site keeps for another agent
+```
+
+- **`hermet new` writes them to `AGENTS.md`**, and `hermet agents` prints the same text on standard output. It writes no file and takes no argument: where the notes go, and under which file name, is yours to choose.
+- **Two lines stand around the notes.** The first names them and the version of the `hermet` that wrote them (`<!-- hermet agents, X.Y.Z -->`). The last marks where they end and carries the SHA-256 of the text between the two (`<!-- end of hermet agents, sha256 … -->`). Both are HTML comments, which Markdown does not show.
+- **Write text of your own outside the two lines.** `hermet update` replaces what is between them with the notes of its version and leaves the rest of the file as it is, line endings included.
+- **Notes whose text you changed are kept.** When the text between the two lines no longer has the hash its last line names, `hermet update` names the file and the line, leaves the notes as they are, and goes on with the rest. It does the same for notes without their last line, and for notes of a newer `hermet`. To take the new notes there, remove the old ones and run `hermet agents >> <file>`.
+- **Where `hermet update` looks**: every file under the site folder (the folder it is run in, or `--dir`), to its depth, whatever its name. Not looked at: what a symbolic link leads to, the folders tools write (`.git`, `target`, `node_modules`, `.hermet`, `.wrangler` at any depth, and `build` directly in the site folder), files larger than 1 MiB, and files that are not UTF-8 text. Notes in a folder above the site folder (a repository that holds several sites, with one file for all of them) are not looked at: refresh those with `hermet agents`.
+- **A first line counts only as a line of its own**, at the start of the line and outside a fenced code block: a file that shows the line as an example is not changed.
+- The notes name the version of the `hermet` that wrote them and nothing about the site: a site that builds with another version of Hermet than the command is told so by the warning `site.hermet_version`.
 
 **What a version number promises.** Hermet is at 0.x: a new version can change something a site uses. What a site has to change for a version is listed in the release notes of that version.
 

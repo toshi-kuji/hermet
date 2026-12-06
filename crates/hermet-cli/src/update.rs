@@ -25,6 +25,13 @@
 //! - **Not to an older version.** A site at a newer tag than this command is not moved back: the newer `hermet` is to be
 //!   installed. Going back on purpose is an edit by hand.
 //! - **The site's code is not touched.** What a version asks of the code is in its release notes.
+//! - **The notes for AI coding agents follow** (2026-12-06, #102). `hermet new` writes them to `AGENTS.md`, and
+//!   `hermet agents` prints them into any file the owner chooses; they say how a site of their version is written.
+//!   The notes found under the site folder ([`crate::agents::search`]) are replaced with the ones of this command, in
+//!   the same step as the manifests: written together, or not at all. Notes whose text was changed are the owner's:
+//!   they are named with their place and kept, and the update goes on (unlike a dependency, an edited note leaves
+//!   nothing half moved). The notes are looked at before "nothing to change" is said, so that a site whose
+//!   dependencies are current does not keep old notes behind a message of success.
 
 use std::{
     fs,
@@ -35,6 +42,7 @@ use std::{
 use hermet_build::{credentials, json::Json};
 
 use crate::{
+    agents::{self, State},
     new::{sources, Source},
     Args,
 };
@@ -91,8 +99,29 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
         eprintln!("hermet update: no dependency on Hermet in {}: this does not look like a Hermet site.", files.iter().map(|f| f.shown.as_str()).collect::<Vec<_>>().join(", "));
         return Ok(ExitCode::from(1));
     }
-    if decided.changes.is_empty() {
+    // The notes for AI coding agents under the site folder (crate::agents). They are looked at before "nothing to
+    // change" is said: a site whose dependencies are at this version can still carry the notes of an older one
+    let notes = agents::search(&site);
+    let old_notes: Vec<(usize, &agents::Found)> = notes.iter().enumerate().flat_map(|(file, (_, _, found))| found.iter().filter(|f| matches!(f.state, State::Old(_))).map(move |f| (file, f))).collect();
+    let kept_notes = || {
+        let kept: Vec<String> = notes
+            .iter()
+            .flat_map(|(path, _, found)| found.iter().filter_map(|f| match &f.state {
+                State::Kept(why) => Some(format!("  {}:{}  {why}", shown(&site, path), f.line + 1)),
+                _ => None,
+            }))
+            .collect();
+        if !kept.is_empty() {
+            println!("Notes for AI coding agents kept as they are ({}):", count(kept.len(), "place", "places"));
+            for line in &kept {
+                println!("{line}");
+            }
+            println!("  Text of your own goes outside the two lines around the notes; hermet agents prints the notes of this version.");
+        }
+    };
+    if decided.changes.is_empty() && old_notes.is_empty() {
         println!("The site is already at Hermet {own} ({} in {}). Nothing to change.", count(decided.seen, "dependency", "dependencies"), count(decided.files_seen, "file", "files"));
+        kept_notes();
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -101,17 +130,43 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
     for change in &decided.changes {
         println!("  {}:{}  {:width$}  {} -> {}", files[change.file].shown, change.line + 1, change.name, short(&change.old), short(&change.new));
     }
-    let changed_files = {
-        let mut seen: Vec<usize> = decided.changes.iter().map(|c| c.file).collect();
-        seen.dedup();
-        seen
-    };
+    for (file, found) in &old_notes {
+        if let State::Old(from) = &found.state {
+            println!("  {}:{}  the notes for AI coding agents  {from} -> {own}", shown(&site, &notes[*file].0), found.line + 1);
+        }
+    }
+    kept_notes();
     if plan_only {
         println!("Nothing was written (--plan).");
         return Ok(ExitCode::SUCCESS);
     }
-    write_all(&files, &decided.changes, &changed_files)?;
-    println!("Changed {} in {}.", count(decided.changes.len(), "line", "lines"), count(changed_files.len(), "file", "files"));
+    // Every file to write, with its text before and after: the manifests, then the files with notes
+    let mut writes: Vec<Write> = Vec::new();
+    for (index, file) in files.iter().enumerate() {
+        let mine: Vec<&Change> = decided.changes.iter().filter(|c| c.file == index).collect();
+        if !mine.is_empty() {
+            writes.push(Write { path: &file.path, shown: file.shown.clone(), old: &file.text, new: rewritten(&file.text, &mine) });
+        }
+    }
+    let manifests_written = writes.len();
+    for (path, text, found) in &notes {
+        if found.iter().any(|f| matches!(f.state, State::Old(_))) {
+            writes.push(Write { path, shown: shown(&site, path), old: text, new: agents::replaced(text, found) });
+        }
+    }
+    write_all(&writes)?;
+    let mut done = Vec::new();
+    if !decided.changes.is_empty() {
+        done.push(format!("{} in {}", count(decided.changes.len(), "line", "lines"), count(manifests_written, "file", "files")));
+    }
+    if !old_notes.is_empty() {
+        done.push(format!("the notes for AI coding agents in {}", count(writes.len() - manifests_written, "file", "files")));
+    }
+    println!("Changed {}.", done.join(", and "));
+    if decided.changes.is_empty() {
+        // The dependencies were at this version already: there is no new version to read about or to build
+        return Ok(ExitCode::SUCCESS);
+    }
     println!("Next:");
     match &decided.from {
         Some(from) => println!("  1. Read the release notes of each version after {from}, up to {own}, for what a site changes in its code:"),
@@ -646,7 +701,7 @@ fn decide(files: &[File]) -> Decided {
 }
 
 /// `vX.Y.Z` as numbers.
-fn version(tag: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn version(tag: &str) -> Option<(u64, u64, u64)> {
     let mut parts = tag.strip_prefix('v')?.split('.').map(|p| p.parse::<u64>().ok());
     match (parts.next()?, parts.next()?, parts.next()?, parts.next()) {
         (Some(a), Some(b), Some(c), None) => Some((a, b, c)),
@@ -672,23 +727,27 @@ fn rewritten(text: &str, changes: &[&Change]) -> String {
     out
 }
 
+/// One file to write: its text before, to put it back, and after.
+struct Write<'a> {
+    path: &'a Path,
+    shown: String,
+    old: &'a str,
+    new: String,
+}
+
 /// Writes every changed file, or none: a file that cannot be written puts back the ones written before it.
-fn write_all(files: &[File], changes: &[Change], changed_files: &[usize]) -> Result<(), String> {
-    let mut written: Vec<&File> = Vec::new();
-    for &index in changed_files {
-        let file = &files[index];
-        let mine: Vec<&Change> = changes.iter().filter(|c| c.file == index).collect();
-        if let Err(e) = replace_file(&file.path, &rewritten(&file.text, &mine)) {
-            let mut message = format!("cannot write {}: {e}", file.path.display());
-            for before in written {
-                match replace_file(&before.path, &before.text) {
+fn write_all(writes: &[Write]) -> Result<(), String> {
+    for (index, write) in writes.iter().enumerate() {
+        if let Err(e) = replace_file(write.path, &write.new) {
+            let mut message = format!("cannot write {}: {e}", write.path.display());
+            for before in &writes[..index] {
+                match replace_file(before.path, before.old) {
                     Ok(()) => message.push_str(&format!("\n{} was put back as it was", before.shown)),
                     Err(e) => message.push_str(&format!("\n{} could NOT be put back ({e}): it is at the new version", before.shown)),
                 }
             }
             return Err(message);
         }
-        written.push(file);
     }
     Ok(())
 }

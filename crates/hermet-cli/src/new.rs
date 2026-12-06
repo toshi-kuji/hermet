@@ -1,8 +1,8 @@
 //! `hermet new <project>`: generates a minimal Hermet project.
 //!
 //! A freshly generated project passes `hermet check` and `hermet check --deploy`.
-//! Contents: the Gate and Renderer entrypoints, one page, and the configuration in Rust (`cloudflare.rs`, taken into
-//! `build.rs`). The Gate and Renderer cache settings, `main` and the public directory (once Client
+//! Contents: the Gate and Renderer entrypoints, one page, the configuration in Rust (`cloudflare.rs`, taken into
+//! `build.rs`), and the notes for AI coding agents (`AGENTS.md`, crate::agents). The Gate and Renderer cache settings, `main` and the public directory (once Client
 //! Islands or static/ are added) are Hermet's to write. The configuration has the one mode `default`; how to split modes
 //! and where to deploy from (CI or by hand) is up to the site.
 
@@ -102,17 +102,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
-    let files = [
-        ("Cargo.toml", cargo_toml(name, hermet_path.as_deref())?),
-        ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
-        ("build.rs", BUILD_RS.to_string()),
-        (".gitignore", GITIGNORE.to_string()),
-        ("src/lib.rs", LIB_RS.to_string()),
-        ("src/manifest.rs", MANIFEST_RS.to_string()),
-        ("src/pages/mod.rs", PAGES_MOD_RS.to_string()),
-        ("src/pages/home.rs", HOME_RS.to_string()),
-        ("src/pages/home.html", HOME_HTML.replace("{name}", name)),
-    ];
+    let files = files(name, hermet_path.as_deref())?;
     for (file, body) in &files {
         let to = dir.join(file);
         fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::write(&to, body)).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
@@ -122,6 +112,23 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The files of a new site, by their paths in it. `AGENTS.md` holds the notes for AI coding agents (crate::agents),
+/// the same text `hermet agents` prints.
+pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+    Ok(vec![
+        ("Cargo.toml", cargo_toml(name, hermet_path)?),
+        ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
+        ("build.rs", BUILD_RS.to_string()),
+        (".gitignore", GITIGNORE.to_string()),
+        ("AGENTS.md", crate::agents::notes()),
+        ("src/lib.rs", LIB_RS.to_string()),
+        ("src/manifest.rs", MANIFEST_RS.to_string()),
+        ("src/pages/mod.rs", PAGES_MOD_RS.to_string()),
+        ("src/pages/home.rs", HOME_RS.to_string()),
+        ("src/pages/home.html", HOME_HTML.replace("{name}", name)),
+    ])
 }
 
 /// What to do next, as printed. `hermet dev` builds the one mode `default` and serves it with workerd (the test
@@ -137,6 +144,7 @@ fn next_steps(dir: &str) -> Vec<String> {
         "Deploy it (needs CLOUDFLARE_API_TOKEN; the account comes from CLOUDFLARE_ACCOUNT_ID or cloudflare.rs):".to_string(),
         "  hermet deploy".to_string(),
         "The Worker's name and what it connects to are in cloudflare.rs.".to_string(),
+        "AGENTS.md has notes for AI coding agents that work on the site (hermet agents prints them again).".to_string(),
     ]
 }
 

@@ -102,6 +102,11 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 <td data-label="Contents">What Git does not track (<code>target/</code>, <code>build/</code>, <code>.hermet/</code>, and so on)</td>
 <td data-label="How often you edit it">Never</td>
 </tr>
+<tr>
+<td><code>AGENTS.md</code></td>
+<td data-label="Contents">Notes for AI coding agents that work on the site: the rules that differ from other frameworks, the commands, and where this guide is. <code>hermet agents</code> prints the same notes</td>
+<td data-label="How often you edit it">Never (add text of your own outside the two comment lines around the notes)</td>
+</tr>
 </tbody>
 </table></div><p><code>src/manifest.rs</code> says: "At <code>/</code>, build the page with the <code>home.rs</code> function <code>load</code>, and cache it until the next deploy." It passes the <code>load</code> function to <code>Page::at</code> as it is.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">app</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">App</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="n">App</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">hermet</span><span class="p">::</span><span class="n">generated</span><span class="o">!</span><span class="p">())</span>
