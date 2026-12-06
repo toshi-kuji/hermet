@@ -14,6 +14,7 @@
 //!
 //! Exit codes: 0 means no problems, 1 means problems found, 2 means bad arguments, unreadable files, and the like.
 
+mod agents;
 mod api;
 mod assets;
 mod config_runner;
@@ -42,7 +43,11 @@ const USAGE: &str = "Usage:
       Print the version of hermet, then the workerd and the worker-build pinned in it (the versions it is tested
       with and downloads; not read from the executables that run, which HERMET_WORKERD_BIN or the build command can change)
   hermet new <project> [--hermet-path <path to the Hermet repository>]
-      Create a minimal Hermet project in the folder <project>
+      Create a minimal Hermet project in the folder <project>, with the notes for AI coding agents in AGENTS.md
+  hermet agents
+      Print the notes for AI coding agents that work on a Hermet site: the rules that differ from other frameworks,
+      the commands, and where the whole guide is. hermet new writes the same text to AGENTS.md. Writes no file: send
+      it where the site keeps such notes (hermet agents > AGENTS.md, hermet agents >> CLAUDE.md)
   hermet update [--plan] [--dir <site folder>]
       Move the site to the version of this hermet: in every Cargo.toml of the site (the packages of its workspace and
       the workspace's root), set the dependencies on Hermet to what hermet new of this version writes (the tag of
@@ -50,6 +55,8 @@ const USAGE: &str = "Usage:
       hermet new wrote it (a path, a branch, a commit, another repository) or is at a newer tag is named, and nothing
       is written. --plan (or --dry-run) shows the lines and writes nothing. Calls no network and builds nothing;
       Cargo.lock follows at the next build. The site's code is not touched: read the release notes, then hermet check
+      The notes for AI coding agents (hermet agents) in the files under the site folder are replaced with the ones of
+      this hermet; notes whose text was changed are named and kept as they are
   hermet check [--deploy] [--mode <name>] [--format text|json] [--full] [--dir <site folder>]
       Check the site (its own code is not compiled). --mode <name> checks that mode and, as --deploy does, also checks
       that hermet deploy can deploy it; without --mode every mode of cloudflare.rs is evaluated and the site-wide checks
@@ -183,6 +190,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     match command.as_str() {
         "new" => new::run(rest),
         "update" => update::run(rest),
+        "agents" => agents::run(rest),
         "check" => check(rest),
         "build" => deploy::build(rest),
         // The check of the public folder that static generation runs, on its own (also the hermet-check-public command)

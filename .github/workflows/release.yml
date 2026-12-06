@@ -34,6 +34,10 @@ name: Release
 # out and for what a later pull request changed. The site is published with the release, so what the guide says goes
 # out with it. llms.txt and llms-full.txt need no change of their own: the website's build makes them from the
 # guide's chapters.
+# The notes for AI coding agents (crates/hermet-cli/templates/AGENTS.md: what `hermet new` writes to AGENTS.md and
+# `hermet agents` prints) are read against the release in the same way: each rule in them must hold for this version.
+# Their version line follows the crate by itself, and tests check the commands and the files they name; whether a
+# rule's sentence is true is for this read.
 # Notes (Markdown) can be given: they go above the generated list of changes (the merged pull requests) on the release
 # page. Use them for a summary of the release in a few lines; the list below them is made by GitHub.
 #

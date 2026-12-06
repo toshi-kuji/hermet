@@ -380,3 +380,90 @@ fn test_api_base_must_be_a_local_address_with_a_port() {
         assert!(err.contains("HERMET_TEST_API_BASE"), "{bad}: {err}");
     }
 }
+
+/// The notes for AI coding agents (#102): `hermet agents` prints them, `hermet new` writes the same text to `AGENTS.md`,
+/// and `hermet update` replaces the old ones under the site folder, also when the dependencies have nothing to change.
+/// Notes whose text was changed are named and kept, and the update goes on.
+#[test]
+fn the_notes_for_agents_come_with_a_new_site_and_follow_an_update() {
+    let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-agents", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let hermet = |args: &[&str], at: &Path| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(at).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    };
+    let own = env!("CARGO_PKG_VERSION");
+
+    // hermet agents: the notes on standard output, between their two lines; no argument is taken
+    let (code, notes, err) = hermet(&["agents"], &dir);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(notes.starts_with(&format!("<!-- hermet agents, {own} -->\n# Notes for AI coding agents\n")) && notes.lines().last().unwrap().starts_with("<!-- end of hermet agents, sha256 "), "{notes}");
+    assert!(fs::read_dir(&dir).unwrap().next().is_none());
+    let (code, _, err) = hermet(&["agents", "--write"], &dir);
+    assert!(code == Some(2) && err.contains("agents: unexpected argument: --write"), "{err}");
+
+    // hermet new: the same text in AGENTS.md, and the output says so
+    let (code, out, err) = hermet(&["new", "site"], &dir);
+    assert!(code == Some(0) && out.contains("(10 files)") && out.contains("AGENTS.md has notes for AI coding agents"), "{out}{err}");
+    let site = dir.join("site");
+    assert_eq!(fs::read_to_string(site.join("AGENTS.md")).unwrap(), notes);
+    let (code, out, err) = hermet(&["update"], &site);
+    assert!(code == Some(0) && out.contains("Nothing to change.") && !out.contains("Notes for AI coding agents kept"), "{out}{err}");
+
+    // The notes of an older version, as that version wrote them: another text, with its hash in the last line
+    let body = "# Notes for AI coding agents\n\nAn old rule.\n";
+    let old = format!("<!-- hermet agents, 0.0.1 -->\n{body}<!-- end of hermet agents, sha256 {} -->\n", hermet_syntax::hex(&hermet_syntax::sha256(body.as_bytes())));
+    let edited = old.replace("An old rule.", "A rule of my own.");
+    fs::write(site.join("AGENTS.md"), &old).unwrap();
+    fs::write(site.join("CLAUDE.md"), format!("# Mine\n\nBefore.\n\n{old}\nAfter.\n")).unwrap();
+    fs::create_dir_all(site.join(".github")).unwrap();
+    fs::write(site.join(".github/copilot-instructions.md"), format!("Mine.\n{edited}")).unwrap();
+    // Not the site's: what a tool wrote, and a file above the site folder
+    fs::create_dir_all(site.join("target")).unwrap();
+    fs::write(site.join("target/AGENTS.md"), &old).unwrap();
+    fs::write(dir.join("AGENTS.md"), &old).unwrap();
+
+    // The dependencies are at this version and the notes are not: --plan names them and writes nothing
+    let (code, out, err) = hermet(&["update", "--plan"], &site);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for line in [
+        format!("  AGENTS.md:1  the notes for AI coding agents  0.0.1 -> {own}"),
+        format!("  CLAUDE.md:5  the notes for AI coding agents  0.0.1 -> {own}"),
+        "Notes for AI coding agents kept as they are (1 place):".to_string(),
+        "  .github/copilot-instructions.md:2  their text was changed since hermet wrote it".to_string(),
+        "Nothing was written (--plan).".to_string(),
+    ] {
+        assert!(out.contains(&line), "{line}\n{out}");
+    }
+    assert_eq!(fs::read_to_string(site.join("AGENTS.md")).unwrap(), old);
+
+    // The update replaces the two, keeps the edited one and what is around the notes, and succeeds
+    let (code, out, err) = hermet(&["update"], &site);
+    assert!(code == Some(0) && out.contains("Changed the notes for AI coding agents in 2 files.") && out.contains(".github/copilot-instructions.md:2") && !out.contains("Next:"), "{out}{err}");
+    assert_eq!(fs::read_to_string(site.join("AGENTS.md")).unwrap(), notes);
+    assert_eq!(fs::read_to_string(site.join("CLAUDE.md")).unwrap(), format!("# Mine\n\nBefore.\n\n{notes}\nAfter.\n"));
+    assert_eq!(fs::read_to_string(site.join(".github/copilot-instructions.md")).unwrap(), format!("Mine.\n{edited}"));
+    assert_eq!((fs::read_to_string(site.join("target/AGENTS.md")).unwrap(), fs::read_to_string(dir.join("AGENTS.md")).unwrap()), (old.clone(), old.clone()));
+    // Run again: nothing to change, and the kept notes are still named
+    let (code, out, err) = hermet(&["update"], &site);
+    assert!(code == Some(0) && out.contains("Nothing to change.") && out.contains(".github/copilot-instructions.md:2") && out.contains("hermet agents prints the notes of this version"), "{out}{err}");
+
+    // Old dependencies and old notes go together
+    let manifest = site.join("Cargo.toml");
+    let new = fs::read_to_string(&manifest).unwrap();
+    let older = new.replace(&format!("tag = \"v{own}\""), "tag = \"v0.0.2\"");
+    fs::write(&manifest, &older).unwrap();
+    fs::write(site.join("AGENTS.md"), &old).unwrap();
+    let (code, out, err) = hermet(&["update"], &site);
+    assert!(code == Some(0) && out.contains("Changed 3 lines in 1 file, and the notes for AI coding agents in 1 file.") && out.contains("Next:"), "{out}{err}");
+    assert_eq!((fs::read_to_string(&manifest).unwrap(), fs::read_to_string(site.join("AGENTS.md")).unwrap()), (new.clone(), notes.clone()));
+
+    // A dependency the command refuses stops everything: the notes are not replaced either
+    fs::write(&manifest, older.replacen("tag = \"v0.0.2\"", "branch = \"main\"", 1)).unwrap();
+    fs::write(site.join("AGENTS.md"), &old).unwrap();
+    let (code, _, err) = hermet(&["update"], &site);
+    assert!(code == Some(1) && err.contains("nothing was changed"), "{err}");
+    assert_eq!(fs::read_to_string(site.join("AGENTS.md")).unwrap(), old);
+    let _ = fs::remove_dir_all(&dir);
+}
