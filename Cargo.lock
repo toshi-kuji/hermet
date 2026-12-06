@@ -304,6 +304,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-login"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "serde",
+ "worker",
+]
+
+[[package]]
 name = "hermet-macros"
 version = "0.8.0"
 dependencies = [
@@ -384,17 +395,6 @@ name = "hermet-shop"
 version = "0.0.0"
 dependencies = [
  "futures-util",
- "hermet",
- "hermet-build",
- "hermet-config",
- "serde",
- "worker",
-]
-
-[[package]]
-name = "hermet-sign-in"
-version = "0.0.0"
-dependencies = [
  "hermet",
  "hermet-build",
  "hermet-config",

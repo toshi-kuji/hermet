@@ -350,16 +350,16 @@ jobs:
           hermet build --mode local
           hermet-check-public
           sh ../../scripts/with-hermet-dev.sh 8794 / local python3 tests/local.py
-      # Signing in with a code sent by email (examples/sign-in): the email's text and the migrations, the build, and the
+      # Logging in with a code sent by email (examples/login): the email's text and the migrations, the build, and the
       # whole flow against hermet dev (tests/local.py): the code read from the email kept as a file, the session, a
       # code used once, the counts of wrong codes and of codes per address, and that the database holds no code.
-      # Then in Chromium (tests/next.cjs): a guest sent to the sign-in page from a members-only page is back on that
-      # page after signing in, also when the first form was shown again (422).
+      # Then in Chromium (tests/next.cjs): a guest sent to the login page from a members-only page is back on that
+      # page after logging in, also when the first form was shown again (422).
       # Mode local: a sender that exists nowhere and local storage; nothing is sent
-      - name: Sign-in - tests, hermet build, and the flow with a code sent by email in a running Worker (tests/local.py, tests/next.cjs)
-        working-directory: examples/sign-in
+      - name: Login - tests, hermet build, and the flow with a code sent by email in a running Worker (tests/local.py, tests/next.cjs)
+        working-directory: examples/login
         run: |
-          HERMET_MODE=local cargo test --locked -p hermet-sign-in
+          HERMET_MODE=local cargo test --locked -p hermet-login
           hermet build --mode local
           hermet-check-public
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'python3 tests/local.py && node tests/next.cjs http://127.0.0.1:8801'

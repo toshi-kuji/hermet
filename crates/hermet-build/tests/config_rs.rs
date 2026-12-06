@@ -22,8 +22,8 @@ mod sample_min_form;
 mod sample_knowledge_base;
 #[path = "../../../examples/contact/cloudflare.rs"]
 mod sample_contact;
-#[path = "../../../examples/sign-in/cloudflare.rs"]
-mod sample_sign_in;
+#[path = "../../../examples/login/cloudflare.rs"]
+mod sample_login;
 
 use hermet_build::target::{AssetsUpload, Resolved};
 use hermet_config::{bindings, check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
@@ -129,7 +129,7 @@ fn an_r2_jurisdiction_reaches_the_upload_metadata() {
 /// bindings as the other modes, and has its own Worker name.
 mod samples {
     use super::through_the_config;
-    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact, sample_sign_in as sign_in};
+    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact, sample_login as login};
     use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
 
     fn modes<const N: usize>(sample: &str, site: Site, env: [(&str, &str); N]) {
@@ -193,13 +193,13 @@ mod samples {
     }
 
     #[test]
-    fn sign_in() {
+    fn login() {
         // The email binding may send to any address (a member can have any), from the site's sender only
-        let env = [("SIGN_IN_FROM", "signin@example.com"), ("SIGN_IN_DB_ID", "db-id"), ("SIGN_IN_SESSIONS_ID", "sessions-id")];
-        modes("sign-in", sign_in::site(), env);
-        let json = evaluate(&Ctx::with_env("default", env), &sign_in::site()).unwrap().wrangler_json();
-        assert!(json.contains(r#""send_email":[{"name":"MAIL","allowed_sender_addresses":["signin@example.com"]}]"#), "{json}");
+        let env = [("LOGIN_FROM", "login@example.com"), ("LOGIN_DB_ID", "db-id"), ("LOGIN_SESSIONS_ID", "sessions-id")];
+        modes("login", login::site(), env);
+        let json = evaluate(&Ctx::with_env("default", env), &login::site()).unwrap().wrangler_json();
+        assert!(json.contains(r#""send_email":[{"name":"MAIL","allowed_sender_addresses":["login@example.com"]}]"#), "{json}");
         // The key of the codes is a secret of the deployed Worker, not in its configuration
-        assert!(!json.contains("SIGN_IN_KEY"), "{json}");
+        assert!(!json.contains("LOGIN_KEY"), "{json}");
     }
 }
