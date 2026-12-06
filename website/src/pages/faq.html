@@ -187,7 +187,7 @@
       <section class="qa" id="build-time">
         <h3><a class="anchor" href="#build-time">Is the build slow, with Rust?</a></h3>
         <p>The first run takes a few minutes: installing worker-build, which the build uses, takes 1 to 2 minutes (once), and then the site is built for the first time. Later runs do not repeat this.</p>
-        <p>The only external dependencies that end up in a site's Wasm are workers-rs and crates it already uses. CI checks that no new crate is added.</p>
+        <p>Hermet keeps what is compiled small: the only external crates it brings into a site's Wasm are workers-rs and the crates workers-rs already uses. Hermet's own CI checks that it adds no other. The crates you add to your site are yours to choose.</p>
         <p class="more">More: <a href="/guide/setup">What you need</a>.</p>
       </section>
       <section class="qa" id="workers-rs">
