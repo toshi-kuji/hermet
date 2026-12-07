@@ -34,7 +34,7 @@
 <td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in that component's code</td>
 </tr>
 </tbody>
-</table></div><h2 id="files">Where the files go</h2><p><strong>A part's type goes in the <code>.rs</code> of its owner. Only a shared part, which has no single owner, goes in <code>mod.rs</code>.</strong></p><p>The same five kinds, by their files. A <code>.rs</code> of its own goes with work of its own: a Server Island always has one, and a part that only fills values has none.</p><div class="doc-table"><table>
+</table></div><h2 id="files">Where the files go</h2><p><strong>A part's type goes in the <code>.rs</code> of its owner. Only a shared part, which has no single owner, goes in <code>mod.rs</code>.</strong></p><p>The same five kinds, by their files. The build does not check where a type is written: these are the places that Hermet recommends (<a href="#why">the reason</a> is below).</p><div class="doc-table"><table>
 <thead>
 <tr>
 <th>Kind</th>
@@ -97,18 +97,18 @@
     review.rs                ← a Server Island with parts of its own
     review.html
     review/                  ← parts of one component
-      note.html</code></pre></x-code><p>Read as a list, this says what the site has. Directly inside <code>pages/</code> are the pages. Directly inside <code>components/</code> are the components, and each one with a <code>.rs</code> beside it has work of its own.</p><h2 id="choose">Which one to write</h2><ol>
+      note.html</code></pre></x-code><p>Read as a list, this says what the site has. Directly inside <code>pages/</code> are the pages. Directly inside <code>components/</code> are the components. In a site that follows the table above, each one with a <code>.rs</code> beside it has work of its own.</p><h2 id="choose">Which one to write</h2><ol>
 <li><strong>Does it show something that differs per user?</strong> Write a Server Island. Nothing else receives who is viewing.</li>
 <li><strong>Does it have to do something in the browser</strong> (react to a click, call an API)? Write a Client Island. When it is also per user, it is a Server Island whose file has the <code>&lt;script&gt;</code>.</li>
 <li><strong>Otherwise it only fills values.</strong> When one page uses it, it is a part of that page. When several pages or components use it, it is a plain component.</li>
-</ol><h2 id="why">Why a part that only fills values has no .rs of its own</h2><p><code>hermet::template!</code> works in any <code>.rs</code> of the site, so you could give every part a <code>.rs</code>. The build does not check where the line is. Hermet recommends the places in <a href="#files">the table above</a> for what the list of files then says:</p><ul>
-<li>A <code>.rs</code> beside an HTML file (<code>cart.rs</code>, <code>cart.html</code>) always means work of its own: reading data, or the function of a Server Island.</li>
+</ol><h2 id="why">Why these places are recommended</h2><p><code>hermet::template!</code> works in any <code>.rs</code> of the site, so you could give every part a <code>.rs</code>. The build does not check where the line is. Hermet recommends the places in <a href="#files">the table above</a> for what the list of files then says:</p><ul>
+<li>A <code>.rs</code> beside an HTML file (<code>cart.rs</code>, <code>cart.html</code>) means work of its own: reading data, or the function of a Server Island.</li>
 <li>An HTML file alone (<code>badge.html</code>) means a part that only fills values.</li>
 </ul><p>With a <code>.rs</code> for every part, you would have to open each one to find the ones with work in them.</p><p>The type then goes where its owner is. The owner of a part of one page is that page, so the type is in the page's <code>.rs</code>, and not in <code>src/pages/mod.rs</code>:</p><ul>
 <li>The type stays private (no <code>pub</code>), so the compiler keeps another page from using it. "Only this page uses it" is then checked, not only agreed.</li>
 <li>The type is beside the Load that fills it. Adding a field changes one file.</li>
 <li>Deleting the page (<code>article.rs</code>, <code>article.html</code>, <code>article/</code>) deletes its parts with it.</li>
-</ul><p>A badge that several pages show has no such owner. That is why its type is in <code>src/components/mod.rs</code>, with <code>pub</code>.</p><p><code>mod.rs</code> is the file Rust reads for a folder: <code>src/components/mod.rs</code> is the module <code>components</code>, and what it declares with <code>pub</code> is <code>crate::components::Badge</code> in another file. It also names the other <code>.rs</code> files of its folder (<code>pub mod cart;</code>). Rust does not read a <code>.rs</code> that no <code>mod</code> line names.</p><h2 id="change">When a part changes kind</h2><ul>
+</ul><p>A badge that several pages show has no such owner. That is why its type is in <code>src/components/mod.rs</code>, with <code>pub</code>.</p><p>When many shared parts belong together, their types can be in one <code>.rs</code> for the group and not in <code>mod.rs</code>. The website of Hermet does this for the parts of this guide: their HTML is in <code>components/guide/</code>, and their types are in <code>components/guide.rs</code>, which has no function.</p><p><code>mod.rs</code> is the file Rust reads for a folder: <code>src/components/mod.rs</code> is the module <code>components</code>, and what it declares with <code>pub</code> is <code>crate::components::Badge</code> in another file. It also names the other <code>.rs</code> files of its folder (<code>pub mod cart;</code>). Rust does not read a <code>.rs</code> that no <code>mod</code> line names.</p><h2 id="change">When a part changes kind</h2><ul>
 <li><strong>A second page needs a part of one page.</strong> Move its HTML to <code>src/components/</code>, move its type to <code>src/components/mod.rs</code>, and change the path in its <code>hermet::template!</code> line.</li>
 <li><strong>A plain component gets work of its own.</strong> Create a <code>.rs</code> beside its HTML, move its type there, and name the file in <code>mod.rs</code>.</li>
 <li><strong>A part needs a <code>&lt;script&gt;</code>.</strong> It becomes a Client Island: its file has to be directly in <code>src/components/</code>, with a name of its own.</li>
