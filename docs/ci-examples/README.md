@@ -9,6 +9,10 @@ there with `hermet deploy --no-build`: neither Node.js nor Wrangler is used. To 
 secrets it reads (`CLOUDFLARE_API_TOKEN`, and the account in `CLOUDFLARE_ACCOUNT_ID` or in `cloudflare.rs`). They use
 the composite action `.github/actions/hermet-tools` of this repository to install Rust and `hermet`.
 
+Every action from outside (`actions/checkout` and the like) is named by a full commit SHA, with its version in a
+comment beside it: a tag can be moved to other code, a commit cannot. Keep that form when you copy one
+(`.github/scripts/check-action-pins.sh` checks it here, and says how to move a pin).
+
 | File | Site |
 |---|---|
 | `deploy-min-form.yml` | `examples/min-form`: the smallest one |

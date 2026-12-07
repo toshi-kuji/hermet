@@ -44,12 +44,12 @@ jobs:
       run:
         working-directory: examples/law
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
       # Cache the font tarball (about 98 MB) per version (tools/fonts.sh verifies the contents with SHA-512 every time)
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/fonts
           key: law-fonts-${{ hashFiles('examples/law/tools/fonts.sh') }}
@@ -62,7 +62,7 @@ jobs:
           HERMET_FONT_CSS: ${{ inputs.font_css != 'site' && inputs.font_css || '' }}
         run: hermet build
       - run: hermet-check-public
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: law-build
           # The Worker's folder, the public directory, and the build record that describes the two: hermet deploy --no-build
@@ -86,13 +86,13 @@ jobs:
       run:
         working-directory: examples/law
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
         with:
           tools: deploy
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: law-build
           path: examples/law

@@ -90,12 +90,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Rust (stable)
         run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
       # The CLI is a separate workspace (crates/hermet-cli/target). Cache that too (2026-11-23. Before, it was not cached, the CLI's dependencies
       # (HTTP and TLS) were rebuilt every time, and the CLI tests took about 68 s)
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -115,7 +115,7 @@ jobs:
         run: cargo test --locked -p hermet-build --features experimental-island-bundle
       - name: Fuzzing (20,000 cases) and inputs for the differential tests against a browser
         run: HERMET_V11_CASES=20000 HERMET_V11_OUT="$RUNNER_TEMP/v11.jsonl" cargo test --locked -p hermet --test v11_fuzz -- --nocapture
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: Dependency allowlist (plan 3.3)
@@ -147,7 +147,7 @@ jobs:
       run:
         working-directory: examples/guide
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
@@ -166,7 +166,7 @@ jobs:
       # public file answers 200 with the file's bytes and the headers of its _headers rules (the CSP among them) and does
       # not pass through the Worker; a page's URL without the trailing / and with index.html get a 307 to it; the links in
       # the pages lead somewhere; URLs that were not generated are 404. Node.js runs the test script only
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: The generated guide on hermet dev (tests/dev.cjs)
@@ -179,7 +179,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # Rust, worker-build and hermet-check-public (on PATH), and hermet
@@ -190,7 +190,7 @@ jobs:
         working-directory: examples/shop
         run: hermet build
       # Node.js runs the test scripts only
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       # End-to-end checks of Server Islands in a running Worker (2026-11-27), on the shop built above (default build, as in
@@ -206,7 +206,7 @@ jobs:
           HERMET_DEV_MODE: default
         run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/islands.cjs http://127.0.0.1:8788
       # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; the tarball is cached as in deploy-law.yml)
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/fonts
           key: law-fonts-${{ hashFiles('examples/law/tools/fonts.sh') }}
@@ -291,14 +291,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # Rust, worker-build and hermet-check-public (on PATH), and hermet. fhl converts the Markdown of the guide sample
       - uses: ./.github/actions/hermet-tools
         with:
           fhl: "true"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       # Every check of this job uses a browser
@@ -361,7 +361,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # Rust, worker-build and hermet-check-public (on PATH), and hermet. fhl is used by the generator test
@@ -373,7 +373,7 @@ jobs:
       # started to render), and hermet dev serves it (workerd alone; 2026-11-29). Also checks the Client Island's JS and CSP, the 404 for
       # ungenerated URLs, and rejection of pages that cannot be prerendered (Server Island, only_for). Node.js runs the test script only.
       # Needs no external repository or browser
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       # The sample is configured in cloudflare.rs (no wrangler.toml): the test generates with `hermet build` and serves with
@@ -435,7 +435,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # Rust and worker-build; the test builds the CLI itself
