@@ -3,11 +3,11 @@
 //! (`scope_file`) to the same file, so the renamed names always match without passing a mapping between them.
 //!
 //! No CSS parser crate is used (plan 3.3). Only a narrow subset that Hermet can read reliably is accepted; anything else is an error:
-//! - Allowed: style rules, `@media`, `@keyframes`, comments
+//! - Allowed: style rules, `@media`, `@supports`, `@container`, `@starting-style`, `@keyframes`, comments
 //! - Selectors: element names, `*`, `.class`, attribute selectors (except ones targeting `class`), a fixed set of pseudo-classes and pseudo-elements,
-//!   descendant and child combinators (whitespace, `>`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
-//! - Not allowed: `!important` (only in `global.css`), `url(…)`, ID selectors, sibling combinators (`+`, `~`), functional
-//!   pseudo-classes such as `:is()` (except numeric expressions such as `:nth-child()`), nesting, other `@` rules, `\` escapes
+//!   descendant, child and sibling combinators (whitespace, `>`, `+`, `~`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
+//! - Not allowed: `!important` (only in `global.css`), `url(…)` other than an image in `static/`, ID selectors, a sibling combinator (`+`, `~`) before an element without a local class, `:is()` and
+//!   `:where()` (`:not()`, `:has()`, numeric expressions such as `:nth-child()` and `:state()`, `:dir()`, `:lang()` are read), nesting, other `@` rules, `\` escapes
 //!
 //! Styling is declarative (plan chapter 9): state is written as `data-*` and `aria-*`, and CSS reads the attributes. So a local class
 //! that is in the CSS but never appears in a `class` attribute in the same file (a typo, or a class meant to be toggled by JS) is an error.
@@ -134,7 +134,7 @@ pub fn site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<Stri
 /// Normal declarations outside any layer beat every layer, so the rule that components and pages can override global would silently flip.
 /// - Strings and comments are closed. The depth of `{` and `}` never goes negative and returns to 0 at the end
 /// - No `@import`, `@charset`, or `@namespace` (they are invalid inside `@layer` and silently ignored)
-/// - No `url(…)` (with CSP `default-src 'none'`, neither images nor fonts can load)
+/// - Every `url(…)` is a file in `static/` (the CSP allows images and fonts of the same site only, and only when the site has them)
 pub fn check_global(css: &str) -> Result<(), String> {
     // Strings and comments are closed, and {} () [] are balanced (stops both an extra } closing @layer global and an unclosed ( swallowing what follows)
     check_brackets(css)?;
@@ -144,10 +144,10 @@ pub fn check_global(css: &str) -> Result<(), String> {
             return Err(format!("{at} is not allowed (it is invalid inside @layer and would be silently ignored)"));
         }
     }
-    // url() is allowed only inside top-level @font-face, after the build has rewritten it to a font in static/ (2026-11-18)
-    for u in font_face_urls(css)? {
+    // url() names a file in static/, and reaches here after the build has rewritten it to the served path (2026-11-18 for fonts)
+    for u in static_urls(css)? {
         if !u.path.starts_with("/static/") {
-            return Err(format!("url({:?}) is not allowed (url() in @font-face must be a path relative to static/ pointing at a font; the build rewrites it)", u.path));
+            return Err(format!("url({:?}) is not allowed (url() must be a path relative to static/ pointing at an image, or at a font inside @font-face; the build rewrites it)", u.path));
         }
     }
     Ok(())
@@ -159,12 +159,15 @@ pub struct UrlRef {
     pub start: usize,
     pub end: usize,
     pub path: String,
+    /// Inside a top-level `@font-face { … }`: the file is a font. Anywhere else it is an image
+    pub font: bool,
 }
 
-/// Finds every `url(…)`. Allowed only in quoted form inside a top-level `@font-face { … }`.
-/// `url(` anywhere else, or unquoted, is an error (2026-11-18. So fonts are served from the same site. plan 11.2).
+/// Finds every `url(…)`, each with whether it is inside a top-level `@font-face { … }` (a font) or not (an image).
+/// Only the quoted form is read; an unquoted `url(` is an error. What the path may be is the caller's check: the build
+/// rewrites it to a file in `static/` (`rewrite_static_urls`), so fonts and images are served from the same site (plan 11.2).
 /// Strings and comments are not read.
-pub fn font_face_urls(css: &str) -> Result<Vec<UrlRef>, String> {
+pub fn static_urls(css: &str) -> Result<Vec<UrlRef>, String> {
     let b = css.as_bytes();
     let line = |at: usize| css[..at].matches('\n').count() + 1;
     let mut found = Vec::new();
@@ -203,9 +206,7 @@ pub fn font_face_urls(css: &str) -> Result<Vec<UrlRef>, String> {
                 continue;
             }
             _ if b[i..].len() >= 4 && b[i..i + 4].eq_ignore_ascii_case(b"url(") && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'-' | b'_'))) => {
-                if !(stack.len() == 1 && stack[0] == "@font-face") {
-                    return Err(format!("line {}: url(…) is allowed only inside a top-level @font-face (images and other sites cannot be loaded)", line(i)));
-                }
+                let font = stack.len() == 1 && stack[0] == "@font-face";
                 let mut j = i + 4;
                 while j < b.len() && b[j].is_ascii_whitespace() {
                     j += 1;
@@ -224,7 +225,7 @@ pub fn font_face_urls(css: &str) -> Result<Vec<UrlRef>, String> {
                 if b.get(k) != Some(&b')') {
                     return Err(format!("line {}: url() is not closed", line(i)));
                 }
-                found.push(UrlRef { start: i, end: k + 1, path });
+                found.push(UrlRef { start: i, end: k + 1, path, font });
                 i = k + 1;
                 continue;
             }
@@ -287,14 +288,23 @@ pub fn split_font_faces(css: &str) -> (String, String) {
     (fonts, rest)
 }
 
-/// Rewrites `url("fonts/x.woff2")` in `@font-face` (a path relative to static/) to the serving path returned by `resolve`.
-/// An error if `resolve` returns `None` (missing, or not a font).
-pub fn rewrite_font_urls(css: &str, resolve: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
+/// What a `url(…)` may name: a path relative to `static/`, quoted. A font inside `@font-face`, an image anywhere else.
+pub const URL_RULE: &str = "url(…) takes a file in static/, as a path relative to static/ in quotes: an image (url(\"img/pattern.png\")), or a font inside @font-face in global.css (url(\"fonts/a.woff2\")). Another site and data: are not allowed";
+
+/// Rewrites every `url("…")` (a path relative to static/) to the serving path returned by `resolve(path, font)`:
+/// `url("fonts/x.woff2")` in `@font-face`, `url("img/x.png")` anywhere else. An error, with the line in `css`, if
+/// `resolve` returns `None` (missing, or not of that kind).
+pub fn rewrite_static_urls(css: &str, resolve: &dyn Fn(&str, bool) -> Option<String>) -> Result<String, String> {
     let mut out = String::new();
     let mut last = 0;
-    for u in font_face_urls(css)? {
-        let Some(to) = resolve(&u.path) else {
-            return Err(format!("line {}: the font in url({:?}) is not in static/ (use a path relative to static/, .woff2 or .woff)", css[..u.start].matches('\n').count() + 1, u.path));
+    for u in static_urls(css)? {
+        let Some(to) = resolve(&u.path, u.font) else {
+            let line = css[..u.start].matches('\n').count() + 1;
+            return Err(if u.font {
+                format!("line {line}: the font in url({:?}) is not in static/ (use a path relative to static/, .woff2 or .woff)", u.path)
+            } else {
+                format!("line {line}: the image in url({:?}) is not in static/ (use a path relative to static/: png, jpg, webp, avif, gif, ico or svg; a font goes inside @font-face)", u.path)
+            });
         };
         out.push_str(&css[last..u.start]);
         out.push_str(&format!("url(\"{to}\")"));
@@ -647,22 +657,43 @@ fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str) -> String, keyframes
                 r.i += 1;
                 let name = r.ident().to_ascii_lowercase();
                 match name.as_str() {
-                    "media" => {
+                    // Conditional group rules: a condition and the same items inside as at the top. The rules inside are
+                    // read as any other rule, so their local classes are renamed (in global.css they could not be named)
+                    "media" | "supports" | "container" => {
                         let (a, b) = r.scan_until(b"{;}")?;
                         if r.peek() != Some(b'{') {
-                            return Err(r.err("missing { after @media"));
+                            return Err(r.err(format!("missing {{ after @{name}")));
                         }
                         if let Some((at, msg)) = bracket_problem(&r.s[a..b]) {
-                            return Err(r.err_at(a + at, format!("brackets in the @media condition: {msg}")));
+                            return Err(r.err_at(a + at, format!("brackets in the @{name} condition: {msg}")));
                         }
                         let prelude = r.s[a..b].trim().to_string();
-                        if prelude.to_ascii_lowercase().contains("url(") {
+                        let plain = strip_strings_and_comments(&prelude).to_ascii_lowercase();
+                        if plain.contains("url(") {
                             return Err(r.err("url(…) is not allowed"));
+                        }
+                        // @supports selector(.x): the class inside would not be renamed
+                        if name == "supports" && plain.contains("selector(") {
+                            return Err(r.err("@supports selector(…) is not allowed (a class inside it is not renamed); test a property: @supports (display: grid)"));
+                        }
+                        if name == "container" && prelude.is_empty() {
+                            return Err(r.err("missing the condition after @container"));
                         }
                         r.i += 1;
                         let inner = parse_items(r, rename, keyframes, true)?;
                         r.i += 1; // }
-                        out.push_str(&format!("@media {prelude}{{{inner}}}\n"));
+                        out.push_str(&format!("@{name} {prelude}{{{inner}}}\n"));
+                    }
+                    // The style an element starts a transition from. Only the form with rules inside (the form inside a rule is nesting)
+                    "starting-style" => {
+                        r.skip()?;
+                        if r.peek() != Some(b'{') {
+                            return Err(r.err("missing { after @starting-style"));
+                        }
+                        r.i += 1;
+                        let inner = parse_items(r, rename, keyframes, true)?;
+                        r.i += 1; // }
+                        out.push_str(&format!("@starting-style{{{inner}}}\n"));
                     }
                     "keyframes" => {
                         r.skip()?;
@@ -702,7 +733,7 @@ fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str) -> String, keyframes
                     "" => return Err(r.err("missing name after @")),
                     other => {
                         return Err(r.err(format!(
-                            "@{other} is not allowed in component and page CSS (only @media and @keyframes are; the build adds @layer; put @supports, @font-face, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)"
+                            "@{other} is not allowed in component and page CSS (only @media, @supports, @container, @starting-style and @keyframes are; the build adds @layer; put @font-face, @property, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)"
                         )))
                     }
                 }
@@ -722,7 +753,7 @@ fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str) -> String, keyframes
     }
 }
 
-/// Declarations from after `{` to before `}`. `{` is not allowed inside (nesting). Neither are `!important` and `url(`.
+/// Declarations from after `{` to before `}`. `{` is not allowed inside (nesting). Neither is `!important`. `url(…)` names an image in static/.
 fn declarations(r: &mut Reader) -> Result<String, SyntaxError> {
     let (a, b) = r.scan_until(b"{}")?;
     match r.peek() {
@@ -739,8 +770,12 @@ fn declarations(r: &mut Reader) -> Result<String, SyntaxError> {
     if plain.split('!').skip(1).any(|rest| rest.trim_start().starts_with("important")) {
         return Err(r.err("!important is not allowed in component and page CSS (global.css only; it reverses @layer order, so pages could no longer override shared styles)"));
     }
+    // An image in static/, by its path relative to static/ (the build rewrites it to the served path, as it does for fonts)
     if plain.contains("url(") {
-        return Err(r.err("url(…) is not allowed"));
+        let urls = static_urls(text).map_err(|_| r.err(URL_RULE))?;
+        if urls.iter().any(|u| !crate::static_rel_ok(&u.path) || !matches!(crate::static_kind(&u.path), Some((crate::StaticKind::Image, _)))) {
+            return Err(r.err(URL_RULE));
+        }
     }
     Ok(text.trim().to_string())
 }
@@ -770,9 +805,27 @@ fn strip_strings_and_comments(s: &str) -> String {
 const PSEUDO_CLASSES: &[&str] = &[
     "hover", "focus", "focus-visible", "focus-within", "active", "visited", "link", "disabled", "enabled", "checked",
     "required", "optional", "invalid", "valid", "placeholder-shown", "empty", "first-child", "last-child", "only-child",
-    "first-of-type", "last-of-type", "only-of-type", "target", "defined", "open",
+    "first-of-type", "last-of-type", "only-of-type", "target", "defined", "open", "user-invalid", "user-valid", "in-range",
+    "out-of-range", "read-only", "read-write", "indeterminate", "default", "autofill", "popover-open", "modal", "fullscreen",
+    "any-link",
 ];
-const PSEUDO_ELEMENTS: &[&str] = &["before", "after", "placeholder", "marker", "selection", "first-line", "first-letter", "backdrop"];
+const PSEUDO_ELEMENTS: &[&str] = &[
+    "before", "after", "placeholder", "marker", "selection", "first-line", "first-letter", "backdrop", "file-selector-button",
+    "details-content", "cue", "target-text", "spelling-error", "grammar-error",
+];
+/// Pseudo-classes that take names and not a selector: `:state(open)` (a custom element's state), `:dir(rtl)`, `:lang(en, fr)`
+const PSEUDO_NAME_FUNCTIONS: &[&str] = &["state", "dir", "lang"];
+
+/// Where a selector is read: at the top of a rule, or inside `:not(…)` or `:has(…)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    /// A branch of a rule's selector list: its first compound has a local class
+    Rule,
+    /// An argument of `:not()`: one compound, no combinator
+    Not,
+    /// An argument of `:has()`: may start with `>`
+    Has,
+}
 const PSEUDO_FUNCTIONS: &[&str] = &["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"];
 
 /// Reads a selector list and returns it with local classes renamed.
@@ -781,7 +834,7 @@ fn transform_selectors(r: &Reader, text: &str, rename: &mut dyn FnMut(&str) -> S
     let text = remove_comments(text).map_err(|msg| r.err(format!("selector {:?}: {msg}", text.trim())))?;
     let mut out = Vec::new();
     for branch in split_top_level_commas(&text) {
-        out.push(transform_branch(r, branch.trim(), rename)?);
+        out.push(transform_branch(r, branch.trim(), rename, Within::Rule)?);
     }
     Ok(out.join(", "))
 }
@@ -844,7 +897,9 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     parts
 }
 
-fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> String) -> Result<String, SyntaxError> {
+const SIBLING_WITHOUT_CLASS: &str = "the part after + or ~ has no local class (the element beside a component can belong to the template around it; give the element a class of this file: .row + .row)";
+
+fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> String, within: Within) -> Result<String, SyntaxError> {
     let err = |msg: String| r.err(format!("selector {sel:?}: {msg}"));
     if sel.is_empty() {
         return Err(err("empty".into()));
@@ -854,6 +909,9 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
     let mut i = 0;
     let mut first_compound = true;
     let mut first_has_class = false;
+    // The compound being read has a local class; the one being read comes after + or ~
+    let mut compound_has_class = false;
+    let mut after_sibling = false;
     let read_ident = |i: &mut usize| -> &str {
         let start = *i;
         while *i < b.len() && (b[*i].is_ascii_alphanumeric() || matches!(b[*i], b'-' | b'_')) {
@@ -863,25 +921,43 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
     };
     while i < b.len() {
         match b[i] {
-            c if c.is_ascii_whitespace() || c == b'>' => {
-                // Combinators: whitespace (descendant) and > (child)
-                let mut child = false;
-                while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'>') {
-                    if b[i] == b'>' {
-                        if child {
-                            return Err(err("consecutive >".into()));
+            c if c.is_ascii_whitespace() || matches!(c, b'>' | b'+' | b'~') => {
+                // Combinators: whitespace (descendant), > (child), + and ~ (siblings)
+                if within == Within::Not {
+                    return Err(err("a combinator is not allowed inside :not() (write one compound: :not(.a), :not([data-open]))".into()));
+                }
+                let mut symbol: Option<u8> = None;
+                while i < b.len() && (b[i].is_ascii_whitespace() || matches!(b[i], b'>' | b'+' | b'~')) {
+                    if !b[i].is_ascii_whitespace() {
+                        if symbol.is_some() {
+                            return Err(err("two combinators in a row".into()));
                         }
-                        child = true;
+                        symbol = Some(b[i]);
                     }
                     i += 1;
                 }
-                if first_compound && !first_has_class {
+                if symbol.is_some() && i >= b.len() {
+                    return Err(err("nothing after the combinator".into()));
+                }
+                if within == Within::Rule && first_compound && !first_has_class {
                     return Err(err("the first compound has no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
                 }
+                if after_sibling && !compound_has_class {
+                    return Err(err(SIBLING_WITHOUT_CLASS.into()));
+                }
                 first_compound = false;
-                out.push_str(if child { " > " } else { " " });
+                compound_has_class = false;
+                // A descendant or a child is inside the element before it, so it is inside the file's own elements. The element
+                // after + or ~ is beside it, and may be an element of the template around the component: it needs a local class
+                // of its own. Inside :has() a sibling only decides whether the element with :has() matches
+                after_sibling = within == Within::Rule && matches!(symbol, Some(b'+' | b'~'));
+                // `:has(> b)`: nothing before the combinator
+                match symbol {
+                    Some(c) if out.is_empty() => out.push_str(&format!("{} ", c as char)),
+                    Some(c) => out.push_str(&format!(" {} ", c as char)),
+                    None => out.push(' '),
+                }
             }
-            b'+' | b'~' => return Err(err("sibling combinators (+, ~) are not allowed".into())),
             b'.' => {
                 i += 1;
                 let name = read_ident(&mut i);
@@ -891,6 +967,7 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                 if first_compound {
                     first_has_class = true;
                 }
+                compound_has_class = true;
                 out.push('.');
                 out.push_str(&rename(name));
             }
@@ -947,11 +1024,45 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                     }
                     out.push_str(&format!("::highlight({arg})"));
                     i = end + 1;
+                } else if element && name == "part" {
+                    // ::part(name …): the parts a custom element with a shadow root names with part="…". Page-wide names, not renamed
+                    if b.get(i) != Some(&b'(') {
+                        return Err(err("::part must be written as ::part(name)".into()));
+                    }
+                    let Some(end) = sel[i..].find(')').map(|e| i + e) else { return Err(err("( is not closed".into())) };
+                    let arg = sel[i + 1..end].trim();
+                    if arg.is_empty() || !arg.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b' ')) {
+                        return Err(err(format!("::part() takes names (alphanumerics, -, and _): {arg:?}")));
+                    }
+                    out.push_str(&format!("::part({arg})"));
+                    i = end + 1;
                 } else if element {
                     if !PSEUDO_ELEMENTS.contains(&name.as_str()) {
                         return Err(err(format!("the pseudo-element ::{name} is not supported yet")));
                     }
                     out.push_str(&format!("::{name}"));
+                } else if b.get(i) == Some(&b'(') && (name == "not" || name == "has") {
+                    // :not(…) and :has(…) only narrow what the compound they are on matches, so the scope stays. The classes
+                    // inside are local classes and are renamed; they do not count as the local class of the first compound
+                    if within != Within::Rule {
+                        return Err(err(format!(":{name}() inside :not() or :has() is not supported")));
+                    }
+                    let Some(end) = paren_end(sel, i) else { return Err(err("( is not closed".into())) };
+                    let inner = if name == "not" { Within::Not } else { Within::Has };
+                    let mut parts = Vec::new();
+                    for part in split_top_level_commas(&sel[i + 1..end]) {
+                        parts.push(transform_branch(r, part.trim(), rename, inner)?);
+                    }
+                    out.push_str(&format!(":{name}({})", parts.join(", ")));
+                    i = end + 1;
+                } else if b.get(i) == Some(&b'(') && PSEUDO_NAME_FUNCTIONS.contains(&name.as_str()) {
+                    let Some(end) = sel[i..].find(')').map(|e| i + e) else { return Err(err("( is not closed".into())) };
+                    let arg = sel[i + 1..end].trim();
+                    if arg.is_empty() || !arg.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b',' | b' ')) {
+                        return Err(err(format!(":{name}() takes names (alphanumerics, -, and _): {arg:?}")));
+                    }
+                    out.push_str(&format!(":{name}({arg})"));
+                    i = end + 1;
                 } else if b.get(i) == Some(&b'(') {
                     if !PSEUDO_FUNCTIONS.contains(&name.as_str()) {
                         return Err(err(format!(":{name}() is not supported yet")));
@@ -978,10 +1089,34 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
             c => return Err(err(format!("unexpected {:?}", c as char))),
         }
     }
-    if first_compound && !first_has_class {
+    if after_sibling && !compound_has_class {
+        return Err(err(SIBLING_WITHOUT_CLASS.into()));
+    }
+    if within == Within::Rule && first_compound && !first_has_class {
         return Err(err("no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
     }
     Ok(out)
+}
+
+/// From the position of `(`, finds the position of the `)` that closes it (outside quotes and `[ ]`, counting `( )` inside).
+fn paren_end(sel: &str, open: usize) -> Option<usize> {
+    let b = sel.as_bytes();
+    let mut quote: Option<u8> = None;
+    let (mut depth, mut square) = (0usize, 0usize);
+    for (k, &c) in b.iter().enumerate().skip(open + 1) {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b'[') => square += 1,
+            (None, b']') => square = square.saturating_sub(1),
+            (None, b'(') if square == 0 => depth += 1,
+            (None, b')') if square == 0 && depth == 0 => return Some(k),
+            (None, b')') if square == 0 => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// From the position of `[`, finds the position of the `]` outside quotes.
@@ -1087,12 +1222,29 @@ mod tests {
     fn refuses_what_it_cannot_read() {
         for (bad, why) in [
             ("<style>.c{color:red !important}</style><p class=c>", "!important"),
-            ("<style>.c{background:url(x.png)}</style><p class=\"c\">", "url"),
+            ("<style>.c{background:url(x.png)}</style><p class=\"c\">", "url without quotes"),
+            ("<style>.c{background:url(\"https://other.example/x.png\")}</style><p class=\"c\">", "url of another site"),
+            ("<style>.c{background:url(\"//other.example/x.png\")}</style><p class=\"c\">", "url of another site, without the scheme"),
+            ("<style>.c{background:url(\"data:image/png;base64,AAAA\")}</style><p class=\"c\">", "data: url"),
+            ("<style>.c{background:url(\"/static/img/x.png\")}</style><p class=\"c\">", "a path that is not relative to static/"),
+            ("<style>.c{background:url(\"../x.png\")}</style><p class=\"c\">", "a path that leaves static/"),
+            ("<style>.c{background:url(\"img/x.png?v=1\")}</style><p class=\"c\">", "a query"),
+            ("<style>.c{src:url(\"fonts/a.woff2\")}</style><p class=\"c\">", "a font outside @font-face"),
+            ("<style>.c{background:url(\"img/x.html\")}</style><p class=\"c\">", "not an image"),
+            ("<style>.c{background:image-set(url(\"img/x.png\") 1x, url(x2.png) 2x)}</style><p class=\"c\">", "one of two without quotes"),
+            ("<style>@media (min-width: url(\"img/x.png\")){.c{a:b}}</style><p class=\"c\">", "url in a condition"),
             ("<style>button{a:b}</style>", "no local class in the first compound"),
             ("<style>.c, button{a:b}</style><p class=\"c\">", "one branch has no local class"),
             ("<style>div .c{a:b}</style><p class=\"c\">", "no local class in the first compound"),
-            ("<style>.c + .d{a:b}</style><p class=\"c d\">", "sibling combinator"),
-            ("<style>.c ~ p{a:b}</style><p class=\"c\">", "sibling combinator"),
+            ("<style>.c + p{a:b}</style><p class=\"c\">", "the element after + has no local class"),
+            ("<style>.c ~ p{a:b}</style><p class=\"c\">", "the element after ~ has no local class"),
+            ("<style>.c ~ p .d{a:b}</style><p class=\"c d\">", "a class further in does not make up for it"),
+            ("<style>.c + :not(.d){a:b}</style><p class=\"c d\">", "a class inside :not() is not the element's class"),
+            ("<style>.c + [data-x]{a:b}</style><p class=\"c\">", "an attribute is not a local class"),
+            ("<style>.c + > .d{a:b}</style><p class=\"c d\">", "two combinators in a row"),
+            ("<style>.c +{a:b}</style><p class=\"c\">", "nothing after +"),
+            ("<style>+ .c{a:b}</style><p class=\"c\">", "nothing before +"),
+            ("<style>.c:not(.d + .d){a:b}</style><p class=\"c d\">", "combinator inside :not()"),
             ("<style>#x{a:b}</style>", "ID"),
             ("<style>.c[class~=\"c\"]{a:b}</style><p class=\"c\">", "attribute selector on class"),
             ("<style>.c:is(.d){a:b}</style><p class=\"c d\">", ":is()"),
@@ -1108,6 +1260,78 @@ mod tests {
             ("<style>.c\\:x{a:b}</style>", "escape"),
             ("<style media=\"print\">.c{a:b}</style><p class=\"c\">", "<style> attribute"),
             ("<style>.c{a:b}}</style><p class=\"c\">", "extra }"),
+        ] {
+            assert!(scope(bad).is_err(), "{why}: {bad}");
+        }
+    }
+
+    #[test]
+    fn conditional_group_rules_rename_the_classes_inside() {
+        let c = local_class_name("components/Counter.html", "c");
+        let s = scope(
+            "<style>.c{container-type:inline-size}\n@container (min-width: 30em){.c b{a:b}}\n@container card (width > 30em){.c{a:b}}\n@supports (display: grid) and (not (display: inline-grid)){.c{display:grid}}\n@starting-style{.c{opacity:0}}\n@media (min-width: 1px){@supports (a: b){.c{a:b}}}</style><p class=\"c\">",
+        )
+        .unwrap();
+        for want in [
+            format!("@container (min-width: 30em){{.{c} b{{a:b}}"),
+            format!("@container card (width > 30em){{.{c}{{a:b}}"),
+            format!("@supports (display: grid) and (not (display: inline-grid)){{.{c}{{display:grid}}"),
+            format!("@starting-style{{.{c}{{opacity:0}}"),
+            format!("@media (min-width: 1px){{@supports (a: b){{.{c}{{a:b}}"),
+        ] {
+            assert!(s.css.contains(&want), "{want}: {}", s.css);
+        }
+        for (bad, why) in [
+            ("<style>@container (min-width: 1px){b{a:b}}</style>", "a rule inside still starts from a local class"),
+            ("<style>@supports selector(.c:has(b)){.c{a:b}}</style><p class=\"c\">", "a class inside selector() is not renamed"),
+            ("<style>@supports (background: url(x.png)){.c{a:b}}</style><p class=\"c\">", "url in a condition"),
+            ("<style>@container {.c{a:b}}</style><p class=\"c\">", "@container without a condition"),
+            ("<style>@container (min-width: 1px;{.c{a:b}}</style><p class=\"c\">", "condition not closed"),
+            ("<style>@starting-style (x){.c{a:b}}</style><p class=\"c\">", "@starting-style takes no condition"),
+            ("<style>.c{a:b; @starting-style{opacity:0}}</style><p class=\"c\">", "@starting-style inside a rule is nesting"),
+            ("<style>@supports (a: b){.c{a:b}</style><p class=\"c\">", "not closed"),
+            ("<style>@scope (.c){b{a:b}}</style><p class=\"c\">", "@scope"),
+            ("<style>@property --x{syntax:\"*\";inherits:false}</style>", "@property belongs in global.css"),
+        ] {
+            assert!(scope(bad).is_err(), "{why}: {bad}");
+        }
+    }
+
+    #[test]
+    fn not_and_has_narrow_and_rename() {
+        let name = |c: &str| local_class_name("components/Counter.html", c);
+        let (c, d) = (name("c"), name("d"));
+        let s = scope(
+            "<style>.c:not([data-open]){a:b}\n.c:not(.d, :hover){a:b}\n.c:has(> img, .d b){a:b}\n.c li:not(:first-child){a:b}\n.c:has([data-x=\")\"]) b{a:b}\n.c:user-invalid, .c:popover-open, .c:state(open), .c:dir(rtl), .c:lang(en, fr){a:b}\n.c::part(label):hover, .c::file-selector-button{a:b}</style><p class=\"c d\">",
+        )
+        .unwrap();
+        for want in [
+            format!(".{c}:not([data-open]){{"),
+            format!(".{c}:not(.{d}, :hover){{"),
+            format!(".{c}:has(> img, .{d} b){{"),
+            format!(".{c} li:not(:first-child){{"),
+            format!(".{c}:has([data-x=\")\"]) b{{"),
+            format!(".{c}:user-invalid, .{c}:popover-open, .{c}:state(open), .{c}:dir(rtl), .{c}:lang(en, fr){{"),
+            format!(".{c}::part(label):hover, .{c}::file-selector-button{{"),
+        ] {
+            assert!(s.css.contains(&want), "{want}: {}", s.css);
+        }
+        for (bad, why) in [
+            ("<style>:not(.c){a:b}</style><p class=\"c\">", "a class inside :not() is not the local class of the first compound"),
+            ("<style>:has(.c){a:b}</style><p class=\"c\">", "a class inside :has() is not the local class of the first compound"),
+            ("<style>p:not(.c) b{a:b}</style><p class=\"c\">", "the first compound has no local class of its own"),
+            ("<style>.c:not(.d b){a:b}</style><p class=\"c d\">", "combinator inside :not()"),
+            ("<style>.c:not(:not(.d)){a:b}</style><p class=\"c d\">", ":not() inside :not()"),
+            ("<style>.c:has(:not(.d)){a:b}</style><p class=\"c d\">", ":not() inside :has()"),
+            ("<style>.c:not(#x){a:b}</style><p class=\"c\">", "ID inside :not()"),
+            ("<style>.c:not([class~=\"d\"]){a:b}</style><p class=\"c\">", "attribute selector on class inside :not()"),
+            ("<style>.c:not(.e){a:b}</style><p class=\"c\">", "a class inside :not() that no class attribute has"),
+            ("<style>.c:not(){a:b}</style><p class=\"c\">", "empty :not()"),
+            ("<style>.c:not(.d{a:b}</style><p class=\"c d\">", ":not( not closed"),
+            ("<style>.c:where(.d){a:b}</style><p class=\"c d\">", ":where()"),
+            ("<style>.c:state(a.b){a:b}</style><p class=\"c\">", "a selector inside :state()"),
+            ("<style>.c::part(.d){a:b}</style><p class=\"c d\">", "a selector inside ::part()"),
+            ("<style>.c:no-such{a:b}</style><p class=\"c\">", "a pseudo-class that does not exist"),
         ] {
             assert!(scope(bad).is_err(), "{why}: {bad}");
         }
@@ -1250,27 +1474,44 @@ mod tests {
             "fonts/b.woff" => Some("/static/fonts/b.0123456789abcdef.woff".to_string()),
             _ => None,
         };
-        let out = rewrite_font_urls(css, &resolve).unwrap();
+        let resolve = |p: &str, font: bool| if font { resolve(p) } else { (p == "img/a.png").then(|| "/static/img/a.0123456789abcdef.png".to_string()) };
+        let out = rewrite_static_urls(css, &resolve).unwrap();
         assert!(out.contains("url(\"/static/fonts/a.0123456789abcdef.woff2\") format(\"woff2\")") && out.contains("url(\"/static/fonts/b.0123456789abcdef.woff\");"), "{out}");
         assert!(check_global(&out).is_ok());
         // The form before rewriting (a relative path) is stopped by check_global (it is not shipped without going through the build)
         assert!(check_global(css).is_err());
-        // Outside @font-face, nested, unquoted, missing file, not closed
+        // An image: anywhere but in a top-level @font-face (2026-12-07)
+        let image = "body { background: url(\"img/a.png\") repeat; }\n@media print { .x { mask-image: url('img/a.png'); } }";
+        let out = rewrite_static_urls(image, &resolve).unwrap();
+        assert_eq!(out.matches("url(\"/static/img/a.0123456789abcdef.png\")").count(), 2, "{out}");
+        assert!(check_global(&out).is_ok() && check_global(image).is_err());
+        assert_eq!(static_urls(image).unwrap().iter().map(|u| u.font).collect::<Vec<_>>(), [false, false]);
+        // A font outside @font-face, an image inside it, nested @font-face, unquoted, missing file, not closed, another site
         for bad in [
-            "body { background: url(\"img/a.png\"); }",
+            "body { background: url(\"fonts/a.woff2\"); }",
+            "@font-face { src: url(\"img/a.png\"); }",
+            "body { background: url(\"img/none.png\"); }",
+            "body { background: url(\"https://evil.example/a.png\"); }",
+            "body { background: url(\"data:image/png;base64,AAAA\"); }",
+            "body { background: url(img/a.png); }",
             "@media screen { @font-face { src: url(\"fonts/a.woff2\"); } }",
             "@font-face { src: url(fonts/a.woff2); }",
             "@font-face { src: url(\"fonts/none.woff2\"); }",
             "@font-face { src: url(\"fonts/a.woff2\"; }",
             "@font-face { src: URL(\"https://evil.example/a.woff2\"); }",
         ] {
-            assert!(rewrite_font_urls(bad, &resolve).is_err(), "{bad}");
+            assert!(rewrite_static_urls(bad, &resolve).is_err(), "{bad}");
         }
         // Two @font-face in a row are read correctly (the previous } does not leak into the next prelude)
         let two = "@font-face { src: url(\"fonts/a.woff2\"); }\n@font-face { src: url(\"fonts/b.woff\"); }";
-        assert_eq!(font_face_urls(two).unwrap().len(), 2);
+        assert_eq!(static_urls(two).unwrap().iter().map(|u| u.font).collect::<Vec<_>>(), [true, true]);
         // url( inside strings and comments is not read
-        assert!(font_face_urls("/* url(x) */ a::after { content: \"url(x)\"; }").unwrap().is_empty());
+        assert!(static_urls("/* url(x) */ a::after { content: \"url(x)\"; }").unwrap().is_empty());
+        // In a file's CSS: an image by its path relative to static/, left as written for the build to rewrite
+        let s = scope("<style>.c{background:url(\"img/a.png\") repeat; mask-image: URL( 'img/b.svg' )}</style><p class=\"c\">").unwrap();
+        assert!(s.css.contains("url(\"img/a.png\") repeat") && s.css.contains("URL( 'img/b.svg' )"), "{}", s.css);
+        let out = rewrite_static_urls(&s.css, &|p, font| (!font && p.starts_with("img/")).then(|| format!("/static/{p}"))).unwrap();
+        assert!(out.contains("url(\"/static/img/a.png\") repeat") && out.contains("url(\"/static/img/b.svg\")"), "{out}");
     }
 
     #[test]
@@ -1349,7 +1590,22 @@ mod tests {
         // If a component <style> defines sidebar, it collides with .sidebar in global.css and the build stops
         let clash = vec![f("components/Layout.html", "<style>.sidebar{a:b}</style><aside class=\"sidebar\">")];
         assert!(site_css(&clash, Some(menu)).unwrap_err().contains(".sidebar"));
-        // In a component <style>, the sibling combinator itself is rejected
-        assert!(scope_file("components/Menu.html", "<style>.a ~ .b{a:b}</style><p class=\"a b\">").is_err());
+        // In a component <style>, the element after the sibling combinator has a local class of the file
+        let c = |name: &str| local_class_name("components/Menu.html", name);
+        let ok = scope_file(
+            "components/Menu.html",
+            "<style>.a ~ .b{a:b}\n.a+.a{a:b}\n.a:checked + .b span{a:b}\n.a > li.b ~ p.b:hover{a:b}\n.a:has(+ p, ~ .b){a:b}</style><p class=\"a b\">",
+        )
+        .unwrap();
+        for want in [
+            format!(".{} ~ .{}{{", c("a"), c("b")),
+            format!(".{0} + .{0}{{", c("a")),
+            format!(".{}:checked + .{} span{{", c("a"), c("b")),
+            format!(".{0} > li.{1} ~ p.{1}:hover{{", c("a"), c("b")),
+            format!(".{}:has(+ p, ~ .{}){{", c("a"), c("b")),
+        ] {
+            assert!(ok.css.contains(&want), "{want}: {}", ok.css);
+        }
+        assert!(scope_file("components/Menu.html", "<style>.a ~ p{a:b}</style><p class=\"a\">").is_err());
     }
 }

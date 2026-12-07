@@ -705,7 +705,7 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 - **One file in place of the `<style>`: `[package.metadata.hermet] css = "external"`** in Cargo.toml (default `"inline"`). The same stylesheet goes into a content-hashed file, `/assets/site.<hash>.css`, and `{hermet:head}` links to it (`<link rel="stylesheet">` with the file's `integrity`). `'self'` is added to `style-src` in the CSP, in place of the stylesheet's hash.
   - It is for a site with many generated pages. With the `<style>`, every generated file carries the whole stylesheet: on a test site of 468 generated pages with 18 KB of CSS, the pages were 19.7 MB with it and 11.1 MB with the file. A site's Service Worker then stores the CSS once, as a file the pages name, not once per page.
   - The cost: on a first visit the first paint waits for one more file. For pages the Worker renders and caches, the `<style>` saves that request, which is why it is the default.
-  - Nothing in the CSS changes meaning in a file. The only `url(…)` a site's CSS can have is a font in `@font-face`, which the build has rewritten to the font's served path (`/static/fonts/…`), not a path relative to the page.
+  - Nothing in the CSS changes meaning in a file. The only `url(…)` a site's CSS can have is a file in `static/` (an image, or a font in `@font-face`), which the build has rewritten to the file's served path (`/static/…`), not a path relative to the page.
   - With `font_css` (below), which decides whether the `@font-face` rules are split off: with `"inline"` they stay in the stylesheet, so they are in `/assets/site.<hash>.css`; with `"external"` or `"deferred"` they are in their own file as before, and the page links to both.
   - In a render package of its own the setting goes in that package's Cargo.toml, as its templates and CSS are there; the render program writes the file with the pages. The check site `examples/search` is built this way.
 - **Scoped means the class names.** Classes defined in a file's own CSS (local classes) are renamed per file, for example to `counter_1a2b3c`. The `class` attributes in the HTML are renamed to match, so they never collide with `.counter` in another file. Classes in `global.css` keep their names.
@@ -713,6 +713,8 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
   - A rule can reach inside a component rendered inside: `.card p { … }` in `card.html` also applies to a `<p>` of a component the card holds. To style only the card's own elements, give them a class or select a child with `>`.
 - The cascade order is `@layer global, layout, components, pages`. When normal declarations (without `!important`) set the same property on the same element, component and page rules beat `global.css` regardless of specificity, and page rules beat component rules. `layout` is a file directly in `src/components/` whose name starts with `layout`; `pages` is the files under `src/pages/`; `components` is every other file under `src/components/`. `!important` is allowed only in `global.css`, where it beats every component and page rule (with layers, `!important` reverses the order).
 - Express state with `data-*` or `aria-*` and select on the attribute in CSS (`[data-open]`). Do not toggle classes from JS; the build renames them, so the selector would not match.
+- `@media`, `@supports`, `@container` and `@starting-style` are allowed in a file's CSS. The rules inside are read as the rules outside them, so their local classes are renamed: a component can change with the size of its container (`@container (min-width: 30em) { .card b { … } }`). `@supports` tests a property, not `selector(…)`. A container name and an `@keyframes` name are not renamed.
+- `:not(…)` and `:has(…)` are allowed: `.menu:not([data-open])`, `.row:not(:first-child)`, `.card:has(> img)`. They only narrow what a rule matches, so they do not count as the local class of the first part, and a class inside them is a local class. Inside `:not()` write one part with no combinator; neither takes another `:not()` or `:has()` inside. Pseudo-classes for forms, popovers and custom elements are read too (`:user-invalid`, `:popover-open`, `:modal`, `:state(open)`, `::part(name)`, `::file-selector-button`).
 - A `<style>` inside Declarative Shadow DOM (`<template shadowrootmode>`) is left as is.
 - `::highlight(name)` (CSS Custom Highlight API) is allowed in component CSS and in `global.css`. The name must match the one registered in `CSS.highlights` from JS, so it is not renamed like a local class. The parentheses take a single name. This lets you show highlights without rewriting the body HTML.
 
@@ -721,7 +723,13 @@ The build fails on:
 - A selector whose first part (before the first space or `>`) has no class from the same file: `p.note` and `.note b` are accepted, `p .note` is not (`button { … }` belongs in `global.css`)
 - A class that appears in the CSS but in no `class` attribute in the same file
 - A local class with the same name as a class in `global.css`, or duplicate `@keyframes` names within the site
-- Attribute selectors on `class` (`[class~="x"]`), ID selectors, sibling combinators (`+`, `~`), functional pseudo-classes such as `:is()` (`:nth-child()` is allowed), CSS nesting, `url(…)`, and at-rules other than `@media` and `@keyframes`
+- Attribute selectors on `class` (`[class~="x"]`)
+- ID selectors
+- A sibling combinator (`+`, `~`) before an element without a class from the same file: `.row + .row` is accepted, `.note + p` is not (the element beside a component can belong to the template around it)
+- `:is()` and `:where()`, and a pseudo-class or pseudo-element the build does not know (so a typo is found)
+- CSS nesting
+- `url(…)` for anything but an image in `static/` (see [Static files](#static-files-images-and-fonts)): another site, `data:`, a path that starts with `/`, a URL without quotes
+- At-rules other than `@media`, `@supports`, `@container`, `@starting-style` and `@keyframes`: the ones for the whole site (`@font-face`, `@property`) go in `global.css`
 
 ### Static files (images and fonts)
 
@@ -750,7 +758,10 @@ static/
 - Symbolic links are not allowed (including `static/` itself), because a link could expose a file outside `static/` without authentication. The build fails.
 - The build writes each file to `.hermet/public/` under a content-hashed name and has it cached for one year (`immutable`). Hermet serves `.hermet/public` itself (the configuration need not, and may not, name it).
 - In templates, use `hermet::static_url!("img/logo.png")`. It returns the content-hashed `Url`, and a missing file is a compile error.
-- Fonts can be referenced only inside a top-level `@font-face` in `global.css`, as a path relative to `static/`, for example `url("fonts/serif-0.woff2")`. The build rewrites it to the served path. `url()` is not allowed anywhere else.
+- In CSS, name a file by its path relative to `static/`, in quotes. The build checks that the file is there and rewrites the path to the served one.
+  - A font: only inside a top-level `@font-face` in `global.css`, for example `url("fonts/serif-0.woff2")`.
+  - An image: anywhere else, in the CSS of a component or a page and in `global.css`, for example `background: url("img/pattern.png")`.
+  - Any other `url()` stops the build: another site, `data:`, a path that starts with `/`, a URL without quotes.
 - If the site has images, the CSP gets `img-src 'self'`; if it has fonts, `font-src 'self'`. Images and fonts from other sites cannot be loaded.
 - Choose where the `@font-face` CSS goes with `[package.metadata.hermet] font_css` in Cargo.toml. Japanese fonts are split into many files, each with its own character range, so the CSS for one typeface approaches 100 KB (measured in `examples/law`).
   - `"inline"` (default): included in each page's `<style>` with the rest of the CSS, so it is sent with every HTML response.
