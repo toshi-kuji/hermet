@@ -894,39 +894,18 @@ struct Site {
     hosts: Vec<String>,
 }
 
-/// A name given to `--allow-host`, in the form a request's URL has it (lower case; an IPv6 address in brackets, written
-/// the way `URL.hostname` writes it, so `[fd12:0:0:0:0:0:0:1]` is kept as `[fd12::1]`). Only a host name: a scheme, a
-/// port or a path is a mistake in the command, said before anything is built.
+/// A name given to `--allow-host`, in the form a request's URL has it, which is what the front compares with: lower
+/// case, an IPv6 address in brackets and in its short form (`[fd12:0:0:0:0:0:0:1]` is kept as `[fd12::1]`), an IPv4
+/// address as four decimal numbers (`0x7f.1` is kept as `127.0.0.1`). Only a host name: a scheme, a port or a path is a
+/// mistake in the command, said before anything is built.
 fn allowed_host(value: &str) -> Result<String, String> {
     let name = value.to_ascii_lowercase();
-    let address = name.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).and_then(|inner| inner.parse::<std::net::Ipv6Addr>().ok());
+    let bracketed = name.starts_with('[') && name.ends_with(']') && name.len() > 2 && name[1..name.len() - 1].chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
     let plain = !name.is_empty() && !name.starts_with(['.', '-']) && !name.ends_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    match address {
-        Some(address) => Ok(format!("[{}]", url_ipv6(address))),
-        None if plain => Ok(name),
-        None => Err(format!("dev: --allow-host {value}: give a host name only, without a scheme, a port or a path (dev.example.test; an IPv6 address in brackets)")),
-    }
-}
-
-/// An IPv6 address as the URL standard writes it: lower-case hex without leading zeros, the first longest run of two or
-/// more zero pieces as `::`, and never the dotted form for the last 32 bits (which `Ipv6Addr`'s own `Display` uses for
-/// `::ffff:a.b.c.d`).
-fn url_ipv6(address: std::net::Ipv6Addr) -> String {
-    let pieces = address.segments();
-    let (mut start, mut length) = (0, 0);
-    let mut at = 0;
-    while at < 8 {
-        let run = pieces[at..].iter().take_while(|p| **p == 0).count();
-        if run > length {
-            (start, length) = (at, run);
-        }
-        at += run.max(1);
-    }
-    if length < 2 {
-        return pieces.map(|p| format!("{p:x}")).join(":");
-    }
-    let side = |part: &[u16]| part.iter().map(|p| format!("{p:x}")).collect::<Vec<_>>().join(":");
-    format!("{}::{}", side(&pieces[..start]), side(&pieces[start + length..]))
+    // The name is only a host by now; a URL made of it gives the host the way URLs write it (the URL standard's rules,
+    // the same ones `URL.hostname` follows in the front)
+    let host = if bracketed || plain { reqwest::Url::parse(&format!("http://{name}/")).ok().and_then(|url| url.host_str().map(str::to_string)) } else { None };
+    host.ok_or_else(|| format!("dev: --allow-host {value}: give a host name only, without a scheme, a port or a path (dev.example.test; an IPv6 address in brackets)"))
 }
 
 /// A running workerd and the `admin.json` that points to it (removed when this is dropped).
@@ -1401,7 +1380,7 @@ mod tests {
         assert_eq!(allowed_host("Dev.Example.test").as_deref(), Ok("dev.example.test"));
         assert_eq!(allowed_host("192.168.1.20").as_deref(), Ok("192.168.1.20"));
         assert_eq!(allowed_host("[fe80::1]").as_deref(), Ok("[fe80::1]"));
-        // An IPv6 address is kept the way `URL.hostname` writes it, which is what the front compares with
+        // An address is kept the way `URL.hostname` writes it, which is what the front compares with
         for (given, kept) in [
             ("[fd12:0:0:0:0:0:0:1]", "[fd12::1]"),
             ("[FD12:0000:0000:0000:0000:0000:0000:0001]", "[fd12::1]"),
@@ -1412,10 +1391,17 @@ mod tests {
             ("[1:0:0:2:3:0:0:4]", "[1::2:3:0:0:4]"),
             ("[1:0:2:3:4:5:6:7]", "[1:0:2:3:4:5:6:7]"),
             ("[::ffff:192.168.1.20]", "[::ffff:c0a8:114]"),
+            // An IPv4 address too: a part that starts with 0 is octal, one that starts with 0x is hexadecimal, and the
+            // last part fills what is left
+            ("192.168.1.020", "192.168.1.16"),
+            ("0x7f.1", "127.0.0.1"),
+            ("127.1", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"),
+            ("dev.example.test.", "dev.example.test."),
         ] {
             assert_eq!(allowed_host(given).as_deref(), Ok(kept), "{given}");
         }
-        for wrong in ["", "http://dev.example.test", "dev.example.test:8787", "dev.example.test/", "fe80::1", "[]", "[:::]", "[fd12::1::2]", "[dev.example.test]", ".example", "a b", "*"] {
+        for wrong in ["", "http://dev.example.test", "dev.example.test:8787", "dev.example.test/", "fe80::1", "[]", "[:::]", "[fd12::1::2]", "[dev.example.test]", "1.2.3.4.5", "256.1.1.1", ".example", "a b", "*"] {
             assert!(allowed_host(wrong).unwrap_err().contains("--allow-host"), "{wrong}");
         }
     }
