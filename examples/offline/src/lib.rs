@@ -16,8 +16,8 @@ pub mod manifest {
     pub fn app() -> App {
         App::new(hermet::generated!())
             // Generated at build time by src/bin/render.rs
-            .page(Page::at("/", pages::home::load).prerender(pages::home::paths))
-            .page(Page::at("/docs/{name}", pages::doc::load).prerender(pages::doc::paths))
+            .page(Page::at("/", pages::home::load).prerender())
+            .page(Page::at("/docs/{name}", pages::doc::load).prerender_each(pages::doc::paths))
             // Rendered on request
             .page(Page::at("/now", pages::now::load).until_deploy())
     }

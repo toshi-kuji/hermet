@@ -3,7 +3,7 @@ name = "hermet-prerender-worker"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Static generation sample with the render program in the site's own package: one Page::prerender page (with a Client Island) becomes finished HTML at build time, served from Static Assets"
+description = "Static generation sample with the render program in the site's own package: one Page::prerender_each page (with a Client Island) becomes finished HTML at build time, served from Static Assets"
 
 [lib]
 # cdylib: the Worker (worker-build). rlib: the render program below uses the same manifest natively

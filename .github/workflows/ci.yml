@@ -369,7 +369,7 @@ jobs:
       - uses: ./.github/actions/hermet-tools
         with:
           fhl: "true"
-      # End-to-end check of Page::prerender: hermet build generates one page natively (the sample's own render program; no Worker is
+      # End-to-end check of Page::prerender_each: hermet build generates one page natively (the sample's own render program; no Worker is
       # started to render), and hermet dev serves it (workerd alone; 2026-11-29). Also checks the Client Island's JS and CSP, the 404 for
       # ungenerated URLs, and rejection of pages that cannot be prerendered (Server Island, only_for). Node.js runs the test script only.
       # Needs no external repository or browser
@@ -381,7 +381,7 @@ jobs:
       - name: Static generation sample (examples/prerender-worker) - generate one page natively, serve it, and check it
         working-directory: examples/prerender-worker
         run: node tests/prerender.cjs
-      # A page generated at build time is not in the Worker (Page::prerender on wasm32 keeps neither its load nor its list
+      # A page generated at build time is not in the Worker (Page::prerender_each on wasm32 keeps neither its load nor its list
       # of URLs). The page's text is in the generated HTML, and must not be in the Wasm of the same build. On a Hermet
       # that keeps the page, the same grep finds it (checked 2026-11-30 against 0f0f5f8)
       - name: The generated page of examples/prerender-worker is in the HTML and not in the Worker's Wasm

@@ -5,7 +5,7 @@
 //!
 //! | Path | Rendered | How |
 //! |---|---|---|
-//! | `/help/{topic}/` | at build time, served from Static Assets | `Page::prerender` |
+//! | `/help/{topic}/` | at build time, served from Static Assets | `Page::prerender_each` |
 //! | `/` | on request, the same until the next deploy | `.until_deploy()` |
 //! | `/status` | on request, cached for a day or until the job purges it | `Cache::Ttl` and a tag |
 //! | `/status/live` | on request, checked with the Renderer before every use | `Cache::None` |
@@ -18,7 +18,7 @@
 //!
 //! The library is built twice: for the Worker (wasm32) and natively, for the render program `src/bin/render.rs` that
 //! `hermet build` runs for the help pages (it walks the manifest and calls the `load` of each page declared with
-//! `.prerender(…)`), and for the tests of `source` (which read a saved copy of the status JSON).
+//! `.prerender()` or `.prerender_each(…)`), and for the tests of `source` (which read a saved copy of the status JSON).
 
 pub mod pages;
 pub mod source;

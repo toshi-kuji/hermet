@@ -9,5 +9,5 @@ pub fn app() -> App {
         // Becomes HTML at build time and is served from Static Assets: the render program (src/bin/render.rs) walks this
         // manifest and calls note::load for each URL of note::paths. In production, a request matching this path pattern
         // that reaches the Gate (a URL that was not generated) gets 404 without calling Load
-        .page(Page::at("/notes/{slug}", pages::note::load).prerender(pages::note::paths))
+        .page(Page::at("/notes/{slug}", pages::note::load).prerender_each(pages::note::paths))
 }

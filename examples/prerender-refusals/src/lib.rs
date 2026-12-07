@@ -18,9 +18,9 @@ mod manifest {
         let app = App::new(hermet::generated!());
         match option_env!("NOTE_REFUSAL") {
             // A whole document whose template wires a Server Island
-            Some("island") => app.page(Page::at("/checks/island", pages::note::island_page()).prerender(|| vec!["/checks/island".into()])),
+            Some("island") => app.page(Page::at("/checks/island", pages::note::island_page()).prerender()),
             // A page only some members may open
-            Some("only_for") => app.page(Page::at("/checks/only-for", pages::note::load).prerender(|| vec!["/checks/only-for".into()]).only_for([READER])),
+            Some("only_for") => app.page(Page::at("/checks/only-for", pages::note::load).prerender().only_for([READER])),
             _ => app,
         }
     }

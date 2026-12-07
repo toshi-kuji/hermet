@@ -1,4 +1,4 @@
-//! The rules of static generation (`Page::prerender`; plan 5.8, 6.1) that are tested natively.
+//! The rules of static generation (`Page::prerender`, `Page::prerender_each`; plan 5.8, 6.1) that are tested natively.
 //!
 //! In production, Static Assets serves generated pages before the Gate. Neither the Gate nor the Renderer runs, so
 //! nothing that runs per request (Server Islands, `only_for` checks, `redirect_with`, per-member-type Renderers) can be attached.
@@ -18,7 +18,14 @@ pub(crate) const TAIL: &str = "</body></html>\n";
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const GENERATED_CACHE_CONTROL: &str = "public, max-age=0, must-revalidate";
 
-/// Why `Page::prerender` is refused. `None` means the page can be generated.
+/// Why `.prerender()` is refused for a path with a `{param}`: such a path is many pages, and nothing says which exist.
+pub fn prerender_needs_list(pattern: &str) -> String {
+    format!(
+        "page {pattern} cannot be generated with .prerender(): its path has a {{param}}, so it is many pages. Write .prerender_each(paths), where paths is a function that returns the URLs to generate (fn() -> Vec<String>). .prerender() is for a path without a {{param}}"
+    )
+}
+
+/// Why `Page::prerender` or `Page::prerender_each` is refused. `None` means the page can be generated.
 pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_member: bool, redirect: bool) -> Option<String> {
     let mut why = Vec::new();
     if islands > 0 {
@@ -254,7 +261,7 @@ pub(crate) fn finished<T>(mut future: std::pin::Pin<Box<dyn std::future::Future<
 }
 
 /// The site's render program, as [`crate::render_main!`] writes it: the folder to write to is the first argument (static
-/// generation in `hermet build` passes a temporary one), and every page the manifest declares with `.prerender(…)` is
+/// generation in `hermet build` passes a temporary one), and every page the manifest declares with `.prerender()` or `.prerender_each(…)` is
 /// written there. Exit code 0 when all are written, 1 with the reason when one is not, 2 without the argument. A panic of
 /// the manifest or of a page's `load` is a reason too (exit code 1); Rust also prints its own line for the panic.
 #[cfg(not(target_arch = "wasm32"))]
@@ -264,7 +271,7 @@ pub fn render_main(app: fn() -> crate::App) -> std::process::ExitCode {
         return std::process::ExitCode::from(2);
     };
     // The manifest's own checks stop by panicking (they are written to stop a Worker at startup): a path that does not
-    // parse, .prerender(…) on a page with Server Islands or only_for. Here that is a reason and exit code 1, like the rest
+    // parse, .prerender() or .prerender_each(…) on a page with Server Islands or only_for. Here that is a reason and exit code 1, like the rest
     let written = match std::panic::catch_unwind(app) {
         Ok(app) => app.write_prerendered(std::path::Path::new(&out)),
         Err(panic) => Err(format!("the manifest stopped: {}", panic_text(&panic))),
@@ -290,7 +297,7 @@ pub(crate) fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
 /// The whole of a site's render program (`src/bin/render.rs`): `hermet::render_main!(my_site::manifest::app);`.
 ///
 /// The argument is the site's manifest function (`fn() -> App`). Natively, `main` writes every page declared with
-/// `.prerender(…)` ([`render_main`]). The binary is also compiled when the Worker is built (wasm32), where it has nothing
+/// `.prerender()` or `.prerender_each(…)` ([`render_main`]). The binary is also compiled when the Worker is built (wasm32), where it has nothing
 /// to do: there `main` is empty.
 #[macro_export]
 macro_rules! render_main {
@@ -435,14 +442,14 @@ mod tests {
         Ok(Doc("<!doctype html><html><head></head><body>home</body></html>"))
     }
 
-    /// The manifest drives static generation: every URL of every page declared with .prerender(…) is written from that
-    /// page's own load, called with the URL's route values. Pages without .prerender are not written.
+    /// The manifest drives static generation: every URL of every page declared with .prerender() or .prerender_each(…)
+    /// is written from that page's own load, called with the URL's route values. Other pages are not written.
     #[test]
     fn the_manifest_says_which_pages_are_written() {
         let out = out_dir("pages");
         let app = crate::App::new(&GENERATED)
-            .page(crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/notes/a/".into(), "/notes/b".into()]))
-            .page(crate::Page::at("/", home).prerender(|| vec!["/".into()]))
+            .page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a/".into(), "/notes/b".into()]))
+            .page(crate::Page::at("/", home).prerender())
             .page(crate::Page::at("/live", home).until_deploy());
         assert_eq!(app.write_prerendered(&out), Ok(3));
         // A trailing / is the same route, served as a folder
@@ -470,11 +477,11 @@ mod tests {
     fn with_a_public_origin_pages_get_a_canonical_url_and_the_sitemap_lists_them() {
         let out = out_dir("origin");
         let app = crate::App::new(&WITH_ORIGIN)
-            .page(crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/notes/a/".into(), "/notes/b".into()]))
-            .page(crate::Page::at("/", home).prerender(|| vec!["/".into()]))
-            .page(crate::Page::at("/copy", home).prerender(|| vec!["/copy".into()]).canonical(|_| crate::Url::local("/")))
-            .page(crate::Page::at("/reprint", home).prerender(|| vec!["/reprint".into()]).canonical(|_| crate::Url::https("https://first.example/post?a=1&b=2")))
-            .page(crate::Page::at("/unlisted", home).prerender(|| vec!["/unlisted".into()]).canonical(|_| None))
+            .page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a/".into(), "/notes/b".into()]))
+            .page(crate::Page::at("/", home).prerender())
+            .page(crate::Page::at("/copy", home).prerender().canonical(|_| crate::Url::local("/")))
+            .page(crate::Page::at("/reprint", home).prerender().canonical(|_| crate::Url::https("https://first.example/post?a=1&b=2")))
+            .page(crate::Page::at("/unlisted", home).prerender().canonical(|_| None))
             .page(crate::Page::at("/live", home).until_deploy());
         assert_eq!(app.write_prerendered(&out), Ok(6));
         let page_in = |dir: &std::path::Path, file: &str| std::fs::read_to_string(dir.join(file)).unwrap();
@@ -492,7 +499,7 @@ mod tests {
         assert_eq!(page("sitemap.xml"), hermet_syntax::sitemap_xml(&["https://example.com/notes/a/".to_string(), "https://example.com/notes/b".to_string(), "https://example.com/".to_string()]));
         // Without a public origin: no canonical URL (whatever Page::canonical says) and no sitemap
         let plain = out_dir("no-origin");
-        let app = crate::App::new(&GENERATED).page(crate::Page::at("/", home).prerender(|| vec!["/".into()]).canonical(|_| crate::Url::https("https://first.example/")));
+        let app = crate::App::new(&GENERATED).page(crate::Page::at("/", home).prerender().canonical(|_| crate::Url::https("https://first.example/")));
         assert_eq!(app.write_prerendered(&plain), Ok(1));
         assert_eq!(std::fs::read_to_string(plain.join("index.html")).unwrap(), "<!doctype html><html><head></head><body>home</body></html>\n");
         assert!(!plain.join("sitemap.xml").exists());
@@ -501,7 +508,7 @@ mod tests {
             Ok(Doc("<!doctype html><html><head><link rel=\"canonical\" href=\"https://example.com/own\"></head><body>own</body></html>"))
         }
         let twice = out_dir("twice");
-        let why = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/own", own).prerender(|| vec!["/own".into()])).write_prerendered(&twice).unwrap_err();
+        let why = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/own", own).prerender()).write_prerendered(&twice).unwrap_err();
         assert!(why.starts_with("/own: the page already has <link rel=\"canonical\">"), "{why}");
         // A page generated at /sitemap.xml and the sitemap cannot both be written
         let taken = out_dir("taken");
@@ -520,7 +527,7 @@ mod tests {
         async fn feed(_shared: crate::Shared, _params: crate::RouteParams) -> crate::Result<Option<crate::Text>> {
             Ok(None)
         }
-        let hybrid = || crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender(|| vec!["/".into()])).download(crate::Download::public("/sitemap.xml", feed).cache(crate::Cache::Ttl(3600)));
+        let hybrid = || crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender()).download(crate::Download::public("/sitemap.xml", feed).cache(crate::Cache::Ttl(3600)));
         let both = out_dir("both");
         let why = hybrid().write_prerendered(&both).unwrap_err();
         assert!(why.starts_with("/sitemap.xml: ") && why.contains("the public text at /sitemap.xml answers that URL") && why.contains("App::own_sitemap()"), "{why}");
@@ -534,10 +541,10 @@ mod tests {
             Ok(Some(Doc("<!doctype html><html><head></head><body>any</body></html>")))
         }
         let top = out_dir("top-param");
-        assert_eq!(crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/{slug}", any).prerender(|| vec!["/a".into()])).write_prerendered(&top), Ok(1));
+        assert_eq!(crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/{slug}", any).prerender_each(|| vec!["/a".into()])).write_prerendered(&top), Ok(1));
         assert_eq!(page_in(&top, "sitemap.xml"), hermet_syntax::sitemap_xml(&["https://example.com/a".to_string()]));
         let beside = out_dir("beside-param");
-        let app = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender(|| vec!["/".into()])).page(crate::Page::at("/{slug}", any).until_deploy());
+        let app = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender()).page(crate::Page::at("/{slug}", any).until_deploy());
         assert_eq!(app.write_prerendered(&beside), Ok(1));
         assert_eq!(page_in(&beside, "sitemap.xml"), hermet_syntax::sitemap_xml(&["https://example.com/".to_string()]));
         // The origin passed by static generation wins; passed empty (the mode declares none), the package's own is not used
@@ -567,27 +574,27 @@ mod tests {
             why
         };
         // A URL in the list that the page's path does not match: the Gate would never route it to this page
-        let why = stopped("mismatch", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/note/a".into()])));
+        let why = stopped("mismatch", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/note/a".into()])));
         assert!(why.starts_with("/note/a: the page at /notes/{slug} lists this URL") && why.contains("does not match the page's path"), "{why}");
-        let why = stopped("deeper", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/notes/a/b".into()])));
+        let why = stopped("deeper", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a/b".into()])));
         assert!(why.contains("does not match"), "{why}");
         // The page's own load says 404 for a URL its list names
-        let why = stopped("load-none", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/notes/zzz".into()])));
+        let why = stopped("load-none", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/zzz".into()])));
         assert!(why.starts_with("/notes/zzz: the load of the page at /notes/{slug} returned None"), "{why}");
-        let why = stopped("error", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", fails).prerender(|| vec!["/notes/a".into()])));
+        let why = stopped("error", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", fails).prerender_each(|| vec!["/notes/a".into()])));
         assert!(why.contains("failed") && why.contains("no such data"), "{why}");
         // A load that waits for something: nothing can be waited for at build time
-        let why = stopped("waits", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", waits).prerender(|| vec!["/notes/a".into()])));
+        let why = stopped("waits", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", waits).prerender_each(|| vec!["/notes/a".into()])));
         assert!(why.contains("did not finish at once"), "{why}");
         // A load that panics (as one that reaches the Worker runtime does): a reason with the URL, not a panic of the program
         async fn panics(_params: crate::RouteParams) -> crate::Result<Option<Note>> {
             panic!("no runtime here")
         }
-        let why = stopped("panics", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", panics).prerender(|| vec!["/notes/a".into()])));
+        let why = stopped("panics", crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", panics).prerender_each(|| vec!["/notes/a".into()])));
         assert!(why.starts_with("/notes/a: the load of the page at /notes/{slug} panicked: no runtime here"), "{why}");
         // A URL of the list that the Gate answers with another route. The fixed page wins over /notes/{slug} for
         // /notes/search, so the generated note would be served in place of the search page
-        let listed = || crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/notes/a".into(), "/notes/search".into()]);
+        let listed = || crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a".into(), "/notes/search".into()]);
         let why = stopped("other-page", crate::App::new(&GENERATED).page(listed()).page(crate::Page::at("/notes/search", home).until_deploy()));
         assert!(why.starts_with("/notes/search: the page at /notes/{slug} lists this URL") && why.contains("the page at /notes/search answers it"), "{why}");
         // The same whichever is registered first, and for the other kinds of GET route
@@ -600,14 +607,48 @@ mod tests {
         assert!(why.contains("the public text at /notes/search answers it"), "{why}");
         // Without the overlapping URL in the list, both live side by side
         let out = out_dir("beside");
-        let app = crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/notes/a".into()])).page(crate::Page::at("/notes/search", home).until_deploy());
+        let app = crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a".into()])).page(crate::Page::at("/notes/search", home).until_deploy());
         assert_eq!(app.write_prerendered(&out), Ok(1));
         let _ = std::fs::remove_dir_all(&out);
         // The pages before the one that stops are already in the temporary folder; static generation applies nothing when the program fails
         let out = out_dir("partial");
-        let app = crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender(|| vec!["/notes/a".into(), "/notes/zzz".into()]));
+        let app = crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a".into(), "/notes/zzz".into()]));
         assert!(app.write_prerendered(&out).is_err() && out.join("notes/a.html").is_file());
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// .prerender() is the page's own path; .prerender_each(paths) names the URLs, also for a path without a {param}
+    /// (the only way to write it as a folder: a path given to Page::at cannot end with /).
+    #[test]
+    fn a_fixed_path_is_generated_without_a_list_or_with_one() {
+        let out = out_dir("fixed");
+        let app = crate::App::new(&GENERATED)
+            .page(crate::Page::at("/about", home).prerender())
+            .page(crate::Page::at("/terms", home).prerender_each(|| vec!["/terms/".into()]))
+            .page(crate::Page::at("/both", home).prerender_each(|| vec!["/both".into()]));
+        assert_eq!(app.write_prerendered(&out), Ok(3));
+        assert!(out.join("about.html").is_file() && !out.join("about").exists());
+        assert!(out.join("terms/index.html").is_file() && !out.join("terms.html").exists());
+        assert!(out.join("both.html").is_file());
+        let _ = std::fs::remove_dir_all(&out);
+        // The messages name the method the manifest used
+        async fn gone() -> crate::Result<Option<Doc>> {
+            Ok(None)
+        }
+        let out = out_dir("fixed-none");
+        let why = crate::App::new(&GENERATED).page(crate::Page::at("/about", gone).prerender()).write_prerendered(&out).unwrap_err();
+        assert_eq!(why, "/about: the load of the page at /about returned None (a 404), and the page is generated at this URL with .prerender()");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// A path with a {param} is many pages: .prerender() cannot know which exist, and says what to write.
+    #[test]
+    fn prerender_without_a_list_is_refused_for_a_path_with_a_param() {
+        let why = std::panic::catch_unwind(|| crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender())).err().expect("the manifest stops");
+        let why = panic_text(&why);
+        assert!(why.starts_with("page /notes/{slug} cannot be generated with .prerender()") && why.contains(".prerender_each(paths)"), "{why}");
+        // With the list, the same page is accepted
+        let _ = crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a".into()]));
     }
 
     #[test]

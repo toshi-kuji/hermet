@@ -1,4 +1,4 @@
-//! Rules for static generation (`Page::prerender` and static generation in `hermet build`; plan 5.8, 6.1). Used by both the runtime (Gate) and the generator.
+//! Rules for static generation (`Page::prerender` and `Page::prerender_each` and static generation in `hermet build`; plan 5.8, 6.1). Used by both the runtime (Gate) and the generator.
 //!
 //! - Mapping between generated URLs and the files placed in Static Assets (`output_file`, `served_url`)
 //! - Checks on the final HTML actually served and on `_headers` (`check_page`, `headers_problems`)
