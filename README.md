@@ -2362,13 +2362,13 @@ cargo install hermet-cli --version X.Y.Z --locked   # 1. the hermet command of t
 cd my-site
 hermet update                                       # 2. the site's dependencies on Hermet, to that version
                                                     # 3. read the release notes (below)
-hermet check                                        # 4. then hermet build
+hermet check --full                                 # 4. then hermet build
 ```
 
 1. **Install the new `hermet` command.** `hermet --version` shows the one installed.
 2. **Run `hermet update` in the site.** It sets the site's dependencies on Hermet to what `hermet new` of that `hermet` writes, and prints each line it changed with the old and the new value, then what to do next. `hermet update --plan` (or `--dry-run`) prints the same lines and writes nothing. `--dir <site folder>` names a site in another folder.
 3. **Read the release notes** of each version after the one the site was at, up to the new one: <https://github.com/toshi-kuji/hermet/releases>. When a version asks for a change in a site's code, the notes of that version say so. `hermet update` does not touch the site's code.
-4. **Run `hermet check`, then `hermet build`.** Cargo downloads the new crates the first time. The warning `site.hermet_version`, which every command gave between steps 1 and 2 (the command was newer than the site), is gone.
+4. **Run `hermet check --full`, then `hermet build`.** `--full` compiles the site's Rust code with the new version, so code that the version no longer accepts is named here; `hermet check` without it does not compile, and passes such a site. Cargo downloads the new crates the first time. The warning `site.hermet_version`, which every command gave between steps 1 and 2 (the command was newer than the site), is gone.
 
 What `hermet update` does and does not do:
 

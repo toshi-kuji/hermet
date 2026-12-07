@@ -54,7 +54,8 @@ const USAGE: &str = "Usage:
       hermet, hermet-build and hermet-config, the commit of worker). All of them or none: a dependency that is not as
       hermet new wrote it (a path, a branch, a commit, another repository) or is at a newer tag is named, and nothing
       is written. --plan (or --dry-run) shows the lines and writes nothing. Calls no network and builds nothing;
-      Cargo.lock follows at the next build. The site's code is not touched: read the release notes, then hermet check
+      Cargo.lock follows at the next build. The site's code is not touched: read the release notes, then run
+      hermet check --full, which compiles the code with the new version
       The notes for AI coding agents (hermet agents) in the files under the site folder are replaced with the ones of
       this hermet; notes whose text was changed are named and kept as they are
   hermet check [--deploy] [--mode <name>] [--format text|json] [--full] [--dir <site folder>]

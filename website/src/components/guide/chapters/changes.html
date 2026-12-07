@@ -44,7 +44,7 @@
 <li>Install the <code>hermet</code> command of the new version: <code>cargo install hermet-cli --version X.Y.Z --locked</code>. <code>hermet --version</code> shows the one installed.</li>
 <li>In the site folder, run <code>hermet update</code>. It sets the site's dependencies on Hermet (<code>hermet</code>, <code>hermet-build</code>, <code>hermet-config</code> and <code>worker</code>) to that version, in every <code>Cargo.toml</code> of the site, and prints each line it changed.</li>
 <li>Read the <a href="https://github.com/toshi-kuji/hermet/releases">release notes</a> of each version after the one your site was at. When a version asks for a change in your code, its notes say so.</li>
-<li>Run <code>hermet check</code>, then <code>hermet build</code>. Cargo downloads the new crates the first time.</li>
+<li>Run <code>hermet check --full</code>, then <code>hermet build</code>. <code>--full</code> compiles your Rust code with the new version, so code that the version no longer accepts is named here. <code>hermet check</code> without it does not compile the code. Cargo downloads the new crates the first time.</li>
 </ol><p>To see what <code>hermet update</code> would change without writing anything, run <code>hermet update --plan</code>.</p><div class="doc-table"><table>
 <thead>
 <tr>

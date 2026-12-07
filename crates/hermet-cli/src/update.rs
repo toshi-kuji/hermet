@@ -173,7 +173,8 @@ fn update(dir: &Path, plan_only: bool) -> Result<ExitCode, String> {
         None => println!("  1. Read the release notes of {own} for what a site changes in its code:"),
     }
     println!("     {RELEASES}");
-    println!("  2. hermet check   (then hermet build; Cargo downloads the new crates the first time)");
+    println!("  2. hermet check --full   (it compiles the site's code with the new version; Cargo downloads the new crates the first time)");
+    println!("     Then hermet build");
     Ok(ExitCode::SUCCESS)
 }
 
