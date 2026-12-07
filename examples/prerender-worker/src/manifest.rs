@@ -2,7 +2,7 @@
 
 use hermet::{App, Page};
 
-use crate::pages;
+use crate::{components::layout, pages};
 
 pub fn app() -> App {
     App::new(hermet::generated!())
@@ -12,4 +12,8 @@ pub fn app() -> App {
         .page(Page::at("/notes/{slug}", pages::note::load).prerender_each(pages::note::paths))
         // One page at a path without a {param}: no list, the page is written at this path (about.html)
         .page(Page::at("/about", pages::about::load).prerender())
+        // Two pages in one layout: .layout(f) comes after Page::at(…), and the cache is chosen after it. The first is
+        // generated at build time and is not in the Worker; the second is rendered by the Worker, with the same layout
+        .page(Page::at("/framed", pages::framed::load).layout(layout).prerender())
+        .page(Page::at("/on-request", pages::on_request::load).layout(layout).until_deploy())
 }

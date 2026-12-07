@@ -2107,6 +2107,10 @@ pub struct Page {
     prerender: Option<Prerender>,
     /// `Page::canonical`: the page names its canonical URL itself (or says it has none).
     canonical: Option<CanonicalFn>,
+    /// A page generated at build time whose contents the Worker still carries (it was given as a `PageBody`). Read by
+    /// the render program only, which runs natively.
+    #[cfg(not(target_arch = "wasm32"))]
+    generated_kept: bool,
 }
 
 /// The `Page::canonical` function: the canonical URL of the page at these path values. `None`: the page has none.
@@ -2167,12 +2171,19 @@ pub trait PageContents: Sized {
     fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
         self.into_body()
     }
+
+    /// Whether a page made of this, generated at build time, is still in the Worker: `into_unused_body` could not leave
+    /// it out. The render program says so for each such page ([`App::generated_pages_kept`]).
+    #[doc(hidden)]
+    const KEPT_WHEN_GENERATED: bool = false;
 }
 
 impl PageContents for PageBody<Closed, Placed, Placed> {
     fn into_body(self) -> PageBody<Closed, Placed, Placed> {
         self
     }
+    // A PageBody holds its load behind a pointer from the moment it is made: there is nothing left to drop
+    const KEPT_WHEN_GENERATED: bool = true;
 }
 
 /// A `load` function given to `Page::at`, not yet behind a pointer. `M` is the shape of its arguments and of what it
@@ -2181,6 +2192,55 @@ impl PageContents for PageBody<Closed, Placed, Placed> {
 pub struct DirectLoad<F, M> {
     load: F,
     _shape: std::marker::PhantomData<M>,
+}
+
+/// What `.layout(f)` on a [`PageAt`] needs from the page's contents: its `load`, giving the view before it is rendered.
+/// A `load` function given to `Page::at` has it ([`DirectLoad`]); a `PageBody` is already rendered and does not.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`.layout(f)` after `Page::at(…)` is for a page given as a `load` function",
+    note = "a `PageBody` is put in the layout before `Page::at`: `PageBody::new(load).layout(f)`. A page for everyone can be written `Page::at(pattern, load).layout(f)` instead",
+    note = "a `load` that takes `Member` (a page per member type) is put in the layout as a `PageBody`: `PageBody::per_member(load).layout(f)`"
+)]
+pub trait ViewLoad: Sized {
+    type View: Template + 'static;
+    fn into_view_load(self) -> LoadFn<Self::View>;
+}
+
+/// A `load` function given to `Page::at` and the site's layout function given to `.layout(f)`, neither behind a pointer
+/// yet. `U` is the layout's document.
+#[doc(hidden)]
+pub struct LaidOut<L, M, U> {
+    inner: L,
+    layout: M,
+    _document: std::marker::PhantomData<U>,
+}
+
+impl<L, M, U> PageContents for LaidOut<L, M, U>
+where
+    L: ViewLoad,
+    U: Template + DocumentTemplate,
+    M: Fn(PageMain<L::View>) -> U + 'static,
+{
+    fn into_body(self) -> PageBody<Closed, Placed, Placed> {
+        let load = self.inner.into_view_load();
+        let f = std::rc::Rc::new(self.layout);
+        let load: LoadFn<Closed> = Box::new(move |shared, params, member| {
+            let fut = load(shared, params, member);
+            let f = f.clone();
+            Box::pin(async move { Ok(fut.await?.map(|view| Closed(Markup::wired(&f(PageMain(view)))))) })
+        });
+        // The view's own Islands and the layout's, as PageBody::layout wires them
+        PageBody::from_load(load, false).wire_from::<L::View>().wire_from::<U>()
+    }
+    fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
+        // Neither `load` nor the layout's function is touched: both, and the templates only they use, stay out of the
+        // Worker. The Islands are still wired, so that a generated page that has any is refused at startup
+        let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
+            Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
+        });
+        PageBody::from_load(load, false).wire_from::<L::View>().wire_from::<U>()
+    }
 }
 
 /// A page with a Renderer per member type, at the stage where `only_for` has not been written. It has only `.only_for()`.
@@ -2372,6 +2432,21 @@ macro_rules! direct_load {
                 PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
             }
         }
+        impl<F, Fut, O, R> ViewLoad for DirectLoad<F, (($($arg,)*), R)>
+        where
+            F: Fn($($arg),*) -> Fut + 'static,
+            Fut: Future<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            type View = <O as LoadOutput<R>>::View;
+            fn into_view_load(self) -> LoadFn<Self::View> {
+                let $load = self.load;
+                Box::new(move |$shared, $params, _member| {
+                    let fut = $call;
+                    Box::pin(async move { Ok(fut.await?.into_view()) })
+                })
+            }
+        }
     };
     (per_member, $data:ty, ($($arg:ty),*), |$load:ident, $shared:ident, $params:ident, $member:ident| $call:expr) => {
         impl<F, Fut, O, R> IntoPageAt<(($($arg,)*), R)> for F
@@ -2402,9 +2477,46 @@ direct_load!(per_member, Bundled, (RouteParams, Member), |load, _shared, params,
 direct_load!(per_member, Live, (Shared, Member), |load, shared, _params, member| load(shared, member));
 direct_load!(per_member, Live, (Shared, RouteParams, Member), |load, shared, params, member| load(shared, params, member));
 
+impl<D, V, L> PageAt<D, V, L>
+where
+    V: Template + 'static,
+    L: ViewLoad<View = V>,
+{
+    /// Puts the page in the site's layout `f`: `Page::at("/about", about::load).layout(layout).until_deploy()`. `f`
+    /// receives the view that `load` returns as a [`PageMain`] and returns the layout's document, as for
+    /// [`PageBody::layout`]; the view's Server Islands and the layout's are both wired, and a placeholder name in both
+    /// stops the build.
+    ///
+    /// The cache is chosen after it, as for any page: `.cache(…)`, `.until_deploy()`, `.prerender()` or
+    /// `.prerender_each(paths)`. With the last two, the Worker carries neither `load` nor `f`, nor the templates only
+    /// they use: both are still the functions themselves here, not behind a pointer ([`PageContents`]). A layout that
+    /// a page rendered on request also uses stays in the Worker for that page. A page in a layout written as a
+    /// `PageBody` (`PageBody::bundled(load).layout(f)`) and generated at build time is kept in the Worker, and the
+    /// render program says so.
+    ///
+    /// For a page given as a `load` function that is the same for everyone. A page per member type (a `load` that
+    /// takes `Member`) is put in the layout as a `PageBody`.
+    pub fn layout<U, M>(self, f: M) -> PageAt<D, U, LaidOut<L, M, U>>
+    where
+        U: Template + DocumentTemplate,
+        M: Fn(PageMain<V>) -> U + 'static,
+    {
+        const {
+            assert!(
+                crate::shared_placeholder_name(V::PLACEHOLDER_NAMES, U::PLACEHOLDER_NAMES).is_none(),
+                "the page's template and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
+            )
+        };
+        PageAt { pattern: self.pattern, body: LaidOut { inner: self.body, layout: f, _document: std::marker::PhantomData }, only_for: self.only_for, _data: std::marker::PhantomData }
+    }
+}
+
 impl<D, V, L: PageContents> PageAt<D, V, L> {
     fn with(self, cache: CachePolicy) -> Page {
-        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None, canonical: None }
+        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None, canonical: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            generated_kept: false,
+        }
     }
 
     /// Chooses how long to keep the page in Workers Cache (Q4 of the tree in plan chapter 4).
@@ -2484,7 +2596,10 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
         let body = self.body.into_body();
         #[cfg(target_arch = "wasm32")]
         let body = self.body.into_unused_body();
-        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(prerender), canonical: None }
+        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(prerender), canonical: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            generated_kept: L::KEPT_WHEN_GENERATED,
+        }
     }
 
     /// Shared until the next deploy (Q3 of the tree in plan chapter 4, chapter 6). Only pages whose Load does not receive `Shared` can choose this.
@@ -2994,6 +3109,14 @@ impl App {
     /// The read-only entry point to shared data that the Renderer's loads receive: the same lists as `Bindings::shared`
     fn shared(&self, env: &Env) -> Shared {
         Shared::of(env, &self.shared)
+    }
+
+    /// The paths of the pages that are generated at build time and are still in the Worker: each was given to `Page::at`
+    /// as a `PageBody`, which holds its `load` behind a pointer, so `.prerender()` cannot leave it out. The page works;
+    /// the Worker is larger by code nothing calls. The render program warns for each ([`crate::render_main!`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn generated_pages_kept(&self) -> Vec<String> {
+        self.pages.iter().filter(|page| page.generated_kept).map(|page| page.pattern.source()).collect()
     }
 
     /// Writes every page the manifest declares with `.prerender()` or `.prerender_each(paths)` to `out`, at build time,
