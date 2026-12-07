@@ -721,7 +721,7 @@ The build fails on:
 - A local class with the same name as a class in `global.css`, or duplicate `@keyframes` names within the site
 - Attribute selectors on `class` (`[class~="x"]`)
 - ID selectors
-- Sibling combinators (`+`, `~`)
+- A sibling combinator (`+`, `~`) before an element without a class from the same file: `.row + .row` is accepted, `.note + p` is not (the element beside a component can belong to the template around it)
 - `:is()` and `:where()`, and a pseudo-class or pseudo-element the build does not know (so a typo is found)
 - CSS nesting
 - `url(…)`

@@ -5,8 +5,8 @@
 //! No CSS parser crate is used (plan 3.3). Only a narrow subset that Hermet can read reliably is accepted; anything else is an error:
 //! - Allowed: style rules, `@media`, `@supports`, `@container`, `@starting-style`, `@keyframes`, comments
 //! - Selectors: element names, `*`, `.class`, attribute selectors (except ones targeting `class`), a fixed set of pseudo-classes and pseudo-elements,
-//!   descendant and child combinators (whitespace, `>`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
-//! - Not allowed: `!important` (only in `global.css`), `url(…)`, ID selectors, sibling combinators (`+`, `~`), `:is()` and
+//!   descendant, child and sibling combinators (whitespace, `>`, `+`, `~`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
+//! - Not allowed: `!important` (only in `global.css`), `url(…)`, ID selectors, a sibling combinator (`+`, `~`) before an element without a local class, `:is()` and
 //!   `:where()` (`:not()`, `:has()`, numeric expressions such as `:nth-child()` and `:state()`, `:dir()`, `:lang()` are read), nesting, other `@` rules, `\` escapes
 //!
 //! Styling is declarative (plan chapter 9): state is written as `data-*` and `aria-*`, and CSS reads the attributes. So a local class
@@ -883,6 +883,8 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     parts
 }
 
+const SIBLING_WITHOUT_CLASS: &str = "the part after + or ~ has no local class (the element beside a component can belong to the template around it; give the element a class of this file: .row + .row)";
+
 fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> String, within: Within) -> Result<String, SyntaxError> {
     let err = |msg: String| r.err(format!("selector {sel:?}: {msg}"));
     if sel.is_empty() {
@@ -893,6 +895,9 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
     let mut i = 0;
     let mut first_compound = true;
     let mut first_has_class = false;
+    // The compound being read has a local class; the one being read comes after + or ~
+    let mut compound_has_class = false;
+    let mut after_sibling = false;
     let read_ident = |i: &mut usize| -> &str {
         let start = *i;
         while *i < b.len() && (b[*i].is_ascii_alphanumeric() || matches!(b[*i], b'-' | b'_')) {
@@ -902,29 +907,43 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
     };
     while i < b.len() {
         match b[i] {
-            c if c.is_ascii_whitespace() || c == b'>' => {
-                // Combinators: whitespace (descendant) and > (child)
+            c if c.is_ascii_whitespace() || matches!(c, b'>' | b'+' | b'~') => {
+                // Combinators: whitespace (descendant), > (child), + and ~ (siblings)
                 if within == Within::Not {
                     return Err(err("a combinator is not allowed inside :not() (write one compound: :not(.a), :not([data-open]))".into()));
                 }
-                let mut child = false;
-                while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'>') {
-                    if b[i] == b'>' {
-                        if child {
-                            return Err(err("consecutive >".into()));
+                let mut symbol: Option<u8> = None;
+                while i < b.len() && (b[i].is_ascii_whitespace() || matches!(b[i], b'>' | b'+' | b'~')) {
+                    if !b[i].is_ascii_whitespace() {
+                        if symbol.is_some() {
+                            return Err(err("two combinators in a row".into()));
                         }
-                        child = true;
+                        symbol = Some(b[i]);
                     }
                     i += 1;
+                }
+                if symbol.is_some() && i >= b.len() {
+                    return Err(err("nothing after the combinator".into()));
                 }
                 if within == Within::Rule && first_compound && !first_has_class {
                     return Err(err("the first compound has no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
                 }
+                if after_sibling && !compound_has_class {
+                    return Err(err(SIBLING_WITHOUT_CLASS.into()));
+                }
                 first_compound = false;
-                // `:has(> b)`: nothing before the >
-                out.push_str(if child && out.is_empty() { "> " } else if child { " > " } else { " " });
+                compound_has_class = false;
+                // A descendant or a child is inside the element before it, so it is inside the file's own elements. The element
+                // after + or ~ is beside it, and may be an element of the template around the component: it needs a local class
+                // of its own. Inside :has() a sibling only decides whether the element with :has() matches
+                after_sibling = within == Within::Rule && matches!(symbol, Some(b'+' | b'~'));
+                // `:has(> b)`: nothing before the combinator
+                match symbol {
+                    Some(c) if out.is_empty() => out.push_str(&format!("{} ", c as char)),
+                    Some(c) => out.push_str(&format!(" {} ", c as char)),
+                    None => out.push(' '),
+                }
             }
-            b'+' | b'~' => return Err(err("sibling combinators (+, ~) are not allowed".into())),
             b'.' => {
                 i += 1;
                 let name = read_ident(&mut i);
@@ -934,6 +953,7 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                 if first_compound {
                     first_has_class = true;
                 }
+                compound_has_class = true;
                 out.push('.');
                 out.push_str(&rename(name));
             }
@@ -1054,6 +1074,9 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
             b'\\' => return Err(err("\\ escapes are not allowed".into())),
             c => return Err(err(format!("unexpected {:?}", c as char))),
         }
+    }
+    if after_sibling && !compound_has_class {
+        return Err(err(SIBLING_WITHOUT_CLASS.into()));
     }
     if within == Within::Rule && first_compound && !first_has_class {
         return Err(err("no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
@@ -1189,8 +1212,15 @@ mod tests {
             ("<style>button{a:b}</style>", "no local class in the first compound"),
             ("<style>.c, button{a:b}</style><p class=\"c\">", "one branch has no local class"),
             ("<style>div .c{a:b}</style><p class=\"c\">", "no local class in the first compound"),
-            ("<style>.c + .d{a:b}</style><p class=\"c d\">", "sibling combinator"),
-            ("<style>.c ~ p{a:b}</style><p class=\"c\">", "sibling combinator"),
+            ("<style>.c + p{a:b}</style><p class=\"c\">", "the element after + has no local class"),
+            ("<style>.c ~ p{a:b}</style><p class=\"c\">", "the element after ~ has no local class"),
+            ("<style>.c ~ p .d{a:b}</style><p class=\"c d\">", "a class further in does not make up for it"),
+            ("<style>.c + :not(.d){a:b}</style><p class=\"c d\">", "a class inside :not() is not the element's class"),
+            ("<style>.c + [data-x]{a:b}</style><p class=\"c\">", "an attribute is not a local class"),
+            ("<style>.c + > .d{a:b}</style><p class=\"c d\">", "two combinators in a row"),
+            ("<style>.c +{a:b}</style><p class=\"c\">", "nothing after +"),
+            ("<style>+ .c{a:b}</style><p class=\"c\">", "nothing before +"),
+            ("<style>.c:not(.d + .d){a:b}</style><p class=\"c d\">", "combinator inside :not()"),
             ("<style>#x{a:b}</style>", "ID"),
             ("<style>.c[class~=\"c\"]{a:b}</style><p class=\"c\">", "attribute selector on class"),
             ("<style>.c:is(.d){a:b}</style><p class=\"c d\">", ":is()"),
@@ -1269,7 +1299,6 @@ mod tests {
             ("<style>.c:not(.d b){a:b}</style><p class=\"c d\">", "combinator inside :not()"),
             ("<style>.c:not(:not(.d)){a:b}</style><p class=\"c d\">", ":not() inside :not()"),
             ("<style>.c:has(:not(.d)){a:b}</style><p class=\"c d\">", ":not() inside :has()"),
-            ("<style>.c:has(+ .d){a:b}</style><p class=\"c d\">", "sibling combinator inside :has()"),
             ("<style>.c:not(#x){a:b}</style><p class=\"c\">", "ID inside :not()"),
             ("<style>.c:not([class~=\"d\"]){a:b}</style><p class=\"c\">", "attribute selector on class inside :not()"),
             ("<style>.c:not(.e){a:b}</style><p class=\"c\">", "a class inside :not() that no class attribute has"),
@@ -1520,7 +1549,22 @@ mod tests {
         // If a component <style> defines sidebar, it collides with .sidebar in global.css and the build stops
         let clash = vec![f("components/Layout.html", "<style>.sidebar{a:b}</style><aside class=\"sidebar\">")];
         assert!(site_css(&clash, Some(menu)).unwrap_err().contains(".sidebar"));
-        // In a component <style>, the sibling combinator itself is rejected
-        assert!(scope_file("components/Menu.html", "<style>.a ~ .b{a:b}</style><p class=\"a b\">").is_err());
+        // In a component <style>, the element after the sibling combinator has a local class of the file
+        let c = |name: &str| local_class_name("components/Menu.html", name);
+        let ok = scope_file(
+            "components/Menu.html",
+            "<style>.a ~ .b{a:b}\n.a+.a{a:b}\n.a:checked + .b span{a:b}\n.a > li.b ~ p.b:hover{a:b}\n.a:has(+ p, ~ .b){a:b}</style><p class=\"a b\">",
+        )
+        .unwrap();
+        for want in [
+            format!(".{} ~ .{}{{", c("a"), c("b")),
+            format!(".{0} + .{0}{{", c("a")),
+            format!(".{}:checked + .{} span{{", c("a"), c("b")),
+            format!(".{0} > li.{1} ~ p.{1}:hover{{", c("a"), c("b")),
+            format!(".{}:has(+ p, ~ .{}){{", c("a"), c("b")),
+        ] {
+            assert!(ok.css.contains(&want), "{want}: {}", ok.css);
+        }
+        assert!(scope_file("components/Menu.html", "<style>.a ~ p{a:b}</style><p class=\"a\">").is_err());
     }
 }
