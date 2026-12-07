@@ -433,7 +433,8 @@ pub fn paths() -> Vec<String> {
     vec!["/about".to_string()]
 }
 
-/// Called at build time, on the build machine: it cannot read a database or the time.
+/// Called at build time, on the build machine: it cannot use Worker APIs (a D1 or KV binding,
+/// `worker::Date::now()`).
 pub async fn load(_params: RouteParams) -> Result<Option<AboutView>> {
     Ok(Some(AboutView))
 }
