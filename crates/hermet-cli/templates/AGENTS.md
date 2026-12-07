@@ -7,8 +7,9 @@ the points that differ.
 ## How a site is written
 
 - A page with values has an HTML template (`src/pages/home.html`), a type
-  bound with `hermet::template!`, and a `load` (`src/pages/home.rs`). A page
-  without values is an HTML file alone: `hermet::html!("pages/terms.html")`.
+  bound with `hermet::template!`, and a `load` (`src/pages/home.rs`). For a
+  page with no values and no Server Island placeholder, you can use
+  `hermet::html!("pages/terms.html")` in the manifest.
 - Register routes in `src/manifest.rs`. Use `.until_deploy()` or `.cache(…)`
   for request-time rendering, or `.prerender()` to render at build time.
 - A page's `load` takes only `Shared` (data that everyone shares), `RouteParams`
