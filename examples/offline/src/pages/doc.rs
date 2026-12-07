@@ -1,4 +1,4 @@
-//! Two pages generated at build time (`Page::prerender`): `/docs/a/` and `/docs/b/`. Each has a text in the site's font,
+//! Two pages generated at build time (`Page::prerender_each`): `/docs/a/` and `/docs/b/`. Each has a text in the site's font,
 //! an image of `static/`, an image of `public/` (another one in its `srcset`), and a Client Island whose JS is loaded later.
 
 use hermet::{Markup, Result, RouteParams, Url};
@@ -14,7 +14,7 @@ pub struct Doc {
 }
 hermet::template!(Doc, "pages/doc.html");
 
-/// The URLs to generate: passed to `Page::prerender` in the manifest
+/// The URLs to generate: passed to `Page::prerender_each` in the manifest
 pub fn paths() -> Vec<String> {
     vec!["/docs/a/".to_string(), "/docs/b/".to_string()]
 }

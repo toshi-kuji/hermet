@@ -588,7 +588,7 @@ fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountde
     // A page the Worker renders itself, beside the generated one
     let manifest = dir.join("src/manifest.rs");
     let text = fs::read_to_string(&manifest).unwrap();
-    let generated = ".page(Page::at(\"/notes/{slug}\", pages::note::load).prerender(pages::note::paths))";
+    let generated = ".page(Page::at(\"/notes/{slug}\", pages::note::load).prerender_each(pages::note::paths))";
     assert!(text.contains(generated), "the sample's manifest changed: {text}");
     fs::write(&manifest, text.replace(generated, &format!("{generated}\n        .page(Page::at(\"/live\", pages::note::load).until_deploy())"))).unwrap();
     (dir, repo, page)

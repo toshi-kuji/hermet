@@ -26,7 +26,7 @@ pub mod manifest {
             // The chart is not in this page: its Server Island returns it
             .page(Page::at("/late", pages::late::load).until_deploy())
             // Generated at build time by src/bin/render.rs: one page with the chart, one without
-            .page(Page::at("/generated/{name}", pages::generated::load).prerender(pages::generated::paths))
+            .page(Page::at("/generated/{name}", pages::generated::load).prerender_each(pages::generated::paths))
     }
 }
 

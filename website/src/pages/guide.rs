@@ -69,10 +69,6 @@ pub struct Index {
 }
 hermet::template!(Index, "pages/guide/index.html");
 
-pub fn index_paths() -> Vec<String> {
-    vec!["/guide".to_string()]
-}
-
 pub async fn index(_params: RouteParams) -> Result<Option<Index>> {
     Ok(Some(Index { header: SiteHeader::markup(), start: url(&CHAPTERS[0]), toc: toc(None) }))
 }

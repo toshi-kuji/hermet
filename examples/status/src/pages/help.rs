@@ -1,4 +1,4 @@
-//! The help pages (static generation; `Page::prerender`). Fixed text: nothing to read at request time, so they become
+//! The help pages (static generation; `Page::prerender_each`). Fixed text: nothing to read at request time, so they become
 //! finished HTML at build time. The manifest names the URLs (`paths`), and the render program calls `load` for each.
 
 use hermet::{Result, RouteParams};
@@ -26,7 +26,7 @@ const TOPICS: [(&str, &str, &str, &str); 2] = [
     ),
 ];
 
-/// The list of URLs to generate: passed to `Page::prerender` in the manifest
+/// The list of URLs to generate: passed to `Page::prerender_each` in the manifest
 pub fn paths() -> Vec<String> {
     TOPICS.iter().map(|t| format!("/help/{}/", t.0)).collect()
 }

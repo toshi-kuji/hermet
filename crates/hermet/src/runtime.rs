@@ -38,7 +38,7 @@ pub struct Shared {
     #[cfg(target_arch = "wasm32")]
     env: Env,
     /// Natively, `None` while pages are written at build time (`App::write_prerendered`): there is no Worker and nothing to
-    /// read from. A page declared with `.prerender(…)` has a `load` that does not take `Shared`, so no site code sees such
+    /// read from. A page generated at build time (`.prerender()`, `.prerender_each(…)`) has a `load` that does not take `Shared`, so no site code sees such
     /// a value. In the Worker there is always an `Env`, and the field is not an `Option` (it would cost Wasm in every read)
     #[cfg(not(target_arch = "wasm32"))]
     env: Option<Env>,
@@ -2097,13 +2097,14 @@ pub struct Page {
     tags: fn(&RouteParams) -> Vec<String>,
     only_for: Option<Vec<Member>>,
     redirect: Option<RedirectFn>,
-    /// `Page::prerender`: the list of URLs turned into HTML at build time. If present, the production Gate returns 404 without calling Load.
+    /// `Page::prerender` and `Page::prerender_each`: the URLs turned into HTML at build time. If present, the production Gate returns 404 without calling Load.
     ///
-    /// **In the Worker (wasm32) only `is_some()` means anything.** `.prerender(…)` stores a stand-in there that returns an
-    /// empty list, and a stand-in `load` in `body` that returns an error, so that the Worker does not carry the pages
-    /// ([`PageContents::into_unused_body`]). The real list and the real `load` exist natively, in the render program
-    /// ([`App::write_prerendered`]). Code that needs the generated URLs in the Worker cannot take them from here.
-    prerender: Option<PrerenderFn>,
+    /// **In the Worker (wasm32) only `is_some()` and which of the two it is mean anything.** `.prerender_each(paths)`
+    /// stores a stand-in there that returns an empty list, and both store a stand-in `load` in `body` that returns an
+    /// error, so that the Worker does not carry the pages ([`PageContents::into_unused_body`]). The real list and the
+    /// real `load` exist natively, in the render program ([`App::write_prerendered`]). Code that needs the generated
+    /// URLs in the Worker cannot take them from here.
+    prerender: Option<Prerender>,
     /// `Page::canonical`: the page names its canonical URL itself (or says it has none).
     canonical: Option<CanonicalFn>,
 }
@@ -2111,8 +2112,17 @@ pub struct Page {
 /// The `Page::canonical` function: the canonical URL of the page at these path values. `None`: the page has none.
 pub type CanonicalFn = fn(&RouteParams) -> Option<Url>;
 
-/// The `Page::prerender` function: returns the list of URLs to generate (`/guide/a/` becomes `guide/a/index.html`, `/about` becomes `about.html`).
+/// The `Page::prerender_each` function: returns the list of URLs to generate (`/guide/a/` becomes `guide/a/index.html`, `/about` becomes `about.html`).
 pub type PrerenderFn = fn() -> Vec<String>;
+
+/// Which URLs of a page are generated at build time.
+#[derive(Clone, Copy)]
+enum Prerender {
+    /// `.prerender()`: the page's own path, which has no `{param}` (checked when the page is added to the manifest).
+    ThisPath,
+    /// `.prerender_each(paths)`: each URL of the list. The Worker holds a stand-in and never reads it (see `Page::prerender`).
+    Each(#[cfg_attr(target_arch = "wasm32", allow(dead_code))] PrerenderFn),
+}
 
 /// The `Page::redirect_with` function. Runs in the Gate before the Renderer is called (plan 5.7, D30).
 pub type RedirectFn = fn(Option<&Session>, &RouteParams) -> Go;
@@ -2407,8 +2417,11 @@ impl<D, V, L: PageContents> PageAt<D, V, L> {
 }
 
 impl<V, L: PageContents> PageAt<Bundled, V, L> {
-    /// Declares that the page is turned into HTML at build time and served from Static Assets (plan 5.8, 6.1). `paths` returns
-    /// the list of URLs to generate, each of which must match the page's path.
+    /// Declares that the page is turned into HTML at build time and served from Static Assets (plan 5.8, 6.1): one page,
+    /// at the path given to `Page::at`. For a path with a `{param}`, which is many pages, see [`Self::prerender_each`].
+    ///
+    /// `/about` is written as `about.html`, and `/` as `index.html`. To serve the page as a folder (`/about/`, written
+    /// as `about/index.html`), name that URL with `.prerender_each(paths)`: a path given to `Page::at` cannot end with `/`.
     ///
     /// The manifest is the one place that says which pages are generated. Static generation (`hermet build` /
     /// `hermet deploy`) builds the Worker, then runs the site's render program natively (no Worker is started), which is
@@ -2428,24 +2441,50 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     /// program only, with the templates only it uses ([`PageContents::into_unused_body`]).
     ///
     /// A page with Server Islands, `only_for`, or `redirect_with` stops at startup when passed to the manifest
-    /// (in production neither the Gate nor the Renderer runs, so nothing that runs per request can be attached).
+    /// (in production neither the Gate nor the Renderer runs, so nothing that runs per request can be attached). So does
+    /// a page whose path has a `{param}`: it needs the list of `.prerender_each(paths)`.
+    ///
+    /// Until 0.8.0 this method took the list (`.prerender(paths)`); that is `.prerender_each(paths)` now.
+    #[inline(always)]
+    pub fn prerender(self) -> Page
+    where
+        V: DocumentTemplate,
+    {
+        self.generated(Prerender::ThisPath)
+    }
+
+    /// Declares that the page is turned into HTML at build time, once for each URL that `paths` returns. Each URL must
+    /// match the page's path: `/notes/{slug}` with `/notes/a` and `/notes/b`. A URL that ends with `/` is written as a
+    /// folder (`/notes/a/` as `notes/a/index.html`), any other as a file (`/notes/a` as `notes/a.html`).
+    ///
+    /// Everything else is as for [`Self::prerender`], which is the short form for a path without a `{param}`. Such a
+    /// path can use this method too, to name its URL itself (`/about/`).
     // Inlined, so that in the Worker the caller's `paths` is an unused value there and not an argument of a call
     #[inline(always)]
-    pub fn prerender(self, paths: PrerenderFn) -> Page
+    pub fn prerender_each(self, paths: PrerenderFn) -> Page
     where
         V: DocumentTemplate,
     {
         // The render program runs natively: it calls `paths`, and `load` for each URL. The Worker (wasm32) calls
         // neither, and keeps neither: a list of URLs often names what the pages are made of (the website's list of
         // chapters holds each chapter's template), so a Worker that kept the list would carry the pages with it
+        #[cfg(target_arch = "wasm32")]
+        let paths: PrerenderFn = {
+            let _ = paths;
+            Vec::new
+        };
+        self.generated(Prerender::Each(paths))
+    }
+
+    /// The page as one generated at build time. In the Worker (wasm32) its `load` is not kept
+    /// ([`PageContents::into_unused_body`]).
+    #[inline(always)]
+    fn generated(self, prerender: Prerender) -> Page {
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.body.into_body();
         #[cfg(target_arch = "wasm32")]
-        let (body, paths): (_, PrerenderFn) = {
-            let _ = paths;
-            (self.body.into_unused_body(), Vec::new)
-        };
-        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(paths), canonical: None }
+        let body = self.body.into_unused_body();
+        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(prerender), canonical: None }
     }
 
     /// Shared until the next deploy (Q3 of the tree in plan chapter 4, chapter 6). Only pages whose Load does not receive `Shared` can choose this.
@@ -2957,10 +2996,11 @@ impl App {
         Shared::of(env, &self.shared)
     }
 
-    /// Writes every page the manifest declares with `.prerender(paths)` to `out`, at build time, on the build machine
-    /// (static generation; called by the site's render program, [`crate::render_main!`]). Returns how many pages were written.
+    /// Writes every page the manifest declares with `.prerender()` or `.prerender_each(paths)` to `out`, at build time,
+    /// on the build machine (static generation; called by the site's render program, [`crate::render_main!`]). Returns
+    /// how many pages were written.
     ///
-    /// For each URL of `paths()`, the page's own `load` is called with the route values of that URL, exactly as the
+    /// For each URL (the page's path, or each one of `paths()`), the page's own `load` is called with the route values of that URL, exactly as the
     /// Renderer would call it, and its result is written as the Renderer and the Gate would send it
     /// (`crate::prerender::write_html`: the same checks, closing tags and headers). Stops at the first problem:
     /// - a URL that does not match its page's path, or that the Gate would answer with another route (a page with a fixed
@@ -2976,17 +3016,22 @@ impl App {
         // The URLs for sitemap.xml: the generated pages whose canonical URL is their own address
         let mut listed: Vec<String> = Vec::new();
         for page in &self.pages {
-            let Some(paths) = page.prerender else { continue };
+            let Some(prerender) = page.prerender else { continue };
             let at = page.pattern.source();
-            for path in paths() {
+            // How the manifest named the URL, for the messages below
+            let (paths, named, to_do) = match prerender {
+                Prerender::ThisPath => (vec![at.clone()], "is generated at this URL with .prerender()", "Change one of the paths"),
+                Prerender::Each(paths) => (paths(), "lists this URL in .prerender_each(…)", "Take the URL out of the list, or change one of the paths"),
+            };
+            for path in paths {
                 // A URL with a trailing / is the page's path served as a folder (guide/a/index.html); the route has none
                 let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(&path) } else { &path };
                 let Some(params) = page.pattern.matches(route) else {
-                    return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and it does not match the page's path"));
+                    return Err(format!("{path}: the page at {at} {named}, and it does not match the page's path"));
                 };
                 // The route the Gate would choose for this URL must be this page (Pattern::beats: a fixed segment wins)
                 if let Some((kind, pattern)) = self.get_owner(route, Some(page)) {
-                    return Err(format!("{path}: the page at {at} lists this URL in .prerender(…), and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). Take the URL out of the list, or change one of the paths"));
+                    return Err(format!("{path}: the page at {at} {named}, and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). {to_do}"));
                 }
                 let canonical = page.canonical_url(origin.as_deref(), &path, &params);
                 if let Some(origin) = origin.as_deref().filter(|origin| canonical.as_deref() == Some(format!("{origin}{path}").as_str())) {
@@ -2999,7 +3044,7 @@ impl App {
                     Err(panic) => return Err(format!("{path}: the load of the page at {at} panicked: {}. A page generated at build time can use only what is deployed with the code: there is no Worker runtime here (the time, random numbers, fetch, storage)", crate::prerender::panic_text(&panic))),
                     Ok(None) => return Err(format!("{path}: the load of the page at {at} did not finish at once. A page generated at build time can use only what is deployed with the code: it cannot wait for a request, storage or a timer")),
                     Ok(Some(Err(e))) => return Err(format!("{path}: the load of the page at {at} failed: {e}")),
-                    Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404) for a URL its own .prerender(…) list names")),
+                    Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404), and the page {named}")),
                     Ok(Some(Ok(Some(page)))) => page.0.into_html(),
                 };
                 crate::prerender::write_html(out, self.generated, &path, &html, canonical.as_deref())?;
@@ -3090,7 +3135,10 @@ impl App {
     /// (`/assets/`, `/static/`, `/__hermet/`) (plan chapter 14).
     pub fn page(mut self, page: Page) -> Self {
         check_route("page", &page.pattern, self.get_routes(), self.generated.fixed_files);
-        if page.prerender.is_some() {
+        if let Some(prerender) = page.prerender {
+            if matches!(prerender, Prerender::ThisPath) && page.pattern.has_params() {
+                panic!("{}", crate::prerender::prerender_needs_list(&page.pattern.source()));
+            }
             if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.body.per_member, page.redirect.is_some()) {
                 panic!("{why}");
             }
@@ -3589,7 +3637,7 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
         }
         return plain(404, "Not Found");
     };
-    // Static generation pages (Page::prerender): Static Assets returns the finished HTML, so what reaches the Gate is a URL that was not generated.
+    // Static generation pages (Page::prerender, Page::prerender_each): Static Assets returns the finished HTML, so what reaches the Gate is a URL that was not generated.
     // 404 without calling Load (no path back to dynamic rendering; the pages are rendered at build time by the site's own program)
     if page.prerender.is_some() {
         return plain(404, "Not Found");

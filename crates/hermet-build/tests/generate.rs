@@ -197,7 +197,8 @@ fn generate_is_callable_as_a_library() {
     let collect = |l: &str| lines.lock().unwrap().push(l.to_string());
     let quiet = |_: &str| {};
     let outcome = generate_site(&sample, &Options { progress: &collect }).unwrap_or_else(|f| panic!("generation failed: {f:?}"));
-    assert_eq!((outcome.report.html, outcome.report.rule_urls.clone()), (1, vec![URL.to_string(), hermet_syntax::prerender::XML_RULE_URL.to_string()]), "{outcome:?}");
+    // The sample has the note (a path from the list) and /about (the page's own path)
+    assert_eq!((outcome.report.html, outcome.report.rule_urls.clone()), (2, vec![URL.to_string(), "/about".to_string(), hermet_syntax::prerender::XML_RULE_URL.to_string()]), "{outcome:?}");
     // The sample declares its public origin, so sitemap.xml is generated too, and with it the header rule for XML
     assert!(fs::read_to_string(sample.join(".hermet/public/sitemap.xml")).unwrap().contains(&format!("<loc>https://prerender-worker.example{URL}</loc>")));
     assert!(fs::read_to_string(page_html(&sample)).unwrap().contains("HERMET_PRERENDER_WORKER_BODY"));
@@ -270,7 +271,7 @@ fn generate_is_callable_as_a_library() {
     //    (it fails otherwise). Both the same-package form and the separate render package
     let check_out = |page: &str| format!(r#"["sh", "-c", "test -f \"$HERMET_PRERENDER_OUT/{page}/index.html\""]"#);
     //    The guide sample has 4 content pages and 1 table-of-contents page
-    for (sample, page, render, pages) in [("prerender-worker", "notes/hello", None, 1), ("guide", "guide/part3-handlers/3-6-connect-tcp", Some("render"), 5)] {
+    for (sample, page, render, pages) in [("prerender-worker", "notes/hello", None, 2), ("guide", "guide/part3-handlers/3-6-connect-tcp", Some("render"), 5)] {
         let copy = copy_sample(Path::new(env!("CARGO_TARGET_TMPDIR")), sample, "relative", &check_out(page), render);
         let rel = relative(&copy);
         let outcome = generate_site(&rel, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("{sample} (relative path {rel:?}): {f:?}"));

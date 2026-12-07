@@ -17,7 +17,7 @@ pub fn app() -> App {
         .purge_queue(STATUS_DB)
         .cron(job::take_snapshot)
         // At build time: finished HTML in Static Assets. A URL that was not generated is a 404 without calling Load
-        .page(Page::at("/help/{topic}", pages::help::load).prerender(pages::help::paths))
+        .page(Page::at("/help/{topic}", pages::help::load).prerender_each(pages::help::paths))
         // On request, the same until the next deploy (it reads no data)
         .page(Page::at("/", pages::home::load).until_deploy())
         // On request, cached for a day, or until the weekly job purges the tag
