@@ -93,19 +93,22 @@
 <li>Attribute selectors: <code>[data-kind=&quot;new&quot;]</code>, <code>[aria-expanded=&quot;true&quot;]</code></li>
 <li>Pseudo-classes such as <code>:hover</code>, <code>:focus-visible</code>, <code>:checked</code>, <code>:first-child</code>, <code>:nth-child(2n+1)</code></li>
 <li>Pseudo-elements such as <code>::before</code>, <code>::after</code>, <code>::placeholder</code>, <code>::highlight(name)</code></li>
-<li><code>@media</code> and <code>@keyframes</code></li>
+<li><code>@media</code>, <code>@supports</code>, <code>@container</code>, <code>@starting-style</code> and <code>@keyframes</code></li>
 </ul><p><strong>Not allowed (the build stops)</strong></p><ul>
 <li>A selector whose first part has no local class: <code>p</code>, <code>*</code>, <code>p .note</code>, <code>[data-kind=&quot;warn&quot;]</code></li>
 <li>An attribute selector on <code>class</code>: <code>[class~=&quot;x&quot;]</code></li>
 <li>Functional pseudo-classes such as <code>:is()</code>, <code>:not()</code>, <code>:has()</code></li>
 <li>ID selectors (<code>#main</code>) and sibling combinators (<code>+</code>, <code>~</code>)</li>
-<li>Other at-rules (<code>@supports</code>, <code>@font-face</code>, <code>@container</code>): write them in <code>global.css</code></li>
+<li>Other at-rules (<code>@font-face</code>, <code>@property</code>): write them in <code>global.css</code>. They are for the whole site</li>
 <li>CSS nesting, <code>!important</code>, <code>url(…)</code></li>
 </ul><p><strong>Also</strong></p><ul>
-<li>An <code>@keyframes</code> name is not renamed, so it is unique in the site. Two files with <code>@keyframes spin</code> stop the build.</li>
+<li>The rules inside <code>@media</code>, <code>@supports</code>, <code>@container</code> and <code>@starting-style</code> are read as the rules outside them: the same selectors, and the local classes are renamed. A component can change with the size of its container: <code>@container (min-width: 30em) { .card b { … } }</code>.</li>
+<li><code>@supports</code> tests a property (<code>@supports (display: grid)</code>), not a selector: a class inside <code>selector(…)</code> would not be renamed.</li>
+<li><code>@starting-style</code> has rules inside it. The form inside a rule is nesting.</li>
+<li>An <code>@keyframes</code> name is not renamed, so it is unique in the site. Two files with <code>@keyframes spin</code> stop the build. A container name (<code>@container card (…)</code>) is not renamed either.</li>
 <li>A local class cannot have the name of a class in <code>global.css</code>. Rename one of them, or take the rule out of the file if you meant the class of <code>global.css</code>.</li>
 <li>Quote the <code>class</code> attribute (<code>class=&quot;note&quot;</code>). The build does not rename an unquoted one, so it stops.</li>
-<li><code>global.css</code> is not checked this way: it can have any selector and <code>@supports</code>, <code>@font-face</code> and the like. <code>@import</code>, <code>@charset</code> and <code>@namespace</code> are allowed nowhere. The build accepts <code>url(…)</code> only in an <code>@font-face</code> of <code>global.css</code>, for a font in <code>static/</code> (see <a href="/guide/static">Static files</a>), and rejects every other <code>url(…)</code>, an image included.</li>
+<li><code>global.css</code> is not checked this way: it can have any selector and any other at-rule (<code>@font-face</code>, <code>@property</code>). <code>@import</code>, <code>@charset</code> and <code>@namespace</code> are allowed nowhere. The build accepts <code>url(…)</code> only in an <code>@font-face</code> of <code>global.css</code>, for a font in <code>static/</code> (see <a href="/guide/static">Static files</a>), and rejects every other <code>url(…)</code>, an image included.</li>
 </ul><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> finds all of these without compiling the site. The messages below are for a file <code>src/pages/home.html</code>.</p><div class="doc-table"><table>
 <thead>
 <tr>
@@ -139,8 +142,8 @@
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: CSS nesting is not allowed (write selectors at a single level)</code></td>
 </tr>
 <tr>
-<td><code>@supports</code> in a file's CSS</td>
-<td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: @supports is not allowed in component and page CSS (only @media and @keyframes are; the build adds @layer; put @supports, @font-face, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)</code></td>
+<td><code>@font-face</code> in a file's CSS</td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: @font-face is not allowed in component and page CSS (only @media, @supports, @container, @starting-style and @keyframes are; the build adds @layer; put @font-face, @property, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)</code></td>
 </tr>
 </tbody>
 </table></div><h2 id="more">Other settings and cases</h2><ul>

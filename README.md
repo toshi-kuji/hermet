@@ -709,6 +709,7 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
   - A rule can reach inside a component rendered inside: `.card p { … }` in `card.html` also applies to a `<p>` of a component the card holds. To style only the card's own elements, give them a class or select a child with `>`.
 - The cascade order is `@layer global, layout, components, pages`. When normal declarations (without `!important`) set the same property on the same element, component and page rules beat `global.css` regardless of specificity, and page rules beat component rules. `layout` is a file directly in `src/components/` whose name starts with `layout`; `pages` is the files under `src/pages/`; `components` is every other file under `src/components/`. `!important` is allowed only in `global.css`, where it beats every component and page rule (with layers, `!important` reverses the order).
 - Express state with `data-*` or `aria-*` and select on the attribute in CSS (`[data-open]`). Do not toggle classes from JS; the build renames them, so the selector would not match.
+- `@media`, `@supports`, `@container` and `@starting-style` are allowed in a file's CSS. The rules inside are read as the rules outside them, so their local classes are renamed: a component can change with the size of its container (`@container (min-width: 30em) { .card b { … } }`). `@supports` tests a property, not `selector(…)`. A container name and an `@keyframes` name are not renamed.
 - A `<style>` inside Declarative Shadow DOM (`<template shadowrootmode>`) is left as is.
 - `::highlight(name)` (CSS Custom Highlight API) is allowed in component CSS and in `global.css`. The name must match the one registered in `CSS.highlights` from JS, so it is not renamed like a local class. The parentheses take a single name. This lets you show highlights without rewriting the body HTML.
 
@@ -717,7 +718,13 @@ The build fails on:
 - A selector whose first part (before the first space or `>`) has no class from the same file: `p.note` and `.note b` are accepted, `p .note` is not (`button { … }` belongs in `global.css`)
 - A class that appears in the CSS but in no `class` attribute in the same file
 - A local class with the same name as a class in `global.css`, or duplicate `@keyframes` names within the site
-- Attribute selectors on `class` (`[class~="x"]`), ID selectors, sibling combinators (`+`, `~`), functional pseudo-classes such as `:is()` (`:nth-child()` is allowed), CSS nesting, `url(…)`, and at-rules other than `@media` and `@keyframes`
+- Attribute selectors on `class` (`[class~="x"]`)
+- ID selectors
+- Sibling combinators (`+`, `~`)
+- Functional pseudo-classes such as `:is()` (`:nth-child()` is allowed)
+- CSS nesting
+- `url(…)`
+- At-rules other than `@media`, `@supports`, `@container`, `@starting-style` and `@keyframes`: the ones for the whole site (`@font-face`, `@property`) go in `global.css`
 
 ### Static files (images and fonts)
 

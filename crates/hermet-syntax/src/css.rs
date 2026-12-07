@@ -3,7 +3,7 @@
 //! (`scope_file`) to the same file, so the renamed names always match without passing a mapping between them.
 //!
 //! No CSS parser crate is used (plan 3.3). Only a narrow subset that Hermet can read reliably is accepted; anything else is an error:
-//! - Allowed: style rules, `@media`, `@keyframes`, comments
+//! - Allowed: style rules, `@media`, `@supports`, `@container`, `@starting-style`, `@keyframes`, comments
 //! - Selectors: element names, `*`, `.class`, attribute selectors (except ones targeting `class`), a fixed set of pseudo-classes and pseudo-elements,
 //!   descendant and child combinators (whitespace, `>`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
 //! - Not allowed: `!important` (only in `global.css`), `url(…)`, ID selectors, sibling combinators (`+`, `~`), functional
@@ -647,22 +647,43 @@ fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str) -> String, keyframes
                 r.i += 1;
                 let name = r.ident().to_ascii_lowercase();
                 match name.as_str() {
-                    "media" => {
+                    // Conditional group rules: a condition and the same items inside as at the top. The rules inside are
+                    // read as any other rule, so their local classes are renamed (in global.css they could not be named)
+                    "media" | "supports" | "container" => {
                         let (a, b) = r.scan_until(b"{;}")?;
                         if r.peek() != Some(b'{') {
-                            return Err(r.err("missing { after @media"));
+                            return Err(r.err(format!("missing {{ after @{name}")));
                         }
                         if let Some((at, msg)) = bracket_problem(&r.s[a..b]) {
-                            return Err(r.err_at(a + at, format!("brackets in the @media condition: {msg}")));
+                            return Err(r.err_at(a + at, format!("brackets in the @{name} condition: {msg}")));
                         }
                         let prelude = r.s[a..b].trim().to_string();
-                        if prelude.to_ascii_lowercase().contains("url(") {
+                        let plain = strip_strings_and_comments(&prelude).to_ascii_lowercase();
+                        if plain.contains("url(") {
                             return Err(r.err("url(…) is not allowed"));
+                        }
+                        // @supports selector(.x): the class inside would not be renamed
+                        if name == "supports" && plain.contains("selector(") {
+                            return Err(r.err("@supports selector(…) is not allowed (a class inside it is not renamed); test a property: @supports (display: grid)"));
+                        }
+                        if name == "container" && prelude.is_empty() {
+                            return Err(r.err("missing the condition after @container"));
                         }
                         r.i += 1;
                         let inner = parse_items(r, rename, keyframes, true)?;
                         r.i += 1; // }
-                        out.push_str(&format!("@media {prelude}{{{inner}}}\n"));
+                        out.push_str(&format!("@{name} {prelude}{{{inner}}}\n"));
+                    }
+                    // The style an element starts a transition from. Only the form with rules inside (the form inside a rule is nesting)
+                    "starting-style" => {
+                        r.skip()?;
+                        if r.peek() != Some(b'{') {
+                            return Err(r.err("missing { after @starting-style"));
+                        }
+                        r.i += 1;
+                        let inner = parse_items(r, rename, keyframes, true)?;
+                        r.i += 1; // }
+                        out.push_str(&format!("@starting-style{{{inner}}}\n"));
                     }
                     "keyframes" => {
                         r.skip()?;
@@ -702,7 +723,7 @@ fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str) -> String, keyframes
                     "" => return Err(r.err("missing name after @")),
                     other => {
                         return Err(r.err(format!(
-                            "@{other} is not allowed in component and page CSS (only @media and @keyframes are; the build adds @layer; put @supports, @font-face, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)"
+                            "@{other} is not allowed in component and page CSS (only @media, @supports, @container, @starting-style and @keyframes are; the build adds @layer; put @font-face, @property, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)"
                         )))
                     }
                 }
@@ -1108,6 +1129,38 @@ mod tests {
             ("<style>.c\\:x{a:b}</style>", "escape"),
             ("<style media=\"print\">.c{a:b}</style><p class=\"c\">", "<style> attribute"),
             ("<style>.c{a:b}}</style><p class=\"c\">", "extra }"),
+        ] {
+            assert!(scope(bad).is_err(), "{why}: {bad}");
+        }
+    }
+
+    #[test]
+    fn conditional_group_rules_rename_the_classes_inside() {
+        let c = local_class_name("components/Counter.html", "c");
+        let s = scope(
+            "<style>.c{container-type:inline-size}\n@container (min-width: 30em){.c b{a:b}}\n@container card (width > 30em){.c{a:b}}\n@supports (display: grid) and (not (display: inline-grid)){.c{display:grid}}\n@starting-style{.c{opacity:0}}\n@media (min-width: 1px){@supports (a: b){.c{a:b}}}</style><p class=\"c\">",
+        )
+        .unwrap();
+        for want in [
+            format!("@container (min-width: 30em){{.{c} b{{a:b}}"),
+            format!("@container card (width > 30em){{.{c}{{a:b}}"),
+            format!("@supports (display: grid) and (not (display: inline-grid)){{.{c}{{display:grid}}"),
+            format!("@starting-style{{.{c}{{opacity:0}}"),
+            format!("@media (min-width: 1px){{@supports (a: b){{.{c}{{a:b}}"),
+        ] {
+            assert!(s.css.contains(&want), "{want}: {}", s.css);
+        }
+        for (bad, why) in [
+            ("<style>@container (min-width: 1px){b{a:b}}</style>", "a rule inside still starts from a local class"),
+            ("<style>@supports selector(.c:has(b)){.c{a:b}}</style><p class=\"c\">", "a class inside selector() is not renamed"),
+            ("<style>@supports (background: url(x.png)){.c{a:b}}</style><p class=\"c\">", "url in a condition"),
+            ("<style>@container {.c{a:b}}</style><p class=\"c\">", "@container without a condition"),
+            ("<style>@container (min-width: 1px;{.c{a:b}}</style><p class=\"c\">", "condition not closed"),
+            ("<style>@starting-style (x){.c{a:b}}</style><p class=\"c\">", "@starting-style takes no condition"),
+            ("<style>.c{a:b; @starting-style{opacity:0}}</style><p class=\"c\">", "@starting-style inside a rule is nesting"),
+            ("<style>@supports (a: b){.c{a:b}</style><p class=\"c\">", "not closed"),
+            ("<style>@scope (.c){b{a:b}}</style><p class=\"c\">", "@scope"),
+            ("<style>@property --x{syntax:\"*\";inherits:false}</style>", "@property belongs in global.css"),
         ] {
             assert!(scope(bad).is_err(), "{why}: {bad}");
         }
