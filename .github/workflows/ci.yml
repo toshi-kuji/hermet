@@ -395,6 +395,13 @@ jobs:
           if grep -q -a "$marker" build/index_bg.wasm; then
             echo "$marker is in build/index_bg.wasm: the Worker carries a page that is generated at build time (see PageContents::into_unused_body in crates/hermet/src/runtime.rs)" >&2; exit 1
           fi
+      # hermet dev serves a copy of the public files of the build it started with: a generated page still answers after
+      # its file is gone from .hermet/public, as it is while the next build runs. One test of deploy_rust.rs, by name
+      # (the others of that file are not run here)
+      - name: hermet dev keeps serving a generated page while .hermet/public is rewritten (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_dev_serves_the_public_files_of_the_build_it_started_with --nocapture
       # How hermet dev answers public files (crates/hermet-cli/src/dev/front.js: _redirects, a page's index.html under its
       # folder's URL, _headers), against the answers Wrangler 4.162.0 gave for the same files: 97 URLs, GET, HEAD and POST.
       # Uses the workerd the step above made hermet dev download; no Wrangler here (its answers are recorded in the folder)

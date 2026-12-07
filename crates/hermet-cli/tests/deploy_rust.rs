@@ -969,6 +969,31 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// The public files `hermet dev` serves are a copy of the build it started with: a page of static generation still
+/// answers after its file is gone from `.hermet/public`, as it is while the next build runs (static generation takes
+/// the pages of the build before away first).
+#[test]
+fn hermet_dev_serves_the_public_files_of_the_build_it_started_with() {
+    if !real_tools() {
+        return;
+    }
+    let (dir, repo, _) = prerender_site("dev-copy");
+    let log = dir.join("dev.log");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = shell(&format!("hermet dev --no-watch --port {port}"), &dir, &repo, &log);
+    let first = wait_for(&mut child, port, "/notes/hello/", |status, _| status.contains(" 200"));
+    let file = dir.join(".hermet/public/notes/hello/index.html");
+    let removed = first.as_ref().map(|_| fs::remove_file(&file));
+    let second = http_get(port, "/notes/hello/");
+    stop(child);
+    let output = fs::read_to_string(&log).unwrap_or_default();
+    let first = first.unwrap_or_else(|| panic!("/notes/hello/ did not answer 200:\n{output}"));
+    assert!(matches!(removed, Some(Ok(()))), "the page is not a file of .hermet/public: {removed:?}\n{output}");
+    let (status, body) = second.unwrap_or_else(|| panic!("no answer after the file was removed:\n{output}"));
+    assert!(status.contains(" 200") && body == first, "{status}\n{body}\n{output}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// While `wrangler dev` runs, changing a var in `cloudflare.rs` reaches the Worker without a restart: Wrangler watches the
 /// site's sources, `cloudflare.rs` among them, rebuilds with `hermet build`, and that build rewrites the file Wrangler
 /// reads. The Worker answers `/var` with the var's value.

@@ -9,7 +9,8 @@
 //! 2. `workerd` is the pinned one ([`crate::workerd`]).
 //! 3. `.hermet/dev/<mode>/` gets the Worker's files, a workerd configuration (`config.capnp`) and small JavaScript
 //!    stand-ins (`src/dev/*.js`) for what Cloudflare provides around a Worker:
-//!    - public files (`.hermet/public`, the pages of static generation included), answered before the Worker as Static
+//!    - public files (a copy of `.hermet/public` made at each start, the pages of static generation included; the next
+//!      build rewrites the folder while this version still answers), answered before the Worker as Static
 //!      Assets does by default: `_redirects`, then the file for the URL (a page's `index.html` under its folder's URL),
 //!      with the headers of `_headers` (`front.js`; compared with Wrangler's answers by `tests/front/run.sh`);
 //!    - each D1 binding: a database in workerd's own SQLite (a Durable Object), kept in `.hermet/dev/<mode>/state`;
@@ -1088,11 +1089,38 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Some((entries, headers, _)) => {
             let rules = parse_headers(headers.as_deref().unwrap_or(""))?;
             let absolute = crate::canonical(&dir.join(PUBLIC_DIR)).map_err(io(format!("cannot open {PUBLIC_DIR}")))?;
-            Some((absolute.to_string_lossy().into_owned(), files_json(entries), headers_json(&rules)))
+            let paths: Vec<&str> = entries.iter().map(|e| e.path.trim_start_matches('/')).collect();
+            Some((absolute, paths, files_json(entries), headers_json(&rules)))
         }
         None => None,
     };
+    // The folder workerd runs in
+    let folder = dir.join(".hermet").join("dev").join(&mode);
+    // The public files are served from a copy of this build's: the next build rewrites .hermet/public while this
+    // version still answers (static generation takes its pages away first), and that must not show through. The copy
+    // is made beside the one served now, which is left as it is until its workerd has stopped
+    let staged = folder.join("public.next");
+    let stage = || -> Result<(), String> {
+        if staged.exists() {
+            fs::remove_dir_all(&staged).map_err(io(format!("cannot remove {}", staged.display())))?;
+        }
+        let Some((from, paths, _, _)) = &public else { return Ok(()) };
+        fs::create_dir_all(&staged).map_err(io(format!("cannot create {}", staged.display())))?;
+        for path in paths {
+            let to = staged.join(path);
+            fs::create_dir_all(to.parent().unwrap_or(&staged)).map_err(io(format!("cannot create the folder of {}", to.display())))?;
+            fs::copy(from.join(path), &to).map_err(io(format!("cannot copy {path} from {PUBLIC_DIR}")))?;
+        }
+        Ok(())
+    };
+    // While a version is served, the copy is made before that one is stopped: the time it takes is not time without
+    // an answer, and a copy that fails (a full disk, say) leaves that version in place. (At the first start the copy
+    // is made further down, once --fresh has emptied the folder.)
+    if live.is_some() {
+        stage()?;
+    }
     // A new build takes the place of the version served until now: that one is stopped first (same port, same storage)
+    let replacing = live.is_some();
     if let Some(old) = live.take() {
         old.stop();
     }
@@ -1103,8 +1131,6 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     let admin_port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map_err(|e| format!("cannot find a free local port ({e})"))?.port();
 
-    // The folder workerd runs in
-    let folder = dir.join(".hermet").join("dev").join(&mode);
     // One hermet dev per mode: a second one would run in the same folder, on the same storage, and take away the
     // first one's admin.json (--fresh would empty the storage under it)
     if let Some(port) = running(&folder.join(ADMIN_FILE)) {
@@ -1134,6 +1160,22 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
         fs::write(&path, &module.bytes).map_err(io(format!("cannot write {}", path.display())))?;
     }
+    // The copy of the public files takes the place of the one from before, whose workerd has stopped
+    if !replacing {
+        stage()?;
+    }
+    let served = folder.join("public");
+    if served.exists() {
+        fs::remove_dir_all(&served).map_err(io(format!("cannot remove {}", served.display())))?;
+    }
+    let public = match public {
+        Some((_, _, files, headers)) => {
+            fs::rename(&staged, &served).map_err(io(format!("cannot move {} to {}", staged.display(), served.display())))?;
+            let served = crate::canonical(&served).map_err(io(format!("cannot open {}", served.display())))?;
+            Some((served.to_string_lossy().into_owned(), files, headers))
+        }
+        None => None,
+    };
     let files: [(&str, String); 9] =
         [("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
     for (name, content) in &files {
