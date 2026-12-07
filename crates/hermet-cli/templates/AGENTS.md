@@ -22,12 +22,6 @@ the points that differ.
 - Behavior in the browser is a Client Island: an HTML file in `src/components/`
   with one `<script type="module">`. Do not make the browser parse a string as
   HTML there (`innerHTML`).
-- A component without Rust logic needs no Rust file of its own. Put its type
-  and `hermet::template!` line in the Rust file of the page or component
-  that uses it, and its HTML in `src/pages/<page>/` or
-  `src/components/<component>/`. If several use it, or it is a Client Island,
-  the recommended place is `src/components/mod.rs`, with its HTML in
-  `src/components/`. If needed, add `mod components;` to `src/lib.rs`.
 - Forms and APIs are registered in the manifest (`.form(…)`, `.api(…)`). The
   path of a form or of a POST API is fixed: send an ID in the body.
 - The Cloudflare configuration is `cloudflare.rs`. Do not add `wrangler.toml`:
