@@ -55,7 +55,19 @@
 <li>Only the values of the declared names arrive. The Island cannot see the rest of the query.</li>
 <li>The shared HTML is the same whatever the query, so the cache is still used. Only the content of the Island changes.</li>
 <li>The function receives the query as its fourth argument. If it returns <code>Ok(None)</code>, the content already in the placeholder stays as it is. For the full way to write it, see "Passing the page's query to a Server Island" in the README.</li>
-</ul><h2>Things to know</h2><div class="doc-table"><table>
+</ul><h2 id="files">The files of a Server Island</h2><p>A Server Island has work of its own (its <code>render</code> function), so it gets a <code>.rs</code> beside its HTML, <strong>directly in <code>src/components/</code></strong>. Its type and its <code>hermet::template!</code> line are in that <code>.rs</code>.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
+  components/
+    mod.rs                   ← names the file: pub mod review;
+    review.rs                ← the type, render, and the types of the parts below
+    review.html
+    review/                  ← parts only review.rs uses
+      submitted.html
+      note.html</code></pre></x-code><ul>
+<li>Rust reads <code>review.rs</code> only when <code>src/components/mod.rs</code> names it: <code>pub mod review;</code>. The page then wires <code>crate::components::review::render</code>. (The files are those of the knowledge base sample.)</li>
+<li>The parts that only this Island uses (one row of its list, a note under it) go in a folder named after it, <code>src/components/review/</code>. They get no <code>.rs</code> of their own: their types are in <code>review.rs</code>, as a page's parts are in the page's <code>.rs</code> (<a href="/guide/pages#small-parts">A part that only this page uses</a>).</li>
+<li>Use the function name <code>render</code> only for functions that you wire in <code>islands { … }</code>. Give another name to a function that a page's Load also calls. This is a convention of the samples. The build does not check it.</li>
+<li>The file name does not make a component a Server Island. Being wired in <code>islands { … }</code> does.</li>
+</ul><p>All the kinds of parts are in one table in <a href="/guide/parts">The kinds of parts, side by side</a>.</p><h2>Things to know</h2><div class="doc-table"><table>
 <thead>
 <tr>
 <th>Item</th>

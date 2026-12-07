@@ -30,48 +30,33 @@
 ├─ plain component : rendered as it is into whatever calls it: the shared HTML, or an Island's fragment (layout, badge, ...)
 ├─ Server Island   : data-island plus islands { … }; filled in later, per user
 └─ Client Island   : has a &lt;script type="module"&gt; and runs in the browser
-   (one component can be both a Server Island and a Client Island, for example cart.html)</code></pre></x-code><p>How to write a plain component and put it into a page is the next chapter, <a href="/guide/components">Writing a component</a>.</p><h3 id="small-parts">Where small parts go</h3><p>Small pieces of HTML, such as one row of a list or a message shown only on an error, are also each a template of their own (<a href="#template-rules">Template rules</a>). So that you do not get lost when there are many, <strong>put them in a folder named after the one that uses them</strong>.</p><div class="doc-table"><table>
-<thead>
-<tr>
-<th>Part</th>
-<th>Where</th>
-<th>Example</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Used by one page only</td>
-<td data-label="Where"><code>src/pages/&lt;page&gt;/</code></td>
-<td data-label="Example"><code>pages/article/paragraph.html</code></td>
-</tr>
-<tr>
-<td>Used only inside one component</td>
-<td data-label="Where"><code>src/components/&lt;component&gt;/</code> (the component itself stays <code>components/&lt;component&gt;.rs</code> and <code>.html</code>)</td>
-<td data-label="Example"><code>components/post_form/error.html</code></td>
-</tr>
-<tr>
-<td>Used by several pages or components</td>
-<td data-label="Where">Directly in <code>src/components/</code></td>
-<td data-label="Example"><code>components/article_row.html</code></td>
-</tr>
-</tbody>
-</table></div><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
+   (one component can be both a Server Island and a Client Island, for example cart.html)</code></pre></x-code><p>How to write a plain component and put it into a page is the next chapter, <a href="/guide/components">Writing a component</a>.</p><h3 id="small-parts">A part that only this page uses</h3><p>A small piece of HTML, such as one row of a list or a message shown only on an error, is also a template of its own (<a href="#template-rules">Template rules</a>). When only one page uses it, <strong>put its HTML in a folder named after the page, and write its type in the page's <code>.rs</code></strong>.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
   pages/
-    article.rs, article.html
+    article.rs               ← the page: its type, its Load, and the types of the parts below
+    article.html
     article/                 ← parts only article.rs uses
       paragraph.html
-      tag.html
-  components/
-    layout.html              ← the shared layout
-    article_row.html         ← a part that several pages use
-    post_form.rs, post_form.html
-    post_form/               ← parts only post_form uses
-      error.html
-      notice.html</code></pre></x-code><p>This way, you only need to look directly inside <code>pages/</code> and <code>components/</code> to see which pages and main components the site has.</p><ul>
-<li>Small parts get no <code>.rs</code> of their own. Write their type and their <code>hermet::template!</code> line in the <code>.rs</code> of the one that uses them (<code>article.rs</code> in the example above). When a part gets more work of its own, create a <code>.rs</code> next to its HTML.</li>
-<li>Give a component with a <code>&lt;script&gt;</code> a name of its own, such as <code>components/search.html</code>. Do not use a name like <code>components/search/index.html</code> (JS is served under the file name, so if two of them have the same name, the build stops).</li>
-<li>Use the function name <code>render</code> only for functions that you wire in <code>islands { … }</code>. Give another name to a function that a page's Load also calls. This is a convention of the samples. The build does not check it.</li>
-</ul><h2>Three layers</h2><div class="doc-table"><table>
+      nav.html</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/pages/article.rs (excerpt)</span><pre class="highlight" data-lang="rust"><code class="language-rust">pub struct ArticleView { title: String, paragraphs: Markup, nav: Markup }
+hermet::template!(ArticleView, "pages/article.html");
+
+// The parts of this page: a type and one line each, in this file
+struct Paragraph { text: String }
+hermet::template!(Paragraph, "pages/article/paragraph.html");
+
+struct NavLink { url: Url, label: String }
+hermet::template!(NavLink, "pages/article/nav.html");
+
+pub async fn load(shared: Shared, params: RouteParams) -&gt; Result&lt;Option&lt;ArticleView&gt;&gt; {
+    // … Markup::each(paragraphs.map(|p| Paragraph { … })) fills `paragraphs`
+}</code></pre></x-code><ul>
+<li><strong>A part's type goes in the <code>.rs</code> of its owner. Only a shared part, which has no single owner, goes in <code>mod.rs</code>.</strong> Here the owner is the page.</li>
+<li>Why not <code>src/pages/mod.rs</code>? In the page's <code>.rs</code> the type stays private (no <code>pub</code>), so the compiler keeps another page from using it; it is beside the Load that fills it; and deleting the page deletes its parts with it.</li>
+<li>Why under <code>src/pages/</code>, and not in <code>src/components/</code>? Two reasons. <code>src/components/</code> then holds only what is shared, so the two are easy to tell apart. And a page and a component may have the same name (a <code>cart</code> page, and a <code>cart</code> component that shows the count): with both under <code>src/components/</code>, the parts of the two would be in one folder, <code>components/cart/</code>.</li>
+<li>The part gets no <code>.rs</code> of its own. <code>hermet::template!</code> works in any <code>.rs</code> of the site, so the build does not check this. Hermet recommends it for what the list of files then says: a <code>.rs</code> beside an HTML file always means work of its own (reading data, a function that a template wires), and an HTML file alone means a part that only fills values. You see which is which without opening them.</li>
+<li>Looking directly inside <code>pages/</code> then shows the pages of the site, and nothing else.</li>
+<li>A file under <code>src/pages/</code> cannot have a <code>&lt;script&gt;</code>. A part that needs one is a Client Island, and goes in <code>src/components/</code>.</li>
+<li>When a second page needs the part, move it to <code>src/components/</code>: that is the next chapter, <a href="/guide/components">Writing a component</a>.</li>
+</ul><p>The other kinds of parts come in their own chapters: a part that several pages use (<a href="/guide/components">Writing a component</a>), a part per user (<a href="/guide/server">Showing per-user content</a>), and a part that runs in the browser (<a href="/guide/client">Components that run in the browser</a>). <a href="/guide/parts">The kinds of parts, side by side</a> puts them in one table.</p><h2>Three layers</h2><div class="doc-table"><table>
 <thead>
 <tr>
 <th>Where</th>

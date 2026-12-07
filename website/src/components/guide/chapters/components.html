@@ -14,7 +14,7 @@
     <span class="k">pub</span> <span class="n">label</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span>
 <span class="p">}</span>
 <span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">Badge</span><span class="p">,</span> <span class="s">&#34;components/badge.html&#34;</span><span class="p">);</span>
-</code></pre></x-code><p>The folder is new, so name it in <code>src/lib.rs</code>, beside the two lines that are there:</p><x-code class="doc-code" data-file><span class="doc-file">src/lib.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">mod</span> <span class="nn">components</span><span class="p">;</span>
+</code></pre></x-code><p><code>mod.rs</code> is the file Rust reads for a folder: <code>src/components/mod.rs</code> is the module <code>components</code>, and what it declares with <code>pub</code> is reached from another file as <code>crate::components::Badge</code>. Rust reads it only when the folder is named, so name it in <code>src/lib.rs</code>, beside the two lines that are there:</p><x-code class="doc-code" data-file><span class="doc-file">src/lib.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">mod</span> <span class="nn">components</span><span class="p">;</span>
 <span class="k">mod</span> <span class="nn">manifest</span><span class="p">;</span>
 <span class="k">mod</span> <span class="nn">pages</span><span class="p">;</span>
 </code></pre></x-code><ul>
@@ -22,7 +22,9 @@
 <li>The binding is checked when the site is compiled. If the HTML has a field that the type does not have, compilation stops.</li>
 <li>A component that takes no value is a type without fields: <code>struct SoldOut;</code>.</li>
 <li>The fields are <code>pub</code> because the page, which is in another file, fills them.</li>
-<li>A small component needs no <code>.rs</code> of its own. Write its type in <code>src/components/mod.rs</code>, or in the <code>.rs</code> of the one page that uses it.</li>
+<li>Where the type goes. <strong>A part's type goes in the <code>.rs</code> of its owner. Only a shared part, which has no single owner, goes in <code>mod.rs</code>.</strong> <code>hermet::template!</code> works in any <code>.rs</code> of the site, so this is a matter of order, and Hermet recommends one: a component that only fills values gets no <code>.rs</code> of its own. Write its type and its <code>hermet::template!</code> line in <code>src/components/mod.rs</code>, or, when only one page uses it, in the <code>.rs</code> of that page.</li>
+<li>The reason is what the list of files then says. A <code>.rs</code> beside an HTML file (<code>cart.rs</code> and <code>cart.html</code>) means that the component has work of its own, such as reading data or the function of a Server Island. An HTML file alone (<code>badge.html</code>) means that it only fills values. With a <code>.rs</code> for every component, you would have to open each one to see which has work in it.</li>
+<li>When a component gets work of its own, give it a <code>.rs</code> beside its HTML, and name that file in <code>mod.rs</code> (<code>pub mod cart;</code>).</li>
 </ul><h2 id="place">Put it into the page: Markup::of</h2><p>The page's template gets a field where the component goes. The page's type gets a field of the type <code>Markup</code>, and Load fills it with <code>Markup::of</code>, which renders one component.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/home.html (the line that showed the message)</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;</span>&#123;badge} &#123;message}<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
 </code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/pages/home.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">use</span> <span class="n">hermet</span>::<span class="p">{</span><span class="n">Markup</span><span class="p">,</span> <span class="nb">Result</span><span class="p">};</span>
 
@@ -74,7 +76,7 @@
 <li>There are two <code>Markup::each</code> calls. The outer one renders one <code>Row</code> for every tea. The inner one, inside each row, renders that row's badge.</li>
 <li>&quot;Show it only when there is one&quot; is a list of none or one. <code>new.then_some(Badge { … })</code> is <code>Some(Badge { … })</code> when <code>new</code> is true and <code>None</code> when it is false, so the inner call renders one badge or nothing. A tea that is not new still gets its row, without a badge.</li>
 <li>A component can hold another component: <code>Row</code> has the field <code>badge: Markup</code>, and its HTML has <code>&#123;badge}</code>.</li>
-<li>The type of a row is in <code>home.rs</code>, because only this page uses it. It needs no <code>.rs</code> of its own.</li>
+<li>The type of a row is in <code>home.rs</code>, because only this page uses it. It gets no <code>.rs</code> of its own (see <a href="#type">Write its type and bind it</a>).</li>
 <li>The items of one list have one type. For a list that mixes two components, render each item with <code>Markup::of</code> and pass the results: <code>Markup::each</code> also takes <code>Markup</code> as an item. The incident list of the status sample does this.</li>
 </ul><h2 id="of">Choosing one of two components</h2><p>To show one component or another, write the branch in Load. Each side renders one component with <code>Markup::of</code>. This example shows how many are in stock, or a notice when there is none.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/home/in_stock.html (a new file)</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;</span>&#123;count} in stock.<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
 </code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/pages/home/sold_out.html (a new file)</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;</span>Sold out. Please wait until it is back in stock.<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
@@ -193,32 +195,14 @@
 <li>The CSS is in the page once, however many times the component is rendered.</li>
 <li>A rule starts with a class of the same file. Rules for elements (<code>li { … }</code>) and a class that two or more files use go in <code>src/global.css</code>, where classes keep their names. The badge is such a class: <code>badge.html</code> and the &quot;sold out&quot; notice of the product page both use <code>.badge</code>, so its rules are in <code>global.css</code>.</li>
 <li>For a kind or a state, use an attribute such as <code>data-kind</code> and select on it in the CSS. Do not add or remove a class from JavaScript: the build has renamed it.</li>
-</ul><p>The whole of it is in <a href="/guide/styles">Styles (CSS)</a>: which rule wins, what a file's CSS can have, and what the build stops.</p><h2 id="where">Where the file goes</h2><div class="doc-table"><table>
-<thead>
-<tr>
-<th>The component is used by</th>
-<th>Where</th>
-<th>Example in the shop sample</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>One page only</td>
-<td data-label="Where"><code>src/pages/&lt;page&gt;/</code></td>
-<td data-label="Example in the shop sample"><code>pages/product_list/row.html</code></td>
-</tr>
-<tr>
-<td>One component only</td>
-<td data-label="Where"><code>src/components/&lt;component&gt;/</code></td>
-<td data-label="Example in the shop sample"><code>components/cart_detail/row.html</code></td>
-</tr>
-<tr>
-<td>Several pages or components</td>
-<td data-label="Where">Directly in <code>src/components/</code></td>
-<td data-label="Example in the shop sample"><code>components/badge.html</code></td>
-</tr>
-</tbody>
-</table></div><p>A plain component is rendered into what calls it. When a page's Load calls it, it becomes part of the shared HTML, which is the same for everyone. When the function of a Server Island calls it, it becomes part of that Island's HTML. You can use one component from both: in the shop, two Server Islands list products with <code>components/product_link.html</code>. More about the folders is in <a href="/guide/pages#small-parts">Where small parts go</a>.</p><h2 id="not-taken">What Markup::of and Markup::each do not take</h2><ul>
+</ul><p>The whole of it is in <a href="/guide/styles">Styles (CSS)</a>: which rule wins, what a file's CSS can have, and what the build stops.</p><h2 id="where">Where the file goes</h2><p>A plain component that several pages or components use goes <strong>directly in <code>src/components/</code>, and its type in <code>src/components/mod.rs</code></strong>, as the badge of this chapter does.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
+  components/
+    mod.rs                   ← the types of the shared components (Badge, …)
+    badge.html
+    product_link.html</code></pre></x-code><ul>
+<li>A part that only one page uses stays with that page: its HTML in <code>src/pages/&lt;page&gt;/</code>, its type in the page's <code>.rs</code>, as the row of the list above (<code>pages/home/row.html</code>, in <code>home.rs</code>). See <a href="/guide/pages#small-parts">A part that only this page uses</a>.</li>
+<li>A plain component is rendered into what calls it. When a page's Load calls it, it becomes part of the shared HTML, which is the same for everyone. When the function of a Server Island calls it, it becomes part of that Island's HTML. You can use one component from both: in the shop, two Server Islands list products with <code>components/product_link.html</code>.</li>
+</ul><p>All the kinds of parts, with where their files and types go, are in one table in <a href="/guide/parts">The kinds of parts, side by side</a>.</p><h2 id="not-taken">What Markup::of and Markup::each do not take</h2><ul>
 <li><strong>A template with a Server Island placeholder (<code>data-island</code>).</strong> A placeholder belongs to the template of a page or of a layout, which wires it in <code>islands { … }</code>. Embedded through <code>Markup</code>, it would lose that wiring, and nothing would fill it.</li>
 <li><strong>A whole document</strong> (a template with <code>&lt;head&gt;</code> and <code>&lt;body&gt;</code>). A whole document is a page, and a page is never embedded.</li>
 </ul><p>Compilation stops at the call, with the name of the type:</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">error[E0277]: `ProductView` has Server Island placeholders (data-island), or is a whole document: it is not embedded in another template (`Markup::of`, `Markup::each`) or returned by a Server Island
