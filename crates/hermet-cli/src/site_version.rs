@@ -65,7 +65,7 @@ fn problem(version: &str, source: &str, own: &str, lock: &str) -> Option<Diagnos
             ),
         )
         .fix(format!(
-            "use one version for both. To move the site to {own}: hermet update (it sets the site's dependencies on Hermet to this hermet's version; then read the release notes and run hermet check)\nTo keep the site as it is: install hermet {version} (cargo install hermet-cli --version {version} --locked; hermet --version shows the one installed)"
+            "use one version for both. To move the site to {own}: hermet update (it sets the site's dependencies on Hermet to this hermet's version; then read the release notes and run hermet check --full, which compiles the site's code)\nTo keep the site as it is: install hermet {version} (cargo install hermet-cli --version {version} --locked; hermet --version shows the one installed)"
         ))
         .warning(),
     )
