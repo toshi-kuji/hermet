@@ -5,8 +5,8 @@
 # Looks at .github/workflows, .github/actions and docs/ci-examples unless folders are given (the test gives its own).
 #
 # The examples of docs/ci-examples also name the same commit and version as the workflows of .github/workflows do for
-# the same action. Dependabot moves the workflows and does not read the examples, so its pull request stays red here
-# until the examples are moved too. (Not compared with the composite action: Dependabot may move that one in another
+# the same action, and the workflows name one commit for it. Dependabot moves the workflows and does not read the
+# examples, so its pull request stays red here until the examples are moved too. (Not compared with the composite action: Dependabot may move that one in another
 # pull request. An action only the examples use has nothing to be compared with.)
 #   … --examples=<folder> --workflows=<folder>   the two folders of that comparison (the test gives its own)
 #
@@ -137,8 +137,16 @@ if examples && workflows
   moved = pins.select { |pin| inside.call(pin, workflows) }.group_by { |pin| pin[:action] }
   pins.select { |pin| inside.call(pin, examples) }.each do |pin|
     wanted = (moved[pin[:action]] || []).map { |other| other[:pin] }.uniq
-    next if wanted.empty? || wanted.include?(pin[:pin])
-    bad << "#{pin[:at]}: #{pin[:action]} is at #{pin[:pin]} here and at #{wanted.join(" and ")} in #{workflows}: write the same in the example"
+    next if wanted.length != 1 || wanted.include?(pin[:pin])
+    bad << "#{pin[:at]}: #{pin[:action]} is at #{pin[:pin]} here and at #{wanted.first} in #{workflows}: write the same in the example"
+  end
+  # An action the examples use is at one commit in the workflows: with two, an example left at the older one would
+  # still be the same as one of them
+  used = pins.select { |pin| inside.call(pin, examples) }.map { |pin| pin[:action] }.uniq
+  moved.slice(*used).each do |action, places|
+    kinds = places.group_by { |place| place[:pin] }
+    next if kinds.length == 1
+    kinds.each { |pin, same| bad << "#{same.first[:at]}: #{action} is at #{pin} here and at another commit or version elsewhere in #{workflows}: write one in all of them" }
   end
 end
 

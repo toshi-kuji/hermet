@@ -79,5 +79,10 @@ pair "an example left at an older commit" 1 "examples/e.yml:6: actions/checkout 
 pair "an example with the commit moved and the version left" 1 "write the same in the example" "      - uses: actions/checkout@$sha # v4.4.0" "      - uses: actions/checkout@$sha # v4.3.0"
 pair "an action only the example uses" 0 "2 uses" "      - uses: actions/checkout@$sha # v4.4.0" "      - uses: actions/cache@$other # v4.3.0"
 pair "a workflow behind the example is the workflow's matter" 1 "examples/e.yml:6" "      - uses: actions/checkout@$other # v4.3.0" "      - uses: actions/checkout@$sha # v4.4.0"
+both="      - uses: actions/checkout@$sha # v4.4.0
+      - uses: actions/checkout@$other # v4.3.0"
+pair "two commits in the workflows, the example at the older one" 1 "workflows/w.yml:7: actions/checkout is at $other # v4.3.0 here and at another" "$both" "      - uses: actions/checkout@$other # v4.3.0"
+pair "two commits in the workflows, the example at the newer one" 1 "workflows/w.yml:6: actions/checkout is at $sha # v4.4.0 here and at another" "$both" "      - uses: actions/checkout@$sha # v4.4.0"
+pair "two commits in the workflows for an action the example does not use" 0 "3 uses" "$both" "      - uses: actions/cache@$other # v4.3.0"
 [ $fail -eq 0 ] && echo "check-action-pins: all cases as expected"
 exit $fail
