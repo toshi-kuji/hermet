@@ -11,7 +11,11 @@ the composite action `.github/actions/hermet-tools` of this repository to instal
 
 Every action from outside (`actions/checkout` and the like) is named by a full commit SHA, with its version in a
 comment beside it: a tag can be moved to other code, a commit cannot. Keep that form when you copy one
-(`.github/scripts/check-action-pins.sh` checks it here, and says how to move a pin).
+(`.github/scripts/check-action-pins.rb` checks it here, and says how to move a pin).
+
+In this repository Dependabot moves the pins of the workflows once a week (`.github/dependabot.yml`). It does not read
+this folder, so the examples are moved by hand to the same commits in that pull request. In your repository, the same
+`dependabot.yml` keeps the copied workflow up to date.
 
 | File | Site |
 |---|---|

@@ -1,0 +1,21 @@
+# The actions from outside are pinned to a commit (.github/scripts/check-action-pins.rb). Dependabot moves the pins:
+# once a week it opens one pull request that puts every action with a newer release at that release's commit, and
+# writes the new version in the comment beside it.
+#
+# It reads the workflows (.github/workflows, which is what "/" means for this ecosystem) and the composite action,
+# whose folder is named here because it is not looked for by default. A new composite action needs its folder added.
+#
+# It does not read docs/ci-examples: those files are examples, not workflows GitHub runs. When a pull request from
+# Dependabot moves a pin, put the same commit and version in docs/ci-examples by hand, in that pull request.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+      - "/.github/actions/hermet-tools"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
