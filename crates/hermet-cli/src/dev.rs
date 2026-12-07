@@ -808,6 +808,9 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if first == Launched::No {
         return Ok(ExitCode::from(1));
     }
+    if watching {
+        lock_written_by_build(&mut seen, &snapshot(&roots));
+    }
     // Told to stop (a signal, on Linux and macOS): that is how hermet dev is meant to end, so the status is 0 whichever
     // is seen first, the signal or workerd ending because of it. Otherwise workerd's own end decides
     let ended = |status: std::process::ExitStatus| Ok(if stopping() || status.success() { ExitCode::SUCCESS } else { ExitCode::from(1) });
@@ -871,6 +874,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             println!("  {}. Waiting for the next change", if live.is_some() { "The version from before is still served" } else { "Nothing is served now" });
         }
         let after = snapshot(&roots);
+        lock_written_by_build(&mut seen, &after);
         if after != seen && outcome == Launched::Same {
             same_again += 1;
             if same_again >= 3 {
@@ -982,6 +986,22 @@ fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTim
         }
     }
     found
+}
+
+/// A `Cargo.lock` that a build wrote is not a change to build. Cargo writes the file for a site that has none (a new
+/// site), and brings it in step when `Cargo.toml` changed (after `hermet update`, or a dependency added): the lock file
+/// as it is after the build is the one that build was made with. So a lock file that is new or changed between the look
+/// before a build (`seen`) and the look after it (`after`) is taken as seen. Without this, the first `hermet dev` of a
+/// new site built twice.
+///
+/// A lock file the owner changes while nothing is being built is compared as any file, and built (`cargo update`). One
+/// changed by hand during a build is not told apart from Cargo's own writing, and waits for the next change.
+fn lock_written_by_build(seen: &mut BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>, after: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>) {
+    for (path, state) in after {
+        if path.file_name().is_some_and(|name| name == "Cargo.lock") && seen.get(path) != Some(state) {
+            seen.insert(path.clone(), *state);
+        }
+    }
 }
 
 /// Whether a file or folder of this name is looked at by [`snapshot`] wherever it is (`build` and `target` are left out
@@ -1312,6 +1332,41 @@ mod tests {
         for name in [".hermet", ".git", "node_modules", ".DS_Store", "home.html~", ".home.html.swp", "x.swp", "4913", "a.tmp"] {
             assert!(!watched(name), "{name}");
         }
+    }
+
+    /// The lock file a build writes or brings in step is not a change to build; another file saved during the build
+    /// is, and so is a change to the lock file while nothing is built.
+    #[test]
+    fn the_lock_file_a_build_writes_is_not_a_change() {
+        let root = std::env::temp_dir().join(format!("hermet-dev-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(root.join("src/lib.rs"), "").unwrap();
+        // A site without a lock file: the build writes it, and the owner saves a file meanwhile
+        let mut seen = snapshot(&[root.clone()]);
+        fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+        fs::write(root.join("src/new.rs"), "").unwrap();
+        let after = snapshot(&[root.clone()]);
+        lock_written_by_build(&mut seen, &after);
+        assert_eq!(changed_between(&seen, &after), [root.join("src/new.rs")]);
+        // A lock file that was there, brought in step by the build (another size): not a change either
+        let mut seen = after;
+        fs::write(root.join("Cargo.lock"), "version = 4\n# in step with Cargo.toml\n").unwrap();
+        let after = snapshot(&[root.clone()]);
+        lock_written_by_build(&mut seen, &after);
+        assert!(changed_between(&seen, &after).is_empty());
+        // While nothing is built, the lock file changes (cargo update): the watcher compares it as any file
+        fs::write(root.join("Cargo.lock"), "version = 4\n# updated\n").unwrap();
+        assert_eq!(changed_between(&seen, &snapshot(&[root.clone()])), [root.join("Cargo.lock")]);
+        // A lock file of another package under the site folder is the same case
+        fs::create_dir_all(root.join("render")).unwrap();
+        let mut seen = snapshot(&[root.clone()]);
+        fs::write(root.join("render/Cargo.lock"), "version = 4\n").unwrap();
+        let after = snapshot(&[root.clone()]);
+        lock_written_by_build(&mut seen, &after);
+        assert!(changed_between(&seen, &after).is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

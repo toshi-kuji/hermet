@@ -977,8 +977,7 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     let mut child = shell(&format!("{} && {} --port {port}", steps[0], steps[1]), &base, &repo, &log);
     let page = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
     // The second page, rendered at build time: the same server sends it, and it is a file the build wrote.
-    // (Both are waited for: the first build writes Cargo.lock, the watcher builds again for it, and that build takes the
-    // file away until it has written the new one.)
+    // (Both are waited for: a build after the first one takes the file away until it has written the new one.)
     let text = "<p>This page was rendered when the site was built.</p>";
     let about = page.as_ref().and_then(|_| wait_for(&mut child, port, "/about", |status, body| status.contains(" 200") && body.contains(text)));
     let file = base.join("first/.hermet/public/about.html");
@@ -988,8 +987,13 @@ fn a_new_site_runs_by_following_the_printed_steps() {
         std::thread::sleep(std::time::Duration::from_secs(1));
         written = fs::read_to_string(&file).ok();
     }
+    // The first build wrote Cargo.lock anew (the one copied into the site is the repository's, and Cargo brings it in
+    // step with the site; a new site has none, and Cargo writes it). That is not a change to build: the watcher, which
+    // looks every 400 ms, has had the time of several looks and has started no build
+    std::thread::sleep(std::time::Duration::from_secs(3));
     stop(child);
     let output = fs::read_to_string(&log).unwrap_or_default();
+    assert!(base.join("first/Cargo.lock").is_file() && output.contains("Watching") && !output.contains("Changed:"), "{output}");
     let body = page.unwrap_or_else(|| panic!("/ did not answer 200:\n{output}"));
     // The page of the generated site: its name as the heading, and the text its Load returns
     assert!(body.contains("<h1>first</h1>") && body.contains("Running on Hermet."), "{body}\n{output}");
