@@ -138,7 +138,6 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
         ("src/pages/home.rs", HOME_RS.to_string()),
         ("src/pages/home.html", HOME_HTML.replace("{name}", name)),
         ("src/pages/home/step.html", STEP_HTML.to_string()),
-        ("src/pages/about.rs", ABOUT_RS.to_string()),
         ("src/pages/about.html", ABOUT_HTML.to_string()),
     ])
 }
@@ -185,7 +184,7 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-# The render program: `hermet build` runs it to write the pages the manifest declares with `.prerender(…)`
+# The render program: `hermet build` runs it to write the pages the manifest declares with `.prerender()`
 [[bin]]
 name = "render"
 path = "src/bin/render.rs"
@@ -239,30 +238,29 @@ async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
 }
 "#;
 
-const RENDER_RS: &str = r#"//! The render program. `hermet build` runs it on the build machine: for each page that the manifest declares with
-//! `.prerender(…)`, it calls the page's `load` and writes the HTML to a file. This line is the whole program.
+const RENDER_RS: &str = r#"//! The render program. `hermet build` runs it on the build machine: it renders each page that the manifest declares
+//! with `.prerender()` and writes the HTML to a file. This line is the whole program.
 
 hermet::render_main!({crate}::manifest::app);
 "#;
 
 const MANIFEST_RS: &str = r#"//! The manifest: entry points (pages, forms, APIs), and for each page when its HTML is rendered.
 
-use hermet::{App, Page, PageBody};
+use hermet::{App, Page};
 
-use crate::{
-    components::layout,
-    pages::{about, home},
-};
+use crate::{components::layout, pages::home};
 
 pub fn app() -> App {
     App::new(hermet::generated!())
         // Rendered on request (SSR): the Worker renders the page when it is first asked for, and the HTML is cached.
         // `.until_deploy()` keeps it until the next deploy; `.cache(…)` sets a time instead.
         // `.layout(layout)` puts the page's HTML into the shared layout (src/components/layout.html)
-        .page(Page::at("/", PageBody::bundled(home::load).layout(layout)).until_deploy())
-        // Rendered at build time (prerender): `hermet build` writes the HTML to a file for each URL of `about::paths`,
-        // and Cloudflare serves the file. The Worker does not run for this page
-        .page(Page::at("/about", PageBody::bundled(about::load).layout(layout)).prerender(about::paths))
+        .page(Page::at("/", home::load).layout(layout).until_deploy())
+        // Rendered at build time (prerender): `hermet build` writes the HTML to a file, and Cloudflare serves the file.
+        // The Worker does not run for this page, so it cannot have a Server Island: nothing is rendered per request.
+        // This page is an HTML file alone (src/pages/about.html): it shows no value, so it has no Rust file.
+        // A page that shows values has a type and a `load`, as the home page: `Page::at("/about", about::load)`
+        .page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout).prerender())
 }
 "#;
 
@@ -364,7 +362,7 @@ pub async fn render(_deps: GetDeps, _session: Option<Session>, _params: RoutePar
 
 const VISIT_HTML: &str = "<p>This line was made for your request, at {at}.</p>\n";
 
-const PAGES_MOD_RS: &str = "pub mod about;\npub mod home;\n";
+const PAGES_MOD_RS: &str = "pub mod home;\n";
 
 const HOME_RS: &str = r#"//! The home page, rendered on request (SSR): the manifest registers `load` at `/` with `.until_deploy()`.
 //! The Worker calls `load` when the page is first asked for, and the HTML is cached until the next deploy.
@@ -416,29 +414,6 @@ const HOME_HTML: &str = r#"<h1>{name}</h1>
 "#;
 
 const STEP_HTML: &str = "<li>{text}</li>\n";
-
-const ABOUT_RS: &str = r#"//! The about page, rendered at build time (prerender): the manifest registers `load` at `/about` with
-//! `.prerender(paths)`. `hermet build` calls `load` once for each URL of `paths` and writes the HTML to a file.
-//! Cloudflare serves that file, and the Worker does not run. For a page that is the same for everyone until the next
-//! deploy. Such a page cannot have a Server Island: nothing is rendered per request.
-
-use hermet::{Result, RouteParams};
-
-/// `about.html` has no `{…}`, so the type has no fields.
-pub struct AboutView;
-hermet::template!(AboutView, "pages/about.html");
-
-/// The URLs to write at build time.
-pub fn paths() -> Vec<String> {
-    vec!["/about".to_string()]
-}
-
-/// Called at build time, on the build machine: it cannot use Worker APIs (a D1 or KV binding,
-/// `worker::Date::now()`).
-pub async fn load(_params: RouteParams) -> Result<Option<AboutView>> {
-    Ok(Some(AboutView))
-}
-"#;
 
 const ABOUT_HTML: &str = "<h1>About</h1>\n<p>This page was rendered when the site was built.</p>\n";
 

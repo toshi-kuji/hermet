@@ -328,10 +328,7 @@ fn plain(dir: &Path) {
     fs::remove_dir_all(dir.join("src/components")).unwrap();
     fs::remove_dir_all(dir.join("src/pages/home")).unwrap();
     fs::remove_dir_all(dir.join("src/bin")).unwrap();
-    for file in ["src/pages/about.rs", "src/pages/about.html"] {
-        fs::remove_file(dir.join(file)).unwrap();
-    }
-    fs::write(dir.join("src/pages/mod.rs"), "pub mod home;\n").unwrap();
+    fs::remove_file(dir.join("src/pages/about.html")).unwrap();
     // Each replacement must find its text: the helper follows what hermet new writes
     let edit = |file: &str, from: &str, to: &str| {
         let text = fs::read_to_string(dir.join(file)).unwrap();

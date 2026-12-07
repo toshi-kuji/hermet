@@ -405,7 +405,7 @@ fn the_notes_for_agents_come_with_a_new_site_and_follow_an_update() {
 
     // hermet new: the same text in AGENTS.md, and the output says so
     let (code, out, err) = hermet(&["new", "site"], &dir);
-    assert!(code == Some(0) && out.contains("(20 files)") && out.contains("AGENTS.md has notes for AI coding agents"), "{out}{err}");
+    assert!(code == Some(0) && out.contains("(19 files)") && out.contains("AGENTS.md has notes for AI coding agents"), "{out}{err}");
     let site = dir.join("site");
     assert_eq!(fs::read_to_string(site.join("AGENTS.md")).unwrap(), notes);
     let (code, out, err) = hermet(&["update"], &site);

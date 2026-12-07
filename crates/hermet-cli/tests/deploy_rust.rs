@@ -956,8 +956,8 @@ fn wait_for(child: &mut std::process::Child, port: u16, path: &str, accept: impl
 /// A new site runs by following the steps `hermet new` prints, as they are printed: the lines under "Run it locally" are
 /// taken from its output and run in a shell, and `/` answers 200 with the page of the generated site, served by
 /// `hermet dev` (workerd; downloaded to the cache folder on its first use, or the one `HERMET_WORKERD_BIN` names).
-/// `/about`, the page rendered at build time, is a file in `.hermet/public` and the same server sends it.
-/// (Only a port is added to the last one, so that the test does not depend on 8787 being free.)
+/// `/about`, the page rendered at build time (an HTML file alone), is a file in `.hermet/public` and the same server
+/// sends it. (Only a port is added to the last one, so that the test does not depend on 8787 being free.)
 #[test]
 fn a_new_site_runs_by_following_the_printed_steps() {
     if !real_tools() {
@@ -998,6 +998,9 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     assert!(sent.contains("<h1>About</h1>") && sent.contains("<footer"), "{sent}\n{output}");
     let written = written.unwrap_or_else(|| panic!("no .hermet/public/about.html:\n{output}"));
     assert!(written.contains(text), "{written}");
+    // The page is an HTML file alone, given to Page::at with hermet::html!: the build does not warn that the Worker keeps a
+    // generated page (it warns for one given as a PageBody)
+    assert!(!output.contains("warning: page"), "{output}");
     // The build inside hermet dev also wrote the file for Wrangler, for the Worker named after the project
     let config = fs::read_to_string(base.join("first/.hermet/wrangler/default.json")).unwrap();
     assert!(config.contains("\"name\":\"first\"") && config.contains("hermet build --mode default"), "{config}");

@@ -659,10 +659,7 @@ fn plain(dir: &Path) {
     fs::remove_dir_all(dir.join("src/components")).unwrap();
     fs::remove_dir_all(dir.join("src/pages/home")).unwrap();
     fs::remove_dir_all(dir.join("src/bin")).unwrap();
-    for file in ["src/pages/about.rs", "src/pages/about.html"] {
-        fs::remove_file(dir.join(file)).unwrap();
-    }
-    fs::write(dir.join("src/pages/mod.rs"), "pub mod home;\n").unwrap();
+    fs::remove_file(dir.join("src/pages/about.html")).unwrap();
     // Each replacement must find its text: the helper follows what hermet new writes
     let edit = |file: &str, from: &str, to: &str| {
         let text = fs::read_to_string(dir.join(file)).unwrap();
@@ -868,8 +865,8 @@ pub async fn api_get(_deps: hermet::GetDeps, _session: Option<hermet::Session>, 
 /// for a placeholder) stops at compile time and says what to write, and so do a fragment without the layout and a
 /// path that is not one file under `src/`. Each mistake is the only error the compiler reports.
 ///
-/// Compiled for wasm32-unknown-unknown through `hermet check --full`, on the site `hermet new` writes (as the test
-/// of a `load` function above).
+/// Compiled for wasm32-unknown-unknown through `hermet check --full`, on the site `hermet new` writes, reduced to one
+/// page (`plain`; as the test of a `load` function above).
 #[test]
 fn an_html_file_alone_is_a_page_and_its_misuse_stops_at_compile_time() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
@@ -880,6 +877,7 @@ fn an_html_file_alone_is_a_page_and_its_misuse_stops_at_compile_time() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let dir = base.join("alone");
     fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    plain(&dir);
     let manifest = fs::read_to_string(dir.join("src/manifest.rs")).unwrap();
     let home = r#".page(Page::at("/", home::load).until_deploy())"#;
     assert!(manifest.contains(home), "{manifest}");
