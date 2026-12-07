@@ -47,8 +47,10 @@
         <li><a href="#island-failure">What happens when a Server Island is slow or fails?</a></li>
         <li><a href="#astro">How is this different from Astro's server islands?</a></li>
         <li><a href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></li>
+        <li><a href="#template-bind">Why do I write <code>hermet::template!(HomeView, "pages/home.html")</code>? Could Hermet not find the file by its name?</a></li>
         <li><a href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></li>
-        <li><a href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></li>
+        <li><a href="#no-if-for">Why can a template not use <code>if</code> or <code>for</code>?</a></li>
+        <li><a href="#no-orm">Why is there no ORM?</a></li>
         <li><a href="#css">How does CSS work? Is it scoped?</a></li>
         <li><a href="#strict-build">Why is the build so strict?</a></li>
         <li><a href="#html-file">Why is a page that is only an HTML file rendered by the build, and not copied as it is?</a></li>
@@ -148,6 +150,14 @@
         <p>A page's Rust and HTML are in <code>src/pages/</code>, but the URL does not come from the file name. Moving a file does not change a URL; one line of the manifest does.</p>
         <p class="more">More: <a href="/guide/pages">Writing pages</a>.</p>
       </section>
+      <section class="qa" id="template-bind">
+        <h3><a class="anchor" href="#template-bind">Why do I write <code>hermet::template!(HomeView, "pages/home.html")</code>? Could Hermet not find the file by its name?</a></h3>
+        <p>The line says which Rust type fills which HTML file, and neither name decides the other. One <code>.rs</code> can bind several HTML files, so a small part needs no <code>.rs</code> of its own: its type is in the file of the page that uses it.</p>
+        <p>The line is also where the template is read. When the site is compiled, it turns the HTML into fixed pieces and references to the type's fields. A <code>&#123;field}</code> the type does not have, or a string where <code>href</code> needs a <code>Url</code>, is an error at that line, and no template engine is sent in the Worker.</p>
+        <p>A page with a Server Island wires it on the same line: <code>islands &#123; "cart": cart::render }</code>.</p>
+        <p>A page with no template fields and no Server Island placeholder can use <code>hermet::html!</code>: it needs neither the line nor a type, and the manifest names the file (<code>hermet::html!("pages/about.html")</code>). A page with no <code>&#123;field}</code> that has a <code>data-island</code> placeholder still needs <code>hermet::template!</code>, to wire the Island. See <a href="#html-file">the question on a page that is only an HTML file</a>.</p>
+        <p class="more">More: <a href="/guide/components">Writing a component</a>, <a href="/guide/pages">Writing pages</a>, <a href="/guide/parts#why">Why a part that only fills values has no <code>.rs</code> of its own</a>.</p>
+      </section>
       <section class="qa" id="cloudflare-rs">
         <h3><a class="anchor" href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></h3>
         <p>Cloudflare is moving to configuration written as code (<code>cloudflare.config.ts</code> of the Cloudflare CLI), and <code>cloudflare.rs</code> follows that shape: the same settings, in the same places, under the same names in Rust's spelling. Someone who has read Cloudflare's documentation finds each setting where it says. What is sent to Cloudflare is the same either way.</p>
@@ -155,11 +165,21 @@
         <p>Being code, it can also be checked by the build. Bindings such as D1, KV, R2, email and Rate Limiting are named by typed constants, so passing a KV binding to the name of a D1 database does not compile. Cloudflare generates TypeScript types from its configuration for the same purpose.</p>
         <p class="more">More: <a href="/guide/deploy">Deploying</a>.</p>
       </section>
+      <section class="qa" id="no-if-for">
+        <h3><a class="anchor" href="#no-if-for">Why can a template not use <code>if</code> or <code>for</code>?</a></h3>
+        <p>A template only fills in values. Which parts a page shows, and how many, is decided in Rust, which already has <code>match</code>, <code>if / else</code> and iterators, checked by the compiler; templates do not repeat them in a syntax of their own.</p>
+        <p>What you would write with them has a form in Rust:</p>
+        <ul>
+          <li><strong>A list</strong> is <code>Markup::each</code> over the items: a <code>Vec</code>, an iterator or an <code>Option</code>. Each item is a component, and the template has one field for the whole list.</li>
+          <li><strong>A part shown only when there is one</strong> is a list of none or one: <code>Markup::each</code> over an <code>Option</code>.</li>
+          <li><strong>One of two components</strong> is an <code>if</code> in Rust with <code>Markup::of</code> on each side, so the template has one field whichever is shown.</li>
+        </ul>
+        <p class="more">More: <a href="/guide/components#each">A list: <code>Markup::each</code></a>, <a href="/guide/components#of">Choosing one of two components</a>.</p>
+      </section>
       <section class="qa" id="no-orm">
-        <h3><a class="anchor" href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></h3>
-        <p>Branches and loops are written in Rust, and a template only fills in values. Rust already has <code>match</code>, <code>if / else</code> and iterators, checked by the compiler; templates do not repeat them in a syntax of their own.</p>
+        <h3><a class="anchor" href="#no-orm">Why is there no ORM?</a></h3>
         <p>For the database you write SQL as it is. Changes to D1 tables are kept as migration files, and <code>hermet d1 migrate --check</code> tells whether a file has not been applied yet.</p>
-        <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/deploy">Deploying</a>.</p>
+        <p class="more">More: <a href="/guide/deploy">Deploying</a>.</p>
       </section>
       <section class="qa" id="css">
         <h3><a class="anchor" href="#css">How does CSS work? Is it scoped?</a></h3>
