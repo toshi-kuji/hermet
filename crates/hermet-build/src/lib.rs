@@ -2077,16 +2077,29 @@ pub fn collect_site_css(root: &Path) -> Result<SiteCss, String> {
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }
+    // url("…") names a file in static/ by its path relative to static/: a font inside @font-face (global.css), an image
+    // anywhere else. Rewrite it to the served path (plan 11.2; images since 2026-12-07). The CSP allows the images of the
+    // same site when static/ has one, and a file named here is in static/
+    let global_path = root.join("src").join("global.css");
+    let statics = if global_path.exists() || scoped.iter().any(|(_, s): &(String, hermet_syntax::css::Scoped)| s.css.to_ascii_lowercase().contains("url(")) {
+        collect_static(root)?
+    } else {
+        Vec::new()
+    };
+    let resolve = |p: &str, font: bool| {
+        let kind = if font { StaticKind::Font } else { StaticKind::Image };
+        statics.iter().find(|f| f.rel == p && f.kind == kind).map(|f| f.url.clone())
+    };
+    for (rel, s) in &mut scoped {
+        if s.css.to_ascii_lowercase().contains("url(") {
+            // The line is one of the collected CSS, not of the file: leave it out
+            s.css = hermet_syntax::css::rewrite_static_urls(&s.css, &resolve).map_err(|e| format!("{rel}: {}", e.split_once(": ").map_or(e.as_str(), |(_, msg)| msg)))?;
+        }
+    }
     // global.css is optional. Skip it only when it does not exist (NotFound); any other read failure (not UTF-8, read error) stops the build
     // (2026-11-18, fixed after review feedback. Previously everything was treated as "missing", so a build could ship with the reset and shared classes silently gone)
-    let global_path = root.join("src").join("global.css");
     let global = match fs::read_to_string(&global_path) {
-        // Rewrite url("fonts/…") in @font-face to the served path of the font in static/ (plan 11.2)
-        Ok(text) => {
-            let fonts: Vec<StaticFile> = collect_static(root)?.into_iter().filter(|f| f.kind == StaticKind::Font).collect();
-            let resolve = |p: &str| fonts.iter().find(|f| f.rel == p).map(|f| f.url.clone());
-            Some(hermet_syntax::css::rewrite_font_urls(&text, &resolve).map_err(|e| format!("global.css: {e}"))?)
-        }
+        Ok(text) => Some(hermet_syntax::css::rewrite_static_urls(&text, &resolve).map_err(|e| format!("global.css: {e}"))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("cannot read {}: {e}", global_path.display())),
     };
@@ -2106,6 +2119,10 @@ pub fn collect_site_css(root: &Path) -> Result<SiteCss, String> {
         return Ok(SiteCss { css: None, inline_styles, font_css });
     }
     let css = site_css(&scoped, global.as_deref())?;
+    // Nothing leaves the build with a url() that is not a served file of static/
+    if let Some(u) = hermet_syntax::css::static_urls(&css)?.into_iter().find(|u| !u.path.starts_with("/static/")) {
+        return Err(format!("url({:?}) is not a file in static/", u.path));
+    }
     Ok(SiteCss { css: Some(css), inline_styles, font_css })
 }
 
@@ -2893,6 +2910,32 @@ type = "worker"
         // A font in url() that is not in static/ stops
         fs::write(root.join("src/global.css"), "@font-face { font-family: S; src: url(\"fonts/none.woff2\"); }").unwrap();
         assert!(collect_site_css(&root).unwrap_err().contains("none.woff2"));
+        // An image in url(): in a file's CSS and in global.css, rewritten to the served path of the file in static/ (2026-12-07)
+        let logo = files.iter().find(|f| f.rel == "img/logo.png").unwrap();
+        let page = |css: &str| format!("<!doctype html><html><head><title>a</title></head><body><p class=\"x\">x</p><style>{css}</style></body></html>");
+        fs::write(root.join("src/pages/A.html"), page(".x { background: url(\"img/logo.png\") repeat; }")).unwrap();
+        fs::write(root.join("src/global.css"), "body { background-image: url('img/logo.png'); }\n@font-face { font-family: S; src: url(\"fonts/s.woff2\"); }").unwrap();
+        let css = collect_site_css(&root).unwrap().css.unwrap();
+        assert_eq!(css.matches(&format!("url(\"{}\")", logo.url)).count(), 2, "{css}");
+        assert!(css.contains(&format!("url(\"{}\")", font.url)) && !css.contains("img/logo.png"), "{css}");
+        assert!(generate(&root).contains("img-src 'self'"));
+        // Without global.css too
+        fs::remove_file(root.join("src/global.css")).unwrap();
+        assert!(collect_site_css(&root).unwrap().css.unwrap().contains(&logo.url));
+        // An image that is not in static/, a font where an image goes, an image where a font goes: each stops, with the file
+        for (file, css, names) in [
+            ("src/pages/A.html", page(".x { background: url(\"img/none.png\"); }"), "pages/A.html: the image in url(\"img/none.png\")"),
+            ("src/pages/A.html", page(".x { background: url(\"https://other.example/a.png\"); }"), "pages/A.html:"),
+            ("src/global.css", "body { background: url(\"fonts/s.woff2\"); }".to_string(), "global.css: line 1: the image in url(\"fonts/s.woff2\")"),
+            ("src/global.css", "@font-face { font-family: S; src: url(\"img/logo.png\"); }".to_string(), "global.css: line 1: the font in url(\"img/logo.png\")"),
+            ("src/global.css", "body { background: url(\"https://other.example/a.png\"); }".to_string(), "global.css: line 1: the image in url("),
+        ] {
+            fs::write(root.join("src/pages/A.html"), page(".x { color: red; }")).unwrap();
+            let _ = fs::remove_file(root.join("src/global.css"));
+            fs::write(root.join(file), css).unwrap();
+            let e = collect_site_css(&root).unwrap_err();
+            assert!(e.contains(names), "{names}: {e}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 

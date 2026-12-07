@@ -6,6 +6,7 @@
 <li>Only images (png, jpg, webp, avif, gif, ico, svg) and fonts (woff2, woff) are allowed.</li>
 <li>In templates, use <code>hermet::static_url!("img/logo.png")</code>. A missing file is a compile error.</li>
 <li>Fonts are referenced in <code>global.css</code>, inside <code>@font-face</code>, for example <code>url("fonts/serif-0.woff2")</code>.</li>
+<li>An image can be used in CSS the same way, in a component, a page or <code>global.css</code>: <code>background: url("img/pattern.png")</code>. The build checks that the file is there and writes its served path. See <a href="/guide/styles#more">Styles (CSS)</a>.</li>
 <li>Hermet adds the public directory to the configuration by itself. After you create or remove the <code>static/</code> or <code>public/</code> folder itself, build with <code>hermet build</code>, <code>hermet dev</code> or <code>hermet deploy</code>. If you use <code>cargo build</code> or a similar command directly, the build may not notice a new folder until the next change to the sources.</li>
 <li>Files that you want at a fixed URL, such as <code>/favicon.ico</code> or <code>/robots.txt</code>, go in <code>public/</code> (files in <code>static/</code> get a hash in their names, so their URLs change).</li>
 </ul><h3>Files at a fixed URL (<code>public/</code>)</h3><x-code class="doc-code"><pre><code>public/

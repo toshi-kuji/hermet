@@ -98,6 +98,7 @@
 <li><code>:not(…)</code> and <code>:has(…)</code>: <code>.menu:not([data-open])</code>, <code>.row:not(:first-child)</code>, <code>.card:has(&gt; img)</code></li>
 <li>Pseudo-elements such as <code>::before</code>, <code>::after</code>, <code>::placeholder</code>, <code>::file-selector-button</code>, <code>::part(name)</code>, <code>::highlight(name)</code></li>
 <li><code>@media</code>, <code>@supports</code>, <code>@container</code>, <code>@starting-style</code> and <code>@keyframes</code></li>
+<li><code>url(&quot;…&quot;)</code> for an image in <code>static/</code>: <code>background: url(&quot;img/pattern.png&quot;)</code></li>
 </ul><p><strong>Not allowed (the build stops)</strong></p><ul>
 <li>A selector whose first part has no local class: <code>p</code>, <code>*</code>, <code>p .note</code>, <code>[data-kind=&quot;warn&quot;]</code></li>
 <li>An attribute selector on <code>class</code>: <code>[class~=&quot;x&quot;]</code></li>
@@ -105,7 +106,8 @@
 <li>ID selectors (<code>#main</code>)</li>
 <li><code>+</code> or <code>~</code> before an element without a local class: <code>.note + p</code></li>
 <li>Other at-rules (<code>@font-face</code>, <code>@property</code>): write them in <code>global.css</code>. They are for the whole site</li>
-<li>CSS nesting, <code>!important</code>, <code>url(…)</code></li>
+<li>CSS nesting, <code>!important</code></li>
+<li><code>url(…)</code> for anything but an image in <code>static/</code>: another site, <code>data:</code>, a path that starts with <code>/</code>, a URL without quotes</li>
 </ul><p><strong>Also</strong></p><ul>
 <li>The rules inside <code>@media</code>, <code>@supports</code>, <code>@container</code> and <code>@starting-style</code> are read as the rules outside them: the same selectors, and the local classes are renamed. A component can change with the size of its container: <code>@container (min-width: 30em) { .card b { … } }</code>.</li>
 <li><code>@supports</code> tests a property (<code>@supports (display: grid)</code>), not a selector: a class inside <code>selector(…)</code> would not be renamed.</li>
@@ -115,7 +117,7 @@
 <li>An <code>@keyframes</code> name is not renamed, so it is unique in the site. Two files with <code>@keyframes spin</code> stop the build. A container name (<code>@container card (…)</code>) is not renamed either.</li>
 <li>A local class cannot have the name of a class in <code>global.css</code>. Rename one of them, or take the rule out of the file if you meant the class of <code>global.css</code>.</li>
 <li>Quote the <code>class</code> attribute (<code>class=&quot;note&quot;</code>). The build does not rename an unquoted one, so it stops.</li>
-<li><code>global.css</code> is not checked this way: it can have any selector and any other at-rule (<code>@font-face</code>, <code>@property</code>). <code>@import</code>, <code>@charset</code> and <code>@namespace</code> are allowed nowhere. The build accepts <code>url(…)</code> only in an <code>@font-face</code> of <code>global.css</code>, for a font in <code>static/</code> (see <a href="/guide/static">Static files</a>), and rejects every other <code>url(…)</code>, an image included.</li>
+<li><code>global.css</code> is not checked this way: it can have any selector and any other at-rule (<code>@font-face</code>, <code>@property</code>). <code>@import</code>, <code>@charset</code> and <code>@namespace</code> are allowed nowhere. A <code>url(…)</code> in <code>global.css</code> is a file in <code>static/</code> too: a font inside <code>@font-face</code>, an image anywhere else.</li>
 </ul><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> finds all of these without compiling the site. The messages below are for a file <code>src/pages/home.html</code>.</p><div class="doc-table"><table>
 <thead>
 <tr>
@@ -152,10 +154,19 @@
 <td><code>@font-face</code> in a file's CSS</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: @font-face is not allowed in component and page CSS (only @media, @supports, @container, @starting-style and @keyframes are; the build adds @layer; put @font-face, @property, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)</code></td>
 </tr>
+<tr>
+<td>An image in <code>url(…)</code> that is not in <code>static/</code></td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html: the image in url(&quot;img/none.png&quot;) is not in static/ (use a path relative to static/: png, jpg, webp, avif, gif, ico or svg; a font goes inside @font-face)</code></td>
+</tr>
+<tr>
+<td>A <code>url(…)</code> of another site</td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: url(…) takes a file in static/, as a path relative to static/ in quotes: an image (url(&quot;img/pattern.png&quot;)), or a font inside @font-face in global.css (url(&quot;fonts/a.woff2&quot;)). Another site and data: are not allowed</code></td>
+</tr>
 </tbody>
 </table></div><h2 id="more">Other settings and cases</h2><ul>
 <li><strong>The stylesheet as one file.</strong> By default the stylesheet is a <code>&lt;style&gt;</code> in every page. On a site with many pages generated at build time, write <code>css = &quot;external&quot;</code> under <code>[package.metadata.hermet]</code> in <code>Cargo.toml</code>: the stylesheet becomes one file, <code>/assets/site.&lt;hash&gt;.css</code>, and every page links to it. See <a href="https://github.com/toshi-kuji/hermet#styles-css">Styles (CSS)</a> in the README.</li>
 <li><strong>Fonts.</strong> <code>@font-face</code> goes in <code>global.css</code>, and the font files in <code>static/</code>. See <a href="/guide/static">Static files</a>.</li>
+<li><strong>Images in CSS.</strong> Put the image in <code>static/</code> and name it by its path from there, in quotes: <code>url(&quot;img/pattern.png&quot;)</code> for <code>static/img/pattern.png</code>. The build checks that the file is there and writes its served path (<code>/static/img/pattern.&lt;hash&gt;.png</code>). It works in a file's CSS and in <code>global.css</code>. An image of another site and <code>data:</code> are refused: the site's CSP allows images of the same site only.</li>
 <li><strong>A Client Island with Shadow DOM.</strong> A <code>&lt;style&gt;</code> inside <code>&lt;template shadowrootmode=&quot;open&quot;&gt;</code> is left as it is: the browser already keeps those styles inside the shadow root, and the styles of the page do not reach in. See <a href="/guide/client">Components that run in the browser</a>.</li>
 <li><strong>A Client Island without Shadow DOM.</strong> Its <code>&lt;style&gt;</code> is scoped as in any other file. An element that its JavaScript creates has no local class, so select it from the Island's own class: <code>.toc a { … }</code>.</li>
 </ul>
