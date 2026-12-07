@@ -7,7 +7,7 @@ them by path), so the site always uses the Hermet it describes.
 |---|---|
 | `/` | The landing page |
 | `/guide` | Getting started: what the guide is, and its contents |
-| `/guide/{chapter}` | One chapter of the guide per page (17 chapters) |
+| `/guide/{chapter}` | One chapter of the guide per page (18 chapters) |
 | `/faq` | Questions and answers: one heading per question, and a list of links to them at the top |
 
 Every page is the same for every visitor, so all of it is shared HTML, generated at build time (static generation,
