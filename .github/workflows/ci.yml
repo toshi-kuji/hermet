@@ -115,7 +115,7 @@ jobs:
         run: cargo test --locked -p hermet-build --features experimental-island-bundle
       - name: Fuzzing (20,000 cases) and inputs for the differential tests against a browser
         run: HERMET_V11_CASES=20000 HERMET_V11_OUT="$RUNNER_TEMP/v11.jsonl" cargo test --locked -p hermet --test v11_fuzz -- --nocapture
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Dependency allowlist (plan 3.3)
@@ -166,7 +166,7 @@ jobs:
       # public file answers 200 with the file's bytes and the headers of its _headers rules (the CSP among them) and does
       # not pass through the Worker; a page's URL without the trailing / and with index.html get a 307 to it; the links in
       # the pages lead somewhere; URLs that were not generated are 404. Node.js runs the test script only
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: The generated guide on hermet dev (tests/dev.cjs)
@@ -190,7 +190,7 @@ jobs:
         working-directory: examples/shop
         run: hermet build
       # Node.js runs the test scripts only
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # End-to-end checks of Server Islands in a running Worker (2026-11-27), on the shop built above (default build, as in
@@ -298,7 +298,7 @@ jobs:
       - uses: ./.github/actions/hermet-tools
         with:
           fhl: "true"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # Every check of this job uses a browser
@@ -373,7 +373,7 @@ jobs:
       # started to render), and hermet dev serves it (workerd alone; 2026-11-29). Also checks the Client Island's JS and CSP, the 404 for
       # ungenerated URLs, and rejection of pages that cannot be prerendered (Server Island, only_for). Node.js runs the test script only.
       # Needs no external repository or browser
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # The sample is configured in cloudflare.rs (no wrangler.toml): the test generates with `hermet build` and serves with
