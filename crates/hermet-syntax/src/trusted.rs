@@ -175,6 +175,10 @@ fn text_ok(v: &str, in_attr: bool) -> Result<(), String> {
 pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
     let b = html.as_bytes();
     let mut stack: Vec<String> = Vec::new();
+    // Whether an <a> is open. One flag is enough: a closing tag must match the innermost open tag, and an <a> inside an
+    // <a> is refused, so at most one is open at a time. (Until 2026-12-07 every <a> looked through the whole stack, so
+    // the cost of a link grew with the depth it was at.)
+    let mut in_link = false;
     let mut skeleton = Vec::new();
     let mut text = String::new();
     let mut i = 0;
@@ -221,6 +225,9 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
                 return Err(format!("</{name}> does not match the open tag"));
             }
             stack.pop();
+            if name == "a" {
+                in_link = false;
+            }
             i = j + 1;
             continue;
         }
@@ -281,7 +288,7 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
             } else if (PHRASING.contains(&p) || PHRASING_ONLY.contains(&p)) && !PHRASING.contains(&name) {
                 return Err(format!("<{name}> is not allowed inside <{p}> (phrasing tags only)"));
             }
-            if name == "a" && stack.iter().any(|t| t == "a") {
+            if name == "a" && in_link {
                 return Err("<a> is not allowed inside <a>".into());
             }
         }
@@ -289,6 +296,9 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
         skeleton.push(format!("{}:{name}[{}]", stack.len(), attrs.join(",")));
         if !VOID.contains(&name) {
             stack.push(name.to_string());
+            if name == "a" {
+                in_link = true;
+            }
         }
         i = j;
     }
@@ -301,6 +311,44 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
 
 #[cfg(test)]
 mod tests {
+
+    /// A link inside a link is refused at any depth; a link after a closed link is accepted. Whether a link is open is
+    /// one flag, so this is the rule the walk through the open elements gave (#150).
+    #[test]
+    fn a_link_inside_a_link_is_refused_at_any_depth() {
+        use super::check_trusted_html;
+        let inside = |html: &str| check_trusted_html(html).unwrap_err().contains("<a> is not allowed inside <a>");
+        assert!(inside("<p><a href=\"/a\"><a href=\"/b\">x</a></a></p>"));
+        assert!(inside("<p><a href=\"/a\"><em><span><b><a href=\"/b\">x</a></b></span></em></a></p>"));
+        // A link that closed is over: the next one, beside it or deeper, is a link of its own
+        assert!(check_trusted_html("<p><a href=\"/a\">x</a><a href=\"/b\">y</a></p>").is_ok());
+        assert!(check_trusted_html("<p><a href=\"/a\"><em>x</em></a><em><span><a href=\"/b\">y</a></span></em></p>").is_ok());
+        assert!(check_trusted_html("<p><em><a href=\"/a\">x</a></em></p><p><a href=\"/b\">y</a></p>").is_ok());
+        // And an element opened after the link closed does not bring it back
+        assert!(inside("<p><a href=\"/a\">x</a><em><a href=\"/b\"><span><a href=\"/c\">z</a></span></a></em></p>"));
+        // Many links at a depth of 200: each is checked without looking through the 200 open elements
+        let deep = format!("<p>{}{}{}</p>", "<span>".repeat(200), "<a href=\"/a\">x</a>".repeat(2000), "</span>".repeat(200));
+        assert_eq!(check_trusted_html(&deep).map(|s| s.len()), Ok(1 + 200 + 2000));
+    }
+
+    /// Prints what a link costs at several depths (run by hand: cargo test -p hermet-syntax link_cost -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn link_cost_by_depth() {
+        for depth in [1usize, 50, 200, 800] {
+            let html = |links: usize| format!("<p>{}{}{}</p>", "<span>".repeat(depth), "<a href=\"/a\">x</a>".repeat(links), "</span>".repeat(depth));
+            let time = |links: usize| {
+                let page = html(links);
+                let start = std::time::Instant::now();
+                for _ in 0..20 {
+                    super::check_trusted_html(&page).unwrap();
+                }
+                start.elapsed().as_nanos() as f64 / 20.0
+            };
+            let (few, many) = (time(1000), time(21000));
+            println!("depth {depth}: {:.0} ns per added link", (many - few) / 20000.0);
+        }
+    }
 
     #[test]
     fn href_query_ampersand() {
