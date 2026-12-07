@@ -643,7 +643,7 @@ pub async fn load() -> Result<HomeView> {
 
 - The page's Load makes the component's `Markup` and puts it in a field of the page's type. A list is the same with `Markup::each` in Load (`rows: Markup::each(items.map(|item| Row { … }))`), and a choice is an `if` or a `match` in Load with `Markup::of` on each side. The guide has a whole `home.rs` for each.
 - `Markup` is a fragment that a template has rendered: the text in its fields was escaped then, and it goes into the page without a second pass. `Markup::each` renders a list: a `Vec`, an iterator, or an `Option` for "none or one". `Markup::of` renders one component. Neither takes a template with a `data-island` placeholder, or a whole document (see [Templates](#templates)).
-- The component's CSS goes in a `<style>` in the same file (see [Styles (CSS)](#styles-css)). Where the file goes is under "Where a part lives" in [Writing a site](#writing-a-site).
+- The component's CSS goes in a `<style>` in the same file, and is scoped to that file (see [Styles (CSS)](#styles-css)). Where the file goes is under "Where a part lives" in [Writing a site](#writing-a-site).
 - A component becomes a [Client Island](#client-islands) when its file is in `src/components/` (a `<script>` is not allowed under `src/pages/`), its HTML renders a custom element, and one `<script type="module">` in the same file registers that element with `customElements.define`. It still goes into the page with `Markup::of`, as `BuyForm` of the shop sample.
 - A function wired in a template's `islands { … }` makes a [Server Island](#server-islands), and that function usually returns a plain component rendered with `Markup::of`.
 - The guide goes through this step by step, with the messages the build prints for the usual mistakes: [Writing a component](https://hermet.build/guide/components).
@@ -682,7 +682,7 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 
 ### Styles (CSS)
 
-Write styles in a `<style>` element in the HTML of the page or component they belong to. Put site-wide styles (resets, element rules, classes used by two or more files, color variables) in `src/global.css`.
+**The CSS written in a component or a page is scoped to that file.** Write styles in a `<style>` element in the HTML of the page or component they belong to, with plain class names: the build makes those classes apply to that file only, and nothing is written to ask for it. Put site-wide styles (resets, element rules, classes used by two or more files, color variables) in `src/global.css`. The guide has the same in a chapter of its own, with an example and the messages of the build: [Styles (CSS)](https://hermet.build/guide/styles).
 
 ```html
 <!-- components/counter.html -->
@@ -704,15 +704,17 @@ Write styles in a `<style>` element in the HTML of the page or component they be
   - Nothing in the CSS changes meaning in a file. The only `url(…)` a site's CSS can have is a font in `@font-face`, which the build has rewritten to the font's served path (`/static/fonts/…`), not a path relative to the page.
   - With `font_css` (below), which decides whether the `@font-face` rules are split off: with `"inline"` they stay in the stylesheet, so they are in `/assets/site.<hash>.css`; with `"external"` or `"deferred"` they are in their own file as before, and the page links to both.
   - In a render package of its own the setting goes in that package's Cargo.toml, as its templates and CSS are there; the render program writes the file with the pages. The check site `examples/search` is built this way.
-- Classes defined in a file's own CSS (local classes) are renamed per file, for example to `counter_1a2b3c`. The `class` attributes in the HTML are renamed to match, so they never collide with `.counter` in another file. Classes in `global.css` keep their names.
-- The cascade order is `@layer global, layout, components, pages`. Component and page rules beat `global.css` regardless of specificity. `!important` is allowed only in `global.css`.
+- **Scoped means the class names.** Classes defined in a file's own CSS (local classes) are renamed per file, for example to `counter_1a2b3c`. The `class` attributes in the HTML are renamed to match, so they never collide with `.counter` in another file. Classes in `global.css` keep their names.
+  - Every class that a file's CSS names is a local class of that file. A file uses a class of `global.css` in its `class` attributes, and its CSS does not name that class.
+  - A rule can reach inside a component rendered inside: `.card p { … }` in `card.html` also applies to a `<p>` of a component the card holds. To style only the card's own elements, give them a class or select a child with `>`.
+- The cascade order is `@layer global, layout, components, pages`. When normal declarations (without `!important`) set the same property on the same element, component and page rules beat `global.css` regardless of specificity, and page rules beat component rules. `layout` is a file directly in `src/components/` whose name starts with `layout`; `pages` is the files under `src/pages/`; `components` is every other file under `src/components/`. `!important` is allowed only in `global.css`, where it beats every component and page rule (with layers, `!important` reverses the order).
 - Express state with `data-*` or `aria-*` and select on the attribute in CSS (`[data-open]`). Do not toggle classes from JS; the build renames them, so the selector would not match.
 - A `<style>` inside Declarative Shadow DOM (`<template shadowrootmode>`) is left as is.
 - `::highlight(name)` (CSS Custom Highlight API) is allowed in component CSS and in `global.css`. The name must match the one registered in `CSS.highlights` from JS, so it is not renamed like a local class. The parentheses take a single name. This lets you show highlights without rewriting the body HTML.
 
 The build fails on:
 
-- A selector that does not start with a class from the same file (`button { … }` belongs in `global.css`)
+- A selector whose first part (before the first space or `>`) has no class from the same file: `p.note` and `.note b` are accepted, `p .note` is not (`button { … }` belongs in `global.css`)
 - A class that appears in the CSS but in no `class` attribute in the same file
 - A local class with the same name as a class in `global.css`, or duplicate `@keyframes` names within the site
 - Attribute selectors on `class` (`[class~="x"]`), ID selectors, sibling combinators (`+`, `~`), functional pseudo-classes such as `:is()` (`:nth-child()` is allowed), CSS nesting, `url(…)`, and at-rules other than `@media` and `@keyframes`
@@ -1143,7 +1145,7 @@ pub async fn render(deps: GetDeps, _session: Option<Session>, params: RouteParam
 A Client Island is a component (a file under `src/components/`) with HTML and a single `<script type="module">`. The JS is extracted as an asset and its hash is added to the CSP. Cloudflare Static Assets serves the JS ahead of the Gate, and Hermet adds the public directory to the configuration of a site with Client Islands (see [Serving the JS](#serving-the-js-one-file-per-client-island-default-or-a-single-bundle) below).
 
 - **Shadow DOM** (`<template shadowrootmode="open">`): styles inside do not leak into the page. (No sample uses it now.)
-- **Light DOM** (no DSD): for Islands that work with other elements on the page, such as body headings or the selection, or that send a value with the form around them. Styles apply page-wide, so scope them with the Island's element name (examples in the shop: `toc.html`, and `counter.html`, a form-associated custom element).
+- **Light DOM** (no DSD): for Islands that work with other elements on the page, such as body headings or the selection, or that send a value with the form around them. Its `<style>` is scoped to the file like any other component's (see [Styles (CSS)](#styles-css)); select an element that the JS creates from the Island's own class, as `.toc ol` (examples in the shop: `toc.html`, and `counter.html`, a form-associated custom element).
 
 **Placing a Client Island on a page**
 

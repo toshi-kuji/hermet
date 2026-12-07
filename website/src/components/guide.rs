@@ -44,6 +44,8 @@ pub struct Pages;
 hermet::template!(Pages, "components/guide/chapters/pages.html");
 pub struct Components;
 hermet::template!(Components, "components/guide/chapters/components.html");
+pub struct Styles;
+hermet::template!(Styles, "components/guide/chapters/styles.html");
 pub struct Server;
 hermet::template!(Server, "components/guide/chapters/server.html");
 pub struct Client;

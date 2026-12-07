@@ -49,6 +49,7 @@
         <li><a href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></li>
         <li><a href="#cloudflare-rs">Why is the configuration in <code>cloudflare.rs</code> and not in <code>wrangler.toml</code>?</a></li>
         <li><a href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></li>
+        <li><a href="#css">How does CSS work? Is it scoped?</a></li>
         <li><a href="#strict-build">Why is the build so strict?</a></li>
         <li><a href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></li>
         <li><a href="#service-worker">Can a Hermet site open offline? Why only its generated pages?</a></li>
@@ -158,6 +159,13 @@
         <p>Branches and loops are written in Rust, and a template only fills in values. Rust already has <code>match</code>, <code>if / else</code> and iterators, checked by the compiler; templates do not repeat them in a syntax of their own.</p>
         <p>For the database you write SQL as it is. Changes to D1 tables are kept as migration files, and <code>hermet d1 migrate --check</code> tells whether a file has not been applied yet.</p>
         <p class="more">More: <a href="/guide/pages">Writing pages</a>, <a href="/guide/deploy">Deploying</a>.</p>
+      </section>
+      <section class="qa" id="css">
+        <h3><a class="anchor" href="#css">How does CSS work? Is it scoped?</a></h3>
+        <p>Yes. Write a <code>&lt;style&gt;</code> in the HTML file of a component or a page, with plain class names, and that CSS is scoped to the file. You write nothing to ask for it. The build renames the classes per file (<code>title</code> becomes <code>title_1a2b3c</code>), in the CSS and in the <code>class</code> attributes, so <code>.title</code> in two files is two classes. What is scoped is the class names; it is not the isolation of Shadow DOM.</p>
+        <p>CSS for the whole site goes in <code>src/global.css</code>: rules for elements, color variables, a class that several files use. The build merges everything into one stylesheet, in layers, so when normal declarations (without <code>!important</code>) set the same property on the same element, a component's wins over <code>global.css</code> and a page's wins over a component's, whatever the selectors are.</p>
+        <p>A file's CSS is a subset of CSS: the first part of each selector has a class of that file, and a state is an attribute (<code>[data-open]</code>), not a class added from JavaScript. The build stops on what it cannot check.</p>
+        <p class="more">More: <a href="/guide/styles">Styles (CSS)</a>.</p>
       </section>
       <section class="qa" id="strict-build">
         <h3><a class="anchor" href="#strict-build">Why is the build so strict?</a></h3>

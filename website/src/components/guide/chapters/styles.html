@@ -1,0 +1,151 @@
+<!-- Getting started: Styles (CSS) (/guide/styles). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p><strong>The CSS that you write in a component or a page is scoped to that file.</strong> You write a <code>&lt;style&gt;</code> in the HTML file, with plain class names, and the build makes those classes apply to that file only. What is scoped is the class names: it is not the isolation of Shadow DOM. You do not write anything to ask for it, and there is no naming convention to follow. CSS for the whole site goes in one file, <code>src/global.css</code>.</p><p>This chapter covers where CSS goes, what &quot;scoped&quot; means here, which rule wins, how to style a state, and what the build stops.</p><h2 id="where">Where CSS goes</h2><div class="doc-table"><table>
+<thead>
+<tr>
+<th>CSS</th>
+<th>Where</th>
+<th>Class names</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>For one component or one page</td>
+<td data-label="Where">A <code>&lt;style&gt;</code> in its HTML file</td>
+<td data-label="Class names">Scoped to the file</td>
+</tr>
+<tr>
+<td>For the whole site: element rules (<code>body</code>, <code>a</code>), color variables, a class that two or more files use, <code>@font-face</code></td>
+<td data-label="Where"><code>src/global.css</code></td>
+<td data-label="Class names">Kept as written</td>
+</tr>
+</tbody>
+</table></div><p>This example is on the site that <code>hermet new</code> makes. The page gets a class of its own (<code>note</code>), and uses a class of the whole site (<code>wide</code>).</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/home.html (in place of the line with the message)</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">p</span> <span class="na">class</span><span class="o">=</span><span class="s">&#34;note wide&#34;</span> <span class="na">data-kind</span><span class="o">=</span><span class="s">&#34;warn&#34;</span><span class="p">&gt;</span>&#123;message}<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
+<span class="p">&lt;</span><span class="nt">style</span><span class="p">&gt;</span>
+<span class="p">.</span><span class="nc">note</span> <span class="p">{</span> <span class="k">padding</span><span class="p">:</span> <span class="mi">8</span><span class="kt">px</span><span class="p">;</span> <span class="k">border-left</span><span class="p">:</span> <span class="mi">4</span><span class="kt">px</span> <span class="kc">solid</span> <span class="kc">green</span><span class="p">;</span> <span class="p">}</span>
+<span class="p">.</span><span class="nc">note</span><span class="o">[</span><span class="nt">data-kind</span><span class="o">=</span><span class="s2">&#34;warn&#34;</span><span class="o">]</span> <span class="p">{</span> <span class="k">border-color</span><span class="p">:</span> <span class="kc">orange</span><span class="p">;</span> <span class="p">}</span>
+<span class="p">&lt;/</span><span class="nt">style</span><span class="p">&gt;</span>
+</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/global.css (a new file)</span><pre class="highlight" data-lang="css"><code class="language-css"><span class="nt">body</span> <span class="p">{</span> <span class="k">font-family</span><span class="p">:</span> <span class="n">system-ui</span><span class="p">,</span> <span class="kc">sans-serif</span><span class="p">;</span> <span class="p">}</span>
+<span class="p">.</span><span class="nc">wide</span> <span class="p">{</span> <span class="k">max-width</span><span class="p">:</span> <span class="mi">60</span><span class="kt">em</span><span class="p">;</span> <span class="p">}</span>
+</code></pre></x-code><p>Run <code>hermet dev</code> and open the page. Its HTML has this:</p><x-code class="doc-code" data-file><span class="doc-file">The page that the browser gets (excerpt)</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">style</span><span class="p">&gt;@</span><span class="k">layer</span> <span class="nt">global</span><span class="o">,</span> <span class="nt">layout</span><span class="o">,</span> <span class="nt">components</span><span class="o">,</span> <span class="nt">pages</span><span class="p">;</span>
+<span class="p">@</span><span class="k">layer</span> <span class="nt">global</span> <span class="p">{</span>
+<span class="nt">body</span> <span class="p">{</span> <span class="k">font-family</span><span class="p">:</span> <span class="n">system-ui</span><span class="p">,</span> <span class="kc">sans-serif</span><span class="p">;</span> <span class="p">}</span>
+<span class="p">.</span><span class="nc">wide</span> <span class="p">{</span> <span class="k">max-width</span><span class="p">:</span> <span class="mi">60</span><span class="kt">em</span><span class="p">;</span> <span class="p">}</span>
+<span class="p">}</span>
+<span class="p">@</span><span class="k">layer</span> <span class="nt">pages</span> <span class="p">{</span>
+<span class="c">/* pages/home.html */</span>
+<span class="p">.</span><span class="nc">note_772446</span><span class="p">{</span><span class="k">padding</span><span class="p">:</span> <span class="mi">8</span><span class="kt">px</span><span class="p">;</span> <span class="k">border-left</span><span class="p">:</span> <span class="mi">4</span><span class="kt">px</span> <span class="kc">solid</span> <span class="kc">green</span><span class="p">;}</span>
+<span class="p">.</span><span class="nc">note_772446</span><span class="o">[</span><span class="nt">data-kind</span><span class="o">=</span><span class="s2">&#34;warn&#34;</span><span class="o">]</span><span class="p">{</span><span class="k">border-color</span><span class="p">:</span> <span class="kc">orange</span><span class="p">;}</span>
+<span class="p">}</span>
+<span class="p">&lt;/</span><span class="nt">style</span><span class="p">&gt;</span>
+…
+<span class="p">&lt;</span><span class="nt">p</span> <span class="na">class</span><span class="o">=</span><span class="s">&#34;note_772446 wide&#34;</span> <span class="na">data-kind</span><span class="o">=</span><span class="s">&#34;warn&#34;</span><span class="p">&gt;</span>Running on Hermet.<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
+</code></pre></x-code><ul>
+<li>The build took the <code>&lt;style&gt;</code> out of the file, and merged the CSS of every file and <code>global.css</code> into one stylesheet. It is in the page where the template has <code>&#123;hermet:head}</code>.</li>
+<li><code>note</code> became <code>note_772446</code>, in the CSS and in the <code>class</code> attribute. <code>wide</code> is from <code>global.css</code>, so it kept its name.</li>
+<li>However many times a component is rendered in a page, its CSS is in the stylesheet once.</li>
+</ul><h2 id="scoped">What &quot;scoped&quot; means here</h2><p>A class that a file's own <code>&lt;style&gt;</code> defines is a <strong>local class</strong>. The build renames it with a few characters made from the file's path, in the CSS and in every <code>class</code> attribute of that file.</p><ul>
+<li>Two files can both have <code>.title</code> or <code>.row</code>. They become two different classes, so the two local classes never collide. (A rule can still match elements that another component renders inside: see below.)</li>
+<li>This is true for every file with a <code>&lt;style&gt;</code>: a page, a plain component, a Client Island, the template of a Server Island, a layout.</li>
+<li>The name is made from the path, so it is the same in every build, until you move or rename the file.</li>
+<li><code>global.css</code> is not scoped. Its classes keep their names and apply everywhere.</li>
+<li>Every class that a file's CSS names is a local class of that file. A file uses a class of <code>global.css</code> in its <code>class</code> attributes (<code>class=&quot;note wide&quot;</code>), and its CSS does not name that class: the rules for <code>.wide</code> are in <code>global.css</code>.</li>
+</ul><p>What the scope is, exactly, is the class names. Two things follow from that.</p><ul>
+<li><strong>The first part of each selector has a local class.</strong> The first part is what comes before the first space or <code>&gt;</code>. <code>.note b { … }</code>, <code>p.note { … }</code> and <code>.note[data-kind=&quot;warn&quot;] { … }</code> are accepted. <code>b { … }</code>, <code>p .note { … }</code> and <code>[data-kind=&quot;warn&quot;] { … }</code> on its own are not: each could match elements of other files. Element rules go in <code>global.css</code>.</li>
+<li><strong>A rule can reach inside a component that is rendered inside.</strong> <code>.card p { … }</code> in <code>card.html</code> also applies to a <code>&lt;p&gt;</code> of another component that the card holds. To style only the card's own elements, give them a class (<code>.card-text</code>), or select a child with <code>&gt;</code>.</li>
+</ul><h2 id="order">Which rule wins</h2><p>The stylesheet has four layers, in this order: <code>global</code>, <code>layout</code>, <code>components</code>, <code>pages</code>. When normal declarations (without <code>!important</code>) set the same property on the same element, the one in the later layer wins, whatever the selectors are.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Layer</th>
+<th>Files</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>global</code></td>
+<td data-label="Files"><code>src/global.css</code></td>
+</tr>
+<tr>
+<td><code>layout</code></td>
+<td data-label="Files">A file directly in <code>src/components/</code> with a name that starts with <code>layout</code> (<code>layout.html</code>)</td>
+</tr>
+<tr>
+<td><code>components</code></td>
+<td data-label="Files">Every other file under <code>src/components/</code></td>
+</tr>
+<tr>
+<td><code>pages</code></td>
+<td data-label="Files">Files under <code>src/pages/</code></td>
+</tr>
+</tbody>
+</table></div><ul>
+<li>A component's rule wins over <code>global.css</code>, and a page's rule wins over a component's. You do not have to make a selector longer to win.</li>
+<li>Inside one layer, CSS works as usual: the more specific selector wins, and then the later rule.</li>
+<li><code>!important</code> is allowed only in <code>global.css</code>. With layers, <code>!important</code> turns the order around: an <code>!important</code> rule in <code>global.css</code> wins over every component and page. Use it for what must hold everywhere, such as a rule for <code>[hidden]</code>.</li>
+</ul><h2 id="state">A state or a kind: use an attribute</h2><p>For a state (open, selected) or a kind (new, sold out), put an attribute on the element and select on it.</p><x-code class="doc-code"><pre class="highlight" data-lang="css"><code class="language-css"><span class="p">.</span><span class="nc">menu</span><span class="o">[</span><span class="nt">data-open</span><span class="o">]</span> <span class="p">{</span> <span class="k">display</span><span class="p">:</span> <span class="kc">block</span><span class="p">;</span> <span class="p">}</span>
+<span class="p">.</span><span class="nc">badge</span><span class="o">[</span><span class="nt">data-kind</span><span class="o">=</span><span class="s2">&#34;new&#34;</span><span class="o">]</span> <span class="p">{</span> <span class="k">background</span><span class="p">:</span> <span class="kc">gold</span><span class="p">;</span> <span class="p">}</span>
+</code></pre></x-code><ul>
+<li>JavaScript adds and removes the attribute: <code>menu.toggleAttribute(&quot;data-open&quot;)</code>.</li>
+<li>Do not add or remove a class from JavaScript. The build has renamed the class, so the name in your JavaScript would not be the name in the CSS.</li>
+<li>For the same reason, a local class that no <code>class</code> attribute of the file uses stops the build: it is a typo, or a class that was meant to be added from JavaScript.</li>
+<li><code>aria-*</code> attributes work the same way (<code>[aria-expanded=&quot;true&quot;]</code>), and they tell assistive technology the state as well.</li>
+</ul><h2 id="allowed">What a file's CSS can have</h2><p>The CSS of a component or a page is a subset of CSS that the build can check and rename.</p><p><strong>Allowed</strong></p><ul>
+<li>A selector whose first part has a local class: <code>.note</code>, <code>p.note</code>, <code>.note b</code>, <code>.note &gt; b</code>, <code>.note.big</code></li>
+<li>Attribute selectors: <code>[data-kind=&quot;new&quot;]</code>, <code>[aria-expanded=&quot;true&quot;]</code></li>
+<li>Pseudo-classes such as <code>:hover</code>, <code>:focus-visible</code>, <code>:checked</code>, <code>:first-child</code>, <code>:nth-child(2n+1)</code></li>
+<li>Pseudo-elements such as <code>::before</code>, <code>::after</code>, <code>::placeholder</code>, <code>::highlight(name)</code></li>
+<li><code>@media</code> and <code>@keyframes</code></li>
+</ul><p><strong>Not allowed (the build stops)</strong></p><ul>
+<li>A selector whose first part has no local class: <code>p</code>, <code>*</code>, <code>p .note</code>, <code>[data-kind=&quot;warn&quot;]</code></li>
+<li>An attribute selector on <code>class</code>: <code>[class~=&quot;x&quot;]</code></li>
+<li>Functional pseudo-classes such as <code>:is()</code>, <code>:not()</code>, <code>:has()</code></li>
+<li>ID selectors (<code>#main</code>) and sibling combinators (<code>+</code>, <code>~</code>)</li>
+<li>Other at-rules (<code>@supports</code>, <code>@font-face</code>, <code>@container</code>): write them in <code>global.css</code></li>
+<li>CSS nesting, <code>!important</code>, <code>url(…)</code></li>
+</ul><p><strong>Also</strong></p><ul>
+<li>An <code>@keyframes</code> name is not renamed, so it is unique in the site. Two files with <code>@keyframes spin</code> stop the build.</li>
+<li>A local class cannot have the name of a class in <code>global.css</code>. Rename one of them, or take the rule out of the file if you meant the class of <code>global.css</code>.</li>
+<li>Quote the <code>class</code> attribute (<code>class=&quot;note&quot;</code>). The build does not rename an unquoted one, so it stops.</li>
+<li><code>global.css</code> is not checked this way: it can have any selector and <code>@supports</code>, <code>@font-face</code> and the like. <code>@import</code>, <code>@charset</code> and <code>@namespace</code> are allowed nowhere. The build accepts <code>url(…)</code> only in an <code>@font-face</code> of <code>global.css</code>, for a font in <code>static/</code> (see <a href="/guide/static">Static files</a>), and rejects every other <code>url(…)</code>, an image included.</li>
+</ul><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> finds all of these without compiling the site. The messages below are for a file <code>src/pages/home.html</code>.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Mistake</th>
+<th>Message</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A selector whose first part has no local class (<code>p { … }</code>)</td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: selector &quot;p&quot;: no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)</code></td>
+</tr>
+<tr>
+<td>A class in the CSS that no <code>class</code> attribute of the file uses</td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html:12: the CSS class .nots does not appear in any class attribute in this file (a typo, or a class meant to be toggled from JS; express state with data-* or aria-* and select it with [data-…])</code></td>
+</tr>
+<tr>
+<td>A local class with the name of a class in <code>global.css</code></td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html: the local class .note has the same name as a class in global.css. Rename one of them</code></td>
+</tr>
+<tr>
+<td><code>!important</code> in a file's CSS</td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: !important is not allowed in component and page CSS (global.css only; it reverses @layer order, so pages could no longer override shared styles)</code></td>
+</tr>
+<tr>
+<td>A sibling combinator (<code>.note + .note</code>)</td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: selector &quot;.note + .note&quot;: sibling combinators (+, ~) are not allowed</code></td>
+</tr>
+<tr>
+<td>CSS nesting</td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: CSS nesting is not allowed (write selectors at a single level)</code></td>
+</tr>
+<tr>
+<td><code>@supports</code> in a file's CSS</td>
+<td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: @supports is not allowed in component and page CSS (only @media and @keyframes are; the build adds @layer; put @supports, @font-face, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)</code></td>
+</tr>
+</tbody>
+</table></div><h2 id="more">Other settings and cases</h2><ul>
+<li><strong>The stylesheet as one file.</strong> By default the stylesheet is a <code>&lt;style&gt;</code> in every page. On a site with many pages generated at build time, write <code>css = &quot;external&quot;</code> under <code>[package.metadata.hermet]</code> in <code>Cargo.toml</code>: the stylesheet becomes one file, <code>/assets/site.&lt;hash&gt;.css</code>, and every page links to it. See <a href="https://github.com/toshi-kuji/hermet#styles-css">Styles (CSS)</a> in the README.</li>
+<li><strong>Fonts.</strong> <code>@font-face</code> goes in <code>global.css</code>, and the font files in <code>static/</code>. See <a href="/guide/static">Static files</a>.</li>
+<li><strong>A Client Island with Shadow DOM.</strong> A <code>&lt;style&gt;</code> inside <code>&lt;template shadowrootmode=&quot;open&quot;&gt;</code> is left as it is: the browser already keeps those styles inside the shadow root, and the styles of the page do not reach in. See <a href="/guide/client">Components that run in the browser</a>.</li>
+<li><strong>A Client Island without Shadow DOM.</strong> Its <code>&lt;style&gt;</code> is scoped as in any other file. An element that its JavaScript creates has no local class, so select it from the Island's own class: <code>.toc a { … }</code>.</li>
+</ul>
