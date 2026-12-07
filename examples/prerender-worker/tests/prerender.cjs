@@ -125,6 +125,12 @@ const parseHeaders = (text) => {
   check("/framed (in the layout, generated) is 200 from Static Assets, with the layout and its body", framed.status === 200 && !framed.headers["server-timing"] && framed.text.includes("HERMET_PRERENDER_WORKER_FRAME:") && framed.text.includes("HERMET_PRERENDER_WORKER_FRAMED"), `${framed.status}`);
   const onRequest = await get("/on-request");
   check("/on-request (in the same layout, rendered by the Worker) is 200 through the Gate, with the layout and its body", onRequest.status === 200 && !!onRequest.headers["server-timing"] && onRequest.text.includes("HERMET_PRERENDER_WORKER_FRAME:") && onRequest.text.includes("HERMET_PRERENDER_WORKER_ON_REQUEST"), `${onRequest.status} ${onRequest.headers["server-timing"] || "no server-timing"}`);
+  // Two pages made of an HTML file alone (hermet::html!): /plain is a fragment in the layout, /terms a whole document
+  const plain = await get("/plain");
+  check("/plain (an HTML file alone, in the layout) is 200 from Static Assets, with the layout and its body", plain.status === 200 && !plain.headers["server-timing"] && plain.text.includes("HERMET_PRERENDER_WORKER_FRAME:") && plain.text.includes("HERMET_PRERENDER_WORKER_HTML_PART"), `${plain.status}`);
+  const terms = await get("/terms");
+  check("/terms (an HTML file alone, a whole document) is 200 from Static Assets, with its body and without the layout", terms.status === 200 && !terms.headers["server-timing"] && terms.text.includes("HERMET_PRERENDER_WORKER_HTML_WHOLE") && !terms.text.includes("HERMET_PRERENDER_WORKER_FRAME:"), `${terms.status}`);
+  check("/sitemap.xml lists /plain and /terms", ["/plain", "/terms"].every((u) => sitemap.text.includes(`<url><loc>${ORIGIN}${u}</loc></url>`)), sitemap.text.slice(0, 500));
   // (The other side, a generated page given as a PageBody that `hermet build` names in a warning, is checked on a copy
   // of this sample in crates/hermet-cli/tests/deploy_rust.rs: this sample has no such page)
   check("the pages given as load are not named as kept in the Worker (no warning from the render program)", !g.all.includes("warning: page"), (g.all.match(/warning: page[^\n]*/) || [""])[0]);

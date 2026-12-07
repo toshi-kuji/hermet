@@ -51,6 +51,7 @@
         <li><a href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></li>
         <li><a href="#css">How does CSS work? Is it scoped?</a></li>
         <li><a href="#strict-build">Why is the build so strict?</a></li>
+        <li><a href="#html-file">Why is a page that is only an HTML file rendered by the build, and not copied as it is?</a></li>
         <li><a href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></li>
         <li><a href="#service-worker">Can a Hermet site open offline? Why only its generated pages?</a></li>
       </ul>
@@ -172,6 +173,12 @@
         <p>To stop mistakes in the build and not in review. The build checks templates against their Rust types, refuses inline event handlers such as <code>onclick</code> and a <code>&lt;script&gt;</code> inside a page, refuses the APIs that make HTML from a string (<code>innerHTML</code> and the like) in a Client Island's JavaScript, and writes the Content-Security-Policy and its hashes itself.</p>
         <p>This holds whoever writes the code: a person new to the site, or an AI agent.</p>
         <p class="more">More: <a href="/guide/trouble">Troubleshooting</a>.</p>
+      </section>
+      <section class="qa" id="html-file">
+        <h3><a class="anchor" href="#html-file">Why is a page that is only an HTML file rendered by the build, and not copied as it is?</a></h3>
+        <p>Because the build still has work on it. A page can be one HTML file, named in the manifest (<code>hermet::html!("pages/about.html")</code>), with no value to fill in. The build still puts the tags that load the site's CSS and JS where <code>&#123;hermet:head}</code> is, scopes the classes of the file's <code>&lt;style&gt;</code>, writes the page's Content-Security-Policy to its headers, and runs the checks every template gets.</p>
+        <p>That is also why <code>public/</code> does not take an HTML file: no page is served that these did not pass.</p>
+        <p class="more">More: <a href="/guide/pages#html-page">Writing pages</a>.</p>
       </section>
       <section class="qa" id="canonical">
         <h3><a class="anchor" href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></h3>

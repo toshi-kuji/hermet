@@ -1038,7 +1038,15 @@ pub fn check_comments(src: &str) -> Result<(), SyntaxError> {
 
 /// Parses a template.
 pub fn parse_template(src: &str) -> Result<Vec<Part>, SyntaxError> {
+    parse_template_with_offsets(src).map(|(parts, _)| parts)
+}
+
+/// Parses a template, and says where each placeholder is in `src`: the byte offset of the `{` of every part that is
+/// not a `Part::Lit`, in the order of the parts. A diagnostic about a `{field}` names its line with this, and not by
+/// looking for the text `{field}`, which is also what a comment or a `<script>` may hold.
+pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>), SyntaxError> {
     check_scripts(src)?;
+    let mut offsets = Vec::new();
     let b = src.as_bytes();
     let lower = src.to_ascii_lowercase();
     let mut parts = Vec::new();
@@ -1069,7 +1077,7 @@ pub fn parse_template(src: &str) -> Result<Vec<Part>, SyntaxError> {
             return err(src, i, "browsers read </ followed by a non-letter as a comment. Write < as &lt;");
         }
         if b[i] == b'<' && i + 1 < b.len() && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'/') {
-            let (end, name, closing) = parse_tag(src, &lower, i, &mut lit, &mut parts)?;
+            let (end, name, closing) = parse_tag(src, &lower, i, &mut lit, &mut parts, &mut offsets)?;
             i = end;
             // Elements whose content browsers do not read as HTML. The escaping of an interpolated value would show as is, so they are not allowed
             // Browsers with scripting enabled do not read <noscript> content as HTML; browsers without scripting (and DOMParser) do.
@@ -1103,6 +1111,7 @@ pub fn parse_template(src: &str) -> Result<Vec<Part>, SyntaxError> {
                         }
                         flush(&mut lit, &mut parts);
                         parts.push(Part::Attr(inner.to_string()));
+                        offsets.push(i + k);
                         k = after;
                     } else {
                         let ch = body[k..].chars().next().unwrap();
@@ -1135,6 +1144,7 @@ pub fn parse_template(src: &str) -> Result<Vec<Part>, SyntaxError> {
                 }
                 flush(&mut lit, &mut parts);
                 parts.push(if inner == "hermet:head" { Part::Head } else { Part::Text(inner.to_string()) });
+                offsets.push(i);
                 i = end;
                 continue;
             }
@@ -1144,16 +1154,18 @@ pub fn parse_template(src: &str) -> Result<Vec<Part>, SyntaxError> {
         i += ch.len_utf8();
     }
     flush(&mut lit, &mut parts);
-    Ok(parts)
+    Ok((parts, offsets))
 }
 
 /// Reads from `<` to `>`. Returns the next position, the lowercase tag name, and whether it is an end tag.
+/// `offsets` gets the position in `src` of each placeholder it adds to `parts`.
 fn parse_tag(
     src: &str,
     lower: &str,
     start: usize,
     lit: &mut String,
     parts: &mut Vec<Part>,
+    offsets: &mut Vec<usize>,
 ) -> Result<(usize, String, bool), SyntaxError> {
     let b = src.as_bytes();
     let mut i = start + 1;
@@ -1260,6 +1272,7 @@ fn parse_tag(
                     Some((inner, end)) if end == value.len() && inner != "hermet:head" => {
                         flush(lit, parts);
                         parts.push(Part::Url(inner.to_string()));
+                        offsets.push(value_start);
                     }
                     _ if has_placeholder(value) => {
                         return err(src, value_start, "for an attribute that takes a URL, the whole value must be a single {field} (of type Url)");
@@ -1278,6 +1291,7 @@ fn parse_tag(
                         }
                         flush(lit, parts);
                         parts.push(Part::Attr(inner.to_string()));
+                        offsets.push(value_start + k);
                         k = end;
                     } else {
                         let ch = value[k..].chars().next().unwrap();
@@ -1561,6 +1575,32 @@ pub fn add_modules(head: &str, csp: &str, modules: &[BuiltModule]) -> Result<(St
 #[cfg(test)]
 mod tests {
     /// Modules made at build time join the import map and the policy the build wrote (Issue #125)
+    /// Every placeholder comes with the position of its `{` in the source, in the order of the parts: text, an
+    /// attribute value, a URL attribute, the content of `<title>`, and `{hermet:head}`. The same text in a comment or in
+    /// a `<script>` is not a placeholder, and has no position.
+    #[test]
+    fn placeholders_come_with_their_position_in_the_source() {
+        let src = "<!-- {text} -->\n<head><title>T {title}</title>{hermet:head}<script>const a = `{text}`;</script></head>\n<a href=\"{url}\" class=\"x {kind}\">{text}</a >\n<p>{text}</p>";
+        let (parts, offsets) = parse_template_with_offsets(src).unwrap();
+        let named: Vec<&str> = parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Text(f) | Part::Attr(f) | Part::Url(f) => Some(f.as_str()),
+                Part::Head => Some("hermet:head"),
+                Part::Lit(_) => None,
+            })
+            .collect();
+        assert_eq!(named, ["title", "hermet:head", "url", "kind", "text", "text"]);
+        assert_eq!(offsets.len(), named.len());
+        for (name, at) in named.iter().zip(&offsets) {
+            assert!(src[*at..].starts_with(&format!("{{{name}}}")), "{name} at {at}");
+        }
+        // The two {text} are the ones in <a> and <p>: neither is the comment's on line 1 or the script's on line 2
+        let lines: Vec<usize> = offsets.iter().map(|at| src[..*at].matches('\n').count() + 1).collect();
+        assert_eq!(lines, [2, 2, 3, 3, 3, 4]);
+        assert_eq!(parse_template(src).unwrap(), parts);
+    }
+
     #[test]
     fn built_modules_join_the_import_map_and_the_policy() {
         use super::{add_modules, base64, module_asset, sha256, BuiltModule};

@@ -16,4 +16,8 @@ pub fn app() -> App {
         // generated at build time and is not in the Worker; the second is rendered by the Worker, with the same layout
         .page(Page::at("/framed", pages::framed::load).layout(layout).prerender())
         .page(Page::at("/on-request", pages::on_request::load).layout(layout).until_deploy())
+        // Two pages made of an HTML file alone (hermet::html!): no type and no load to write. plain.html has only the
+        // content and goes in the layout; terms.html is a whole document. Both are generated, and not in the Worker
+        .page(Page::at("/plain", hermet::html!("pages/plain.html")).layout(layout).prerender())
+        .page(Page::at("/terms", hermet::html!("pages/terms.html")).prerender())
 }

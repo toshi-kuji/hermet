@@ -2198,7 +2198,7 @@ pub struct DirectLoad<F, M> {
 /// A `load` function given to `Page::at` has it ([`DirectLoad`]); a `PageBody` is already rendered and does not.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "`.layout(f)` after `Page::at(…)` is for a page given as a `load` function",
+    message = "`.layout(f)` after `Page::at(…)` is for a page given as a `load` function or as `hermet::html!(…)`",
     note = "a `PageBody` is put in the layout before `Page::at`: `PageBody::new(load).layout(f)`. A page for everyone can be written `Page::at(pattern, load).layout(f)` instead",
     note = "a `load` that takes `Member` (a page per member type) is put in the layout as a `PageBody`: `PageBody::per_member(load).layout(f)`"
 )]
@@ -2618,6 +2618,9 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
 impl Page {
     /// The page at `pattern`. Its contents are a `PageBody` the page's file defines (Load and Islands), or the page's `load`
     /// function itself when its view is a whole document and it has no Server Islands (see [`IntoPageAt`]).
+    ///
+    /// A page whose HTML takes no value needs neither: `Page::at("/about", hermet::html!("pages/about.html"))` names the
+    /// HTML file, and the macro gives the `load` ([`crate::html!`]).
     pub fn at<M, B: IntoPageAt<M>>(pattern: &str, body: B) -> B::At {
         body.into_page_at(Pattern::parse(pattern))
     }
