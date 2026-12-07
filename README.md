@@ -710,6 +710,7 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 - The cascade order is `@layer global, layout, components, pages`. When normal declarations (without `!important`) set the same property on the same element, component and page rules beat `global.css` regardless of specificity, and page rules beat component rules. `layout` is a file directly in `src/components/` whose name starts with `layout`; `pages` is the files under `src/pages/`; `components` is every other file under `src/components/`. `!important` is allowed only in `global.css`, where it beats every component and page rule (with layers, `!important` reverses the order).
 - Express state with `data-*` or `aria-*` and select on the attribute in CSS (`[data-open]`). Do not toggle classes from JS; the build renames them, so the selector would not match.
 - `@media`, `@supports`, `@container` and `@starting-style` are allowed in a file's CSS. The rules inside are read as the rules outside them, so their local classes are renamed: a component can change with the size of its container (`@container (min-width: 30em) { .card b { … } }`). `@supports` tests a property, not `selector(…)`. A container name and an `@keyframes` name are not renamed.
+- `:not(…)` and `:has(…)` are allowed: `.menu:not([data-open])`, `.row:not(:first-child)`, `.card:has(> img)`. They only narrow what a rule matches, so they do not count as the local class of the first part, and a class inside them is a local class. Inside `:not()` write one part with no combinator; neither takes another `:not()` or `:has()` inside. Pseudo-classes for forms, popovers and custom elements are read too (`:user-invalid`, `:popover-open`, `:modal`, `:state(open)`, `::part(name)`, `::file-selector-button`).
 - A `<style>` inside Declarative Shadow DOM (`<template shadowrootmode>`) is left as is.
 - `::highlight(name)` (CSS Custom Highlight API) is allowed in component CSS and in `global.css`. The name must match the one registered in `CSS.highlights` from JS, so it is not renamed like a local class. The parentheses take a single name. This lets you show highlights without rewriting the body HTML.
 
@@ -721,7 +722,7 @@ The build fails on:
 - Attribute selectors on `class` (`[class~="x"]`)
 - ID selectors
 - Sibling combinators (`+`, `~`)
-- Functional pseudo-classes such as `:is()` (`:nth-child()` is allowed)
+- `:is()` and `:where()`, and a pseudo-class or pseudo-element the build does not know (so a typo is found)
 - CSS nesting
 - `url(…)`
 - At-rules other than `@media`, `@supports`, `@container`, `@starting-style` and `@keyframes`: the ones for the whole site (`@font-face`, `@property`) go in `global.css`

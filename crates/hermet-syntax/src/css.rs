@@ -6,8 +6,8 @@
 //! - Allowed: style rules, `@media`, `@supports`, `@container`, `@starting-style`, `@keyframes`, comments
 //! - Selectors: element names, `*`, `.class`, attribute selectors (except ones targeting `class`), a fixed set of pseudo-classes and pseudo-elements,
 //!   descendant and child combinators (whitespace, `>`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
-//! - Not allowed: `!important` (only in `global.css`), `url(…)`, ID selectors, sibling combinators (`+`, `~`), functional
-//!   pseudo-classes such as `:is()` (except numeric expressions such as `:nth-child()`), nesting, other `@` rules, `\` escapes
+//! - Not allowed: `!important` (only in `global.css`), `url(…)`, ID selectors, sibling combinators (`+`, `~`), `:is()` and
+//!   `:where()` (`:not()`, `:has()`, numeric expressions such as `:nth-child()` and `:state()`, `:dir()`, `:lang()` are read), nesting, other `@` rules, `\` escapes
 //!
 //! Styling is declarative (plan chapter 9): state is written as `data-*` and `aria-*`, and CSS reads the attributes. So a local class
 //! that is in the CSS but never appears in a `class` attribute in the same file (a typo, or a class meant to be toggled by JS) is an error.
@@ -791,9 +791,27 @@ fn strip_strings_and_comments(s: &str) -> String {
 const PSEUDO_CLASSES: &[&str] = &[
     "hover", "focus", "focus-visible", "focus-within", "active", "visited", "link", "disabled", "enabled", "checked",
     "required", "optional", "invalid", "valid", "placeholder-shown", "empty", "first-child", "last-child", "only-child",
-    "first-of-type", "last-of-type", "only-of-type", "target", "defined", "open",
+    "first-of-type", "last-of-type", "only-of-type", "target", "defined", "open", "user-invalid", "user-valid", "in-range",
+    "out-of-range", "read-only", "read-write", "indeterminate", "default", "autofill", "popover-open", "modal", "fullscreen",
+    "any-link",
 ];
-const PSEUDO_ELEMENTS: &[&str] = &["before", "after", "placeholder", "marker", "selection", "first-line", "first-letter", "backdrop"];
+const PSEUDO_ELEMENTS: &[&str] = &[
+    "before", "after", "placeholder", "marker", "selection", "first-line", "first-letter", "backdrop", "file-selector-button",
+    "details-content", "cue", "target-text", "spelling-error", "grammar-error",
+];
+/// Pseudo-classes that take names and not a selector: `:state(open)` (a custom element's state), `:dir(rtl)`, `:lang(en, fr)`
+const PSEUDO_NAME_FUNCTIONS: &[&str] = &["state", "dir", "lang"];
+
+/// Where a selector is read: at the top of a rule, or inside `:not(…)` or `:has(…)`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    /// A branch of a rule's selector list: its first compound has a local class
+    Rule,
+    /// An argument of `:not()`: one compound, no combinator
+    Not,
+    /// An argument of `:has()`: may start with `>`
+    Has,
+}
 const PSEUDO_FUNCTIONS: &[&str] = &["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"];
 
 /// Reads a selector list and returns it with local classes renamed.
@@ -802,7 +820,7 @@ fn transform_selectors(r: &Reader, text: &str, rename: &mut dyn FnMut(&str) -> S
     let text = remove_comments(text).map_err(|msg| r.err(format!("selector {:?}: {msg}", text.trim())))?;
     let mut out = Vec::new();
     for branch in split_top_level_commas(&text) {
-        out.push(transform_branch(r, branch.trim(), rename)?);
+        out.push(transform_branch(r, branch.trim(), rename, Within::Rule)?);
     }
     Ok(out.join(", "))
 }
@@ -865,7 +883,7 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
     parts
 }
 
-fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> String) -> Result<String, SyntaxError> {
+fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> String, within: Within) -> Result<String, SyntaxError> {
     let err = |msg: String| r.err(format!("selector {sel:?}: {msg}"));
     if sel.is_empty() {
         return Err(err("empty".into()));
@@ -886,6 +904,9 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
         match b[i] {
             c if c.is_ascii_whitespace() || c == b'>' => {
                 // Combinators: whitespace (descendant) and > (child)
+                if within == Within::Not {
+                    return Err(err("a combinator is not allowed inside :not() (write one compound: :not(.a), :not([data-open]))".into()));
+                }
                 let mut child = false;
                 while i < b.len() && (b[i].is_ascii_whitespace() || b[i] == b'>') {
                     if b[i] == b'>' {
@@ -896,11 +917,12 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                     }
                     i += 1;
                 }
-                if first_compound && !first_has_class {
+                if within == Within::Rule && first_compound && !first_has_class {
                     return Err(err("the first compound has no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
                 }
                 first_compound = false;
-                out.push_str(if child { " > " } else { " " });
+                // `:has(> b)`: nothing before the >
+                out.push_str(if child && out.is_empty() { "> " } else if child { " > " } else { " " });
             }
             b'+' | b'~' => return Err(err("sibling combinators (+, ~) are not allowed".into())),
             b'.' => {
@@ -968,11 +990,45 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                     }
                     out.push_str(&format!("::highlight({arg})"));
                     i = end + 1;
+                } else if element && name == "part" {
+                    // ::part(name …): the parts a custom element with a shadow root names with part="…". Page-wide names, not renamed
+                    if b.get(i) != Some(&b'(') {
+                        return Err(err("::part must be written as ::part(name)".into()));
+                    }
+                    let Some(end) = sel[i..].find(')').map(|e| i + e) else { return Err(err("( is not closed".into())) };
+                    let arg = sel[i + 1..end].trim();
+                    if arg.is_empty() || !arg.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b' ')) {
+                        return Err(err(format!("::part() takes names (alphanumerics, -, and _): {arg:?}")));
+                    }
+                    out.push_str(&format!("::part({arg})"));
+                    i = end + 1;
                 } else if element {
                     if !PSEUDO_ELEMENTS.contains(&name.as_str()) {
                         return Err(err(format!("the pseudo-element ::{name} is not supported yet")));
                     }
                     out.push_str(&format!("::{name}"));
+                } else if b.get(i) == Some(&b'(') && (name == "not" || name == "has") {
+                    // :not(…) and :has(…) only narrow what the compound they are on matches, so the scope stays. The classes
+                    // inside are local classes and are renamed; they do not count as the local class of the first compound
+                    if within != Within::Rule {
+                        return Err(err(format!(":{name}() inside :not() or :has() is not supported")));
+                    }
+                    let Some(end) = paren_end(sel, i) else { return Err(err("( is not closed".into())) };
+                    let inner = if name == "not" { Within::Not } else { Within::Has };
+                    let mut parts = Vec::new();
+                    for part in split_top_level_commas(&sel[i + 1..end]) {
+                        parts.push(transform_branch(r, part.trim(), rename, inner)?);
+                    }
+                    out.push_str(&format!(":{name}({})", parts.join(", ")));
+                    i = end + 1;
+                } else if b.get(i) == Some(&b'(') && PSEUDO_NAME_FUNCTIONS.contains(&name.as_str()) {
+                    let Some(end) = sel[i..].find(')').map(|e| i + e) else { return Err(err("( is not closed".into())) };
+                    let arg = sel[i + 1..end].trim();
+                    if arg.is_empty() || !arg.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b',' | b' ')) {
+                        return Err(err(format!(":{name}() takes names (alphanumerics, -, and _): {arg:?}")));
+                    }
+                    out.push_str(&format!(":{name}({arg})"));
+                    i = end + 1;
                 } else if b.get(i) == Some(&b'(') {
                     if !PSEUDO_FUNCTIONS.contains(&name.as_str()) {
                         return Err(err(format!(":{name}() is not supported yet")));
@@ -999,10 +1055,31 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
             c => return Err(err(format!("unexpected {:?}", c as char))),
         }
     }
-    if first_compound && !first_has_class {
+    if within == Within::Rule && first_compound && !first_has_class {
         return Err(err("no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
     }
     Ok(out)
+}
+
+/// From the position of `(`, finds the position of the `)` that closes it (outside quotes and `[ ]`, counting `( )` inside).
+fn paren_end(sel: &str, open: usize) -> Option<usize> {
+    let b = sel.as_bytes();
+    let mut quote: Option<u8> = None;
+    let (mut depth, mut square) = (0usize, 0usize);
+    for (k, &c) in b.iter().enumerate().skip(open + 1) {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b'[') => square += 1,
+            (None, b']') => square = square.saturating_sub(1),
+            (None, b'(') if square == 0 => depth += 1,
+            (None, b')') if square == 0 && depth == 0 => return Some(k),
+            (None, b')') if square == 0 => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// From the position of `[`, finds the position of the `]` outside quotes.
@@ -1161,6 +1238,47 @@ mod tests {
             ("<style>@supports (a: b){.c{a:b}</style><p class=\"c\">", "not closed"),
             ("<style>@scope (.c){b{a:b}}</style><p class=\"c\">", "@scope"),
             ("<style>@property --x{syntax:\"*\";inherits:false}</style>", "@property belongs in global.css"),
+        ] {
+            assert!(scope(bad).is_err(), "{why}: {bad}");
+        }
+    }
+
+    #[test]
+    fn not_and_has_narrow_and_rename() {
+        let name = |c: &str| local_class_name("components/Counter.html", c);
+        let (c, d) = (name("c"), name("d"));
+        let s = scope(
+            "<style>.c:not([data-open]){a:b}\n.c:not(.d, :hover){a:b}\n.c:has(> img, .d b){a:b}\n.c li:not(:first-child){a:b}\n.c:has([data-x=\")\"]) b{a:b}\n.c:user-invalid, .c:popover-open, .c:state(open), .c:dir(rtl), .c:lang(en, fr){a:b}\n.c::part(label):hover, .c::file-selector-button{a:b}</style><p class=\"c d\">",
+        )
+        .unwrap();
+        for want in [
+            format!(".{c}:not([data-open]){{"),
+            format!(".{c}:not(.{d}, :hover){{"),
+            format!(".{c}:has(> img, .{d} b){{"),
+            format!(".{c} li:not(:first-child){{"),
+            format!(".{c}:has([data-x=\")\"]) b{{"),
+            format!(".{c}:user-invalid, .{c}:popover-open, .{c}:state(open), .{c}:dir(rtl), .{c}:lang(en, fr){{"),
+            format!(".{c}::part(label):hover, .{c}::file-selector-button{{"),
+        ] {
+            assert!(s.css.contains(&want), "{want}: {}", s.css);
+        }
+        for (bad, why) in [
+            ("<style>:not(.c){a:b}</style><p class=\"c\">", "a class inside :not() is not the local class of the first compound"),
+            ("<style>:has(.c){a:b}</style><p class=\"c\">", "a class inside :has() is not the local class of the first compound"),
+            ("<style>p:not(.c) b{a:b}</style><p class=\"c\">", "the first compound has no local class of its own"),
+            ("<style>.c:not(.d b){a:b}</style><p class=\"c d\">", "combinator inside :not()"),
+            ("<style>.c:not(:not(.d)){a:b}</style><p class=\"c d\">", ":not() inside :not()"),
+            ("<style>.c:has(:not(.d)){a:b}</style><p class=\"c d\">", ":not() inside :has()"),
+            ("<style>.c:has(+ .d){a:b}</style><p class=\"c d\">", "sibling combinator inside :has()"),
+            ("<style>.c:not(#x){a:b}</style><p class=\"c\">", "ID inside :not()"),
+            ("<style>.c:not([class~=\"d\"]){a:b}</style><p class=\"c\">", "attribute selector on class inside :not()"),
+            ("<style>.c:not(.e){a:b}</style><p class=\"c\">", "a class inside :not() that no class attribute has"),
+            ("<style>.c:not(){a:b}</style><p class=\"c\">", "empty :not()"),
+            ("<style>.c:not(.d{a:b}</style><p class=\"c d\">", ":not( not closed"),
+            ("<style>.c:where(.d){a:b}</style><p class=\"c d\">", ":where()"),
+            ("<style>.c:state(a.b){a:b}</style><p class=\"c\">", "a selector inside :state()"),
+            ("<style>.c::part(.d){a:b}</style><p class=\"c d\">", "a selector inside ::part()"),
+            ("<style>.c:no-such{a:b}</style><p class=\"c\">", "a pseudo-class that does not exist"),
         ] {
             assert!(scope(bad).is_err(), "{why}: {bad}");
         }

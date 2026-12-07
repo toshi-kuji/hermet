@@ -87,17 +87,19 @@
 <li>JavaScript adds and removes the attribute: <code>menu.toggleAttribute(&quot;data-open&quot;)</code>.</li>
 <li>Do not add or remove a class from JavaScript. The build has renamed the class, so the name in your JavaScript would not be the name in the CSS.</li>
 <li>For the same reason, a local class that no <code>class</code> attribute of the file uses stops the build: it is a typo, or a class that was meant to be added from JavaScript.</li>
+<li>The opposite of a state is <code>:not()</code>: <code>.menu:not([data-open]) { display: none; }</code>.</li>
 <li><code>aria-*</code> attributes work the same way (<code>[aria-expanded=&quot;true&quot;]</code>), and they tell assistive technology the state as well.</li>
 </ul><h2 id="allowed">What a file's CSS can have</h2><p>The CSS of a component or a page is a subset of CSS that the build can check and rename.</p><p><strong>Allowed</strong></p><ul>
 <li>A selector whose first part has a local class: <code>.note</code>, <code>p.note</code>, <code>.note b</code>, <code>.note &gt; b</code>, <code>.note.big</code></li>
 <li>Attribute selectors: <code>[data-kind=&quot;new&quot;]</code>, <code>[aria-expanded=&quot;true&quot;]</code></li>
-<li>Pseudo-classes such as <code>:hover</code>, <code>:focus-visible</code>, <code>:checked</code>, <code>:first-child</code>, <code>:nth-child(2n+1)</code></li>
-<li>Pseudo-elements such as <code>::before</code>, <code>::after</code>, <code>::placeholder</code>, <code>::highlight(name)</code></li>
+<li>Pseudo-classes such as <code>:hover</code>, <code>:focus-visible</code>, <code>:checked</code>, <code>:user-invalid</code>, <code>:popover-open</code>, <code>:first-child</code>, <code>:nth-child(2n+1)</code>, <code>:state(open)</code></li>
+<li><code>:not(…)</code> and <code>:has(…)</code>: <code>.menu:not([data-open])</code>, <code>.row:not(:first-child)</code>, <code>.card:has(&gt; img)</code></li>
+<li>Pseudo-elements such as <code>::before</code>, <code>::after</code>, <code>::placeholder</code>, <code>::file-selector-button</code>, <code>::part(name)</code>, <code>::highlight(name)</code></li>
 <li><code>@media</code>, <code>@supports</code>, <code>@container</code>, <code>@starting-style</code> and <code>@keyframes</code></li>
 </ul><p><strong>Not allowed (the build stops)</strong></p><ul>
 <li>A selector whose first part has no local class: <code>p</code>, <code>*</code>, <code>p .note</code>, <code>[data-kind=&quot;warn&quot;]</code></li>
 <li>An attribute selector on <code>class</code>: <code>[class~=&quot;x&quot;]</code></li>
-<li>Functional pseudo-classes such as <code>:is()</code>, <code>:not()</code>, <code>:has()</code></li>
+<li><code>:is()</code> and <code>:where()</code></li>
 <li>ID selectors (<code>#main</code>) and sibling combinators (<code>+</code>, <code>~</code>)</li>
 <li>Other at-rules (<code>@font-face</code>, <code>@property</code>): write them in <code>global.css</code>. They are for the whole site</li>
 <li>CSS nesting, <code>!important</code>, <code>url(…)</code></li>
@@ -105,6 +107,8 @@
 <li>The rules inside <code>@media</code>, <code>@supports</code>, <code>@container</code> and <code>@starting-style</code> are read as the rules outside them: the same selectors, and the local classes are renamed. A component can change with the size of its container: <code>@container (min-width: 30em) { .card b { … } }</code>.</li>
 <li><code>@supports</code> tests a property (<code>@supports (display: grid)</code>), not a selector: a class inside <code>selector(…)</code> would not be renamed.</li>
 <li><code>@starting-style</code> has rules inside it. The form inside a rule is nesting.</li>
+<li><code>:not()</code> and <code>:has()</code> only narrow what a rule matches, so they do not count as the local class of the first part: <code>:not(.note)</code> on its own is refused. A class inside them is a local class. Inside <code>:not()</code> write one part without a space or <code>&gt;</code>; neither takes another <code>:not()</code> or <code>:has()</code> inside.</li>
+<li>A pseudo-class or pseudo-element that the build does not know stops the build, so a typo (<code>:hovr</code>) is found. A browser would drop the whole rule without a word.</li>
 <li>An <code>@keyframes</code> name is not renamed, so it is unique in the site. Two files with <code>@keyframes spin</code> stop the build. A container name (<code>@container card (…)</code>) is not renamed either.</li>
 <li>A local class cannot have the name of a class in <code>global.css</code>. Rename one of them, or take the rule out of the file if you meant the class of <code>global.css</code>.</li>
 <li>Quote the <code>class</code> attribute (<code>class=&quot;note&quot;</code>). The build does not rename an unquoted one, so it stops.</li>
