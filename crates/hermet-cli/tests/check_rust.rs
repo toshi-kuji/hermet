@@ -835,6 +835,122 @@ pub async fn api_get(_deps: hermet::GetDeps, _session: Option<hermet::Session>, 
     let _ = fs::remove_dir_all(&base);
 }
 
+/// A page made of an HTML file alone (`hermet::html!("pages/about.html")`, Issue #197): a whole document is a page as it
+/// is and a fragment is one after `.layout(f)`, with each way of choosing the cache; the same file may be used twice and
+/// bound to a type as well. A file that needs what such a page cannot give (a value for a `{field}`, a Server Island
+/// for a placeholder) stops at compile time and says what to write, and so do a fragment without the layout and a
+/// path that is not one file under `src/`. Each mistake is the only error the compiler reports.
+///
+/// Compiled for wasm32-unknown-unknown through `hermet check --full`, on the site `hermet new` writes (as the test
+/// of a `load` function above).
+#[test]
+fn an_html_file_alone_is_a_page_and_its_misuse_stops_at_compile_time() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let base = std::env::temp_dir().join(format!("hermet-check-rust-html-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "alone", "--hermet-path"]).arg(&repo).current_dir(&base).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let dir = base.join("alone");
+    fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    let manifest = fs::read_to_string(dir.join("src/manifest.rs")).unwrap();
+    let home = r#".page(Page::at("/", home::load).until_deploy())"#;
+    assert!(manifest.contains(home), "{manifest}");
+
+    let document = |body: &str| format!("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>t</title>\n</head>\n<body>\n{body}\n</body>\n</html>\n");
+    fs::write(dir.join("src/pages/doc.html"), document("<p class=\"note\">A whole document.</p>\n<style>\n.note { color: #123; }\n</style>")).unwrap();
+    fs::write(dir.join("src/pages/fragment.html"), "<p>Only the content.</p>\n").unwrap();
+    // What a page made of the file alone cannot have: a field (line 8), a field in an attribute, a Server Island's placeholder
+    fs::write(dir.join("src/pages/field.html"), document("<p>{text}</p>")).unwrap();
+    fs::write(dir.join("src/pages/attr.html"), "<p>Before.</p>\n<a href=\"{link}\">next</a>\n").unwrap();
+    fs::write(dir.join("src/pages/island.html"), document("<div data-island=\"cart\"></div>")).unwrap();
+    // A placeholder only inside <template> is not one (a browser does not look there), so the file has nothing to wire
+    fs::write(dir.join("src/pages/in_template.html"), document("<template><div data-island=\"cart\"></div></template>")).unwrap();
+    fs::write(dir.join("src/pages/frame.html"), document("<main>{main}</main>")).unwrap();
+    fs::write(dir.join("src/pages/mod.rs"), "pub mod home;\npub mod frame;\n").unwrap();
+    fs::write(
+        dir.join("src/pages/frame.rs"),
+        r#"use hermet::{PageMain, PageMarkup, Template};
+
+pub struct Frame { main: PageMarkup }
+hermet::template!(Frame, "pages/frame.html");
+pub fn layout<V: Template>(main: PageMain<V>) -> Frame { Frame { main: main.into_markup() } }
+
+// The file of the page made of it alone, bound to a type of the site's own too
+pub struct Doc;
+hermet::template!(Doc, "pages/doc.html");
+pub async fn doc() -> hermet::Result<Doc> { Ok(Doc) }
+
+pub fn paths() -> Vec<String> { vec!["/each/a".to_string()] }
+"#,
+    )
+    .unwrap();
+    let manifest = manifest.replace("use hermet::{App, Page};", "use hermet::{App, Cache, Member, Page};\nuse crate::pages::frame;\npub const REGULAR: Member = Member::new(\"regular\");");
+    let with = |extra: &str| fs::write(dir.join("src/manifest.rs"), manifest.replace(home, &format!("{home}\n{extra}"))).unwrap();
+    let check = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet"))
+            .args(["check", "--format", "json", "--full"])
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", repo.join("target"))
+            .env("PATH", path_with_worker_build())
+            .env_remove("HERMET_MODE")
+            .output()
+            .unwrap();
+        (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let started = std::time::Instant::now();
+
+    // A whole document with each way of choosing the cache, and for members only; a fragment in the layout, generated
+    // and rendered on request; the same file at several paths, and bound to a type in frame.rs
+    with(
+        r#"        .page(Page::at("/doc", hermet::html!("pages/doc.html")).until_deploy())
+        .page(Page::at("/doc-built", hermet::html!("pages/doc.html")).prerender())
+        .page(Page::at("/each/{name}", hermet::html!("pages/doc.html")).prerender_each(frame::paths))
+        .page(Page::at("/doc-timed", hermet::html!("pages/doc.html",)).cache(Cache::Ttl(60)))
+        .page(Page::at("/doc-members", hermet::html!("pages/doc.html")).until_deploy().only_for([REGULAR]))
+        .page(Page::at("/doc-typed", frame::doc).until_deploy())
+        .page(Page::at("/part", hermet::html!("pages/fragment.html")).layout(frame::layout).prerender())
+        .page(Page::at("/part-live", hermet::html!("pages/fragment.html")).layout(frame::layout).until_deploy())
+        .page(Page::at("/part-timed", hermet::html!("pages/fragment.html")).layout(frame::layout).cache(Cache::None))
+        .page(Page::at("/in-template", hermet::html!("pages/in_template.html")).until_deploy())"#,
+    );
+    let (json, stderr) = check();
+    assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true"), "{json}\n{stderr}");
+    // ... and the compiler has nothing to say about the code the macro wrote (an unused item, a name not in camel case)
+    assert!(!stderr.contains("warning"), "{stderr}");
+    let first = started.elapsed();
+
+    let write_a_type = "Write a type";
+    // [what is wrong, the line, what the compiler must say]
+    let cases: [(&str, &str, &[&str]); 9] = [
+        ("a file with a field", r#".page(Page::at("/x", hermet::html!("pages/field.html")).until_deploy())"#, &["pages/field.html:8: {text} takes a value, and a page given as hermet::html!(\"pages/field.html\") has none", write_a_type, "hermet::template!(View, \"pages/field.html\");"]),
+        ("a file with a field in an attribute, in the layout", r#".page(Page::at("/x", hermet::html!("pages/attr.html")).layout(frame::layout).prerender())"#, &["pages/attr.html:2: {link} takes a value", write_a_type]),
+        ("a file with a Server Island's placeholder", r#".page(Page::at("/x", hermet::html!("pages/island.html")).until_deploy())"#, &["pages/island.html:8: data-island=\"cart\" is a Server Island's placeholder, and a page given as hermet::html!(\"pages/island.html\") has no declaration to wire it in", write_a_type, "islands { \"cart\": path::to::render }"]),
+        ("a fragment without the layout", r#".page(Page::at("/x", hermet::html!("pages/fragment.html")).prerender())"#, &["`pages_fragment_html` is not a whole HTML document", "put the page in the site's layout", "`.layout(f)`"]),
+        ("a file that is not there", r#".page(Page::at("/x", hermet::html!("pages/none.html")).until_deploy())"#, &["cannot read", "pages/none.html"]),
+        ("a path that is not relative to src/", r#".page(Page::at("/x", hermet::html!("./pages/doc.html")).until_deploy())"#, &["./pages/doc.html: write the path relative to src/"]),
+        ("a file that is not .html", r#".page(Page::at("/x", hermet::html!("pages/frame.rs")).until_deploy())"#, &["pages/frame.rs: a template must be a .html file"]),
+        ("a type before the path, as for hermet::template!", r#".page(Page::at("/x", hermet::html!(View, "pages/doc.html")).until_deploy())"#, &["usage: hermet::html!(\"pages/about.html\"), as the second argument of Page::at"]),
+        ("no path", r#".page(Page::at("/x", hermet::html!()).until_deploy())"#, &["usage: hermet::html!(\"pages/about.html\"), as the second argument of Page::at"]),
+    ];
+    for (what, line, expected) in cases {
+        with(&format!("        {line}"));
+        let (json, stderr) = check();
+        assert!(json.contains("\"errors\":0") && json.contains("\"cargo_check\":false"), "{what}: {json}\n{stderr}");
+        for text in expected {
+            assert!(stderr.contains(text), "{what}: expected the compiler to say {text:?}\n{stderr}");
+        }
+        // That mistake alone: what follows hermet::html!(…) in the line still compiles
+        assert!(stderr.contains("due to 1 previous error") && stderr.contains("src/manifest.rs"), "{what}: {stderr}");
+    }
+    // ... and without the wrong line the site compiles again
+    with("");
+    let (json, stderr) = check();
+    assert!(json.contains("\"cargo_check\":true"), "{json}\n{stderr}");
+    println!("an HTML file alone: first check {:.1}s, all {} checks {:.1}s", first.as_secs_f32(), cases.len() + 2, started.elapsed().as_secs_f32());
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// A template's Server Islands wired in `hermet::template!(…, islands { … })` (2026-11-26), checked by `hermet check --full`
 /// on a site `hermet new` writes: a page and a layout that each wire their own Islands compile, a placeholder only inside
 /// `<template>` is not one, and each mistake in one template stops with the file and line to fix. The same name wired by

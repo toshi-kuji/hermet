@@ -32,6 +32,7 @@ pub trait Template: Islands {
     message = "`{Self}` is not a whole HTML document, so a page cannot return it as it is",
     label = "this page's view is a fragment: its template has no `<head>…</head>` followed by `<body>`",
     note = "put the page in the site's layout (for example `framed(PageBody::new(load))`), or make its template a whole document",
+    note = "a page given to `Page::at` as a `load` or as `hermet::html!(…)` goes in the layout with `.layout(f)`, written after `Page::at(…)` and before the cache is chosen",
     note = "a page passed to `Page::at` as it is (a `PageBody`, or a `load`) needs a view that `hermet::template!` made from a whole document; a `load` cannot return `Markup`",
     note = "`PageBody::map(f)` closes the page, so `f` returns a whole document: the site's layout"
 )]
