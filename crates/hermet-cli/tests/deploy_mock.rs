@@ -322,14 +322,27 @@ fn deploy_with(dir: &Path, env: Option<&str>, extra: &[&str], mock: &Mock) -> (b
     (out.status.success(), text)
 }
 
-/// A site as `hermet new` writes it, reduced to one page that is a whole document: no layout, no component, and so no
-/// JS to serve (no public files). The tests below start from it.
+/// A site as `hermet new` writes it, reduced to one page that is a whole document: no layout, no component, no page
+/// rendered at build time, and so no JS and no HTML to serve (no public files). The tests below start from it.
 fn plain(dir: &Path) {
     fs::remove_dir_all(dir.join("src/components")).unwrap();
     fs::remove_dir_all(dir.join("src/pages/home")).unwrap();
-    let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
-    assert!(lib.contains("mod components;\n"), "{lib}");
-    fs::write(dir.join("src/lib.rs"), lib.replace("mod components;\n", "")).unwrap();
+    fs::remove_dir_all(dir.join("src/bin")).unwrap();
+    for file in ["src/pages/about.rs", "src/pages/about.html"] {
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    fs::write(dir.join("src/pages/mod.rs"), "pub mod home;\n").unwrap();
+    // Each replacement must find its text: the helper follows what hermet new writes
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        assert!(text.contains(from), "{file}: {from}");
+        fs::write(dir.join(file), text.replace(from, to)).unwrap();
+    };
+    edit("src/lib.rs", "pub mod components;\n", "");
+    edit("cloudflare.rs", ".build(Build::prerender())", "");
+    let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    let (from, to) = (cargo.find("# The render program").unwrap(), cargo.find("[dependencies]").unwrap());
+    fs::write(dir.join("Cargo.toml"), format!("{}{}", &cargo[..from], &cargo[to..])).unwrap();
     fs::write(dir.join("src/manifest.rs"), "use hermet::{App, Page};\n\nuse crate::pages::home;\n\npub fn app() -> App {\n    App::new(hermet::generated!())\n        .page(Page::at(\"/\", home::load).until_deploy())\n}\n").unwrap();
     fs::write(dir.join("src/pages/home.rs"), "use hermet::Result;\n\npub struct HomeView {\n    message: &'static str,\n}\nhermet::template!(HomeView, \"pages/home.html\");\n\npub async fn load() -> Result<HomeView> {\n    Ok(HomeView { message: \"Running on Hermet.\" })\n}\n").unwrap();
     fs::write(dir.join("src/pages/home.html"), "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>t</title>\n{hermet:head}\n</head>\n<body>\n<p>{message}</p>\n</body>\n</html>\n").unwrap();

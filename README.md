@@ -113,15 +113,16 @@ hermet build                # builds the Worker (worker-build) without a Cloudfl
 hermet dev                  # builds and serves it at http://127.0.0.1:8787 with workerd (no Node.js, no Wrangler); Ctrl-C stops it
 ```
 
-This creates a small site (17 files) with no login and no database: one page, and one small part of each kind that a site is made of (the shared layout, a plain component, a Client Island, a Server Island, a part of the page), so that where each goes is in the site from the start. Keep the ones your site needs and delete the rest. `hermet build` writes the Worker to `build/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
+This creates a small site (20 files) with no login and no database: two pages (one rendered on request, one at build time), and one small part of each kind that a site is made of (the shared layout, a plain component, a Client Island, a Server Island, a part of a page), so that where each goes is in the site from the start. Keep the ones your site needs and delete the rest. `hermet build` writes the Worker to `build/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
 
 | File | Contents |
 |---|---|
-| `Cargo.toml`, `build.rs` | `crate-type = ["cdylib"]`; depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
+| `Cargo.toml`, `build.rs` | `crate-type = ["cdylib", "rlib"]`, the render program (`[[bin]]`, `[package.metadata.hermet.prerender]`); depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
 | `cloudflare.rs` | The Cloudflare configuration, in Rust. Shown below |
 | `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)), and the folders of Rust files (`mod components;`, `mod manifest;`, `mod pages;`) |
-| `src/manifest.rs` | The manifest, with one page (`/`), put into the layout with `.layout(layout)` |
-| `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`, a fragment), a part that only this page shows (`home/step.html`, its type in `home.rs`), and `mod.rs`, which lists the pages |
+| `src/manifest.rs` | The manifest, with two pages put into the layout with `.layout(layout)`: `/`, rendered on request (`.until_deploy()`), and `/about`, rendered at build time (`.prerender(…)`) |
+| `src/bin/render.rs` | The render program, one line: `hermet build` runs it to write the pages rendered at build time |
+| `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`, a fragment), a part that only this page shows (`home/step.html`, its type in `home.rs`), the about page (`about.rs`, `about.html`: no field, so a type without fields), and `mod.rs`, which lists the pages |
 | `src/components/` | What pages share. `mod.rs` has the types and the function that puts a page into the layout; `layout.html` is the shared layout (the document); `footer.html` is a plain component with its CSS; `counter.html` is a Client Island (a `<script>`); `visit.rs` and `visit.html` are a Server Island, made for each request |
 | `.gitignore` | `target/`, `build/`, `.hermet/`, and so on |
 | `AGENTS.md` | Notes for AI coding agents that work on the site: what `hermet agents` prints. Remove the file if you do not want it |
@@ -137,7 +138,9 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(Worker::new("my-site").compatibility_date("2026-11-13")))
+    // Build::prerender(): the pages the manifest declares with `.prerender(…)` are rendered at build time.
+    // The other pages are rendered by the Worker on request
+    Ok(Config::new().build(Build::prerender()).worker(Worker::new("my-site").compatibility_date("2026-11-13")))
 }
 ```
 
@@ -996,7 +999,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   The minimal setup is the two files below. The render package belongs to the same Cargo workspace as the site (static generation runs `cargo run -p` in the site's folder). **The site (the production Worker) does not need the render package in its `[dependencies]`**; because it is not a dependency, the rendering code stays out of the production Wasm.
 
   ```toml
-  # my-site/Cargo.toml (the production Worker): add two things to what hermet new wrote. [dependencies] stays hermet and worker
+  # my-site/Cargo.toml (the production Worker): two changes to what hermet new wrote, which names the site itself. [dependencies] stays hermet and worker
   [package.metadata.hermet.prerender]
   native = "my-site-render"     # only the name of the render package is allowed here (no commands or arguments)
 

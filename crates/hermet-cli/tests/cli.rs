@@ -219,7 +219,7 @@ fn update_moves_a_site_to_this_hermet_or_changes_nothing() {
     // --plan names each line and writes nothing
     let (code, out, err) = hermet(&["update", "--plan"], &site);
     assert_eq!(code, Some(0), "{out}{err}");
-    for line in [format!("Cargo.toml:11  hermet         v0.0.2 -> v{own}"), format!("Cargo.toml:15  hermet-build   v0.0.2 -> v{own}"), format!("Cargo.toml:17  hermet-config  v0.0.2 -> v{own}"), format!("render/Cargo.toml:8  hermet         v0.0.1 -> v{own}")] {
+    for line in [format!("Cargo.toml:20  hermet         v0.0.2 -> v{own}"), format!("Cargo.toml:24  hermet-build   v0.0.2 -> v{own}"), format!("Cargo.toml:26  hermet-config  v0.0.2 -> v{own}"), format!("render/Cargo.toml:8  hermet         v0.0.1 -> v{own}")] {
         assert!(out.contains(&line), "missing {line:?} in:\n{out}");
     }
     assert!(out.contains("Nothing was written (--plan).") && !out.contains("worker"), "{out}");
@@ -405,7 +405,7 @@ fn the_notes_for_agents_come_with_a_new_site_and_follow_an_update() {
 
     // hermet new: the same text in AGENTS.md, and the output says so
     let (code, out, err) = hermet(&["new", "site"], &dir);
-    assert!(code == Some(0) && out.contains("(17 files)") && out.contains("AGENTS.md has notes for AI coding agents"), "{out}{err}");
+    assert!(code == Some(0) && out.contains("(20 files)") && out.contains("AGENTS.md has notes for AI coding agents"), "{out}{err}");
     let site = dir.join("site");
     assert_eq!(fs::read_to_string(site.join("AGENTS.md")).unwrap(), notes);
     let (code, out, err) = hermet(&["update"], &site);

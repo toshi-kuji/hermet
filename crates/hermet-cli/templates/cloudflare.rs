@@ -10,5 +10,7 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(Worker::new("hermet-new-project").compatibility_date("2026-11-13")))
+    // Build::prerender(): the pages the manifest declares with `.prerender(…)` are rendered at build time.
+    // The other pages are rendered by the Worker on request
+    Ok(Config::new().build(Build::prerender()).worker(Worker::new("hermet-new-project").compatibility_date("2026-11-13")))
 }

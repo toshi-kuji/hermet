@@ -1,5 +1,5 @@
 <!-- Getting started: Your first site (/guide/first). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>You create a small site, build it, view it in a browser, and change one sentence. The site has one page, and one small part of each kind that a site is made of, so that you can see where each goes and replace it with your own. It has no login and no database. You read the contents of the files after the site runs.</p><h2>1. Create the site</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Run this where you want the my-site folder to be created</span>
+<p>You create a small site, build it, view it in a browser, and change one sentence. The site has two pages (one rendered when it is requested, one when the site is built), and one small part of each kind that a site is made of, so that you can see where each goes and replace it with your own. It has no login and no database. You read the contents of the files after the site runs.</p><h2>1. Create the site</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Run this where you want the my-site folder to be created</span>
 hermet<span class="w"> </span>new<span class="w"> </span>my-site
 <span class="nb">cd</span><span class="w"> </span>my-site
 hermet<span class="w"> </span>check</code></pre></x-code><ul>
@@ -77,8 +77,13 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 <td data-label="How often you edit it">Rarely</td>
 </tr>
 <tr>
+<td><code>src/bin/render.rs</code></td>
+<td data-label="Contents">The render program, one line: <code>hermet build</code> runs it to write the pages that are rendered at build time</td>
+<td data-label="How often you edit it">Never</td>
+</tr>
+<tr>
 <td><code>src/manifest.rs</code></td>
-<td data-label="Contents">The list of pages. For now, one page: <code>/</code></td>
+<td data-label="Contents">The list of pages, and for each one when its HTML is rendered. For now, two pages: <code>/</code> and <code>/about</code></td>
 <td data-label="How often you edit it">Each time you add a page</td>
 </tr>
 <tr>
@@ -113,13 +118,18 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 </tr>
 <tr>
 <td><code>src/pages/home.rs</code></td>
-<td data-label="Contents">The Rust of the first page. It prepares the data shown on the page</td>
+<td data-label="Contents">The Rust of the first page, which is rendered on request. It prepares the data shown on the page</td>
 <td data-label="How often you edit it"><strong>Most often</strong></td>
 </tr>
 <tr>
 <td><code>src/pages/home.html</code></td>
 <td data-label="Contents">The HTML of the first page</td>
 <td data-label="How often you edit it"><strong>Most often</strong></td>
+</tr>
+<tr>
+<td><code>src/pages/about.rs</code>, <code>about.html</code></td>
+<td data-label="Contents">A page rendered at build time: its HTML has no field, so its type has none (<a href="/guide/static">Static files and static generation</a>)</td>
+<td data-label="How often you edit it">Replace it with your own</td>
 </tr>
 <tr>
 <td><code>src/pages/home/step.html</code></td>
@@ -137,15 +147,18 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 <td data-label="How often you edit it">Never (add text of your own outside the two comment lines around the notes)</td>
 </tr>
 </tbody>
-</table></div><p><code>src/manifest.rs</code> says: "At <code>/</code>, build the page with the <code>home.rs</code> function <code>load</code>, and cache it until the next deploy." <code>.layout(layout)</code> puts the page's HTML into the shared layout.</p><x-code class="doc-code" data-file="src/manifest.rs"><span class="doc-file">src/manifest.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">app</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">App</span><span class="w"> </span><span class="p">{</span>
+</table></div><p><code>src/manifest.rs</code> says: "At <code>/</code>, build the page with the <code>home.rs</code> function <code>load</code>, and cache it until the next deploy." <code>.layout(layout)</code> puts the page's HTML into the shared layout. The second page, <code>/about</code>, is rendered when the site is built: <code>hermet build</code> writes its HTML to a file, and the Worker does not run for it.</p><x-code class="doc-code" data-file="src/manifest.rs"><span class="doc-file">src/manifest.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">app</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">App</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="n">App</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">hermet</span><span class="p">::</span><span class="n">generated</span><span class="o">!</span><span class="p">())</span>
+<span class="w">        </span><span class="c1">// Rendered on request (SSR), and cached until the next deploy</span>
 <span class="w">        </span><span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="s">"/"</span><span class="p">,</span><span class="w"> </span><span class="n">PageBody</span><span class="p">::</span><span class="n">bundled</span><span class="p">(</span><span class="n">home</span><span class="p">::</span><span class="n">load</span><span class="p">).</span><span class="n">layout</span><span class="p">(</span><span class="n">layout</span><span class="p">)).</span><span class="n">until_deploy</span><span class="p">())</span>
-<span class="p">}</span></code></pre></x-code><p>You write the Cloudflare configuration as ordinary Rust, in <code>cloudflare.rs</code> at the top of the site folder. This example sets the Worker name and the compatibility date. The compatibility date says which point in time of Cloudflare Workers' behavior the site uses. A set of settings that you switch between is called a <strong>mode</strong>. The new site has one, <code>default</code>. <code>hermet build</code> and <code>hermet deploy</code> use it when you leave out <code>--mode</code>.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">use</span><span class="w"> </span><span class="n">hermet_config</span><span class="p">::</span><span class="o">*</span><span class="p">;</span>
+<span class="w">        </span><span class="c1">// Rendered at build time (prerender), and served as a file</span>
+<span class="w">        </span><span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="s">"/about"</span><span class="p">,</span><span class="w"> </span><span class="n">PageBody</span><span class="p">::</span><span class="n">bundled</span><span class="p">(</span><span class="n">about</span><span class="p">::</span><span class="n">load</span><span class="p">).</span><span class="n">layout</span><span class="p">(</span><span class="n">layout</span><span class="p">)).</span><span class="n">prerender</span><span class="p">(</span><span class="n">about</span><span class="p">::</span><span class="n">paths</span><span class="p">))</span>
+<span class="p">}</span></code></pre></x-code><p>You write the Cloudflare configuration as ordinary Rust, in <code>cloudflare.rs</code> at the top of the site folder. This example sets the Worker name and the compatibility date, and <code>Build::prerender()</code> turns on rendering at build time for the pages that the manifest declares with <code>.prerender(…)</code>. The compatibility date says which point in time of Cloudflare Workers' behavior the site uses. A set of settings that you switch between is called a <strong>mode</strong>. The new site has one, <code>default</code>. <code>hermet build</code> and <code>hermet deploy</code> use it when you leave out <code>--mode</code>.</p><x-code class="doc-code" data-file="cloudflare.rs"><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">use</span><span class="w"> </span><span class="n">hermet_config</span><span class="p">::</span><span class="o">*</span><span class="p">;</span>
 
 <span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">site</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Site</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="n">Site</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">default</span><span class="p">)</span>
 <span class="p">}</span>
 
 <span class="k">fn</span><span class="w"> </span><span class="nf">default</span><span class="p">(</span><span class="n">_</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Ctx</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Config</span><span class="p">,</span><span class="w"> </span><span class="n">ConfigError</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="n">Config</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">worker</span><span class="p">(</span><span class="n">Worker</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"my-site"</span><span class="p">).</span><span class="n">compatibility_date</span><span class="p">(</span><span class="s">"2026-11-13"</span><span class="p">)))</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="n">Config</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">build</span><span class="p">(</span><span class="n">Build</span><span class="p">::</span><span class="n">prerender</span><span class="p">()).</span><span class="n">worker</span><span class="p">(</span><span class="n">Worker</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"my-site"</span><span class="p">).</span><span class="n">compatibility_date</span><span class="p">(</span><span class="s">"2026-11-13"</span><span class="p">)))</span>
 <span class="p">}</span></code></pre></x-code>
