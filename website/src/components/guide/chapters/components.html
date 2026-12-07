@@ -1,0 +1,169 @@
+<!-- Getting started: Writing a component (/guide/components). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>A component is a piece of HTML with a name of its own: a badge, a card, one row of a list. It is usually the first thing a site writes after its first page. This chapter writes a <strong>plain component</strong>, one that has no JavaScript and shows nothing per user, and puts it into a page.</p><p>The first four steps add a badge to the site that <code>hermet new</code> made in <a href="/guide/first">Your first site</a>. You can copy them as they are. After that, the chapter shows the same badge in the shop sample, in a list and beside a branch.</p><ol class="doc-steps">
+<li>Write the component's HTML.</li>
+<li>Write its type in Rust, and bind the two with <code>hermet::template!</code>.</li>
+<li>Give the page's template a field for the component.</li>
+<li>Fill that field in the page's Load with <code>Markup::of</code>.</li>
+</ol><h2 id="html">Write the HTML</h2><p>Create the folder <code>src/components/</code> and an HTML file in it. A component's file is a fragment: it has only the elements that the component shows, without <code>&lt;head&gt;</code> or <code>&lt;body&gt;</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/badge.html</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">span</span> <span class="na">class</span><span class="o">=</span><span class="s">&#34;badge&#34;</span> <span class="na">data-kind</span><span class="o">=</span><span class="s">&#34;&#123;kind}&#34;</span><span class="p">&gt;</span>&#123;label}<span class="p">&lt;/</span><span class="nt">span</span><span class="p">&gt;</span>
+</code></pre></x-code><ul>
+<li><code>&#123;kind}</code> and <code>&#123;label}</code> are fields: the places where values go. A value is escaped to fit the place it goes into, so a <code>&lt;</code> in a label is shown as text.</li>
+<li>A field goes into element content or into a quoted attribute value. The other rules are in <a href="/guide/pages#template-rules">Template rules</a>. If you break one, the build stops and says where.</li>
+<li>The kind of the badge is an attribute (<code>data-kind</code>), so that the CSS can select on it: <code>.badge[data-kind=&quot;new&quot;]</code>.</li>
+</ul><h2 id="type">Write its type and bind it</h2><p>The type has one field for each field of the HTML, with the same name. <code>hermet::template!</code> binds the type to the file. The path starts at <code>src/</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/mod.rs (a new file)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">struct</span> <span class="nc">Badge</span> <span class="p">{</span>
+    <span class="k">pub</span> <span class="n">kind</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span>
+    <span class="k">pub</span> <span class="n">label</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span>
+<span class="p">}</span>
+<span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">Badge</span><span class="p">,</span> <span class="s">&#34;components/badge.html&#34;</span><span class="p">);</span>
+</code></pre></x-code><p>The folder is new, so name it in <code>src/lib.rs</code>, beside the two lines that are there:</p><x-code class="doc-code" data-file><span class="doc-file">src/lib.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">mod</span> <span class="nn">components</span><span class="p">;</span>
+<span class="k">mod</span> <span class="nn">manifest</span><span class="p">;</span>
+<span class="k">mod</span> <span class="nn">pages</span><span class="p">;</span>
+</code></pre></x-code><ul>
+<li>The type of a field decides what can go there. Text (<code>String</code>, <code>&amp;str</code>) and numbers go into content and into attributes. <code>href</code> and <code>src</code> take only a <code>Url</code>. Another component goes into content as <code>Markup</code> (see below). Convert a type of your own to a <code>String</code> or a number first.</li>
+<li>The binding is checked when the site is compiled. If the HTML has a field that the type does not have, compilation stops.</li>
+<li>A component that takes no value is a type without fields: <code>struct SoldOut;</code>.</li>
+<li>The fields are <code>pub</code> because the page, which is in another file, fills them.</li>
+<li>A small component needs no <code>.rs</code> of its own. Write its type in <code>src/components/mod.rs</code>, or in the <code>.rs</code> of the one page that uses it.</li>
+</ul><h2 id="place">Put it into the page: Markup::of</h2><p>The page's template gets a field where the component goes. The page's type gets a field of the type <code>Markup</code>, and Load fills it with <code>Markup::of</code>, which renders one component.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/home.html (the line that showed the message)</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;</span>&#123;badge} &#123;message}<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
+</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/pages/home.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">use</span> <span class="n">hermet</span>::<span class="p">{</span><span class="n">Markup</span><span class="p">,</span> <span class="nb">Result</span><span class="p">};</span>
+
+<span class="k">use</span> <span class="k">crate</span>::<span class="n">components</span>::<span class="n">Badge</span><span class="p">;</span>
+
+<span class="k">pub</span> <span class="k">struct</span> <span class="nc">HomeView</span> <span class="p">{</span>
+    <span class="n">badge</span>: <span class="nc">Markup</span><span class="p">,</span>
+    <span class="n">message</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span>
+<span class="p">}</span>
+<span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">HomeView</span><span class="p">,</span> <span class="s">&#34;pages/home.html&#34;</span><span class="p">);</span>
+
+<span class="k">pub</span> <span class="k">async</span> <span class="k">fn</span> <span class="nf">load</span><span class="p">()</span> -&gt; <span class="nb">Result</span><span class="o">&lt;</span><span class="nc">HomeView</span><span class="o">&gt;</span> <span class="p">{</span>
+    <span class="nb">Ok</span><span class="p">(</span><span class="n">HomeView</span> <span class="p">{</span>
+        <span class="n">badge</span>: <span class="nc">Markup</span>::<span class="n">of</span><span class="p">(</span><span class="o">&amp;</span><span class="n">Badge</span> <span class="p">{</span> <span class="n">kind</span>: <span class="s">&#34;new&#34;</span><span class="p">,</span> <span class="n">label</span>: <span class="s">&#34;New&#34;</span> <span class="p">}),</span>
+        <span class="n">message</span>: <span class="s">&#34;Running on Hermet.&#34;</span><span class="p">,</span>
+    <span class="p">})</span>
+<span class="p">}</span>
+</code></pre></x-code><p>Run <code>hermet dev</code> and open the page: its HTML now has <code>&lt;span class=&quot;badge&quot; data-kind=&quot;new&quot;&gt;New&lt;/span&gt;</code> before the message.</p><p><code>Markup</code> is a fragment that a template has already rendered. The text that the template put into its fields was escaped when the fragment was rendered, so <code>Markup</code> goes into the page as it is, without a second pass. You cannot make <code>Markup</code> from a string: only rendering a template makes it. <code>Markup</code> goes into element content only: not into an attribute, a <code>&lt;title&gt;</code> or a <code>&lt;textarea&gt;</code>.</p><h2 id="each">A list: Markup::each</h2><p>From here the code is from the shop sample, where the badge stands beside a product's name (&quot;New&quot;, &quot;Sold out&quot;). A product has no badge, one badge or two. <code>Markup::each</code> takes the items and renders them one after another. The function that makes the badges is in the same file as the type, so the fields of the shop's <code>Badge</code> are not <code>pub</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/mod.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">fn</span> <span class="nf">badges</span><span class="p">(</span><span class="n">p</span>: <span class="kp">&amp;</span><span class="k">crate</span>::<span class="nn">catalog</span>::<span class="nc">Product</span><span class="p">)</span> -&gt; <span class="nc">Markup</span> <span class="p">{</span>
+    <span class="kd">let</span> <span class="k">mut</span> <span class="n">list</span> <span class="o">=</span> <span class="nb">Vec</span>::<span class="n">new</span><span class="p">();</span>
+    <span class="k">if</span> <span class="n">p</span><span class="p">.</span><span class="n">new</span> <span class="p">{</span>
+        <span class="n">list</span><span class="p">.</span><span class="n">push</span><span class="p">(</span><span class="n">Badge</span> <span class="p">{</span> <span class="n">kind</span>: <span class="s">&#34;new&#34;</span><span class="p">,</span> <span class="n">label</span>: <span class="s">&#34;New&#34;</span> <span class="p">});</span>
+    <span class="p">}</span>
+    <span class="k">if</span> <span class="o">!</span><span class="n">p</span><span class="p">.</span><span class="n">in_stock</span> <span class="p">{</span>
+        <span class="n">list</span><span class="p">.</span><span class="n">push</span><span class="p">(</span><span class="n">Badge</span> <span class="p">{</span> <span class="n">kind</span>: <span class="s">&#34;soldout&#34;</span><span class="p">,</span> <span class="n">label</span>: <span class="s">&#34;Sold out&#34;</span> <span class="p">});</span>
+    <span class="p">}</span>
+    <span class="n">Markup</span>::<span class="n">each</span><span class="p">(</span><span class="n">list</span><span class="p">)</span>
+<span class="p">}</span>
+</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/pages/product.rs (in Load)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="kd">let</span> <span class="n">view</span> <span class="o">=</span> <span class="n">ProductView</span> <span class="p">{</span>
+    <span class="n">badges</span>: <span class="nc">badges</span><span class="p">(</span><span class="o">&amp;</span><span class="n">p</span><span class="p">),</span>
+    <span class="n">name</span>: <span class="nc">p</span><span class="p">.</span><span class="n">name</span><span class="p">,</span>
+    <span class="c1">// …
+</span><span class="p">};</span>
+</code></pre></x-code><p>The product page's template has <code>&lt;p&gt;&#123;badges}&lt;/p&gt;</code>, and its type has the field <code>badges: Markup</code>.</p><ul>
+<li>Templates have no <code>if</code> and no <code>for</code>. Which badges a product gets is decided here, in Rust.</li>
+<li><code>Markup::each</code> takes anything that Rust can iterate over: a <code>Vec</code>, an iterator (<code>products.map(|p| ProductRow { … })</code>), or an <code>Option</code>. An empty list renders nothing.</li>
+<li>&quot;Show it only when there is one&quot; is a list of none or one. The form of the min-form sample shows a field's error this way: <code>Markup::each(on_name.then_some(FieldError { id: &quot;name-error&quot;, message: reason }))</code>.</li>
+<li>The items of one list have one type. For a list that mixes two components, render each item with <code>Markup::of</code> and pass the results: <code>Markup::each</code> also takes <code>Markup</code> as an item. The incident list of the status sample does this.</li>
+</ul><h2 id="of">Choosing one of two components</h2><p>The product page shows the form to buy when the product is in stock, and a notice when it is not. This is a branch in Rust, and each side renders one component with <code>Markup::of</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/product.rs (in Load)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="c1">// Show the form only when in stock
+</span><span class="kd">let</span> <span class="n">buy</span> <span class="o">=</span> <span class="k">if</span> <span class="n">p</span><span class="p">.</span><span class="n">in_stock</span> <span class="p">{</span>
+    <span class="n">Markup</span>::<span class="n">of</span><span class="p">(</span><span class="o">&amp;</span><span class="n">BuyForm</span> <span class="p">{</span> <span class="n">id</span>: <span class="nc">p</span><span class="p">.</span><span class="n">id</span><span class="p">.</span><span class="n">clone</span><span class="p">(),</span> <span class="n">counter</span>: <span class="nc">Markup</span>::<span class="n">of</span><span class="p">(</span><span class="o">&amp;</span><span class="n">CounterView</span> <span class="p">{</span> <span class="n">label</span>: <span class="s">&#34;Quantity&#34;</span> <span class="p">})</span> <span class="p">})</span>
+<span class="p">}</span> <span class="k">else</span> <span class="p">{</span>
+    <span class="n">Markup</span>::<span class="n">of</span><span class="p">(</span><span class="o">&amp;</span><span class="n">SoldOut</span><span class="p">)</span>
+<span class="p">};</span>
+</code></pre></x-code><ul>
+<li>Both branches give <code>Markup</code>. So the page's template has one field, <code>&#123;buy}</code>, whichever component is shown.</li>
+<li>A component can hold another component. <code>BuyForm</code> has the field <code>counter: Markup</code>, and its HTML has <code>&#123;counter}</code>.</li>
+<li>To show nothing, use <code>Markup::empty()</code>.</li>
+</ul><h2 id="rows">A component inside a component: the rows of a list</h2><p>The product list renders one row for each product, and each row holds the badges of its product.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/product_list/row.html</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">li</span><span class="p">&gt;</span>
+  <span class="p">&lt;</span><span class="nt">a</span> <span class="na">class</span><span class="o">=</span><span class="s">&#34;name&#34;</span> <span class="na">href</span><span class="o">=</span><span class="s">&#34;&#123;url}&#34;</span><span class="p">&gt;</span>&#123;name}<span class="p">&lt;/</span><span class="nt">a</span><span class="p">&gt;</span>
+  <span class="p">&lt;</span><span class="nt">span</span><span class="p">&gt;</span>¥&#123;price}<span class="p">&lt;/</span><span class="nt">span</span><span class="p">&gt;</span>
+  <span class="p">&lt;</span><span class="nt">div</span><span class="p">&gt;</span>&#123;badges}<span class="p">&lt;/</span><span class="nt">div</span><span class="p">&gt;</span>
+<span class="p">&lt;/</span><span class="nt">li</span><span class="p">&gt;</span>
+<span class="p">&lt;</span><span class="nt">style</span><span class="p">&gt;</span>
+<span class="p">.</span><span class="nc">name</span> <span class="p">{</span> <span class="k">display</span><span class="p">:</span> <span class="kc">block</span><span class="p">;</span> <span class="k">font-weight</span><span class="p">:</span> <span class="mi">700</span><span class="p">;</span> <span class="p">}</span>
+<span class="p">&lt;/</span><span class="nt">style</span><span class="p">&gt;</span>
+</code></pre></x-code><x-code class="doc-code" data-file><span class="doc-file">src/pages/product_list.rs (excerpt)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="sd">/// One row of the list (pages/product_list/row.html: only this page renders it).
+</span><span class="k">struct</span> <span class="nc">ProductRow</span> <span class="p">{</span>
+    <span class="n">url</span>: <span class="nn">hermet</span>::<span class="nc">Url</span><span class="p">,</span>
+    <span class="n">name</span>: <span class="nb">String</span><span class="p">,</span>
+    <span class="n">price</span>: <span class="nb">String</span><span class="p">,</span>
+    <span class="n">badges</span>: <span class="nc">Markup</span><span class="p">,</span>
+<span class="p">}</span>
+<span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">ProductRow</span><span class="p">,</span> <span class="s">&#34;pages/product_list/row.html&#34;</span><span class="p">);</span>
+
+<span class="c1">// in Load
+</span><span class="kd">let</span> <span class="n">rows</span> <span class="o">=</span> <span class="n">Markup</span>::<span class="n">each</span><span class="p">(</span><span class="n">products</span><span class="p">.</span><span class="n">map</span><span class="p">(</span><span class="o">|</span><span class="n">p</span><span class="o">|</span> <span class="n">ProductRow</span> <span class="p">{</span>
+    <span class="n">url</span>: <span class="nc">Url</span>::<span class="n">local</span><span class="p">(</span><span class="o">&amp;</span><span class="fm">format!</span><span class="p">(</span><span class="s">&#34;/products/</span><span class="si">{}</span><span class="s">&#34;</span><span class="p">,</span> <span class="n">p</span><span class="p">.</span><span class="n">id</span><span class="p">)).</span><span class="n">expect</span><span class="p">(</span><span class="s">&#34;same-site path&#34;</span><span class="p">),</span>
+    <span class="n">price</span>: <span class="nc">catalog</span>::<span class="n">yen</span><span class="p">(</span><span class="n">p</span><span class="p">.</span><span class="n">price</span><span class="p">),</span>
+    <span class="n">badges</span>: <span class="nc">badges</span><span class="p">(</span><span class="o">&amp;</span><span class="n">p</span><span class="p">),</span>
+    <span class="n">name</span>: <span class="nc">p</span><span class="p">.</span><span class="n">name</span><span class="p">,</span>
+<span class="p">}));</span>
+</code></pre></x-code><p>The template of the list page has <code>&lt;ul class=&quot;products&quot;&gt;&#123;rows}&lt;/ul&gt;</code>. The link's <code>href</code> is a <code>Url</code>: <code>Url::local</code> accepts only a path on the same site.</p><h2 id="css">The component's CSS</h2><p>Write the CSS of a component in a <code>&lt;style&gt;</code> in the same file, as <code>row.html</code> above does.</p><ul>
+<li>The classes that the file's own <code>&lt;style&gt;</code> defines are renamed for that file (<code>name</code> becomes <code>name_1a2b3c</code>), in the CSS and in the <code>class</code> attributes of the file. <code>.name</code> in another file is another class.</li>
+<li>The CSS is in the page once, however many times the component is rendered.</li>
+<li>A rule starts with a class of the same file. Rules for elements (<code>li { … }</code>) and a class that two or more files use go in <code>src/global.css</code>, where classes keep their names. The badge is such a class: <code>badge.html</code> and the &quot;sold out&quot; notice of the product page both use <code>.badge</code>, so its rules are in <code>global.css</code>.</li>
+<li>For a kind or a state, use an attribute such as <code>data-kind</code> and select on it in the CSS. Do not add or remove a class from JavaScript: the build has renamed it.</li>
+</ul><p>The other rules are in <a href="/guide/pages#css">Styles (CSS)</a>.</p><h2 id="where">Where the file goes</h2><div class="doc-table"><table>
+<thead>
+<tr>
+<th>The component is used by</th>
+<th>Where</th>
+<th>Example in the shop sample</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>One page only</td>
+<td data-label="Where"><code>src/pages/&lt;page&gt;/</code></td>
+<td data-label="Example in the shop sample"><code>pages/product_list/row.html</code></td>
+</tr>
+<tr>
+<td>One component only</td>
+<td data-label="Where"><code>src/components/&lt;component&gt;/</code></td>
+<td data-label="Example in the shop sample"><code>components/cart_detail/row.html</code></td>
+</tr>
+<tr>
+<td>Several pages or components</td>
+<td data-label="Where">Directly in <code>src/components/</code></td>
+<td data-label="Example in the shop sample"><code>components/badge.html</code></td>
+</tr>
+</tbody>
+</table></div><p>A plain component is rendered into what calls it. When a page's Load calls it, it becomes part of the shared HTML, which is the same for everyone. When the function of a Server Island calls it, it becomes part of that Island's HTML. You can use one component from both: in the shop, two Server Islands list products with <code>components/product_link.html</code>. More about the folders is in <a href="/guide/pages#small-parts">Where small parts go</a>.</p><h2 id="not-taken">What Markup::of and Markup::each do not take</h2><ul>
+<li><strong>A template with a Server Island placeholder (<code>data-island</code>).</strong> A placeholder belongs to the template of a page or of a layout, which wires it in <code>islands { … }</code>. Embedded through <code>Markup</code>, it would lose that wiring, and nothing would fill it.</li>
+<li><strong>A whole document</strong> (a template with <code>&lt;head&gt;</code> and <code>&lt;body&gt;</code>). A whole document is a page, and a page is never embedded.</li>
+</ul><p>Compilation stops at the call, with the name of the type:</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">error[E0277]: `ProductView` has Server Island placeholders (data-island), or is a whole document: it is not embedded in another template (`Markup::of`, `Markup::each`) or returned by a Server Island
+</code></pre></x-code><p>To put a page's view into the site's layout, use <code>.layout(layout)</code> on the page (see <a href="/guide/pages#layout">A shared layout</a>).</p><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> reads the HTML and the CSS without compiling the site. <code>hermet check --full</code> and <code>hermet build</code> also compile it.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Mistake</th>
+<th>Found by</th>
+<th>Message</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The HTML has a field that the type does not have (<code>&#123;labl}</code>)</td>
+<td data-label="Found by">The compiler</td>
+<td data-label="Message"><code>error[E0609]: no field `labl` on type `&amp;Badge`</code>, at the <code>hermet::template!</code> line of the type</td>
+</tr>
+<tr>
+<td>A <code>String</code> where <code>href</code> needs a <code>Url</code></td>
+<td data-label="Found by">The compiler</td>
+<td data-label="Message"><code>error[E0308]: mismatched types</code> with <code>expected `&amp;Url`, found `&amp;String`</code>, at the <code>hermet::template!</code> line of the type</td>
+</tr>
+<tr>
+<td>A <code>&lt;script&gt;</code> in a page's HTML</td>
+<td data-label="Found by"><code>hermet check</code></td>
+<td data-label="Message"><code>error [html.script_outside_client] src/pages/about.html: &lt;script&gt; is not allowed in a file under src/pages/. Put the JS in a file under src/components/ (a custom element), and use that element in the page</code></td>
+</tr>
+<tr>
+<td>Two <code>&lt;script&gt;</code> in one component</td>
+<td data-label="Found by"><code>hermet check</code></td>
+<td data-label="Message"><code>error [html.client_many_scripts] src/components/buy.html: only one &lt;script&gt; is allowed</code></td>
+</tr>
+<tr>
+<td>A CSS rule that does not start with a class of the same file (<code>li { … }</code>)</td>
+<td data-label="Found by"><code>hermet check</code></td>
+<td data-label="Message"><code>error [css.invalid] src: pages/product_list/row.html:8: selector &quot;li&quot;: no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)</code></td>
+</tr>
+</tbody>
+</table></div><p>More symptoms and their fixes are in <a href="/guide/trouble">Troubleshooting</a>.</p><h2 id="more">When a component becomes something else</h2><ul>
+<li><strong>It needs behavior in the browser.</strong> Two things make it a Client Island. First, its file is in <code>src/components/</code>: a <code>&lt;script&gt;</code> is not allowed in a file under <code>src/pages/</code>, so move a part such as <code>pages/product_list/row.html</code> there, and change the path in its <code>hermet::template!</code> line. Second, its HTML renders a custom element (<code>&lt;x-buy&gt;</code>), and one <code>&lt;script type=&quot;module&quot;&gt;</code> in the same file registers that element with <code>customElements.define</code>. You still put it into the page with <code>Markup::of</code>: <code>BuyForm</code> above is one. See <a href="/guide/client">Components that run in the browser</a>.</li>
+<li><strong>It shows content per user.</strong> The template of the page gets a placeholder (<code>data-island=&quot;cart&quot;</code>), and the type of the page wires a function to it in <code>islands { … }</code>. That function receives who is viewing and returns the HTML, usually a plain component rendered with <code>Markup::of</code>. This is a Server Island. See <a href="/guide/server">Showing per-user content</a>.</li>
+</ul>

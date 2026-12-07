@@ -22,7 +22,7 @@ struct Chapter {
 
 const GROUPS: [&str; 3] = ["The big picture", "Hands-on", "When you need it"];
 
-const CHAPTERS: [Chapter; 17] = [
+const CHAPTERS: [Chapter; 18] = [
     Chapter { slug: "about", nav: "About this guide", title: "About this guide", summary: "Who the guide is for, what it assumes, where the library comes from, and the order to read the chapters in.", group: 0, body: || Markup::of(&guide::About) },
     Chapter { slug: "what", nav: "What Hermet is", title: "What Hermet is", summary: "What a Worker is, and how Hermet treats the three kinds of content on a page: shared HTML, content per user, and behavior in the browser.", group: 0, body: || Markup::of(&guide::What) },
     Chapter { slug: "how", nav: "How it works", title: "How it works", summary: "The path of one request, step by step: the Gate, the Renderer and its cache, and how a Server Island is added to the cached page.", group: 0, body: || Markup::of(&guide::How) },
@@ -30,6 +30,7 @@ const CHAPTERS: [Chapter; 17] = [
     Chapter { slug: "setup", nav: "What you need", title: "What you need", summary: "The tools to install (Rust with the wasm32-unknown-unknown target, the hermet command), when each is needed, and how long the first run takes.", group: 1, body: || Markup::of(&guide::Setup) },
     Chapter { slug: "first", nav: "Your first site", title: "Your first site", summary: "Create a one-page site with `hermet new`, build it, view it locally or on Cloudflare, change one sentence, and read the generated files.", group: 1, body: || Markup::of(&guide::First) },
     Chapter { slug: "pages", nav: "Writing pages", title: "Writing pages", summary: "Add a page: the template, its Rust type and its Load function, the route in the manifest, where files go, choosing the cache, shared data, template rules, layouts and CSS.", group: 2, body: || Markup::of(&guide::Pages) },
+    Chapter { slug: "components", nav: "Writing a component", title: "Writing a component", summary: "Write a plain component (a badge, a row of a list) and put it into a page: its HTML, its Rust type and `hermet::template!`, `Markup::each` for a list and `Markup::of` for one, its CSS, where the file goes, what the build stops, and what turns it into a Client Island or a Server Island.", group: 2, body: || Markup::of(&guide::Components) },
     Chapter { slug: "server", nav: "Server Islands", title: "Showing per-user content", summary: "Show content that differs per user (a cart, a signed-in name) inside a cached page: the placeholder in the HTML and the function that renders it.", group: 2, body: || Markup::of(&guide::Server) },
     Chapter { slug: "client", nav: "Client Islands", title: "Components that run in the browser", summary: "Add behavior in the browser with a Custom Element: how to write one, how its JavaScript is served, using a library, loading the JavaScript only where or when it is needed, and the rules for the JavaScript.", group: 2, body: || Markup::of(&guide::Client) },
     Chapter { slug: "forms", nav: "Forms and APIs", title: "Forms, APIs, and cache purge", summary: "Receive a form (303 redirect, or the page again with 422), write GET and POST JSON APIs, purge cached pages after data changes, send email, and limit requests.", group: 2, body: || Markup::of(&guide::Forms) },

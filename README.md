@@ -12,7 +12,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
-- [Writing a site](#writing-a-site): pages, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -599,6 +599,44 @@ pub async fn load() -> Result<HomeView> {
 - **Return value**: `Result<View>`, or `Result<Option<View>>` where `None` is a 404.
 - **The view must be a whole document.** `hermet::template!` marks a template that has `<head>…</head>` and then `<body>` (outside comments, `<template>`, `<style>`, `<script>` and attribute values) as a `DocumentTemplate`, and choosing the cache (`.cache()`, `.until_deploy()`, `.prerender()`) asks for one. A fragment meant for a shared layout, or a `load` that returns `Markup`, does not compile: put that page in the layout with a `PageBody` (`framed(PageBody::new(load))` in the samples, which uses `.layout`). This is decided by the template alone, so it holds on a site with no JS or CSS too.
 - **Server Islands** come with the view: its template's `islands { … }` (the product page above), never the manifest. A template with placeholders must have the block (there is no other way to register a Server Island, since 2026-11-27).
+
+### Writing a component
+
+A plain component (a badge, a card, one row of a list) is an HTML file, a Rust type bound to it, and a `Markup` field in what uses it. From the shop sample:
+
+```html
+<!-- src/components/badge.html -->
+<span class="badge" data-kind="{kind}">{label}</span>
+```
+
+```rust
+// src/components/mod.rs
+pub struct Badge {
+    kind: &'static str,
+    label: &'static str,
+}
+hermet::template!(Badge, "components/badge.html");
+
+pub fn badges(p: &crate::catalog::Product) -> Markup {
+    let mut list = Vec::new();
+    if p.new {
+        list.push(Badge { kind: "new", label: "New" });
+    }
+    if !p.in_stock {
+        list.push(Badge { kind: "soldout", label: "Sold out" });
+    }
+    Markup::each(list)   // none, one or two
+}
+
+// src/pages/product.rs: the view has `badges: Markup` and `buy: Markup`, and product.html has {badges} and {buy}
+let buy = if p.in_stock { Markup::of(&BuyForm { … }) } else { Markup::of(&SoldOut) };
+```
+
+- `Markup` is a fragment that a template has rendered: the text in its fields was escaped then, and it goes into the page without a second pass. `Markup::each` renders a list: a `Vec`, an iterator, or an `Option` for "none or one". `Markup::of` renders one component. Neither takes a template with a `data-island` placeholder, or a whole document (see [Templates](#templates)).
+- The component's CSS goes in a `<style>` in the same file (see [Styles (CSS)](#styles-css)). Where the file goes is under "Where a part lives" in [Writing a site](#writing-a-site).
+- A component becomes a [Client Island](#client-islands) when its file is in `src/components/` (a `<script>` is not allowed under `src/pages/`), its HTML renders a custom element, and one `<script type="module">` in the same file registers that element with `customElements.define`. It still goes into the page with `Markup::of`, as `BuyForm` above.
+- A function wired in a template's `islands { … }` makes a [Server Island](#server-islands), and that function usually returns a plain component rendered with `Markup::of`.
+- The guide goes through this step by step, with the messages the build prints for the usual mistakes: [Writing a component](https://hermet.build/guide/components).
 
 ### Templates
 
