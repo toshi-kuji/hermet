@@ -88,7 +88,7 @@ jobs:
       TYPED: ${{ inputs.version }}
       NOTES: ${{ inputs.notes }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # The checks before the tag are the script's (.github/scripts/release-checks.sh): the same ones run on a pull
@@ -150,7 +150,7 @@ jobs:
     env:
       VERSION: ${{ needs.release.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       # One crate at a time, in the order they need each other. For each: its package is built against what is on

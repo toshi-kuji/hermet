@@ -1,0 +1,45 @@
+name: Action pins
+
+# Every action from outside is named by a full commit SHA in the workflows, the composite action and the examples of
+# docs/ci-examples (.github/scripts/check-action-pins.rb says why and how to move a pin).
+#
+# It is a workflow of its own because CI (ci.yml) does not start for a pull request that changes only workflows, and
+# that is the kind of pull request that changes a pin. The check needs Ruby (on the runner) and builds nothing.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+      - ".github/scripts/check-action-pins.rb"
+      - ".github/scripts/check-action-pins.test.sh"
+      - "docs/ci-examples/**"
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+      - ".github/scripts/check-action-pins.rb"
+      - ".github/scripts/check-action-pins.test.sh"
+      - "docs/ci-examples/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # As in ci.yml: a run started by hand, and a re-run of an older one, get a group of their own, so that neither cancels
+  # the run of the newest commit.
+  group: action-pins-${{ github.event_name }}-${{ github.ref }}${{ (github.event_name == 'workflow_dispatch' || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  pins:
+    name: Actions from outside are pinned to a commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: The check on files written for it (.github/scripts/check-action-pins.test.sh)
+        run: bash .github/scripts/check-action-pins.test.sh
+      - name: Every uses of an action from outside names a commit (.github/scripts/check-action-pins.rb)
+        run: ruby .github/scripts/check-action-pins.rb

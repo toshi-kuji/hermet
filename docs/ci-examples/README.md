@@ -9,6 +9,15 @@ there with `hermet deploy --no-build`: neither Node.js nor Wrangler is used. To 
 secrets it reads (`CLOUDFLARE_API_TOKEN`, and the account in `CLOUDFLARE_ACCOUNT_ID` or in `cloudflare.rs`). They use
 the composite action `.github/actions/hermet-tools` of this repository to install Rust and `hermet`.
 
+Every action from outside (`actions/checkout` and the like) is named by a full commit SHA, with its version in a
+comment beside it: a tag can be moved to other code, a commit cannot. Keep that form when you copy one
+(`.github/scripts/check-action-pins.rb` checks it here, and says how to move a pin).
+
+In this repository Dependabot moves the pins of the workflows once a week (`.github/dependabot.yml`). It does not read
+this folder, so the examples are moved by hand to the same commits in that pull request (the check stays red until
+they are the same). In your repository, the same
+`dependabot.yml` keeps the copied workflow up to date.
+
 | File | Site |
 |---|---|
 | `deploy-min-form.yml` | `examples/min-form`: the smallest one |
