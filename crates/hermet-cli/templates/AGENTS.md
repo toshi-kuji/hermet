@@ -22,10 +22,10 @@ the points that differ.
 - Behavior in the browser is a Client Island: an HTML file in `src/components/`
   with one `<script type="module">`. Do not make the browser parse a string as
   HTML there (`innerHTML`).
-- `hermet::template!` works in any Rust file. Recommended: put the type of a
-  part that one page uses in that page's Rust file (its HTML goes in
-  `src/pages/<page>/`), and the type of a shared component or a Client
-  Island in `src/components/mod.rs` (its HTML goes in `src/components/`).
+- A component without logic needs no Rust file of its own. Put its type and
+  `hermet::template!` line in the Rust file of the page that uses it (its
+  HTML in `src/pages/<page>/`), or, when several pages use it or it is a
+  Client Island, in `src/components/mod.rs` (its HTML in `src/components/`).
 - Forms and APIs are registered in the manifest (`.form(…)`, `.api(…)`). The
   path of a form or of a POST API is fixed: send an ID in the body.
 - The Cloudflare configuration is `cloudflare.rs`. Do not add `wrangler.toml`:
