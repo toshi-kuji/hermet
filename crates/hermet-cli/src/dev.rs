@@ -809,7 +809,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::from(1));
     }
     if watching {
-        lock_written_by_build(&mut seen, &snapshot(&roots));
+        lock_written_by_build(&mut seen, &snapshot(&roots), &build_lock(&site.dir));
     }
     // Told to stop (a signal, on Linux and macOS): that is how hermet dev is meant to end, so the status is 0 whichever
     // is seen first, the signal or workerd ending because of it. Otherwise workerd's own end decides
@@ -874,7 +874,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             println!("  {}. Waiting for the next change", if live.is_some() { "The version from before is still served" } else { "Nothing is served now" });
         }
         let after = snapshot(&roots);
-        lock_written_by_build(&mut seen, &after);
+        lock_written_by_build(&mut seen, &after, &build_lock(&site.dir));
         if after != seen && outcome == Launched::Same {
             same_again += 1;
             if same_again >= 3 {
@@ -988,17 +988,31 @@ fn snapshot(roots: &[PathBuf]) -> BTreeMap<PathBuf, (Option<std::time::SystemTim
     found
 }
 
-/// A `Cargo.lock` that a build wrote is not a change to build. Cargo writes the file for a site that has none (a new
+/// The `Cargo.lock` a build of the site in `dir` is made with: the one of the site's Cargo workspace. That is the site
+/// folder when its `Cargo.toml` has a `[workspace]` (as `hermet new` writes it) or no folder above it has one, and
+/// otherwise the nearest folder above whose `Cargo.toml` has a `[workspace]`. Read from the files, without running
+/// Cargo: the watcher asks after every build.
+fn build_lock(dir: &Path) -> PathBuf {
+    let dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let workspace = |folder: &Path| fs::read_to_string(folder.join("Cargo.toml")).is_ok_and(|text| text.lines().any(|line| line.trim() == "[workspace]"));
+    let root = dir.ancestors().find(|folder| workspace(folder)).unwrap_or(&dir);
+    root.join("Cargo.lock")
+}
+
+/// The `Cargo.lock` that a build wrote is not a change to build. Cargo writes the file for a site that has none (a new
 /// site), and brings it in step when `Cargo.toml` changed (after `hermet update`, or a dependency added): the lock file
-/// as it is after the build is the one that build was made with. So a lock file that is new or changed between the look
-/// before a build (`seen`) and the look after it (`after`) is taken as seen. Without this, the first `hermet dev` of a
-/// new site built twice.
+/// as it is after the build is the one that build was made with. So when `lock` (the site's own, [`build_lock`]) is new
+/// or changed between the look before a build (`seen`) and the look after it (`after`), it is taken as seen. Without
+/// this, the first `hermet dev` of a new site built twice.
 ///
-/// A lock file the owner changes while nothing is being built is compared as any file, and built (`cargo update`). One
-/// changed by hand during a build is not told apart from Cargo's own writing, and waits for the next change.
-fn lock_written_by_build(seen: &mut BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>, after: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>) {
+/// Only that one file: a `Cargo.lock` elsewhere in what is watched (another workspace under the site folder, a
+/// `--watch` path) is not one this build wrote, and a change to it during the build is built next, as for any file.
+/// The site's lock file changed while nothing is being built is compared as any file too, and built (`cargo update`).
+/// Changed by hand during a build, it is not told apart from Cargo's own writing, and waits for the next change.
+fn lock_written_by_build(seen: &mut BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>, after: &BTreeMap<PathBuf, (Option<std::time::SystemTime>, u64)>, lock: &Path) {
     for (path, state) in after {
-        if path.file_name().is_some_and(|name| name == "Cargo.lock") && seen.get(path) != Some(state) {
+        // Compared by the real path: a root may be spelled another way than the site folder (`.`, a link, --watch)
+        if path.file_name().is_some_and(|name| name == "Cargo.lock") && seen.get(path) != Some(state) && fs::canonicalize(path).is_ok_and(|real| real == lock) {
             seen.insert(path.clone(), *state);
         }
     }
@@ -1341,31 +1355,44 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hermet-dev-lock-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("src")).unwrap();
-        fs::write(root.join("Cargo.toml"), "[package]\n").unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\n\n[workspace]\n").unwrap();
         fs::write(root.join("src/lib.rs"), "").unwrap();
+        assert_eq!(build_lock(&root), fs::canonicalize(&root).unwrap().join("Cargo.lock"));
         // A site without a lock file: the build writes it, and the owner saves a file meanwhile
         let mut seen = snapshot(&[root.clone()]);
         fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
         fs::write(root.join("src/new.rs"), "").unwrap();
         let after = snapshot(&[root.clone()]);
-        lock_written_by_build(&mut seen, &after);
+        lock_written_by_build(&mut seen, &after, &build_lock(&root));
         assert_eq!(changed_between(&seen, &after), [root.join("src/new.rs")]);
         // A lock file that was there, brought in step by the build (another size): not a change either
         let mut seen = after;
         fs::write(root.join("Cargo.lock"), "version = 4\n# in step with Cargo.toml\n").unwrap();
         let after = snapshot(&[root.clone()]);
-        lock_written_by_build(&mut seen, &after);
+        lock_written_by_build(&mut seen, &after, &build_lock(&root));
         assert!(changed_between(&seen, &after).is_empty());
         // While nothing is built, the lock file changes (cargo update): the watcher compares it as any file
         fs::write(root.join("Cargo.lock"), "version = 4\n# updated\n").unwrap();
         assert_eq!(changed_between(&seen, &snapshot(&[root.clone()])), [root.join("Cargo.lock")]);
-        // A lock file of another package under the site folder is the same case
-        fs::create_dir_all(root.join("render")).unwrap();
-        let mut seen = snapshot(&[root.clone()]);
-        fs::write(root.join("render/Cargo.lock"), "version = 4\n").unwrap();
-        let after = snapshot(&[root.clone()]);
-        lock_written_by_build(&mut seen, &after);
-        assert!(changed_between(&seen, &after).is_empty());
+        // A lock file that is not the site's (another workspace under the site folder, or under a --watch path) was not
+        // written by this build: changed during it, it stays a change to build
+        let other = std::env::temp_dir().join(format!("hermet-dev-lock-other-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&other);
+        fs::create_dir_all(&other).unwrap();
+        fs::create_dir_all(root.join("tools")).unwrap();
+        fs::write(root.join("tools/Cargo.toml"), "[package]\n\n[workspace]\n").unwrap();
+        let roots = [root.clone(), other.clone()];
+        let mut seen = snapshot(&roots);
+        fs::write(root.join("tools/Cargo.lock"), "version = 4\n").unwrap();
+        fs::write(other.join("Cargo.lock"), "version = 4\n").unwrap();
+        let after = snapshot(&roots);
+        lock_written_by_build(&mut seen, &after, &build_lock(&root));
+        assert_eq!(changed_between(&seen, &after), [root.join("tools/Cargo.lock"), other.join("Cargo.lock")]);
+        // A site that is a member of a workspace above it: the build's lock file is that workspace's, not one in the site
+        fs::create_dir_all(root.join("sites/blog")).unwrap();
+        fs::write(root.join("sites/blog/Cargo.toml"), "[package]\n").unwrap();
+        assert_eq!(build_lock(&root.join("sites/blog")), fs::canonicalize(&root).unwrap().join("Cargo.lock"));
+        let _ = fs::remove_dir_all(&other);
         let _ = fs::remove_dir_all(&root);
     }
 
