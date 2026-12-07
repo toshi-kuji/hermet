@@ -22,6 +22,10 @@ the points that differ.
 - Behavior in the browser is a Client Island: an HTML file in `src/components/`
   with one `<script type="module">`. Do not make the browser parse a string as
   HTML there (`innerHTML`).
+- A component that only fills values gets no Rust file of its own. Its type
+  and its `hermet::template!` line go in the file of its owner: the page's
+  file when one page uses it (its HTML in `src/pages/<page>/`), and
+  `src/components/mod.rs` when several do (its HTML in `src/components/`).
 - Forms and APIs are registered in the manifest (`.form(…)`, `.api(…)`). The
   path of a form or of a POST API is fixed: send an ID in the body.
 - The Cloudflare configuration is `cloudflare.rs`. Do not add `wrangler.toml`:
