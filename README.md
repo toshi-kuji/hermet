@@ -602,39 +602,49 @@ pub async fn load() -> Result<HomeView> {
 
 ### Writing a component
 
-A plain component (a badge, a card, one row of a list) is an HTML file, a Rust type bound to it, and a `Markup` field in what uses it. From the shop sample:
+A plain component (a badge, a card, one row of a list) is an HTML file, a Rust type bound to it, and a `Markup` field in what uses it. Added to the site that `hermet new` makes:
 
 ```html
-<!-- src/components/badge.html -->
+<!-- src/components/badge.html (a new file) -->
 <span class="badge" data-kind="{kind}">{label}</span>
+
+<!-- src/pages/home.html: the line that showed the message -->
+<p>{badge} {message}</p>
 ```
 
 ```rust
-// src/components/mod.rs
+// src/components/mod.rs (a new file; add `mod components;` to src/lib.rs)
 pub struct Badge {
-    kind: &'static str,
-    label: &'static str,
+    pub kind: &'static str,
+    pub label: &'static str,
 }
 hermet::template!(Badge, "components/badge.html");
-
-pub fn badges(p: &crate::catalog::Product) -> Markup {
-    let mut list = Vec::new();
-    if p.new {
-        list.push(Badge { kind: "new", label: "New" });
-    }
-    if !p.in_stock {
-        list.push(Badge { kind: "soldout", label: "Sold out" });
-    }
-    Markup::each(list)   // none, one or two
-}
-
-// src/pages/product.rs: the view has `badges: Markup` and `buy: Markup`, and product.html has {badges} and {buy}
-let buy = if p.in_stock { Markup::of(&BuyForm { … }) } else { Markup::of(&SoldOut) };
 ```
 
+```rust
+// src/pages/home.rs
+use hermet::{Markup, Result};
+
+use crate::components::Badge;
+
+pub struct HomeView {
+    badge: Markup,
+    message: &'static str,
+}
+hermet::template!(HomeView, "pages/home.html");
+
+pub async fn load() -> Result<HomeView> {
+    Ok(HomeView {
+        badge: Markup::of(&Badge { kind: "new", label: "New" }),
+        message: "Running on Hermet.",
+    })
+}
+```
+
+- The page's Load makes the component's `Markup` and puts it in a field of the page's type. A list is the same with `Markup::each` in Load (`rows: Markup::each(items.map(|item| Row { … }))`), and a choice is an `if` or a `match` in Load with `Markup::of` on each side. The guide has a whole `home.rs` for each.
 - `Markup` is a fragment that a template has rendered: the text in its fields was escaped then, and it goes into the page without a second pass. `Markup::each` renders a list: a `Vec`, an iterator, or an `Option` for "none or one". `Markup::of` renders one component. Neither takes a template with a `data-island` placeholder, or a whole document (see [Templates](#templates)).
 - The component's CSS goes in a `<style>` in the same file (see [Styles (CSS)](#styles-css)). Where the file goes is under "Where a part lives" in [Writing a site](#writing-a-site).
-- A component becomes a [Client Island](#client-islands) when its file is in `src/components/` (a `<script>` is not allowed under `src/pages/`), its HTML renders a custom element, and one `<script type="module">` in the same file registers that element with `customElements.define`. It still goes into the page with `Markup::of`, as `BuyForm` above.
+- A component becomes a [Client Island](#client-islands) when its file is in `src/components/` (a `<script>` is not allowed under `src/pages/`), its HTML renders a custom element, and one `<script type="module">` in the same file registers that element with `customElements.define`. It still goes into the page with `Markup::of`, as `BuyForm` of the shop sample.
 - A function wired in a template's `islands { … }` makes a [Server Island](#server-islands), and that function usually returns a plain component rendered with `Markup::of`.
 - The guide goes through this step by step, with the messages the build prints for the usual mistakes: [Writing a component](https://hermet.build/guide/components).
 
