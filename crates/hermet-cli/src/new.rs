@@ -161,18 +161,38 @@ fn next_steps(dir: &str) -> Vec<String> {
 
 /// Project names are limited to what works both as a Worker name and a Rust package name: lowercase letters, digits, `-`.
 /// Length is capped at the workers.dev hostname limit (63 characters).
+///
+/// The name is also the name of the site's crate, which the render program names (`my_site::manifest::app` in
+/// `src/bin/render.rs`). A word Rust keeps for itself cannot be written there, and a crate with the name of one the site
+/// uses (`hermet`, `worker`, `std`) is two crates of one name to the compiler: such a site would not build.
 fn check_name(name: &str) -> Result<(), String> {
     let ok = !name.is_empty()
         && name.len() <= 63
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && name.starts_with(|c: char| c.is_ascii_lowercase())
         && !name.ends_with('-');
-    if ok {
-        Ok(())
-    } else {
-        Err(format!("the project name ({name}) must start with a lowercase letter, contain only lowercase letters, digits, and -, not end with -, and be at most 63 characters (it becomes the Worker name)"))
+    if !ok {
+        return Err(format!("the project name ({name}) must start with a lowercase letter, contain only lowercase letters, digits, and -, not end with -, and be at most 63 characters (it becomes the Worker name)"));
     }
+    let other = "Choose another name for the project. The Worker can still have this name: it is `Worker::new(…)` in cloudflare.rs, which you can change after the site is made";
+    if RUST_KEYWORDS.contains(&name) {
+        return Err(format!("the project name ({name}) is a word of the Rust language, and the name is also the name of the site's Rust crate. {other}"));
+    }
+    if USED_CRATES.contains(&name) {
+        return Err(format!("the project name ({name}) is the name of a crate the site uses, and the name is also the name of the site's Rust crate. {other}"));
+    }
+    Ok(())
 }
+
+/// The words of Rust (edition 2021) that cannot name a crate in a path: the keywords, and the words kept for later.
+const RUST_KEYWORDS: [&str; 50] = [
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+    "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final",
+    "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];
+
+/// The crates a new site's code names: a site's crate with one of these names does not compile.
+const USED_CRATES: [&str; 3] = ["hermet", "worker", "std"];
 
 const CARGO_TOML: &str = r#"[package]
 name = "{name}"
@@ -449,6 +469,24 @@ mod tests {
     }
 
     /// The project's name takes the place of the template's Worker name, and nothing of the template's name is left.
+    /// The name is the name of the site's crate too, and the render program names that crate: a word of Rust, or the
+    /// name of a crate the site uses, would make a site that does not build (found with `hermet new match` and
+    /// `hermet new worker`, whose render programs did not compile). Names that only hold such a word are fine.
+    #[test]
+    fn a_project_name_that_cannot_name_the_sites_crate_is_refused() {
+        for name in ["match", "type", "async", "dyn", "try", "self", "crate"] {
+            let e = super::check_name(name).unwrap_err();
+            assert!(e.contains(&format!("({name}) is a word of the Rust language")) && e.contains("Choose another name") && e.contains("cloudflare.rs"), "{e}");
+        }
+        for name in ["hermet", "worker", "std"] {
+            let e = super::check_name(name).unwrap_err();
+            assert!(e.contains(&format!("({name}) is the name of a crate the site uses")) && e.contains("Choose another name"), "{e}");
+        }
+        for name in ["my-site", "match-maker", "worker-1", "hermet-site", "types", "render", "core"] {
+            assert_eq!(super::check_name(name), Ok(()), "{name}");
+        }
+    }
+
     #[test]
     fn the_project_name_becomes_the_worker_name() {
         let text = CLOUDFLARE_RS.replace(TEMPLATE_NAME, "my-site");
