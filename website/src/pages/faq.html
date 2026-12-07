@@ -155,7 +155,7 @@
         <p>The line says which Rust type fills which HTML file, and neither name decides the other. One <code>.rs</code> can bind several HTML files, so a small part needs no <code>.rs</code> of its own: its type is in the file of the page that uses it.</p>
         <p>The line is also where the template is read. When the site is compiled, it turns the HTML into fixed pieces and references to the type's fields. A <code>&#123;field}</code> the type does not have, or a string where <code>href</code> needs a <code>Url</code>, is an error at that line, and no template engine is sent in the Worker.</p>
         <p>A page with a Server Island wires it on the same line: <code>islands &#123; "cart": cart::render }</code>.</p>
-        <p>A page that fills in no value needs neither the line nor a type: the manifest names the file, with <code>hermet::html!("pages/about.html")</code>. See <a href="#html-file">the question on a page that is only an HTML file</a>.</p>
+        <p>A page with no template fields and no Server Island placeholder can use <code>hermet::html!</code>: it needs neither the line nor a type, and the manifest names the file (<code>hermet::html!("pages/about.html")</code>). A page with no <code>&#123;field}</code> that has a <code>data-island</code> placeholder still needs <code>hermet::template!</code>, to wire the Island. See <a href="#html-file">the question on a page that is only an HTML file</a>.</p>
         <p class="more">More: <a href="/guide/components">Writing a component</a>, <a href="/guide/pages">Writing pages</a>, <a href="/guide/parts#why">Why a part that only fills values has no <code>.rs</code> of its own</a>.</p>
       </section>
       <section class="qa" id="cloudflare-rs">
