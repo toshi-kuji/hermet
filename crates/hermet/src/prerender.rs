@@ -273,7 +273,12 @@ pub fn render_main(app: fn() -> crate::App) -> std::process::ExitCode {
     // The manifest's own checks stop by panicking (they are written to stop a Worker at startup): a path that does not
     // parse, .prerender() or .prerender_each(…) on a page with Server Islands or only_for. Here that is a reason and exit code 1, like the rest
     let written = match std::panic::catch_unwind(app) {
-        Ok(app) => app.write_prerendered(std::path::Path::new(&out)),
+        Ok(app) => {
+            for at in app.generated_pages_kept() {
+                eprintln!("{}", kept_warning(&at));
+            }
+            app.write_prerendered(std::path::Path::new(&out))
+        }
         Err(panic) => Err(format!("the manifest stopped: {}", panic_text(&panic))),
     };
     match written {
@@ -286,6 +291,15 @@ pub fn render_main(app: fn() -> crate::App) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// What the render program says for a page that is generated at build time and is still in the Worker
+/// ([`crate::App::generated_pages_kept`]). Not an error: the page is written and served as any other.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn kept_warning(at: &str) -> String {
+    format!(
+        "warning: page {at} is generated at build time, and its load and templates are in the Worker's Wasm too, where nothing calls them: it is given to Page::at as a PageBody. To leave it out of the Worker, write Page::at(\"{at}\", load).layout(f) for a page in a layout, or Page::at(\"{at}\", load) for a view that is a whole document"
+    )
 }
 
 /// What a panic said (the message of `panic!`, `assert!`, `expect`).
@@ -649,6 +663,91 @@ mod tests {
         assert!(why.starts_with("page /notes/{slug} cannot be generated with .prerender()") && why.contains(".prerender_each(paths)"), "{why}");
         // With the list, the same page is accepted
         let _ = crate::App::new(&GENERATED).page(crate::Page::at("/notes/{slug}", note).prerender_each(|| vec!["/notes/a".into()]));
+    }
+
+    /// A view that is a fragment, for a page in a layout
+    struct Part(&'static str);
+    impl crate::Islands for Part {}
+    impl crate::Template for Part {
+        fn __hermet_render(&self, out: &mut String) {
+            out.push_str(self.0);
+        }
+    }
+    /// The layout's document
+    struct Frame(String);
+    impl crate::Islands for Frame {}
+    impl crate::DocumentTemplate for Frame {}
+    impl crate::Template for Frame {
+        fn __hermet_render(&self, out: &mut String) {
+            out.push_str(&self.0);
+        }
+    }
+    fn frame(main: crate::PageMain<Part>) -> Frame {
+        Frame(format!("<!doctype html><html><head></head><body><header>frame</header><main>{}</main></body></html>", main.into_markup().0.into_html()))
+    }
+    async fn part() -> crate::Result<Part> {
+        Ok(Part("<p>part</p>"))
+    }
+
+    /// Page::at(pattern, load).layout(f): the page is written in the layout, whichever way its cache is chosen, and it is
+    /// not one of the generated pages the Worker keeps. The same page as a PageBody is one, and the render program says so.
+    #[test]
+    fn a_page_in_a_layout_is_generated_from_page_at() {
+        let out = out_dir("layout");
+        let app = crate::App::new(&GENERATED)
+            .page(crate::Page::at("/about", part).layout(frame).prerender())
+            .page(crate::Page::at("/terms", part).layout(frame).prerender_each(|| vec!["/terms/".into()]))
+            .page(crate::Page::at("/live", part).layout(frame).until_deploy())
+            .page(crate::Page::at("/timed", part).layout(frame).cache(crate::Cache::None));
+        assert_eq!(app.write_prerendered(&out), Ok(2));
+        let page = "<!doctype html><html><head></head><body><header>frame</header><main><p>part</p></main></body></html>\n";
+        assert_eq!(std::fs::read_to_string(out.join("about.html")).unwrap(), page);
+        assert_eq!(std::fs::read_to_string(out.join("terms/index.html")).unwrap(), page);
+        assert!(!out.join("live.html").exists() && !out.join("timed.html").exists());
+        assert_eq!(app.generated_pages_kept(), Vec::<String>::new());
+        let _ = std::fs::remove_dir_all(&out);
+
+        // The same page as a PageBody: written the same, and named as kept in the Worker. One rendered on request is not
+        let out = out_dir("layout-body");
+        let app = crate::App::new(&GENERATED)
+            .page(crate::Page::at("/about", crate::PageBody::bundled(part_option).layout(frame)).prerender())
+            .page(crate::Page::at("/live", crate::PageBody::bundled(part_option).layout(frame)).until_deploy());
+        assert_eq!(app.write_prerendered(&out), Ok(1));
+        assert_eq!(std::fs::read_to_string(out.join("about.html")).unwrap(), page);
+        assert_eq!(app.generated_pages_kept(), ["/about"]);
+        let warning = kept_warning("/about");
+        assert!(warning.starts_with("warning: page /about is generated at build time") && warning.contains("Page::at(\"/about\", load).layout(f)"), "{warning}");
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    async fn part_option(_params: crate::RouteParams) -> crate::Result<Option<Part>> {
+        Ok(Some(Part("<p>part</p>")))
+    }
+
+    /// A Server Island that only the layout has: the page in it is refused for .prerender(), with .layout on Page::at as
+    /// with a PageBody. The Islands are counted from the view and from the layout.
+    #[test]
+    fn a_layout_with_a_server_island_refuses_prerender() {
+        struct FrameWithIsland;
+        impl crate::Islands for FrameWithIsland {
+            const PLACEHOLDER_NAMES: &'static [&'static str] = &["who"];
+            fn wire(islands: &mut crate::IslandRegistry) {
+                islands.add("who", |_deps: crate::GetDeps, _session: Option<crate::Session>, _params: crate::RouteParams| async { Ok(crate::Markup::wired(&Part("who"))) });
+            }
+        }
+        impl crate::DocumentTemplate for FrameWithIsland {}
+        impl crate::Template for FrameWithIsland {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<!doctype html><html><head></head><body><div data-island=\"who\"></div></body></html>");
+            }
+        }
+        fn frame_with_island(_main: crate::PageMain<Part>) -> FrameWithIsland {
+            FrameWithIsland
+        }
+        let why = std::panic::catch_unwind(|| crate::App::new(&GENERATED).page(crate::Page::at("/about", part).layout(frame_with_island).prerender())).err().expect("the manifest stops");
+        let why = panic_text(&why);
+        assert!(why.starts_with("page /about cannot be prerendered: it has 1 Server Island(s)"), "{why}");
+        // Rendered on request, the same page is accepted
+        let _ = crate::App::new(&GENERATED).page(crate::Page::at("/about", part).layout(frame_with_island).until_deploy());
     }
 
     #[test]

@@ -119,6 +119,13 @@ const parseHeaders = (text) => {
   const about = await get("/about");
   check("/about (.prerender(), no list) is 200 from Static Assets and has its body", about.status === 200 && !about.headers["server-timing"] && about.text.includes("HERMET_PRERENDER_WORKER_FIXED"), `${about.status}`);
   check("/sitemap.xml lists /about", sitemap.text.includes(`<url><loc>${ORIGIN}/about</loc></url>`), sitemap.text.slice(0, 300));
+  // Two pages in one layout (.layout(f) after Page::at(…)): /framed is generated at build time, /on-request is rendered by
+  // the Worker. Both have the layout's text; the Worker still has the layout, though the generated page is not in it
+  const framed = await get("/framed");
+  check("/framed (in the layout, generated) is 200 from Static Assets, with the layout and its body", framed.status === 200 && !framed.headers["server-timing"] && framed.text.includes("HERMET_PRERENDER_WORKER_FRAME:") && framed.text.includes("HERMET_PRERENDER_WORKER_FRAMED"), `${framed.status}`);
+  const onRequest = await get("/on-request");
+  check("/on-request (in the same layout, rendered by the Worker) is 200 through the Gate, with the layout and its body", onRequest.status === 200 && !!onRequest.headers["server-timing"] && onRequest.text.includes("HERMET_PRERENDER_WORKER_FRAME:") && onRequest.text.includes("HERMET_PRERENDER_WORKER_ON_REQUEST"), `${onRequest.status} ${onRequest.headers["server-timing"] || "no server-timing"}`);
+  check("the pages given as load are not named as kept in the Worker (no warning from the render program)", !g.all.includes("warning: page"), (g.all.match(/warning: page[^\n]*/) || [""])[0]);
   check("the generated page may be kept by a browser, which asks before using its copy (Cache-Control)", page.headers["cache-control"] === "public, max-age=0, must-revalidate", page.headers["cache-control"]);
   if (js[1]) {
     const script = await get(js[1]);
@@ -141,14 +148,15 @@ const parseHeaders = (text) => {
   // reaches the Gate builds it). hermet dev builds the site first, with NOTE_REFUSAL in the build's environment
   const refusalRoot = path.join(root, "..", "prerender-refusals");
   const { HERMET_MODE: _mode, ...envWithoutMode } = process.env;
-  for (const kind of ["island", "only_for"]) {
+  for (const kind of ["island", "only_for", "layout_island"]) {
     const dd = await startDev({ port: 8798, cwd: refusalRoot, build: true, env: { ...envWithoutMode, NOTE_REFUSAL: kind } });
     const res = await get("/notes/none", 8798).catch((e) => ({ status: "cannot connect", text: String(e) }));
-    const reason = kind === "island" ? "it has 1 Server Island(s)" : "it has only_for";
+    const reason = kind === "only_for" ? "it has only_for" : "it has 1 Server Island(s)";
     // The reason appears in the Worker log (hermet dev's output). It can arrive after the response, so wait a little for it
     for (let i = 0; i < 100 && !(dd.log().includes("cannot be prerendered") && dd.log().includes(reason)); i++) await wait(100);
     const log = dd.log();
-    check(`prerendering a page with ${kind === "island" ? "a Server Island" : "only_for"} stops at startup`, res.status !== 200 && log.includes("cannot be prerendered") && log.includes(reason), `${res.status}, ${(log.match(/page [^\n]*cannot be prerendered[^\n.]*/) || ["reason not found"])[0]}`);
+    const what = { island: "a Server Island", only_for: "only_for", layout_island: "a Server Island that only its layout has (.layout after Page::at)" }[kind];
+    check(`prerendering a page with ${what} stops at startup`, res.status !== 200 && log.includes("cannot be prerendered") && log.includes(reason), `${res.status}, ${(log.match(/page [^\n]*cannot be prerendered[^\n.]*/) || ["reason not found"])[0]}`);
     await stopDev(dd);
   }
 

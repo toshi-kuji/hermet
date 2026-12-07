@@ -1,5 +1,5 @@
-//! The pages that cannot be prerendered: a whole document (note.html), and one that wires a Server Island in its template
-//! (note_island.html).
+//! The pages that cannot be prerendered: a whole document (note.html), one that wires a Server Island in its template
+//! (note_island.html), and a fragment (part.html) for the layout that wires one (components/layout.html).
 
 use hermet::{BundledPageBody, PageBody, Result, RouteParams};
 
@@ -17,6 +17,14 @@ pub async fn load(_params: RouteParams) -> Result<Option<Note>> {
 
 async fn load_island(_params: RouteParams) -> Result<Option<NoteWithIsland>> {
     Ok(Some(NoteWithIsland))
+}
+
+/// A fragment without Islands, for the page whose layout has one
+pub struct Part;
+hermet::template!(Part, "pages/part.html");
+
+pub async fn load_part(_params: RouteParams) -> Result<Option<Part>> {
+    Ok(Some(Part))
 }
 
 /// Its view is a whole document, so the `PageBody` goes to `Page::at` as it is; its Island comes with the template
