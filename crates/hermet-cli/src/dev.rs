@@ -1094,7 +1094,33 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
         None => None,
     };
+    // The folder workerd runs in
+    let folder = dir.join(".hermet").join("dev").join(&mode);
+    // The public files are served from a copy of this build's: the next build rewrites .hermet/public while this
+    // version still answers (static generation takes its pages away first), and that must not show through. The copy
+    // is made beside the one served now, which is left as it is until its workerd has stopped
+    let staged = folder.join("public.next");
+    let stage = || -> Result<(), String> {
+        if staged.exists() {
+            fs::remove_dir_all(&staged).map_err(io(format!("cannot remove {}", staged.display())))?;
+        }
+        let Some((from, paths, _, _)) = &public else { return Ok(()) };
+        fs::create_dir_all(&staged).map_err(io(format!("cannot create {}", staged.display())))?;
+        for path in paths {
+            let to = staged.join(path);
+            fs::create_dir_all(to.parent().unwrap_or(&staged)).map_err(io(format!("cannot create the folder of {}", to.display())))?;
+            fs::copy(from.join(path), &to).map_err(io(format!("cannot copy {path} from {PUBLIC_DIR}")))?;
+        }
+        Ok(())
+    };
+    // While a version is served, the copy is made before that one is stopped: the time it takes is not time without
+    // an answer, and a copy that fails (a full disk, say) leaves that version in place. (At the first start the copy
+    // is made further down, once --fresh has emptied the folder.)
+    if live.is_some() {
+        stage()?;
+    }
     // A new build takes the place of the version served until now: that one is stopped first (same port, same storage)
+    let replacing = live.is_some();
     if let Some(old) = live.take() {
         old.stop();
     }
@@ -1105,8 +1131,6 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     let admin_port = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map_err(|e| format!("cannot find a free local port ({e})"))?.port();
 
-    // The folder workerd runs in
-    let folder = dir.join(".hermet").join("dev").join(&mode);
     // One hermet dev per mode: a second one would run in the same folder, on the same storage, and take away the
     // first one's admin.json (--fresh would empty the storage under it)
     if let Some(port) = running(&folder.join(ADMIN_FILE)) {
@@ -1136,20 +1160,17 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
         fs::write(&path, &module.bytes).map_err(io(format!("cannot write {}", path.display())))?;
     }
-    // The public files are served from a copy of this build's, made now: the next build rewrites .hermet/public while
-    // this version still answers (static generation takes its pages away first), and that must not show through
+    // The copy of the public files takes the place of the one from before, whose workerd has stopped
+    if !replacing {
+        stage()?;
+    }
     let served = folder.join("public");
     if served.exists() {
         fs::remove_dir_all(&served).map_err(io(format!("cannot remove {}", served.display())))?;
     }
     let public = match public {
-        Some((from, paths, files, headers)) => {
-            fs::create_dir_all(&served).map_err(io(format!("cannot create {}", served.display())))?;
-            for path in paths {
-                let to = served.join(path);
-                fs::create_dir_all(to.parent().unwrap_or(&served)).map_err(io(format!("cannot create the folder of {}", to.display())))?;
-                fs::copy(from.join(path), &to).map_err(io(format!("cannot copy {path} from {PUBLIC_DIR}")))?;
-            }
+        Some((_, _, files, headers)) => {
+            fs::rename(&staged, &served).map_err(io(format!("cannot move {} to {}", staged.display(), served.display())))?;
             let served = crate::canonical(&served).map_err(io(format!("cannot open {}", served.display())))?;
             Some((served.to_string_lossy().into_owned(), files, headers))
         }
