@@ -9,7 +9,8 @@
 //! 2. `workerd` is the pinned one ([`crate::workerd`]).
 //! 3. `.hermet/dev/<mode>/` gets the Worker's files, a workerd configuration (`config.capnp`) and small JavaScript
 //!    stand-ins (`src/dev/*.js`) for what Cloudflare provides around a Worker:
-//!    - public files (`.hermet/public`, the pages of static generation included), answered before the Worker as Static
+//!    - public files (a copy of `.hermet/public` made at each start, the pages of static generation included; the next
+//!      build rewrites the folder while this version still answers), answered before the Worker as Static
 //!      Assets does by default: `_redirects`, then the file for the URL (a page's `index.html` under its folder's URL),
 //!      with the headers of `_headers` (`front.js`; compared with Wrangler's answers by `tests/front/run.sh`);
 //!    - each D1 binding: a database in workerd's own SQLite (a Durable Object), kept in `.hermet/dev/<mode>/state`;
@@ -1088,7 +1089,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         Some((entries, headers, _)) => {
             let rules = parse_headers(headers.as_deref().unwrap_or(""))?;
             let absolute = crate::canonical(&dir.join(PUBLIC_DIR)).map_err(io(format!("cannot open {PUBLIC_DIR}")))?;
-            Some((absolute.to_string_lossy().into_owned(), files_json(entries), headers_json(&rules)))
+            let paths: Vec<&str> = entries.iter().map(|e| e.path.trim_start_matches('/')).collect();
+            Some((absolute, paths, files_json(entries), headers_json(&rules)))
         }
         None => None,
     };
@@ -1134,6 +1136,25 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::create_dir_all(path.parent().unwrap_or(&worker)).map_err(io(format!("cannot create the folder of {}", path.display())))?;
         fs::write(&path, &module.bytes).map_err(io(format!("cannot write {}", path.display())))?;
     }
+    // The public files are served from a copy of this build's, made now: the next build rewrites .hermet/public while
+    // this version still answers (static generation takes its pages away first), and that must not show through
+    let served = folder.join("public");
+    if served.exists() {
+        fs::remove_dir_all(&served).map_err(io(format!("cannot remove {}", served.display())))?;
+    }
+    let public = match public {
+        Some((from, paths, files, headers)) => {
+            fs::create_dir_all(&served).map_err(io(format!("cannot create {}", served.display())))?;
+            for path in paths {
+                let to = served.join(path);
+                fs::create_dir_all(to.parent().unwrap_or(&served)).map_err(io(format!("cannot create the folder of {}", to.display())))?;
+                fs::copy(from.join(path), &to).map_err(io(format!("cannot copy {path} from {PUBLIC_DIR}")))?;
+            }
+            let served = crate::canonical(&served).map_err(io(format!("cannot open {}", served.display())))?;
+            Some((served.to_string_lossy().into_owned(), files, headers))
+        }
+        None => None,
+    };
     let files: [(&str, String); 9] =
         [("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
     for (name, content) in &files {
