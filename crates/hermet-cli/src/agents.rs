@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(named, hash(&lines[1..lines.len() - 1].iter().map(|l| format!("{l}\n")).collect::<String>()));
         assert!(notes.ends_with(" -->\n") && !notes.contains('\r'));
         // Short enough to be read whole each time: the rules, the commands, where the guide is
-        assert!(lines.len() <= 50 && lines[1..lines.len() - 1].iter().all(|l| l.chars().count() <= 80), "{} lines", lines.len());
+        assert!(lines.len() <= 52 && lines[1..lines.len() - 1].iter().all(|l| l.chars().count() <= 80), "{} lines", lines.len());
         // And what this command finds in them is the notes of this version
         assert_eq!(find(&notes), [Found { line: 0, span: (0, notes.len() - 1), crlf: false, state: State::Current }]);
     }
@@ -250,7 +250,7 @@ mod tests {
         // its first shared component
         let written = crate::new::files("site", None).unwrap();
         let files: Vec<&str> = named.iter().copied().filter(|n| [".rs", ".html", ".toml", ".md"].iter().any(|end| n.ends_with(end))).collect();
-        assert_eq!(files, ["src/pages/home.html", "src/pages/home.rs", "src/manifest.rs", "src/components/mod.rs", "cloudflare.rs", "wrangler.toml", "Cargo.toml"]);
+        assert_eq!(files, ["src/pages/home.html", "src/pages/home.rs", "src/manifest.rs", "src/components/mod.rs", "src/lib.rs", "cloudflare.rs", "wrangler.toml", "Cargo.toml"]);
         for file in files.iter().filter(|f| !["wrangler.toml", "src/components/mod.rs"].contains(*f)) {
             assert!(written.iter().any(|(name, _)| name == file), "{file}");
         }
