@@ -5,7 +5,7 @@
 //! HERMET_DEPLOY_MOCK_TEST=1 is set. Each site is a sample (configured in cloudflare.rs) copied to a temporary directory.
 //! Deploy targets are both mode default (no --mode) and the shop's mode dev.
 //!
-//! 1. No public files (a site made by hermet new, mode default): no public file API calls; the existing order (Worker -> cron -> workers.dev)
+//! 1. No public files (a site made by hermet new and reduced to one page, mode default): no public file API calls; the existing order (Worker -> cron -> workers.dev)
 //! 2. Public files without static generation (examples/shop): checks the public directory, then upload session -> upload per batch
 //!    (authenticated with the JWT from the session) -> Worker (metadata holds the completion token and the _headers contents) -> cron -> workers.dev
 //! 3. After 2, an HTML file without a CSP rule is left in the public directory: the checks stop, and the API is never called.
@@ -322,6 +322,29 @@ fn deploy_with(dir: &Path, env: Option<&str>, extra: &[&str], mock: &Mock) -> (b
     (out.status.success(), text)
 }
 
+/// A site as `hermet new` writes it, reduced to one page that is a whole document: no layout, no component, no page
+/// rendered at build time, and so no JS and no HTML to serve (no public files). The tests below start from it.
+fn plain(dir: &Path) {
+    fs::remove_dir_all(dir.join("src/components")).unwrap();
+    fs::remove_dir_all(dir.join("src/pages/home")).unwrap();
+    fs::remove_dir_all(dir.join("src/bin")).unwrap();
+    fs::remove_file(dir.join("src/pages/about.html")).unwrap();
+    // Each replacement must find its text: the helper follows what hermet new writes
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        assert!(text.contains(from), "{file}: {from}");
+        fs::write(dir.join(file), text.replace(from, to)).unwrap();
+    };
+    edit("src/lib.rs", "pub mod components;\n", "");
+    edit("cloudflare.rs", ".build(Build::prerender())", "");
+    let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    let (from, to) = (cargo.find("# The render program").unwrap(), cargo.find("[dependencies]").unwrap());
+    fs::write(dir.join("Cargo.toml"), format!("{}{}", &cargo[..from], &cargo[to..])).unwrap();
+    fs::write(dir.join("src/manifest.rs"), "use hermet::{App, Page};\n\nuse crate::pages::home;\n\npub fn app() -> App {\n    App::new(hermet::generated!())\n        .page(Page::at(\"/\", home::load).until_deploy())\n}\n").unwrap();
+    fs::write(dir.join("src/pages/home.rs"), "use hermet::Result;\n\npub struct HomeView {\n    message: &'static str,\n}\nhermet::template!(HomeView, \"pages/home.html\");\n\npub async fn load() -> Result<HomeView> {\n    Ok(HomeView { message: \"Running on Hermet.\" })\n}\n").unwrap();
+    fs::write(dir.join("src/pages/home.html"), "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>t</title>\n{hermet:head}\n</head>\n<body>\n<p>{message}</p>\n</body>\n</html>\n").unwrap();
+}
+
 #[test]
 fn deploy_with_and_without_assets_against_a_mock_api() {
     if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
@@ -329,13 +352,14 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
         return;
     }
 
-    // 1. No public files (the hermet new template). No --mode; mode default
+    // 1. No public files (the hermet new template, reduced to one page). No --mode; mode default
     let base = std::env::temp_dir().join(format!("hermet-deploy-mock-new-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
     let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "plain", "--hermet-path"]).arg(repo()).current_dir(&base).output().unwrap();
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let plain = base.join("plain");
+    self::plain(&plain);
     let mock = Mock::start(false);
     let (ok, out) = deploy(&plain, None, &mock);
     assert!(ok, "{out}");
@@ -586,6 +610,7 @@ fn custom_domains_against_a_mock_api() {
     let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "with-domains", "--hermet-path"]).arg(repo()).current_dir(&base).output().unwrap();
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let site = base.join("with-domains");
+    plain(&site);
     let template = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
     assert_eq!(template.matches("Worker::new(\"with-domains\")").count(), 1);
     let with = |calls: &str| fs::write(site.join("cloudflare.rs"), template.replace("Worker::new(\"with-domains\")", &format!("Worker::new(\"with-domains\"){calls}"))).unwrap();

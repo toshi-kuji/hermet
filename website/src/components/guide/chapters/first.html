@@ -1,5 +1,5 @@
 <!-- Getting started: Your first site (/guide/first). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>You create a site with only one page, build it, view it in a browser, and change one sentence. It is the smallest possible site, with no login and no database. You read the contents of the files after the site runs.</p><h2>1. Create the site</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Run this where you want the my-site folder to be created</span>
+<p>You create a small site, build it, view it in a browser, and change one sentence. The site has two pages (one rendered when it is requested, one when the site is built), and one small part of each kind that a site is made of, so that you can see where each goes and replace it with your own. It has no login and no database. You read the contents of the files after the site runs.</p><h2>1. Create the site</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Run this where you want the my-site folder to be created</span>
 hermet<span class="w"> </span>new<span class="w"> </span>my-site
 <span class="nb">cd</span><span class="w"> </span>my-site
 hermet<span class="w"> </span>check</code></pre></x-code><ul>
@@ -15,40 +15,39 @@ hermet<span class="w"> </span>check<span class="w"> </span>--deploy
 hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 <li>When the deploy succeeds, open the <code>workers.dev</code> URL that is printed. Anyone who knows the public URL can open the page in this example.</li>
 <li>The Worker name is <code>my-site</code>. <a href="/guide/deploy">Deploying</a> explains how to use separate Workers for production and for development.</li>
-</ul><h3>Start the Worker locally and view it</h3><p>To open this minimal site on your machine, run <code>hermet dev</code>. It uses neither Node.js nor Wrangler. Nothing is deployed to Cloudflare.</p><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet<span class="w"> </span>dev</code></pre></x-code><ul>
+</ul><h3>Start the Worker locally and view it</h3><p>To open this site on your machine, run <code>hermet dev</code>. It uses neither Node.js nor Wrangler. Nothing is deployed to Cloudflare.</p><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet<span class="w"> </span>dev</code></pre></x-code><ul>
 <li>It runs the same build as <code>hermet build</code>, then prints <code>Ready: http://127.0.0.1:8787</code>. Open that URL. To stop it, press Ctrl-C.</li>
 <li>The first time only, it downloads workerd, the runtime Cloudflare runs Workers on. It is about 45 MB. Before it uses the download, it checks that the file is not damaged. From the second time, it starts at once.</li>
 <li>D1, KV and R2 use storage that exists only on your machine (<code>.hermet/dev/</code> in the site folder). At start, it applies the SQL files in <code>db/migrations/&lt;binding name&gt;/</code> that are not applied yet. With <code>--fresh</code>, it starts from empty storage.</li>
 <li>The page cache and Purge also work, with local stand-ins. If you open the same page twice, the second response comes from the cache. But this is not Cloudflare's cache itself. To check the Purge rate limit and the time a purge takes to reach every data center, deploy to a development Worker.</li>
 <li>Sites that use R2 and sites that use static generation also run on <code>hermet dev</code>. If a site uses a setting that <code>hermet dev</code> does not support (such as extra settings for public files), it says so and stops. In that case, install Node.js and use <code>npx wrangler@4.162.0 dev --config .hermet/wrangler/default.json</code>.</li>
-</ul><h2>4. Change one sentence</h2><p>Open <code>src/pages/home.rs</code> and change <code>Running on Hermet.</code> to <code>Hello from my site!</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/home.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">struct</span> <span class="nc">HomeView</span> <span class="p">{</span>
-    <span class="n">message</span>: <span class="kp">&amp;</span><span class="nb">&#39;static</span> <span class="kt">str</span><span class="p">,</span>
+</ul><h2>4. Change one sentence</h2><p>Open <code>src/pages/home.rs</code> and change <code>Running on Hermet.</code> to <code>Hello from my site!</code>.</p><x-code class="doc-code" data-file="src/pages/home.rs (excerpt)"><span class="doc-file">src/pages/home.rs (excerpt)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">HomeView</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">message</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span>
+<span class="w">    </span><span class="n">steps</span><span class="p">:</span><span class="w"> </span><span class="nc">Markup</span><span class="p">,</span>
+<span class="w">    </span><span class="n">counter</span><span class="p">:</span><span class="w"> </span><span class="nc">Markup</span><span class="p">,</span>
 <span class="p">}</span>
-<span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">HomeView</span><span class="p">,</span> <span class="s">&#34;pages/home.html&#34;</span><span class="p">);</span>   <span class="c1">// binds this type to the HTML
-</span>
-<span class="k">pub</span> <span class="k">async</span> <span class="k">fn</span> <span class="nf">load</span><span class="p">()</span> -&gt; <span class="nb">Result</span><span class="o">&lt;</span><span class="nc">HomeView</span><span class="o">&gt;</span> <span class="p">{</span>
-    <span class="nb">Ok</span><span class="p">(</span><span class="n">HomeView</span> <span class="p">{</span> <span class="n">message</span>: <span class="s">&#34;Running on Hermet.&#34;</span> <span class="p">})</span>
-<span class="p">}</span>
-</code></pre></x-code><ul>
+<span class="c1">// binds this type to the HTML</span>
+<span class="n">hermet</span><span class="p">::</span><span class="n">template</span><span class="o">!</span><span class="p">(</span><span class="n">HomeView</span><span class="p">,</span><span class="w"> </span><span class="s">"pages/home.html"</span><span class="p">,</span><span class="w"> </span><span class="n">islands</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="s">"visit"</span><span class="p">:</span><span class="w"> </span><span class="nc">visit</span><span class="p">::</span><span class="n">render</span><span class="w"> </span><span class="p">});</span>
+
+<span class="k">pub</span><span class="w"> </span><span class="k">async</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">load</span><span class="p">(</span><span class="n">_params</span><span class="p">:</span><span class="w"> </span><span class="nc">RouteParams</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">HomeView</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">steps</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="cm">/* … */</span><span class="p">];</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="nb">Some</span><span class="p">(</span><span class="n">HomeView</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="n">message</span><span class="p">:</span><span class="w"> </span><span class="s">"Running on Hermet."</span><span class="p">,</span>
+<span class="w">        </span><span class="n">steps</span><span class="p">:</span><span class="w"> </span><span class="nc">Markup</span><span class="p">::</span><span class="n">each</span><span class="p">(</span><span class="n">steps</span><span class="p">.</span><span class="n">map</span><span class="p">(</span><span class="o">|</span><span class="n">text</span><span class="o">|</span><span class="w"> </span><span class="n">Step</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">text</span><span class="w"> </span><span class="p">})),</span>
+<span class="w">        </span><span class="n">counter</span><span class="p">:</span><span class="w"> </span><span class="nc">Markup</span><span class="p">::</span><span class="n">of</span><span class="p">(</span><span class="o">&amp;</span><span class="n">Counter</span><span class="p">),</span>
+<span class="w">    </span><span class="p">}))</span>
+<span class="p">}</span></code></pre></x-code><ul>
 <li>If you deployed the site: run <code>hermet deploy</code> again, then open the same URL again.</li>
 <li>If you run the site locally: when you save a file, <code>hermet dev</code> prints the files that changed and builds again. When the build finishes and the new version takes over, reload the page in your browser. (During the switch, which takes about a second, you may get a 503.) If the build fails, the error is printed and the previous version keeps running. To turn off watching for changes, add <code>--no-watch</code>.</li>
-</ul><p>If the page shows "Hello from my site!", it works. This file has two parts: the type passed to the template (<code>HomeView</code>) and the function that makes its value (<code>load</code>). The value goes into <code>home.html</code>, next to this file. In this example, <code>load</code> returns a fixed message. Hermet inserts that message where <code>home.html</code> says <code>&#123;message}</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/home.html</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="cp">&lt;!doctype html&gt;</span>
-<span class="p">&lt;</span><span class="nt">html</span> <span class="na">lang</span><span class="o">=</span><span class="s">"en"</span><span class="p">&gt;</span>
-<span class="p">&lt;</span><span class="nt">head</span><span class="p">&gt;</span>
-<span class="p">&lt;</span><span class="nt">meta</span> <span class="na">charset</span><span class="o">=</span><span class="s">"utf-8"</span><span class="p">&gt;</span>
-<span class="p">&lt;</span><span class="nt">meta</span> <span class="na">name</span><span class="o">=</span><span class="s">"viewport"</span> <span class="na">content</span><span class="o">=</span><span class="s">"width=device-width, initial-scale=1"</span><span class="p">&gt;</span>
-<span class="p">&lt;</span><span class="nt">title</span><span class="p">&gt;</span>my-site<span class="p">&lt;/</span><span class="nt">title</span><span class="p">&gt;</span>
-&#123;hermet:head}
-<span class="p">&lt;/</span><span class="nt">head</span><span class="p">&gt;</span>
-<span class="p">&lt;</span><span class="nt">body</span><span class="p">&gt;</span>
-<span class="p">&lt;</span><span class="nt">h1</span><span class="p">&gt;</span>my-site<span class="p">&lt;/</span><span class="nt">h1</span><span class="p">&gt;</span>
+</ul><p>If the page shows "Hello from my site!", it works. This file has two main parts: the type passed to the template (<code>HomeView</code>) and the function that makes its value (<code>load</code>). The value goes into <code>home.html</code>, next to this file. In this example, <code>load</code> returns a fixed message. Hermet inserts that message where <code>home.html</code> says <code>&#123;message}</code>. The other two fields are parts of the page, which step 5 names.</p><x-code class="doc-code" data-file="src/pages/home.html"><span class="doc-file">src/pages/home.html</span><pre class="highlight" data-lang="html"><code class="language-html"><span class="p">&lt;</span><span class="nt">h1</span><span class="p">&gt;</span>my-site<span class="p">&lt;/</span><span class="nt">h1</span><span class="p">&gt;</span>
 <span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;</span>&#123;message}<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
-<span class="p">&lt;/</span><span class="nt">body</span><span class="p">&gt;</span>
-<span class="p">&lt;/</span><span class="nt">html</span><span class="p">&gt;</span></code></pre></x-code><p><code>&#123;message}</code> is a placeholder. The Rust type <code>HomeView</code> puts its <code>message</code> here. <code>&#123;hermet:head}</code> is where Hermet puts the tags that load CSS and JavaScript (JS), among other things. The generated files have it once, inside <code>&lt;head&gt;</code>.</p><div class="doc-note" data-kind="example"><b>Try it</b><p>Add one more <code>&lt;p&gt;&#123;message}&lt;/p&gt;</code> to the HTML. Next, misspell it on purpose, as in <code>&#123;mesage}</code>, and run <code>hermet build</code>. You see that a field that does not exist stops the build at compile time. <code>hermet check --full</code> also finds the same mistake. When you are done, change it back to <code>&#123;message}</code> and build again.</p></div><h2>5. Look at the generated files</h2><p>Start with these three files.</p><ul>
+<span class="p">&lt;</span><span class="nt">ol</span><span class="p">&gt;</span>&#123;steps}<span class="p">&lt;/</span><span class="nt">ol</span><span class="p">&gt;</span>
+&#123;counter}
+<span class="p">&lt;</span><span class="nt">div</span> <span class="na">data-island</span><span class="o">=</span><span class="s">"visit"</span><span class="p">&gt;&lt;</span><span class="nt">p</span><span class="p">&gt;</span>Loading…<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;&lt;/</span><span class="nt">div</span><span class="p">&gt;</span></code></pre></x-code><p><code>&#123;message}</code> is a placeholder. The Rust type <code>HomeView</code> puts its <code>message</code> here. This file has only the content of the page. The document around it (<code>&lt;head&gt;</code>, <code>&lt;body&gt;</code>) is the shared layout, <code>src/components/layout.html</code>, which every page goes into. In the layout, <code>&#123;hermet:head}</code> is where Hermet puts the tags that load CSS and JavaScript (JS), among other things. It is there once, inside <code>&lt;head&gt;</code>.</p><div class="doc-note" data-kind="example"><b>Try it</b><p>Add one more <code>&lt;p&gt;&#123;message}&lt;/p&gt;</code> to the HTML. Next, misspell it on purpose, as in <code>&#123;mesage}</code>, and run <code>hermet build</code>. You see that a field that does not exist stops the build at compile time. <code>hermet check --full</code> also finds the same mistake. When you are done, change it back to <code>&#123;message}</code> and build again.</p></div><p>Next, click <strong>About</strong> in the footer. It opens <code>/about</code>, the second page of the site. Both pages go into the same layout. The difference is when their HTML is rendered: <code>/</code> on request, <code>/about</code> at build time. Step 5 shows the two lines of <code>src/manifest.rs</code> that say so.</p><h2>5. Look at the generated files</h2><p>Start with these three files.</p><ul>
 <li>To change the data shown on the page → <code>src/pages/home.rs</code></li>
 <li>To change the page's HTML → <code>src/pages/home.html</code></li>
 <li>To add or change a URL → <code>src/manifest.rs</code></li>
-</ul><div class="doc-table"><table>
+</ul><p>The other parts are small examples, one of each kind: keep the ones your site needs, and delete the rest. <a href="/guide/parts">The kinds of parts, side by side</a> has them in one table.</p><div class="doc-table"><table>
 <thead>
 <tr>
 <th>File</th>
@@ -74,13 +73,43 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 </tr>
 <tr>
 <td><code>src/lib.rs</code></td>
-<td data-label="Contents">Defines the Gate and the Renderer. Only the Gate can be reached from outside (<a href="/guide/how">How it works</a>)</td>
+<td data-label="Contents">Defines the Gate and the Renderer. Only the Gate can be reached from outside (<a href="/guide/how">How it works</a>). It also names the folders of Rust files (<code>mod components;</code>, <code>mod pages;</code>)</td>
 <td data-label="How often you edit it">Rarely</td>
 </tr>
 <tr>
+<td><code>src/bin/render.rs</code></td>
+<td data-label="Contents">The render program, one line: <code>hermet build</code> runs it to write the pages that are rendered at build time</td>
+<td data-label="How often you edit it">Never</td>
+</tr>
+<tr>
 <td><code>src/manifest.rs</code></td>
-<td data-label="Contents">The list of pages. For now, one page: <code>/</code></td>
+<td data-label="Contents">The list of pages, and for each one when its HTML is rendered. For now, two pages: <code>/</code> and <code>/about</code></td>
 <td data-label="How often you edit it">Each time you add a page</td>
+</tr>
+<tr>
+<td><code>src/components/mod.rs</code></td>
+<td data-label="Contents">The types of the components that pages share, and the function that puts a page into the layout</td>
+<td data-label="How often you edit it">Each time you add a component</td>
+</tr>
+<tr>
+<td><code>src/components/layout.html</code></td>
+<td data-label="Contents">The shared layout: the document that every page goes into (<a href="/guide/pages#layout">A shared layout</a>)</td>
+<td data-label="How often you edit it">Sometimes</td>
+</tr>
+<tr>
+<td><code>src/components/footer.html</code></td>
+<td data-label="Contents">A plain component: HTML with its CSS (<a href="/guide/components">Writing a component</a>)</td>
+<td data-label="How often you edit it">Replace it with your own</td>
+</tr>
+<tr>
+<td><code>src/components/counter.html</code></td>
+<td data-label="Contents">A Client Island: a button with a <code>&lt;script&gt;</code> that runs in the browser (<a href="/guide/client">Components that run in the browser</a>)</td>
+<td data-label="How often you edit it">Replace it with your own</td>
+</tr>
+<tr>
+<td><code>src/components/visit.rs</code>, <code>visit.html</code></td>
+<td data-label="Contents">A Server Island: a line made for each request and not cached (<a href="/guide/server">Showing per-user content</a>)</td>
+<td data-label="How often you edit it">Replace it with your own</td>
 </tr>
 <tr>
 <td><code>src/pages/mod.rs</code></td>
@@ -89,13 +118,23 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 </tr>
 <tr>
 <td><code>src/pages/home.rs</code></td>
-<td data-label="Contents">The Rust of the first page. It prepares the data shown on the page</td>
+<td data-label="Contents">The Rust of the first page, which is rendered on request. It prepares the data shown on the page</td>
 <td data-label="How often you edit it"><strong>Most often</strong></td>
 </tr>
 <tr>
 <td><code>src/pages/home.html</code></td>
 <td data-label="Contents">The HTML of the first page</td>
 <td data-label="How often you edit it"><strong>Most often</strong></td>
+</tr>
+<tr>
+<td><code>src/pages/about.html</code></td>
+<td data-label="Contents">A page rendered at build time. It shows no value, so it is an HTML file alone, with no Rust file (<a href="/guide/pages#html-page">A page made of an HTML file alone</a>, <a href="/guide/static">Static files and static generation</a>)</td>
+<td data-label="How often you edit it">Replace it with your own</td>
+</tr>
+<tr>
+<td><code>src/pages/home/step.html</code></td>
+<td data-label="Contents">A part that only the first page shows: one item of its list. Its type is in <code>home.rs</code> (<a href="/guide/pages#small-parts">A part that only this page uses</a>)</td>
+<td data-label="How often you edit it">When you change the page</td>
 </tr>
 <tr>
 <td><code>.gitignore</code></td>
@@ -108,15 +147,18 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 <td data-label="How often you edit it">Never (add text of your own outside the two comment lines around the notes)</td>
 </tr>
 </tbody>
-</table></div><p><code>src/manifest.rs</code> says: "At <code>/</code>, build the page with the <code>home.rs</code> function <code>load</code>, and cache it until the next deploy." It passes the <code>load</code> function to <code>Page::at</code> as it is.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">app</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">App</span><span class="w"> </span><span class="p">{</span>
+</table></div><p><code>src/manifest.rs</code> says: "At <code>/</code>, build the page with the <code>home.rs</code> function <code>load</code>, and cache it until the next deploy." <code>.layout(layout)</code> puts the page's HTML into the shared layout. The second page, <code>/about</code>, is rendered when the site is built: <code>hermet build</code> writes its HTML to a file, and the Worker does not run for it. It shows no value, so it is an HTML file alone, named with <code>hermet::html!</code>: it has no Rust file.</p><x-code class="doc-code" data-file="src/manifest.rs"><span class="doc-file">src/manifest.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">app</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">App</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="n">App</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">hermet</span><span class="p">::</span><span class="n">generated</span><span class="o">!</span><span class="p">())</span>
-<span class="w">        </span><span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="s">"/"</span><span class="p">,</span><span class="w"> </span><span class="n">home</span><span class="p">::</span><span class="n">load</span><span class="p">).</span><span class="n">until_deploy</span><span class="p">())</span>
-<span class="p">}</span></code></pre></x-code><p>You write the Cloudflare configuration as ordinary Rust, in <code>cloudflare.rs</code> at the top of the site folder. This example sets the Worker name and the compatibility date. The compatibility date says which point in time of Cloudflare Workers' behavior the site uses. A set of settings that you switch between is called a <strong>mode</strong>. The minimal site has one, <code>default</code>. <code>hermet build</code> and <code>hermet deploy</code> use it when you leave out <code>--mode</code>.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">use</span><span class="w"> </span><span class="n">hermet_config</span><span class="p">::</span><span class="o">*</span><span class="p">;</span>
+<span class="w">        </span><span class="c1">// Rendered on request (SSR), and cached until the next deploy</span>
+<span class="w">        </span><span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="s">"/"</span><span class="p">,</span><span class="w"> </span><span class="n">home</span><span class="p">::</span><span class="n">load</span><span class="p">).</span><span class="n">layout</span><span class="p">(</span><span class="n">layout</span><span class="p">).</span><span class="n">until_deploy</span><span class="p">())</span>
+<span class="w">        </span><span class="c1">// Rendered at build time (prerender) from an HTML file alone, and served as a file</span>
+<span class="w">        </span><span class="p">.</span><span class="n">page</span><span class="p">(</span><span class="n">Page</span><span class="p">::</span><span class="n">at</span><span class="p">(</span><span class="s">"/about"</span><span class="p">,</span><span class="w"> </span><span class="n">hermet</span><span class="p">::</span><span class="n">html</span><span class="o">!</span><span class="p">(</span><span class="s">"pages/about.html"</span><span class="p">)).</span><span class="n">layout</span><span class="p">(</span><span class="n">layout</span><span class="p">).</span><span class="n">prerender</span><span class="p">())</span>
+<span class="p">}</span></code></pre></x-code><p>You write the Cloudflare configuration as ordinary Rust, in <code>cloudflare.rs</code> at the top of the site folder. This example sets the Worker name and the compatibility date, and <code>Build::prerender()</code> turns on rendering at build time for the pages that the manifest declares with <code>.prerender()</code>. The compatibility date says which point in time of Cloudflare Workers' behavior the site uses. A set of settings that you switch between is called a <strong>mode</strong>. The new site has one, <code>default</code>. <code>hermet build</code> and <code>hermet deploy</code> use it when you leave out <code>--mode</code>.</p><x-code class="doc-code" data-file="cloudflare.rs"><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">use</span><span class="w"> </span><span class="n">hermet_config</span><span class="p">::</span><span class="o">*</span><span class="p">;</span>
 
 <span class="k">pub</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">site</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Site</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="n">Site</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">default</span><span class="p">)</span>
 <span class="p">}</span>
 
 <span class="k">fn</span><span class="w"> </span><span class="nf">default</span><span class="p">(</span><span class="n">_</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">Ctx</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">Config</span><span class="p">,</span><span class="w"> </span><span class="n">ConfigError</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="n">Config</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">worker</span><span class="p">(</span><span class="n">Worker</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"my-site"</span><span class="p">).</span><span class="n">compatibility_date</span><span class="p">(</span><span class="s">"2026-11-13"</span><span class="p">)))</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(</span><span class="n">Config</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">build</span><span class="p">(</span><span class="n">Build</span><span class="p">::</span><span class="n">prerender</span><span class="p">()).</span><span class="n">worker</span><span class="p">(</span><span class="n">Worker</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"my-site"</span><span class="p">).</span><span class="n">compatibility_date</span><span class="p">(</span><span class="s">"2026-11-13"</span><span class="p">)))</span>
 <span class="p">}</span></code></pre></x-code>

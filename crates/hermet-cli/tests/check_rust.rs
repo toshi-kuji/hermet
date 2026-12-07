@@ -653,12 +653,35 @@ WRONG_KIND
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A site as `hermet new` writes it, reduced to one page that is a whole document and whose `load` is registered as it
+/// is: no layout, no component, no page rendered at build time, no JS and no CSS. The tests below add their own pages, layout and Islands to it.
+fn plain(dir: &Path) {
+    fs::remove_dir_all(dir.join("src/components")).unwrap();
+    fs::remove_dir_all(dir.join("src/pages/home")).unwrap();
+    fs::remove_dir_all(dir.join("src/bin")).unwrap();
+    fs::remove_file(dir.join("src/pages/about.html")).unwrap();
+    // Each replacement must find its text: the helper follows what hermet new writes
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        assert!(text.contains(from), "{file}: {from}");
+        fs::write(dir.join(file), text.replace(from, to)).unwrap();
+    };
+    edit("src/lib.rs", "pub mod components;\n", "");
+    edit("cloudflare.rs", ".build(Build::prerender())", "");
+    let cargo = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    let (from, to) = (cargo.find("# The render program").unwrap(), cargo.find("[dependencies]").unwrap());
+    fs::write(dir.join("Cargo.toml"), format!("{}{}", &cargo[..from], &cargo[to..])).unwrap();
+    fs::write(dir.join("src/manifest.rs"), "use hermet::{App, Page};\n\nuse crate::pages::home;\n\npub fn app() -> App {\n    App::new(hermet::generated!())\n        .page(Page::at(\"/\", home::load).until_deploy())\n}\n").unwrap();
+    fs::write(dir.join("src/pages/home.rs"), "use hermet::Result;\n\npub struct HomeView {\n    message: &'static str,\n}\nhermet::template!(HomeView, \"pages/home.html\");\n\npub async fn load() -> Result<HomeView> {\n    Ok(HomeView { message: \"Running on Hermet.\" })\n}\n").unwrap();
+    fs::write(dir.join("src/pages/home.html"), "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>t</title>\n{hermet:head}\n</head>\n<body>\n<p>{message}</p>\n</body>\n</html>\n").unwrap();
+}
+
 /// A page's `load` function passed to `Page::at` as it is (2026-11-25): the eight shapes of its arguments and both shapes
 /// of what it returns compile, and each misuse stops at compile time, for the reason it should. Compiled for
 /// wasm32-unknown-unknown through `hermet check --full` (the runtime exists only there, so a host `compile_fail` test would
 /// fail for the wrong reason: `Page` not found).
 ///
-/// The site is the one `hermet new` writes, which has no JS and no CSS: whether a view is a whole document is decided by
+/// The site is the one `hermet new` writes, reduced to one page (`plain`), which has no JS and no CSS: whether a view is a whole document is decided by
 /// its own template, not by the site's head (a fragment fails and a document passes on a site with neither).
 /// One site and one target directory for every case, one after the other, so the dependencies are compiled once.
 #[test]
@@ -671,7 +694,8 @@ fn a_load_function_is_a_page_and_its_misuse_stops_at_compile_time() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let dir = base.join("direct");
     fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
-    // What hermet new wrote registers its load directly
+    plain(&dir);
+    // The page registers its load directly
     let manifest = fs::read_to_string(dir.join("src/manifest.rs")).unwrap();
     let home = r#".page(Page::at("/", home::load).until_deploy())"#;
     assert!(manifest.contains(home), "{manifest}");
@@ -841,8 +865,8 @@ pub async fn api_get(_deps: hermet::GetDeps, _session: Option<hermet::Session>, 
 /// for a placeholder) stops at compile time and says what to write, and so do a fragment without the layout and a
 /// path that is not one file under `src/`. Each mistake is the only error the compiler reports.
 ///
-/// Compiled for wasm32-unknown-unknown through `hermet check --full`, on the site `hermet new` writes (as the test
-/// of a `load` function above).
+/// Compiled for wasm32-unknown-unknown through `hermet check --full`, on the site `hermet new` writes, reduced to one
+/// page (`plain`; as the test of a `load` function above).
 #[test]
 fn an_html_file_alone_is_a_page_and_its_misuse_stops_at_compile_time() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
@@ -853,6 +877,7 @@ fn an_html_file_alone_is_a_page_and_its_misuse_stops_at_compile_time() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let dir = base.join("alone");
     fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    plain(&dir);
     let manifest = fs::read_to_string(dir.join("src/manifest.rs")).unwrap();
     let home = r#".page(Page::at("/", home::load).until_deploy())"#;
     assert!(manifest.contains(home), "{manifest}");
@@ -955,7 +980,7 @@ pub fn paths() -> Vec<String> { vec!["/each/a".to_string()] }
 }
 
 /// A template's Server Islands wired in `hermet::template!(…, islands { … })` (2026-11-26), checked by `hermet check --full`
-/// on a site `hermet new` writes: a page and a layout that each wire their own Islands compile, a placeholder only inside
+/// on a site `hermet new` writes, reduced to one page (`plain`): a page and a layout that each wire their own Islands compile, a placeholder only inside
 /// `<template>` is not one, and each mistake in one template stops with the file and line to fix. The same name wired by
 /// two different pages is fine. A template with placeholders and no block does not compile (2026-11-27: the block is the
 /// only way to register an Island).
@@ -969,6 +994,7 @@ fn islands_wired_in_a_template_are_checked_before_the_first_request() {
     assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
     let dir = base.join("wired");
     fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    plain(&dir);
     // A fragment page with two placeholders (and one inside <template>, which is not one), and a layout with its own
     const PAGE: &str = "<h1>{text}</h1>\n<div data-island=\"cart\"></div>\n<template><div data-island=\"preview\"></div></template>\n<div data-island=\"recent\"></div>\n";
     const LAYOUT: &str = "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>t</title>\n{hermet:head}\n</head>\n<body>\n<template>{label}</template>\n<header data-island=\"header\"></header>\n{main}\n</body>\n</html>\n";

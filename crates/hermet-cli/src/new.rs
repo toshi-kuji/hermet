@@ -1,7 +1,9 @@
 //! `hermet new <project>`: generates a minimal Hermet project.
 //!
 //! A freshly generated project passes `hermet check` and `hermet check --deploy`.
-//! Contents: the Gate and Renderer entrypoints, one page, the configuration in Rust (`cloudflare.rs`, taken into
+//! Contents: the Gate and Renderer entrypoints, two pages (one rendered on request, one at build time) and one small
+//! part of each kind (the shared layout, a plain component, a Client Island, a Server Island, a part of a page), so
+//! that where each goes is in the site from the start and the owner replaces them with their own; the configuration in Rust (`cloudflare.rs`, taken into
 //! `build.rs`), and the notes for AI coding agents (`AGENTS.md`, crate::agents). The Gate and Renderer cache settings, `main` and the public directory (once Client
 //! Islands or static/ are added) are Hermet's to write. The configuration has the one mode `default`; how to split modes
 //! and where to deploy from (CI or by hand) is up to the site.
@@ -124,10 +126,19 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
         (".gitignore", GITIGNORE.to_string()),
         ("AGENTS.md", crate::agents::notes()),
         ("src/lib.rs", LIB_RS.to_string()),
+        ("src/bin/render.rs", RENDER_RS.replace("{crate}", &name.replace('-', "_"))),
         ("src/manifest.rs", MANIFEST_RS.to_string()),
+        ("src/components/mod.rs", COMPONENTS_MOD_RS.to_string()),
+        ("src/components/layout.html", LAYOUT_HTML.replace("{name}", name)),
+        ("src/components/footer.html", FOOTER_HTML.to_string()),
+        ("src/components/counter.html", COUNTER_HTML.to_string()),
+        ("src/components/visit.rs", VISIT_RS.to_string()),
+        ("src/components/visit.html", VISIT_HTML.to_string()),
         ("src/pages/mod.rs", PAGES_MOD_RS.to_string()),
         ("src/pages/home.rs", HOME_RS.to_string()),
         ("src/pages/home.html", HOME_HTML.replace("{name}", name)),
+        ("src/pages/home/step.html", STEP_HTML.to_string()),
+        ("src/pages/about.html", ABOUT_HTML.to_string()),
     ])
 }
 
@@ -169,8 +180,17 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+# cdylib: the Worker. rlib: the render program below uses the site's manifest
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
+
+# The render program: `hermet build` runs it to write the pages the manifest declares with `.prerender()`
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+
+[package.metadata.hermet.prerender]
+native = "{name}"
 
 [dependencies]
 hermet = {hermet}
@@ -194,12 +214,16 @@ const BUILD_RS: &str = "// The site's configuration (cloudflare.rs) is evaluated
 
 const GITIGNORE: &str = "target/\nbuild/\n.hermet/\n.dev.vars\n.wrangler/\nnode_modules/\n";
 
-const LIB_RS: &str = r#"//! These two entrypoints are all a site writes.
+const LIB_RS: &str = r#"//! The two entrypoints of the Worker, and the folders of the site's Rust files.
+//!
+//! This library is built twice: for the Worker (wasm32), and natively for the render program (`src/bin/render.rs`),
+//! which writes the pages that are rendered at build time.
 
 use worker::*;
 
-mod manifest;
-mod pages;
+pub mod components;
+pub mod manifest;
+pub mod pages;
 
 /// Gate: cache disabled. Runs on every request and calls the Renderer.
 #[event(fetch)]
@@ -214,38 +238,65 @@ async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
 }
 "#;
 
-const MANIFEST_RS: &str = r#"//! The manifest: entry points (pages, forms, APIs) and how long each is cached.
+const RENDER_RS: &str = r#"//! The render program. `hermet build` runs it on the build machine: it renders each page that the manifest declares
+//! with `.prerender()` and writes the HTML to a file. This line is the whole program.
+
+hermet::render_main!({crate}::manifest::app);
+"#;
+
+const MANIFEST_RS: &str = r#"//! The manifest: entry points (pages, forms, APIs), and for each page when its HTML is rendered.
 
 use hermet::{App, Page};
 
-use crate::pages::home;
+use crate::{components::layout, pages::home};
 
 pub fn app() -> App {
     App::new(hermet::generated!())
-        // Every page must choose how long it stays in Workers Cache
-        .page(Page::at("/", home::load).until_deploy())
+        // Rendered on request (SSR): the Worker renders the page when it is first asked for, and the HTML is cached.
+        // `.until_deploy()` keeps it until the next deploy; `.cache(…)` sets a time instead.
+        // `.layout(layout)` puts the page's HTML into the shared layout (src/components/layout.html)
+        .page(Page::at("/", home::load).layout(layout).until_deploy())
+        // Rendered at build time (prerender): `hermet build` writes the HTML to a file, and Cloudflare serves the file.
+        // The Worker does not run for this page, so it cannot have a Server Island: nothing is rendered per request.
+        // This page is an HTML file alone (src/pages/about.html): it shows no value, so it has no Rust file.
+        // A page that shows values has a type and a `load`, as the home page: `Page::at("/about", about::load)`
+        .page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout).prerender())
 }
 "#;
 
-const PAGES_MOD_RS: &str = "pub mod home;\n";
+const COMPONENTS_MOD_RS: &str = r#"//! The components that pages share: the type of each one, bound to its HTML in this folder.
+//! A part that only one page shows is with that page instead (`src/pages/home/step.html`, and its type in `home.rs`).
 
-const HOME_RS: &str = r#"//! The first page: the view (what the HTML shows) and `load`, which makes it. The manifest registers `load` at `/`.
-//! `load` takes nothing, so it can read only what is deployed with the code, and the page can be cached until the next
-//! deploy (`.until_deploy()`).
+use hermet::{Markup, PageMain, PageMarkup, Template};
 
-use hermet::Result;
+/// A Server Island has work of its own (its `render` function), so it has a `.rs` beside its HTML.
+pub mod visit;
 
-pub struct HomeView {
-    message: &'static str,
+/// The shared layout: the document (`<head>`, `<body>`) that every page's HTML goes into.
+/// `main` is the page's HTML and `footer` is the footer below, both already rendered.
+pub struct Layout {
+    main: PageMarkup,
+    footer: Markup,
 }
-hermet::template!(HomeView, "pages/home.html");
+hermet::template!(Layout, "components/layout.html");
 
-pub async fn load() -> Result<HomeView> {
-    Ok(HomeView { message: "Running on Hermet." })
+/// Puts a page's view into the layout. The manifest passes this function to `.layout(…)`.
+pub fn layout<V: Template>(main: PageMain<V>) -> Layout {
+    Layout { main: main.into_markup(), footer: Markup::of(&Footer) }
 }
+
+/// A plain component: HTML that is rendered into whatever uses it (here, the layout).
+/// It takes no value, so the type has no fields.
+pub struct Footer;
+hermet::template!(Footer, "components/footer.html");
+
+/// A Client Island: its HTML file has a `<script>`, which runs in the browser.
+/// On the server it is rendered like a plain component (`Markup::of(&Counter)` in `home.rs`).
+pub struct Counter;
+hermet::template!(Counter, "components/counter.html");
 "#;
 
-const HOME_HTML: &str = r#"<!doctype html>
+const LAYOUT_HTML: &str = r#"<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -254,11 +305,117 @@ const HOME_HTML: &str = r#"<!doctype html>
 {hermet:head}
 </head>
 <body>
-<h1>{name}</h1>
-<p>{message}</p>
+<main>
+{main}
+</main>
+{footer}
 </body>
 </html>
 "#;
+
+const FOOTER_HTML: &str = r#"<footer class="footer">
+<p><a href="/">Home</a> · <a href="/about">About</a> · Built with Hermet.</p>
+</footer>
+<style>
+/* Scoped to this file: the build renames .footer, so it cannot collide with a class of another file */
+.footer { color: #666; }
+</style>
+"#;
+
+const COUNTER_HTML: &str = r#"<x-counter>
+<button type="button">Clicked <span>0</span> times</button>
+</x-counter>
+<script type="module">
+// Runs in the browser. The build serves this script as a file of its own, and the page loads it.
+// A custom element: the browser starts it for every <x-counter> in the page.
+customElements.define("x-counter", class extends HTMLElement {
+  connectedCallback() {
+    let count = 0;
+    const shown = this.querySelector("span");
+    this.querySelector("button").addEventListener("click", () => {
+      count += 1;
+      shown.textContent = String(count);
+    });
+  }
+});
+</script>
+"#;
+
+const VISIT_RS: &str = r#"//! A Server Island: rendered by the Worker for each request, and never cached. The page around it is cached and is the
+//! same for everyone; what differs per user or per request (who is logged in, a cart) goes in a Server Island.
+//! `home.rs` wires `render` to the placeholder `data-island="visit"` in `home.html`.
+
+use hermet::{GetDeps, Result, RouteParams, Session};
+
+pub struct VisitView {
+    at: String,
+}
+hermet::template!(VisitView, "components/visit.html");
+
+/// Called for each request of a page that has the placeholder.
+/// `deps` gives the storage the site connects to, and `session` is who is logged in (always `None` here: this site
+/// has no login yet). This one only reads the time.
+pub async fn render(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<VisitView> {
+    Ok(VisitView { at: worker::Date::now().to_string() })
+}
+"#;
+
+const VISIT_HTML: &str = "<p>This line was made for your request, at {at}.</p>\n";
+
+const PAGES_MOD_RS: &str = "pub mod home;\n";
+
+const HOME_RS: &str = r#"//! The home page, rendered on request (SSR): the manifest registers `load` at `/` with `.until_deploy()`.
+//! The Worker calls `load` when the page is first asked for, and the HTML is cached until the next deploy.
+//! This file has the view (what the HTML shows) and `load`, which makes it.
+
+use hermet::{Markup, Result, RouteParams};
+
+use crate::components::{visit, Counter};
+
+/// One field for each `{…}` of `home.html`. `Markup` is HTML that another template has rendered.
+pub struct HomeView {
+    message: &'static str,
+    steps: Markup,
+    counter: Markup,
+}
+// Binds the type to its HTML, and the Server Island to its placeholder (data-island="visit")
+hermet::template!(HomeView, "pages/home.html", islands { "visit": visit::render });
+
+/// One item of the list. Only this page shows it, so its HTML is in `pages/home/` and its type is here.
+struct Step {
+    text: &'static str,
+}
+hermet::template!(Step, "pages/home/step.html");
+
+/// `load` takes only the parts of the path, so it can read only what is deployed with the code. To read a database,
+/// take `Shared` too and choose `.cache(…)` in the manifest.
+/// `Ok(None)` would be a 404: for a page whose path has a part (`/posts/{id}`) and nothing by that name.
+pub async fn load(_params: RouteParams) -> Result<Option<HomeView>> {
+    let steps = [
+        "Change this page: src/pages/home.rs and src/pages/home.html.",
+        "Add a page: src/manifest.rs.",
+        "Add a component: src/components/.",
+    ];
+    Ok(Some(HomeView {
+        message: "Running on Hermet.",
+        // Templates have no loop: Markup::each renders one Step for each item, one after another
+        steps: Markup::each(steps.map(|text| Step { text })),
+        // Markup::of renders one component
+        counter: Markup::of(&Counter),
+    }))
+}
+"#;
+
+const HOME_HTML: &str = r#"<h1>{name}</h1>
+<p>{message}</p>
+<ol>{steps}</ol>
+{counter}
+<div data-island="visit"><p>Loading…</p></div>
+"#;
+
+const STEP_HTML: &str = "<li>{text}</li>\n";
+
+const ABOUT_HTML: &str = "<h1>About</h1>\n<p>This page was rendered when the site was built.</p>\n";
 
 /// The template itself, as the Rust it is (for the test below).
 #[cfg(test)]
@@ -270,7 +427,7 @@ mod tests {
     use super::*;
 
 
-    /// What a new site deploys: its Worker, built with worker-build, with the Gate and Renderer cache settings Hermet adds, no
+    /// What a new site deploys: its Worker, built by static generation (the about page is rendered at build time), with the Gate and Renderer cache settings Hermet adds, no
     /// cron, and workers.dev on.
     #[test]
     fn the_template_deploys_one_worker_with_the_gate_and_renderer_settings() {
@@ -284,7 +441,8 @@ mod tests {
         assert_eq!(after.schedules_json().unwrap(), "[]");
         assert_eq!(after.subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
         assert_eq!(after.main(), Some("build/index.js"));
-        assert!(matches!(target::build_command(&after.table), Ok(target::Build::WorkerBuild(argv)) if argv == ["worker-build", "--release"]));
+        // Build::prerender(): the build is static generation, which builds the Worker and runs the render program
+        assert!(matches!(target::build_command(&after.table), Ok(target::Build::Prerender)));
         // Only `default` is defined: the steps printed name default's file
         assert_eq!(template::site().mode_names().unwrap(), ["default"]);
         assert!(next_steps("x").contains(&"  hermet dev".to_string()));

@@ -113,15 +113,17 @@ hermet build                # builds the Worker (worker-build) without a Cloudfl
 hermet dev                  # builds and serves it at http://127.0.0.1:8787 with workerd (no Node.js, no Wrangler); Ctrl-C stops it
 ```
 
-This creates a one-page site (10 files) with no login and no database. `hermet build` writes the Worker to `build/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
+This creates a small site (19 files) with no login and no database: two pages (one rendered on request, one at build time), and one small part of each kind that a site is made of (the shared layout, a plain component, a Client Island, a Server Island, a part of a page), so that where each goes is in the site from the start. Keep the ones your site needs and delete the rest. `hermet build` writes the Worker to `build/`, a build record to `.hermet/build-record.json`, and the file `wrangler dev` reads to `.hermet/wrangler/default.json`. To deploy it, or for the other ways to run it, continue with [Development workflow](#development-workflow-with-or-without-wrangler).
 
 | File | Contents |
 |---|---|
-| `Cargo.toml`, `build.rs` | `crate-type = ["cdylib"]`; depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
+| `Cargo.toml`, `build.rs` | `crate-type = ["cdylib", "rlib"]`, the render program (`[[bin]]`, `[package.metadata.hermet.prerender]`); depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
 | `cloudflare.rs` | The Cloudflare configuration, in Rust. Shown below |
-| `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)) |
-| `src/manifest.rs` | The manifest, with one page (`/`) |
-| `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`), and `mod.rs`, which lists the pages |
+| `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)), and the folders of Rust files (`mod components;`, `mod manifest;`, `mod pages;`) |
+| `src/manifest.rs` | The manifest, with two pages put into the layout with `.layout(layout)`: `/`, rendered on request (`.until_deploy()`), and `/about`, rendered at build time (`.prerender()`) and made of an HTML file alone (`hermet::html!`) |
+| `src/bin/render.rs` | The render program, one line: `hermet build` runs it to write the pages rendered at build time |
+| `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`, a fragment), a part that only this page shows (`home/step.html`, its type in `home.rs`), the about page (`about.html` alone: it shows no value, so it has no Rust file), and `mod.rs`, which lists the pages' Rust files |
+| `src/components/` | What pages share. `mod.rs` has the types and the function that puts a page into the layout; `layout.html` is the shared layout (the document); `footer.html` is a plain component with its CSS; `counter.html` is a Client Island (a `<script>`); `visit.rs` and `visit.html` are a Server Island, made for each request |
 | `.gitignore` | `target/`, `build/`, `.hermet/`, and so on |
 | `AGENTS.md` | Notes for AI coding agents that work on the site: what `hermet agents` prints. Remove the file if you do not want it |
 
@@ -136,7 +138,9 @@ pub fn site() -> Site {
 }
 
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(Config::new().worker(Worker::new("my-site").compatibility_date("2026-11-13")))
+    // Build::prerender(): the pages the manifest declares with `.prerender()` are rendered at build time.
+    // The other pages are rendered by the Worker on request
+    Ok(Config::new().build(Build::prerender()).worker(Worker::new("my-site").compatibility_date("2026-11-13")))
 }
 ```
 
@@ -435,7 +439,7 @@ You write two entrypoints, the manifest, and the Rust and HTML for each page and
   - Checked: a part under `src/pages/` cannot have a `<script>`; a part in a component's folder is in the `components` CSS layer whatever its name (only a file directly in `components/` named `layout*` is the layout); two files may have the same name in different folders (`post_form/error.html`, `checkout/error.html`), unless both have a `<script>`.
   - Because of that last rule, a component with a `<script>` is `components/search.html`, not `components/search/index.html`: its JS is served as `/assets/<file name>.<hash>.js`, so every `index.html` with a `<script>` would ask for the same name.
   - **A part's type goes in the `.rs` of its owner. Only a shared part, which has no single owner, goes in `mod.rs`.** In the owner's `.rs` the type stays private (no `pub`), so the compiler keeps another page from using it; it is beside the code that fills it; and deleting the owner deletes its parts with it. That is why a page's part is in the page's `.rs` and not in `src/pages/mod.rs`. Its HTML is under `src/pages/<page>/` and not in `src/components/` for two reasons: `src/components/` then holds only what is shared, and a page and a component may have the same name (the shop's `cart` page and `cart` component), whose parts would otherwise be in one folder, `components/cart/`.
-  - Recommended: a part that only fills values has no `.rs` of its own. `hermet::template!` works in any `.rs` of the site, so the build does not check this; it is for the reader. The part's type and its `template!` line are in the owner's `.rs` (private to it), and for a part that several pages or components use, in `src/components/mod.rs`. A `.rs` beside an HTML file (`cart.rs`, `cart.html`) then always means work of its own (reading data, the function of a Server Island), and an HTML file alone (`badge.html`) means a part that only fills values: the list of files shows which is which without opening them. When the part grows work of its own, give it a `.rs` beside its HTML (`pages/article/error.rs`, `mod error;` in `article.rs`) and call it as a plain function.
+  - Recommended: a part that only fills values has no `.rs` of its own. `hermet::template!` works in any `.rs` of the site, so the build does not check this; it is for the reader. The part's type and its `template!` line are in the owner's `.rs` (private to it), and for a part that several pages or components use, in `src/components/mod.rs`. A `.rs` beside an HTML file (`cart.rs`, `cart.html`) then means work of its own (reading data, the function of a Server Island), and an HTML file alone (`badge.html`) means a part that only fills values: the list of files shows which is which without opening them. When many shared parts belong together, their types can be in one `.rs` for the group and not in `mod.rs` (the website's `components/guide.rs`, for the HTML files in `components/guide/`; it has no function). When the part grows work of its own, give it a `.rs` beside its HTML (`pages/article/error.rs`, `mod error;` in `article.rs`) and call it as a plain function.
   - The guide has the kinds of parts in one table, with where each one's HTML and type go: [The kinds of parts, side by side](https://hermet.build/guide/parts).
   - `mod.rs` is the file Rust reads for a folder: `src/components/mod.rs` is the module `components` (`mod components;` in `src/lib.rs`), and what it declares with `pub` is `crate::components::Badge` elsewhere. It also names the other `.rs` files of the folder (`pub mod cart;`); Rust does not read a `.rs` that no `mod` line names.
   - By convention: `render` is the name of a function wired in `islands { … }`, and of nothing else. A function that builds a part for any caller has another name (`PostForm::empty()`, `tag_listing::listing(&shared, …)`); taking `&Shared`, it serves a page's `load` and a Server Island alike. The name is for the reader: what keeps a page from calling an Island's function is its arguments (it takes the session).
@@ -596,7 +600,7 @@ A page that is the same for everyone can take its layout in the manifest, after 
 
 **Whole document or fragment.** A view that is a whole document (`hermet::template!` made it from a template with `<head>…</head>` and then `<body>`) goes to `Page::at` as it is, as a `load` or a `PageBody`: the page is that document, with the Islands its template wires. A view that is a fragment, meant for the site's shared layout, is put into it on the page side with `.layout(layout)` (`framed(…)` above); a `PageBody` of a fragment passed to `Page::at` without it is a compile error that says so. So is a `.map(f)` whose `f` returns a fragment or `Markup` (not a page with its `<head>`), a `PageBody` whose `load` returns rendered `Markup`, and a site's own `impl PageDocument` (only Hermet implements it). (Until 2026-11-26 a whole document needed `.plain()` first; that method is gone.)
 
-**A page whose view is a whole document can pass its `load` to `Page::at` as it is** (no `PageBody` at all); the Server Islands its template wires come with it. This is what `hermet new` writes:
+**A page whose view is a whole document can pass its `load` to `Page::at` as it is** (no `PageBody` at all); the Server Islands its template wires come with it. For example:
 
 ```rust
 // src/pages/home.rs
@@ -656,7 +660,7 @@ A plain component (a badge, a card, one row of a list) is an HTML file, a Rust t
 ```
 
 ```rust
-// src/components/mod.rs (a new file; add `mod components;` to src/lib.rs)
+// src/components/mod.rs (added at the end; the new site has this file, and `mod components;` in src/lib.rs)
 pub struct Badge {
     pub kind: &'static str,
     pub label: &'static str,
@@ -665,22 +669,36 @@ hermet::template!(Badge, "components/badge.html");
 ```
 
 ```rust
-// src/pages/home.rs
-use hermet::{Markup, Result};
+// src/pages/home.rs (the whole file: what the new site has, with the badge)
+use hermet::{Markup, Result, RouteParams};
 
-use crate::components::Badge;
+use crate::components::{visit, Badge, Counter};
 
 pub struct HomeView {
     badge: Markup,
     message: &'static str,
+    steps: Markup,
+    counter: Markup,
 }
-hermet::template!(HomeView, "pages/home.html");
+hermet::template!(HomeView, "pages/home.html", islands { "visit": visit::render });
 
-pub async fn load() -> Result<HomeView> {
-    Ok(HomeView {
+struct Step {
+    text: &'static str,
+}
+hermet::template!(Step, "pages/home/step.html");
+
+pub async fn load(_params: RouteParams) -> Result<Option<HomeView>> {
+    let steps = [
+        "Change this page: src/pages/home.rs and src/pages/home.html.",
+        "Add a page: src/manifest.rs.",
+        "Add a component: src/components/.",
+    ];
+    Ok(Some(HomeView {
         badge: Markup::of(&Badge { kind: "new", label: "New" }),
         message: "Running on Hermet.",
-    })
+        steps: Markup::each(steps.map(|text| Step { text })),
+        counter: Markup::of(&Counter),
+    }))
 }
 ```
 
@@ -1032,7 +1050,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   The minimal setup is the two files below. The render package belongs to the same Cargo workspace as the site (static generation runs `cargo run -p` in the site's folder). **The site (the production Worker) does not need the render package in its `[dependencies]`**; because it is not a dependency, the rendering code stays out of the production Wasm.
 
   ```toml
-  # my-site/Cargo.toml (the production Worker): add two things to what hermet new wrote. [dependencies] stays hermet and worker
+  # my-site/Cargo.toml (the production Worker): two changes to what hermet new wrote, which names the site itself. [dependencies] stays hermet and worker
   [package.metadata.hermet.prerender]
   native = "my-site-render"     # only the name of the render package is allowed here (no commands or arguments)
 
@@ -2309,7 +2327,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 ```sh
 # hermet is installed as in "Prerequisites" above
-hermet new my-site                          # creates a minimal project (see "Create a minimal site" above)
+hermet new my-site                          # creates a small site (see "Create a minimal site" above)
 cd my-site
 hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)
 hermet check --deploy                       # also checks that hermet deploy can deploy mode default (--mode <name> for that mode)
