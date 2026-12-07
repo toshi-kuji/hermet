@@ -50,6 +50,8 @@ pub struct Server;
 hermet::template!(Server, "components/guide/chapters/server.html");
 pub struct Client;
 hermet::template!(Client, "components/guide/chapters/client.html");
+pub struct Parts;
+hermet::template!(Parts, "components/guide/chapters/parts.html");
 pub struct Forms;
 hermet::template!(Forms, "components/guide/chapters/forms.html");
 pub struct Members;

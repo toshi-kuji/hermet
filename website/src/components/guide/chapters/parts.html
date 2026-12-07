@@ -1,0 +1,112 @@
+<!-- Getting started: The kinds of parts, side by side (/guide/parts). The chapter title is the page's <h1>; headings here start at <h2>. -->
+<p>The HTML of a site is made of parts, and the chapters before this one each taught one kind: a part of one page, a plain component, a Server Island and a Client Island. This chapter puts them side by side, so that you can see what differs and choose one.</p><h2 id="table">The kinds</h2><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>What it is for</th>
+<th>How it gets into the page</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="/guide/pages#small-parts">A part of one page</a></td>
+<td data-label="What it is for">A row or a message that only one page shows</td>
+<td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in the page's Load</td>
+</tr>
+<tr>
+<td><a href="/guide/components">A plain component</a></td>
+<td data-label="What it is for">A badge or a card that several pages or components show</td>
+<td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in whatever uses it</td>
+</tr>
+<tr>
+<td><a href="/guide/server">A Server Island</a></td>
+<td data-label="What it is for">Content per user: a cart, a signed-in name</td>
+<td data-label="How it gets into the page">A placeholder (<code>data-island</code>) in the template of a page or a layout, wired in <code>islands { … }</code></td>
+</tr>
+<tr>
+<td><a href="/guide/client">A Client Island</a></td>
+<td data-label="What it is for">Behavior in the browser: a button that changes a quantity</td>
+<td data-label="How it gets into the page"><code>Markup::of</code> in whatever uses it; it is not registered anywhere</td>
+</tr>
+<tr>
+<td><a href="/guide/server#files">A part of one component</a></td>
+<td data-label="What it is for">A row or a message that only one component shows</td>
+<td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in that component's code</td>
+</tr>
+</tbody>
+</table></div><h2 id="files">Where the files go</h2><p>The same five kinds, by their files. A <code>.rs</code> of its own goes with work of its own: a Server Island always has one, and a part that only fills values has none.</p><div class="doc-table"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Its HTML</th>
+<th>Its type and <code>hermet::template!</code></th>
+<th><code>&lt;script&gt;</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="/guide/pages#small-parts">A part of one page</a></td>
+<td data-label="Its HTML"><code>src/pages/&lt;page&gt;/</code></td>
+<td data-label="Its type and hermet::template!">The page's <code>.rs</code></td>
+<td data-label="&lt;script&gt;">Not allowed</td>
+</tr>
+<tr>
+<td><a href="/guide/components">A plain component</a></td>
+<td data-label="Its HTML">Directly in <code>src/components/</code></td>
+<td data-label="Its type and hermet::template!"><code>src/components/mod.rs</code></td>
+<td data-label="&lt;script&gt;">None</td>
+</tr>
+<tr>
+<td><a href="/guide/server">A Server Island</a></td>
+<td data-label="Its HTML">Directly in <code>src/components/</code></td>
+<td data-label="Its type and hermet::template!">A <code>.rs</code> of its own, beside the HTML, with its <code>render</code> function</td>
+<td data-label="&lt;script&gt;">At most one</td>
+</tr>
+<tr>
+<td><a href="/guide/client">A Client Island</a></td>
+<td data-label="Its HTML">Directly in <code>src/components/</code></td>
+<td data-label="Its type and hermet::template!"><code>src/components/mod.rs</code></td>
+<td data-label="&lt;script&gt;">One</td>
+</tr>
+<tr>
+<td><a href="/guide/server#files">A part of one component</a></td>
+<td data-label="Its HTML"><code>src/components/&lt;component&gt;/</code></td>
+<td data-label="Its type and hermet::template!">That component's <code>.rs</code></td>
+<td data-label="&lt;script&gt;">At most one</td>
+</tr>
+</tbody>
+</table></div><ul>
+<li>The first two and the last only fill values. They differ in who uses them, and that decides where the files go.</li>
+<li>One file can be two kinds. A Server Island whose file also has a <code>&lt;script&gt;</code> is a Client Island too: the cart count of the shop sample (<code>components/cart.html</code>) is per user and runs in the browser.</li>
+<li>A Server Island's function usually returns a plain component, or a part of its own, rendered with <code>Markup::of</code>.</li>
+</ul><h2 id="tree">In one site</h2><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
+  pages/
+    mod.rs                   ← names the pages: pub mod article;
+    article.rs               ← a page: its type, its Load, the types of its parts
+    article.html
+    article/                 ← parts of one page
+      paragraph.html
+  components/
+    mod.rs                   ← the types of the plain components and the Client Islands;
+                               names the .rs files below: pub mod cart;
+    layout.html              ← the shared layout
+    badge.html               ← a plain component
+    buy.html                 ← a Client Island (it has a &lt;script&gt;)
+    cart.rs                  ← a Server Island: its type and render
+    cart.html
+    review.rs                ← a Server Island with parts of its own
+    review.html
+    review/                  ← parts of one component
+      note.html</code></pre></x-code><p>Read as a list, this says what the site has. Directly inside <code>pages/</code> are the pages. Directly inside <code>components/</code> are the components, and each one with a <code>.rs</code> beside it has work of its own.</p><h2 id="choose">Which one to write</h2><ol>
+<li><strong>Does it show something that differs per user?</strong> Write a Server Island. Nothing else receives who is viewing.</li>
+<li><strong>Does it have to do something in the browser</strong> (react to a click, call an API)? Write a Client Island. When it is also per user, it is a Server Island whose file has the <code>&lt;script&gt;</code>.</li>
+<li><strong>Otherwise it only fills values.</strong> When one page uses it, it is a part of that page. When several pages or components use it, it is a plain component.</li>
+</ol><h2 id="why">Why a part that only fills values has no .rs of its own</h2><p><code>hermet::template!</code> works in any <code>.rs</code> of the site, so you could give every part a <code>.rs</code>. The build does not check where the line is. Hermet recommends the places in <a href="#files">the table above</a> for what the list of files then says:</p><ul>
+<li>A <code>.rs</code> beside an HTML file (<code>cart.rs</code>, <code>cart.html</code>) always means work of its own: reading data, or the function of a Server Island.</li>
+<li>An HTML file alone (<code>badge.html</code>) means a part that only fills values.</li>
+</ul><p>With a <code>.rs</code> for every part, you would have to open each one to find the ones with work in them.</p><p><code>mod.rs</code> is the file Rust reads for a folder: <code>src/components/mod.rs</code> is the module <code>components</code>, and what it declares with <code>pub</code> is <code>crate::components::Badge</code> in another file. It also names the other <code>.rs</code> files of its folder (<code>pub mod cart;</code>). Rust does not read a <code>.rs</code> that no <code>mod</code> line names.</p><h2 id="change">When a part changes kind</h2><ul>
+<li><strong>A second page needs a part of one page.</strong> Move its HTML to <code>src/components/</code>, move its type to <code>src/components/mod.rs</code>, and change the path in its <code>hermet::template!</code> line.</li>
+<li><strong>A plain component gets work of its own.</strong> Create a <code>.rs</code> beside its HTML, move its type there, and name the file in <code>mod.rs</code>.</li>
+<li><strong>A part needs a <code>&lt;script&gt;</code>.</strong> It becomes a Client Island: its file has to be directly in <code>src/components/</code>, with a name of its own.</li>
+<li><strong>A part has to show something per user.</strong> It becomes a Server Island: a page's or a layout's template gets a placeholder and wires its function.</li>
+</ul>
