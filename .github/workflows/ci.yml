@@ -425,6 +425,13 @@ jobs:
       # a count, and with different periods count apart
       - name: hermet dev's Rate Limiting stand-in (crates/hermet-cli/tests/ratelimit/run.sh)
         run: bash crates/hermet-cli/tests/ratelimit/run.sh
+      # The site `hermet new` writes, run by the steps it prints: `/` (rendered on request) and `/about` (rendered at build
+      # time) answer on hermet dev, and about.html is among the public files. One test of deploy_rust.rs, by name (the
+      # others of that file are not run here)
+      - name: A new site runs by the steps hermet new prints, with both of its pages (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_runs_by_following_the_printed_steps --nocapture
 
   deploy_mock:
     name: hermet deploy against a mock of Cloudflare's API (nothing is sent to a real account)
