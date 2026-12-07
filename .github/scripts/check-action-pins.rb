@@ -4,6 +4,12 @@
 #   ruby .github/scripts/check-action-pins.rb [folder …]   exit 1 and one line for each `uses` that is not pinned
 # Looks at .github/workflows, .github/actions and docs/ci-examples unless folders are given (the test gives its own).
 #
+# The examples of docs/ci-examples also name the same commit and version as the workflows of .github/workflows do for
+# the same action. Dependabot moves the workflows and does not read the examples, so its pull request stays red here
+# until the examples are moved too. (Not compared with the composite action: Dependabot may move that one in another
+# pull request. An action only the examples use has nothing to be compared with.)
+#   … --examples=<folder> --workflows=<folder>   the two folders of that comparison (the test gives its own)
+#
 # Each file is read as YAML, so the spelling does not matter (`"uses": …`, `{ uses: … }`, an anchor used again). The
 # places looked at are the ones GitHub reads: a job's `uses` (a reusable workflow) and each step's `uses`, in a
 # workflow (`jobs`) and in a composite action (`runs.steps`). A file that is not YAML, or has neither `jobs` nor
@@ -16,9 +22,17 @@
 require "yaml"
 
 Dir.chdir(File.expand_path("../..", __dir__))
-folders = ARGV.empty? ? %w[.github/workflows .github/actions docs/ci-examples] : ARGV
+options, folders = ARGV.partition { |argument| argument.start_with?("--") }
+examples = options.map { |option| option[/\A--examples=(.+)\z/, 1] }.compact.first
+workflows = options.map { |option| option[/\A--workflows=(.+)\z/, 1] }.compact.first
+if folders.empty? && options.empty?
+  folders = %w[.github/workflows .github/actions docs/ci-examples]
+  examples = "docs/ci-examples"
+  workflows = ".github/workflows"
+end
+folders |= [examples, workflows].compact
 PINNED = %r{\A[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}\z}
-VERSION = /#\s*v\d+(\.\d+)*/
+VERSION = /#\s*(v\d+(\.\d+)*)/
 
 # The node an alias points to (the node itself otherwise)
 def real(node, anchors)
@@ -70,6 +84,7 @@ def uses_of(root, anchors)
 end
 
 bad = []
+pins = []
 count = 0
 files = folders.flat_map { |folder| Dir.glob(File.join(folder, "**", "*.{yml,yaml}")) }.sort.uniq
 files.each do |file|
@@ -103,12 +118,27 @@ files.each do |file|
       target = node.value.strip
       next if target.start_with?("./")
       count += 1
+      version = (lines[node.start_line] || "").partition(target).last[VERSION, 1]
       if !target.match?(PINNED)
         bad << "#{at}: #{target} is not pinned to a full commit SHA"
-      elsif !(lines[node.start_line] || "").partition(target).last.match?(VERSION)
+      elsif version.nil?
         bad << "#{at}: #{target} has no version in a comment beside it (# v4.4.0)"
+      else
+        action, commit = target.split("@")
+        pins << { file: file, at: at, action: action, pin: "#{commit} # #{version}" }
       end
     end
+  end
+end
+
+# The examples against the workflows
+if examples && workflows
+  inside = ->(pin, folder) { pin[:file].start_with?(File.join(folder, "")) }
+  moved = pins.select { |pin| inside.call(pin, workflows) }.group_by { |pin| pin[:action] }
+  pins.select { |pin| inside.call(pin, examples) }.each do |pin|
+    wanted = (moved[pin[:action]] || []).map { |other| other[:pin] }.uniq
+    next if wanted.empty? || wanted.include?(pin[:pin])
+    bad << "#{pin[:at]}: #{pin[:action]} is at #{pin[:pin]} here and at #{wanted.join(" and ")} in #{workflows}: write the same in the example"
   end
 end
 

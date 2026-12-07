@@ -58,5 +58,26 @@ try "an input named uses is not a step's uses" 0 "1 uses" "$(job "      - uses: 
           uses: v4")"
 try "a file that is not YAML" 1 "not read as YAML" "jobs: [ {"
 try "a file that is neither a workflow nor an action" 1 "neither a workflow" "name: something else"
+# The examples name the same commit and version as the workflows
+other=0057852bfaa89a56745cba8c7296529d2fc39830
+pair() { # <name> <expected exit> <expected text or ""> <the workflow's steps> <the example's steps>
+  rm -rf "$work"/*
+  mkdir -p "$work/workflows" "$work/examples"
+  job "$4" > "$work/workflows/w.yml"
+  job "$5" > "$work/examples/e.yml"
+  out=$(ruby "$here/check-action-pins.rb" "--workflows=$rel/workflows" "--examples=$rel/examples" 2>&1)
+  code=$?
+  if [ "$code" != "$2" ] || { [ -n "$3" ] && ! printf '%s' "$out" | grep -q -- "$3"; }; then
+    echo "NG  $1: exit $code, expected $2 | $out"
+    fail=1
+  else
+    echo "OK  $1"
+  fi
+}
+pair "an example at the workflows' commit" 0 "2 uses" "      - uses: actions/checkout@$sha # v4.4.0" "      - uses: actions/checkout@$sha # v4.4.0"
+pair "an example left at an older commit" 1 "examples/e.yml:6: actions/checkout is at $other # v4.3.0 here and at $sha # v4.4.0" "      - uses: actions/checkout@$sha # v4.4.0" "      - uses: actions/checkout@$other # v4.3.0"
+pair "an example with the commit moved and the version left" 1 "write the same in the example" "      - uses: actions/checkout@$sha # v4.4.0" "      - uses: actions/checkout@$sha # v4.3.0"
+pair "an action only the example uses" 0 "2 uses" "      - uses: actions/checkout@$sha # v4.4.0" "      - uses: actions/cache@$other # v4.3.0"
+pair "a workflow behind the example is the workflow's matter" 1 "examples/e.yml:6" "      - uses: actions/checkout@$other # v4.3.0" "      - uses: actions/checkout@$sha # v4.4.0"
 [ $fail -eq 0 ] && echo "check-action-pins: all cases as expected"
 exit $fail

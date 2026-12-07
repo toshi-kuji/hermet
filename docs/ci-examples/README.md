@@ -14,7 +14,8 @@ comment beside it: a tag can be moved to other code, a commit cannot. Keep that 
 (`.github/scripts/check-action-pins.rb` checks it here, and says how to move a pin).
 
 In this repository Dependabot moves the pins of the workflows once a week (`.github/dependabot.yml`). It does not read
-this folder, so the examples are moved by hand to the same commits in that pull request. In your repository, the same
+this folder, so the examples are moved by hand to the same commits in that pull request (the check stays red until
+they are the same). In your repository, the same
 `dependabot.yml` keeps the copied workflow up to date.
 
 | File | Site |

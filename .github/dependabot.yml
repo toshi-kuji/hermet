@@ -1,12 +1,15 @@
 # The actions from outside are pinned to a commit (.github/scripts/check-action-pins.rb). Dependabot moves the pins:
-# once a week it opens one pull request that puts every action with a newer release at that release's commit, and
-# writes the new version in the comment beside it.
+# once a week it looks for newer releases and opens a pull request for each action that has one, with the new commit
+# and the new version in the comment beside it.
 #
 # It reads the workflows (.github/workflows, which is what "/" means for this ecosystem) and the composite action,
 # whose folder is named here because it is not looked for by default. A new composite action needs its folder added.
+# `group-by: dependency-name` puts an action used in both places (actions/cache) into one pull request; without it,
+# each folder would get a pull request of its own.
 #
 # It does not read docs/ci-examples: those files are examples, not workflows GitHub runs. When a pull request from
-# Dependabot moves a pin, put the same commit and version in docs/ci-examples by hand, in that pull request.
+# Dependabot moves a pin, put the same commit and version in docs/ci-examples by hand, in that pull request: the
+# check stays red until they are the same.
 version: 2
 updates:
   - package-ecosystem: "github-actions"
@@ -17,5 +20,6 @@ updates:
       interval: "weekly"
     groups:
       actions:
+        group-by: dependency-name
         patterns:
           - "*"
