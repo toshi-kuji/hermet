@@ -1,4 +1,4 @@
-// Writes <folder>/config.capnp for run.sh: front.js in front of worker.js, with FILES and HEADERS as hermet dev would
+// Writes <folder>/config.capnp for run.sh: front.js in front of worker.js, with FILES, HEADERS and HOSTS as hermet dev would
 // write them (types by extension; rules as parse_headers reads them). Usage: node gen.cjs <folder> <port>
 const fs = require("fs"), path = require("path");
 const [out, port] = process.argv.slice(2);
@@ -12,7 +12,7 @@ fs.writeFileSync(path.join(out, "config.capnp"), `using Workerd = import "/worke
 const config :Workerd.Config = (
   services = [
     (name = "front", worker = (modules = [(name = "front.js", esModule = embed "front.js")], compatibilityDate = "2026-11-01",
-      bindings = [(name = "SITE", service = "site"), (name = "TOKEN", text = "t"), (name = "PUBLIC", service = "public"), (name = "FILES", json = ${q(JSON.stringify(files))}), (name = "HEADERS", json = ${q(JSON.stringify(rules))}), (name = "REDIRECTS", text = ${q(fs.readFileSync("pub/_redirects", "utf8"))})])),
+      bindings = [(name = "SITE", service = "site"), (name = "TOKEN", text = "t"), (name = "PUBLIC", service = "public"), (name = "FILES", json = ${q(JSON.stringify(files))}), (name = "HEADERS", json = ${q(JSON.stringify(rules))}), (name = "REDIRECTS", text = ${q(fs.readFileSync("pub/_redirects", "utf8"))}), (name = "HOSTS", json = ${q(JSON.stringify(["dev.example.test"]))})])),
     (name = "site", worker = (modules = [(name = "worker.js", esModule = embed "worker.js")], compatibilityDate = "2026-11-13")),
     (name = "public", disk = (path = "pub", writable = false)),
   ],

@@ -48,6 +48,10 @@
 <td data-label="What to check and how to fix it">The site builds with another version of Hermet than the <code>hermet</code> command you run. Use one version for both: run <code>hermet update</code> to move the site to the version of the command (see <a href="/guide/changes">What will change</a>), or install the <code>hermet</code> of the site's version. <code>hermet --version</code> shows the one installed. It is a warning: the command still runs.</td>
 </tr>
 <tr>
+<td>The local site answers 403: "hermet dev answers requests for localhost, 127.0.0.1 and [::1] only"</td>
+<td data-label="What to check and how to fix it">You opened the local site under another host name (a name in the hosts file, a tunnel, a phone through a proxy). <code>hermet dev</code> answers only this machine's own names, so that a page on another site cannot reach your local site under a name of its own. Start it with the name allowed: <code>hermet dev --allow-host dev.example.test</code>. The option takes a host name only, without a port, and may be repeated.</td>
+</tr>
+<tr>
 <td><code>hermet dev</code> stops with "port 8787 … is in use"</td>
 <td data-label="What to check and how to fix it">Another <code>hermet dev</code> or another program is using that port. Stop it, or choose another port number with <code>--port</code>.</td>
 </tr>

@@ -16,6 +16,13 @@
 // made would get a page of a half-made database, and the Renderer's cache stand-in would keep that page.
 let ready = false;
 
+// Only requests for this machine's own names are answered (HOSTS adds the names given with --allow-host). hermet dev
+// listens on 127.0.0.1, which limits who can connect and not the name a request is for: a page on another site whose
+// host name is made to resolve to 127.0.0.1 would reach the local site under its own name, and for the browser its
+// requests would be same-origin. The name is the one in the request's URL (the Host header), without the port.
+const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
+const hostAllowed = (hostname, env) => LOCAL_HOSTS.includes(hostname) || env.HOSTS.includes(hostname);
+
 // _redirects (the file among the public files; its text is the binding REDIRECTS). Read and applied by the rules of the
 // Wrangler version Hermet is tested with (workers-shared: parseRedirects, and the asset worker's handleRedirects):
 // - a line is `<from> <to> [status]`; # starts a comment; status is 200, 301, 302 (default), 303, 307 or 308
@@ -231,6 +238,11 @@ export default {
       ready = true;
       redirects ??= parseRedirects(env.REDIRECTS);
       return Response.json({ redirects: { rules: redirects.count, invalid: redirects.invalid }, headers: { invalid: unusableHeaders(env) } });
+    }
+    // After the ready call (which carries the run's token and comes through the admin door, not by a host name) and
+    // before anything of the site or its files is reached
+    if (!hostAllowed(url.hostname, env)) {
+      return new Response(`hermet dev answers requests for localhost, 127.0.0.1 and [::1] only, and this one is for ${url.hostname}.\nTo open the local site under that name, start it with: hermet dev --allow-host ${url.hostname}\n`, { status: 403, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
     }
     if (!ready) {
       return new Response("hermet dev is starting (the local database is being set up). Try again in a moment.\n", { status: 503, headers: { "retry-after": "1", "cache-control": "no-store" } });
