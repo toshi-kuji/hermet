@@ -6,12 +6,11 @@ the points that differ.
 
 ## How a site is written
 
-- A page is three things: an HTML template (`src/pages/home.html`), a Rust type
-  bound to it with `hermet::template!`, and a `load` function that returns the
-  type (`src/pages/home.rs`).
-- Routes are written in the manifest (`src/manifest.rs`), not given by file
-  names. Each page chooses there how long it is cached (`.until_deploy()`,
-  `.cache(…)`).
+- A page with values has an HTML template (`src/pages/home.html`), a type
+  bound with `hermet::template!`, and a `load` (`src/pages/home.rs`). A page
+  without values can be registered with `hermet::html!`, as `/about` is.
+- Register routes in `src/manifest.rs`. Use `.until_deploy()` or `.cache(…)`
+  for request-time rendering, or `.prerender()` to render at build time.
 - A page's `load` takes only `Shared` (data that everyone shares), `RouteParams`
   (the parts of the path) and `Member` (the member type). It does not receive
   the query string, cookies or the session: its HTML is cached and served to
