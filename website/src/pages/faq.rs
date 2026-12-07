@@ -10,11 +10,6 @@ pub struct Faq {
 }
 hermet::template!(Faq, "pages/faq.html");
 
-/// The list of URLs to generate: passed to `Page::prerender` in the manifest
-pub fn paths() -> Vec<String> {
-    vec!["/faq".to_string()]
-}
-
 pub async fn load(_params: RouteParams) -> Result<Option<Faq>> {
     Ok(Some(Faq { header: SiteHeader::markup() }))
 }

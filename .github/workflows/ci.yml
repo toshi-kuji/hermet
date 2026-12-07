@@ -90,12 +90,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Rust (stable)
         run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
       # The CLI is a separate workspace (crates/hermet-cli/target). Cache that too (2026-11-23. Before, it was not cached, the CLI's dependencies
       # (HTTP and TLS) were rebuilt every time, and the CLI tests took about 68 s)
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -115,7 +115,7 @@ jobs:
         run: cargo test --locked -p hermet-build --features experimental-island-bundle
       - name: Fuzzing (20,000 cases) and inputs for the differential tests against a browser
         run: HERMET_V11_CASES=20000 HERMET_V11_OUT="$RUNNER_TEMP/v11.jsonl" cargo test --locked -p hermet --test v11_fuzz -- --nocapture
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: Dependency allowlist (plan 3.3)
@@ -147,7 +147,7 @@ jobs:
       run:
         working-directory: examples/guide
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
@@ -166,7 +166,7 @@ jobs:
       # public file answers 200 with the file's bytes and the headers of its _headers rules (the CSP among them) and does
       # not pass through the Worker; a page's URL without the trailing / and with index.html get a 307 to it; the links in
       # the pages lead somewhere; URLs that were not generated are 404. Node.js runs the test script only
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - name: The generated guide on hermet dev (tests/dev.cjs)
@@ -179,7 +179,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Rust, worker-build and hermet-check-public (on PATH), and hermet
@@ -190,7 +190,7 @@ jobs:
         working-directory: examples/shop
         run: hermet build
       # Node.js runs the test scripts only
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # End-to-end checks of Server Islands in a running Worker (2026-11-27), on the shop built above (default build, as in
@@ -206,7 +206,7 @@ jobs:
           HERMET_DEV_MODE: default
         run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/islands.cjs http://127.0.0.1:8788
       # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; the tarball is cached as in deploy-law.yml)
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/fonts
           key: law-fonts-${{ hashFiles('examples/law/tools/fonts.sh') }}
@@ -291,14 +291,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Rust, worker-build and hermet-check-public (on PATH), and hermet. fhl converts the Markdown of the guide sample
       - uses: ./.github/actions/hermet-tools
         with:
           fhl: "true"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # Every check of this job uses a browser
@@ -361,7 +361,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Rust, worker-build and hermet-check-public (on PATH), and hermet. fhl is used by the generator test
@@ -369,11 +369,11 @@ jobs:
       - uses: ./.github/actions/hermet-tools
         with:
           fhl: "true"
-      # End-to-end check of Page::prerender: hermet build generates one page natively (the sample's own render program; no Worker is
+      # End-to-end check of Page::prerender_each: hermet build generates one page natively (the sample's own render program; no Worker is
       # started to render), and hermet dev serves it (workerd alone; 2026-11-29). Also checks the Client Island's JS and CSP, the 404 for
       # ungenerated URLs, and rejection of pages that cannot be prerendered (Server Island, only_for). Node.js runs the test script only.
       # Needs no external repository or browser
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       # The sample is configured in cloudflare.rs (no wrangler.toml): the test generates with `hermet build` and serves with
@@ -381,20 +381,37 @@ jobs:
       - name: Static generation sample (examples/prerender-worker) - generate one page natively, serve it, and check it
         working-directory: examples/prerender-worker
         run: node tests/prerender.cjs
-      # A page generated at build time is not in the Worker (Page::prerender on wasm32 keeps neither its load nor its list
-      # of URLs). The page's text is in the generated HTML, and must not be in the Wasm of the same build. On a Hermet
-      # that keeps the page, the same grep finds it (checked 2026-11-30 against 0f0f5f8)
-      - name: The generated page of examples/prerender-worker is in the HTML and not in the Worker's Wasm
+      # A page generated at build time is not in the Worker (Page::prerender_each on wasm32 keeps neither its load nor its list
+      # of URLs; Page::prerender, which has no list, keeps no load). Each page's text is in the generated HTML, and must
+      # not be in the Wasm of the same build: the note (prerender_each), the about page (prerender), the page in a
+      # layout (Page::at(…).layout(f).prerender(); Issue #199), and the two pages made of an HTML file alone
+      # (hermet::html!, in the layout and as a whole document; Issue #197). On a Hermet that keeps the page, the same grep
+      # finds it (checked 2026-11-30 against 0f0f5f8; the page in a layout written as a PageBody, and an HTML file
+      # alone rendered on request, 2026-12-07). The layout itself
+      # must still be in the Wasm: the page rendered on request uses it (a change that dropped it for every page would
+      # pass the first check)
+      - name: The generated pages of examples/prerender-worker are in the HTML and not in the Worker's Wasm
         working-directory: examples/prerender-worker
         run: |
           hermet build
-          marker=HERMET_PRERENDER_WORKER_BODY
-          grep -r -q "$marker" .hermet/public || { echo "$marker is not in the generated HTML: this check has nothing to look for" >&2; exit 1; }
           # Without the file grep fails, and inside "if" that reads as "not found": the check would pass having looked at nothing
           [ -f build/index_bg.wasm ] || { echo "build/index_bg.wasm is not there: this check has nothing to look in" >&2; exit 1; }
-          if grep -q -a "$marker" build/index_bg.wasm; then
-            echo "$marker is in build/index_bg.wasm: the Worker carries a page that is generated at build time (see PageContents::into_unused_body in crates/hermet/src/runtime.rs)" >&2; exit 1
-          fi
+          for marker in HERMET_PRERENDER_WORKER_BODY HERMET_PRERENDER_WORKER_FIXED HERMET_PRERENDER_WORKER_FRAMED HERMET_PRERENDER_WORKER_HTML_PART HERMET_PRERENDER_WORKER_HTML_WHOLE; do
+            grep -r -q "$marker" .hermet/public || { echo "$marker is not in the generated HTML: this check has nothing to look for" >&2; exit 1; }
+            if grep -q -a "$marker" build/index_bg.wasm; then
+              echo "$marker is in build/index_bg.wasm: the Worker carries a page that is generated at build time (see PageContents::into_unused_body in crates/hermet/src/runtime.rs)" >&2; exit 1
+            fi
+          done
+          for marker in HERMET_PRERENDER_WORKER_FRAME: HERMET_PRERENDER_WORKER_ON_REQUEST; do
+            grep -q -a "$marker" build/index_bg.wasm || { echo "$marker is not in build/index_bg.wasm: the Worker lost the layout or the page it renders on request" >&2; exit 1; }
+          done
+      # hermet dev serves a copy of the public files of the build it started with: a generated page still answers after
+      # its file is gone from .hermet/public, as it is while the next build runs. One test of deploy_rust.rs, by name
+      # (the others of that file are not run here)
+      - name: hermet dev keeps serving a generated page while .hermet/public is rewritten (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_dev_serves_the_public_files_of_the_build_it_started_with --nocapture
       # How hermet dev answers public files (crates/hermet-cli/src/dev/front.js: _redirects, a page's index.html under its
       # folder's URL, _headers), against the answers Wrangler 4.162.0 gave for the same files: 97 URLs, GET, HEAD and POST.
       # Uses the workerd the step above made hermet dev download; no Wrangler here (its answers are recorded in the folder)
@@ -442,7 +459,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Rust and worker-build; the test builds the CLI itself

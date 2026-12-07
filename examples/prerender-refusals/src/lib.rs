@@ -3,7 +3,7 @@
 //! a site: the Server Island's placeholder put hermet-patch in the sample's {hermet:head}, so its generated page carried
 //! 1,243 bytes of script it does not use. Here they change nothing else.
 //!
-//! Which page the manifest gets is chosen at build time by NOTE_REFUSAL (island or only_for); without it there is none.
+//! Which page the manifest gets is chosen at build time by NOTE_REFUSAL (island, layout_island or only_for); without it there is none.
 
 pub mod components;
 pub mod pages;
@@ -11,16 +11,18 @@ pub mod pages;
 mod manifest {
     use hermet::{App, Member, Page};
 
-    use crate::pages;
+    use crate::{components, pages};
 
     pub fn app() -> App {
         const READER: Member = Member::new("reader");
         let app = App::new(hermet::generated!());
         match option_env!("NOTE_REFUSAL") {
             // A whole document whose template wires a Server Island
-            Some("island") => app.page(Page::at("/checks/island", pages::note::island_page()).prerender(|| vec!["/checks/island".into()])),
+            Some("island") => app.page(Page::at("/checks/island", pages::note::island_page()).prerender()),
             // A page only some members may open
-            Some("only_for") => app.page(Page::at("/checks/only-for", pages::note::load).prerender(|| vec!["/checks/only-for".into()]).only_for([READER])),
+            // A fragment in a layout, with .layout after Page::at: only the layout has a Server Island
+            Some("layout_island") => app.page(Page::at("/checks/layout-island", pages::note::load_part).layout(components::layout).prerender()),
+            Some("only_for") => app.page(Page::at("/checks/only-for", pages::note::load).prerender().only_for([READER])),
             _ => app,
         }
     }

@@ -51,6 +51,7 @@
         <li><a href="#no-orm">Why is there no ORM, and no <code>if</code> or <code>for</code> in templates?</a></li>
         <li><a href="#css">How does CSS work? Is it scoped?</a></li>
         <li><a href="#strict-build">Why is the build so strict?</a></li>
+        <li><a href="#html-file">Why is a page that is only an HTML file rendered by the build, and not copied as it is?</a></li>
         <li><a href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></li>
         <li><a href="#service-worker">Can a Hermet site open offline? Why only its generated pages?</a></li>
       </ul>
@@ -141,7 +142,7 @@
       </section>
       <section class="qa" id="routes">
         <h3><a class="anchor" href="#routes">Why are routes not taken from the folder structure, as in many frameworks?</a></h3>
-        <p>In Hermet, writing a route also decides who may share that page's HTML. The manifest (<code>src/manifest.rs</code>) holds, in one place and beside the URL, the kind of entry point (page, form, API), the cache setting (<code>.cache(…)</code>; a page without one stops the build), whether the page is for members only (<code>only_for</code>), and whether it is generated at build time (<code>.prerender(…)</code>). The place of a file cannot say these.</p>
+        <p>In Hermet, writing a route also decides who may share that page's HTML. The manifest (<code>src/manifest.rs</code>) holds, in one place and beside the URL, the kind of entry point (page, form, API), the cache setting (<code>.cache(…)</code>; a page without one stops the build), whether the page is for members only (<code>only_for</code>), and whether it is generated at build time (<code>.prerender()</code>). The place of a file cannot say these.</p>
         <p>Because they are in one place, Hermet can check them together, when the site is compiled, at static generation, or when the Worker starts: two routes of the same shape, reserved paths such as <code>/assets/</code>, a route at the URL of a file in <code>public/</code>, static generation of a page with a Server Island, and the arguments of <code>load</code> against the member types. Middleware cannot return a body, so no content leaves without going through the manifest. The list of generated pages and <code>sitemap.xml</code> come from the manifest too.</p>
         <p>The order between routes that match the same path is a written rule, not a naming convention: <code>/docs/search</code> wins over <code>/docs/&#123;slug}</code>.</p>
         <p>A page's Rust and HTML are in <code>src/pages/</code>, but the URL does not come from the file name. Moving a file does not change a URL; one line of the manifest does.</p>
@@ -172,6 +173,12 @@
         <p>To stop mistakes in the build and not in review. The build checks templates against their Rust types, refuses inline event handlers such as <code>onclick</code> and a <code>&lt;script&gt;</code> inside a page, refuses the APIs that make HTML from a string (<code>innerHTML</code> and the like) in a Client Island's JavaScript, and writes the Content-Security-Policy and its hashes itself.</p>
         <p>This holds whoever writes the code: a person new to the site, or an AI agent.</p>
         <p class="more">More: <a href="/guide/trouble">Troubleshooting</a>.</p>
+      </section>
+      <section class="qa" id="html-file">
+        <h3><a class="anchor" href="#html-file">Why is a page that is only an HTML file rendered by the build, and not copied as it is?</a></h3>
+        <p>Because the build still has work on it. A page can be one HTML file, named in the manifest (<code>hermet::html!("pages/about.html")</code>), with no value to fill in. The build still puts the tags that load the site's CSS and JS where <code>&#123;hermet:head}</code> is, scopes the classes of the file's <code>&lt;style&gt;</code>, writes the page's Content-Security-Policy to its headers, and runs the checks every template gets.</p>
+        <p>That is also why <code>public/</code> does not take an HTML file: no page is served that these did not pass.</p>
+        <p class="more">More: <a href="/guide/pages#html-page">Writing pages</a>.</p>
       </section>
       <section class="qa" id="canonical">
         <h3><a class="anchor" href="#canonical">Does Hermet write canonical URLs and a sitemap?</a></h3>

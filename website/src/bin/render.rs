@@ -1,5 +1,5 @@
 //! The render program static generation runs (`hermet build`): it writes every page the manifest declares with
-//! `.prerender(…)`, as `hermet::render_main!` does, and the two files for AI agents beside them (`hermet_website::llms`):
+//! `.prerender()` or `.prerender_each(…)`, as `hermet::render_main!` does, and the two files for AI agents beside them (`hermet_website::llms`):
 //! `llms.txt`, the index of the guide, and `llms-full.txt`, the whole guide as one Markdown file.
 
 #[cfg(target_arch = "wasm32")]

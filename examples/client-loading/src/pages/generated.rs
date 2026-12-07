@@ -1,4 +1,4 @@
-//! Two pages generated at build time (`Page::prerender`): `/generated/chart/` has the chart, `/generated/plain/` does not.
+//! Two pages generated at build time (`Page::prerender_each`): `/generated/chart/` has the chart, `/generated/plain/` does not.
 
 use hermet::{Markup, Result, RouteParams};
 
@@ -10,7 +10,7 @@ pub struct Generated {
 }
 hermet::template!(Generated, "pages/generated.html");
 
-/// The URLs to generate: passed to `Page::prerender` in the manifest
+/// The URLs to generate: passed to `Page::prerender_each` in the manifest
 pub fn paths() -> Vec<String> {
     vec!["/generated/chart/".to_string(), "/generated/plain/".to_string()]
 }

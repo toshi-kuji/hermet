@@ -179,7 +179,7 @@ fn generate_inner(root: &Path, opts: &Options, worker_build: Option<&Path>, reso
     if !problems.is_empty() {
         return Err(problems.into_iter().map(|p| Failure::new(Step::Config, p)).collect());
     }
-    // The header rules, canonical URLs and sitemap of generated pages are written with each page's `.prerender(…)` path, which is where Static Assets serves
+    // The header rules, canonical URLs and sitemap of generated pages are written with each page's `.prerender()` or `.prerender_each(…)` URL, which is where Static Assets serves
     // the page only under the default html_handling; under another value the page would go out without its headers, so static generation refuses it
     if let Some(problem) = html_handling_problem(resolved) {
         return Err(at(Step::Config)(problem));
@@ -242,7 +242,7 @@ const DEFAULT_HTML_HANDLING: &str = "auto-trailing-slash";
 /// The problem with static generation under an `[assets] html_handling` other than the default, if the environment sets one.
 ///
 /// A generated page's `_headers` rule (its Content-Security-Policy and the other headers), its canonical URL and its line in
-/// `sitemap.xml` are written with the page's `.prerender(…)` path. Static Assets serves the page at that address only under the
+/// `sitemap.xml` are written with the page's `.prerender()` or `.prerender_each(…)` URL. Static Assets serves the page at that address only under the
 /// default: under `drop-trailing-slash` a page generated at `/a/` is served at `/a`, where no rule matches, so the HTML went out
 /// without its headers (2026-12-04, seen with Wrangler 4.162.0; the same under `force-trailing-slash` for a page at `/a`, and under
 /// `none` the page is served only at `/a/index.html`). The default already gives both forms: `/a/` or `/a`, as the path is written.

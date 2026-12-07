@@ -14,14 +14,9 @@ pub struct Home {
 }
 hermet::template!(Home, "pages/home.html");
 
-/// The list of URLs to generate: passed to `Page::prerender` in the manifest
-pub fn paths() -> Vec<String> {
-    vec!["/".to_string()]
-}
-
 /// The page's Load. `home.html` is a whole document and the page has no Server Island, so the manifest registers this
-/// function as it is. At build time the render program calls it for the URL of [`paths`]; it takes no `Shared`, so it
-/// uses only what is deployed with the code.
+/// function as it is. At build time the render program calls it once, for `/` (`.prerender()` in the manifest); it
+/// takes no `Shared`, so it uses only what is deployed with the code.
 pub async fn load(_params: RouteParams) -> Result<Option<Home>> {
     // Each demo has its own play button: the same component, rendered once per demo
     let play = || Markup::of(&PlayButton);

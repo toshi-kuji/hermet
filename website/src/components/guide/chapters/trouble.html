@@ -119,7 +119,8 @@
 <li>A page under <code>/assets/</code> or <code>/__hermet/</code></li>
 <li>A path that ends in <code>/</code> (other than <code>/</code> itself), or that contains <code>//</code>, <code>?</code> or <code>#</code></li>
 <li><code>{…}</code> in a form or API path</li>
-<li><code>.prerender(…)</code> on a page with a Server Island, <code>only_for</code> or <code>redirect_with</code></li>
+<li><code>.prerender()</code> or <code>.prerender_each(…)</code> on a page with a Server Island, <code>only_for</code> or <code>redirect_with</code></li>
+<li><code>.prerender()</code> on a path with a <code>&#123;…}</code> (write <code>.prerender_each(paths)</code>)</li>
 <li>A route at the same URL as a file in <code>public/</code> (<code>Page::at("/robots.txt", …)</code> and <code>public/robots.txt</code>, for example)</li>
 <li>A login path (<code>App::guest_redirect</code>) with a query, <code>#</code>, or a <code>.</code> or <code>..</code> part</li>
 </ul><p>On a site that builds the manifest on every request, every request returns 500, and the reason is in the log.</p><p>To find out more, see <code>hermet check --format json</code> (error codes and how to fix them), the "Local vs. production" table in the README (how local runs differ from production), and <code>docs/verification.md</code> (verification records and edge-case rules).</p>

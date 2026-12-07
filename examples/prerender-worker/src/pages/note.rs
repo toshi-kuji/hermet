@@ -1,4 +1,4 @@
-//! The note page (static generation; `Page::prerender`; plan 5.8, 6.1). The body is fixed (no outside input, no database).
+//! The note page (static generation; `Page::prerender_each`; plan 5.8, 6.1). The body is fixed (no outside input, no database).
 
 use hermet::{Markup, Result, RouteParams};
 
@@ -14,7 +14,7 @@ pub struct Note {
 }
 hermet::template!(Note, "pages/note.html");
 
-/// The list of URLs to generate: passed to `Page::prerender` in the manifest
+/// The list of URLs to generate: passed to `Page::prerender_each` in the manifest
 pub fn paths() -> Vec<String> {
     PAGES.iter().map(|p| p.to_string()).collect()
 }
