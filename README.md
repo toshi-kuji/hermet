@@ -631,9 +631,10 @@ pub fn badges(p: &crate::catalog::Product) -> Markup {
 let buy = if p.in_stock { Markup::of(&BuyForm { … }) } else { Markup::of(&SoldOut) };
 ```
 
-- `Markup::each` renders a list: a `Vec`, an iterator, or an `Option` for "none or one". `Markup::of` renders one component. Neither takes a template with a `data-island` placeholder, or a whole document (see [Templates](#templates)).
+- `Markup` is a fragment that a template has rendered: the text in its fields was escaped then, and it goes into the page without a second pass. `Markup::each` renders a list: a `Vec`, an iterator, or an `Option` for "none or one". `Markup::of` renders one component. Neither takes a template with a `data-island` placeholder, or a whole document (see [Templates](#templates)).
 - The component's CSS goes in a `<style>` in the same file (see [Styles (CSS)](#styles-css)). Where the file goes is under "Where a part lives" in [Writing a site](#writing-a-site).
-- One `<script type="module">` in the file makes it a [Client Island](#client-islands). A function wired in a template's `islands { … }` makes a [Server Island](#server-islands), and that function usually returns a plain component rendered with `Markup::of`.
+- A component becomes a [Client Island](#client-islands) when its file is in `src/components/` (a `<script>` is not allowed under `src/pages/`), its HTML renders a custom element, and one `<script type="module">` in the same file registers that element with `customElements.define`. It still goes into the page with `Markup::of`, as `BuyForm` above.
+- A function wired in a template's `islands { … }` makes a [Server Island](#server-islands), and that function usually returns a plain component rendered with `Markup::of`.
 - The guide goes through this step by step, with the messages the build prints for the usual mistakes: [Writing a component](https://hermet.build/guide/components).
 
 ### Templates
