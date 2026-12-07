@@ -27,7 +27,7 @@ the points that differ.
   that uses it, and its HTML in `src/pages/<page>/` or
   `src/components/<component>/`. If several use it, or it is a Client Island,
   the recommended place is `src/components/mod.rs`, with its HTML in
-  `src/components/`. Declare that folder in `src/lib.rs`: `mod components;`.
+  `src/components/`. If needed, add `mod components;` to `src/lib.rs`.
 - Forms and APIs are registered in the manifest (`.form(…)`, `.api(…)`). The
   path of a form or of a POST API is fixed: send an ID in the body.
 - The Cloudflare configuration is `cloudflare.rs`. Do not add `wrangler.toml`:
