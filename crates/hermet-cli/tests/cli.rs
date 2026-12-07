@@ -459,7 +459,7 @@ fn the_notes_for_agents_come_with_a_new_site_and_follow_an_update() {
     assert!(code == Some(0) && out.contains("Changed 3 lines in 1 file, and the notes for AI coding agents in 1 file.") && out.contains("Next:"), "{out}{err}");
     // The step after the release notes compiles the site's code: a version may ask for a change in it, and hermet check
     // without --full does not compile
-    assert!(out.contains("  2. hermet check --full"), "{out}");
+    assert!(out.contains("  2. In the updated site's folder: hermet check --full") && out.contains("in the same folder: hermet build"), "{out}");
     assert_eq!((fs::read_to_string(&manifest).unwrap(), fs::read_to_string(site.join("AGENTS.md")).unwrap()), (new.clone(), notes.clone()));
 
     // A dependency the command refuses stops everything: the notes are not replaced either
