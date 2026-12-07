@@ -532,6 +532,8 @@ fn copy(from: &Path, to: &Path) {
 /// account each). The pages are rendered by the sample's own render program (`src/bin/render.rs`), natively.
 /// - `/notes/hello/` is generated at build time and served from the public directory (as in the sample).
 /// - `/live` is the same page rendered by the Worker on each request (added here).
+/// - `/kept` is generated at build time and given to `Page::at` as a `PageBody` in the sample's layout (added here): the
+///   Worker keeps it, and the render program names it in a warning.
 ///
 /// Its build script hands the mode it evaluated to the site's code, and the page prints it (`built with mode=<mode>;`): the
 /// Worker and the render program both say which mode they were built with.
@@ -590,7 +592,14 @@ fn dev(_: &Ctx) -> Result<Config, ConfigError> { Ok(base().account_id("accountde
     let text = fs::read_to_string(&manifest).unwrap();
     let generated = ".page(Page::at(\"/notes/{slug}\", pages::note::load).prerender_each(pages::note::paths))";
     assert!(text.contains(generated), "the sample's manifest changed: {text}");
-    fs::write(&manifest, text.replace(generated, &format!("{generated}\n        .page(Page::at(\"/live\", pages::note::load).until_deploy())"))).unwrap();
+    let text = text.replace(generated, &format!("{generated}\n        .page(Page::at(\"/live\", pages::note::load).until_deploy())"));
+    // A generated page given as a PageBody, beside the sample's /framed (the same view and layout, `.layout` after `Page::at`)
+    let (imports, framed) = ("use hermet::{App, Page};", ".page(Page::at(\"/framed\", pages::framed::load).layout(layout).prerender())");
+    assert!(text.contains(imports) && text.contains(framed), "the sample's manifest changed: {text}");
+    let text = text
+        .replace(imports, "use hermet::{App, Page, PageBody};")
+        .replace(framed, &format!("{framed}\n        .page(Page::at(\"/kept\", PageBody::bundled(pages::framed::load).layout(layout)).prerender())"));
+    fs::write(&manifest, text).unwrap();
     (dir, repo, page)
 }
 
@@ -788,6 +797,14 @@ fn static_generation_runs_with_the_chosen_mode_and_goes_to_its_target() {
     let (code, out) = run(&["build", "--mode", "dev"], false, &mock);
     assert_eq!(code, Some(0), "{out}");
     assert_eq!(mock.requests(), Vec::<String>::new(), "hermet build called the API");
+    // The build's output names the generated page the Worker keeps (/kept, given as a PageBody), and not the one in the
+    // same layout that is given as a load (/framed). It is a warning: the build succeeded above, and both pages are written
+    assert!(out.contains("warning: page /kept is generated at build time, and its load and templates are in the Worker's Wasm too"), "{out}");
+    assert!(out.contains("write Page::at(\"/kept\", load).layout(f)") && !out.contains("warning: page /framed"), "{out}");
+    for page in ["kept", "framed"] {
+        let text = fs::read_to_string(dir.join(format!(".hermet/public/{page}.html"))).unwrap_or_else(|e| panic!("/{page} was not generated ({e}): {out}"));
+        assert!(text.contains("HERMET_PRERENDER_WORKER_FRAME:") && text.contains("HERMET_PRERENDER_WORKER_FRAMED"), "/{page}: {text}");
+    }
     let built_record = fs::read_to_string(&record).expect("hermet build wrote the build record");
     assert!(built_record.contains("\"/notes/hello/index.html\"") && built_record.contains("\"index.js\""), "{built_record}");
     let built_page = fs::read_to_string(&html).unwrap();
@@ -991,6 +1008,9 @@ fn hermet_dev_serves_the_public_files_of_the_build_it_started_with() {
     assert!(matches!(removed, Some(Ok(()))), "the page is not a file of .hermet/public: {removed:?}\n{output}");
     let (status, body) = second.unwrap_or_else(|| panic!("no answer after the file was removed:\n{output}"));
     assert!(status.contains(" 200") && body == first, "{status}\n{body}\n{output}");
+    // The build `hermet dev` ran first shows the render program's warning for the generated page given as a PageBody
+    // (/kept), and none for the page in the same layout given as a load (/framed)
+    assert!(output.contains("warning: page /kept is generated at build time") && !output.contains("warning: page /framed"), "{output}");
     let _ = fs::remove_dir_all(&dir);
 }
 

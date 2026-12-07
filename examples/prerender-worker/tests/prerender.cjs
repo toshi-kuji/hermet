@@ -125,6 +125,8 @@ const parseHeaders = (text) => {
   check("/framed (in the layout, generated) is 200 from Static Assets, with the layout and its body", framed.status === 200 && !framed.headers["server-timing"] && framed.text.includes("HERMET_PRERENDER_WORKER_FRAME:") && framed.text.includes("HERMET_PRERENDER_WORKER_FRAMED"), `${framed.status}`);
   const onRequest = await get("/on-request");
   check("/on-request (in the same layout, rendered by the Worker) is 200 through the Gate, with the layout and its body", onRequest.status === 200 && !!onRequest.headers["server-timing"] && onRequest.text.includes("HERMET_PRERENDER_WORKER_FRAME:") && onRequest.text.includes("HERMET_PRERENDER_WORKER_ON_REQUEST"), `${onRequest.status} ${onRequest.headers["server-timing"] || "no server-timing"}`);
+  // (The other side, a generated page given as a PageBody that `hermet build` names in a warning, is checked on a copy
+  // of this sample in crates/hermet-cli/tests/deploy_rust.rs: this sample has no such page)
   check("the pages given as load are not named as kept in the Worker (no warning from the render program)", !g.all.includes("warning: page"), (g.all.match(/warning: page[^\n]*/) || [""])[0]);
   check("the generated page may be kept by a browser, which asks before using its copy (Cache-Control)", page.headers["cache-control"] === "public, max-age=0, must-revalidate", page.headers["cache-control"]);
   if (js[1]) {
