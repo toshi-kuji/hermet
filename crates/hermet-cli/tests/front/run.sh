@@ -31,5 +31,12 @@ cp -r pub worker.js "$work/" && cp ../../src/dev/front.js "$work/front.js" && no
 "$bin" serve "$work/config.capnp" >"$work/log" 2>&1 &
 pid=$!
 for i in $(seq 30); do curl -s -o /dev/null -X POST -H "x-hermet-dev-token: t" "http://127.0.0.1:$port/__hermet_dev/ready" && break; sleep 0.5; done
+# Which host names are answered (not Wrangler's: hermet dev's own rule). gen.cjs gives HOSTS one name, as --allow-host
+# does. The URL's host is the Host header; curl still connects to 127.0.0.1
+host() { curl -s -o /dev/null -w "%{http_code}" -H "Host: $1" "http://127.0.0.1:$port/docs/b.txt"; }
+hosts="$(host "localhost:$port") $(host "127.0.0.1:$port") $(host "[::1]:$port") $(host LOCALHOST) $(host "dev.example.test:$port") $(host other.example.test) $(host "127.0.0.1.other.example.test:$port") $(host "localhost.") $(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Host: other.example.test" "http://127.0.0.1:$port/form")"
+[ "$hosts" = "200 200 200 200 200 403 403 403 403" ] || { echo "front.js: host names: got $hosts, expected 200 200 200 200 200 403 403 403 403"; exit 1; }
+curl -s -H "Host: other.example.test" "http://127.0.0.1:$port/docs/b.txt" | grep -q -- "--allow-host other.example.test" || { echo "front.js: the 403 does not say how to allow the host"; exit 1; }
+echo "front.js: a request for another host name gets 403; this machine's names and the one allowed are answered"
 answers $port > "$work/got.txt" || exit 1
 if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "front.js: $(wc -l < expected.txt) answers, all as Wrangler 4.162.0 gave them"; else echo "front.js differs from the recorded answers (< recorded, > front.js):"; head -40 "$work/diff"; tail -5 "$work/log"; exit 1; fi

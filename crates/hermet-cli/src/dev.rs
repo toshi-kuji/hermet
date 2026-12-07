@@ -1,4 +1,4 @@
-//! `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--dir <site folder>]` (2026-11-29).
+//! `hermet dev [--mode <name>] [--port <n>] [--fresh] [--no-build] [--no-watch] [--watch <path>] [--allow-host <name>] [--dir <site folder>]` (2026-11-29).
 //!
 //! While it runs, a change in the site folder is built and, when the build passes, served in place of the version from
 //! before (`run`'s loop, `snapshot`, `launch`); `--no-watch` and `--no-build` turn that off.
@@ -198,6 +198,8 @@ pub(crate) struct Plan {
     pub(crate) public: Option<(String, String, String)>,
     /// The text of `_redirects` among the public files ("" without one)
     pub(crate) redirects: String,
+    /// Host names answered besides `localhost`, `127.0.0.1` and `[::1]` (`--allow-host`), as a request's URL has them
+    pub(crate) hosts: Vec<String>,
     /// The mode's cron triggers (`hermet dev cron` runs the scheduled job for one of them)
     pub(crate) crons: Vec<String>,
 }
@@ -296,6 +298,8 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         None => front_bindings.push_str("    (name = \"FILES\", json = \"{}\"),\n    (name = \"HEADERS\", json = \"[]\"),\n"),
     }
     front_bindings.push_str(&format!("    (name = \"REDIRECTS\", text = {}),\n", q(&plan.redirects)));
+    let hosts = format!("[{}]", plan.hosts.iter().map(|h| json_string(h)).collect::<Vec<_>>().join(","));
+    front_bindings.push_str(&format!("    (name = \"HOSTS\", json = {}),\n", q(&hosts)));
 
     let mut modules = "    (name = \"entry.js\", esModule = embed \"entry.js\"),\n".to_string();
     for name in &plan.modules {
@@ -764,7 +768,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
         return store(kind, rest);
     }
     // Take out this command's own flags before deploy::common rejects them as unknown
-    let (mut port, mut fresh, mut no_build, mut no_watch, mut watch, mut rest) = (8787u16, false, false, false, Vec::new(), Vec::new());
+    let (mut port, mut fresh, mut no_build, mut no_watch, mut watch, mut hosts, mut rest) = (8787u16, false, false, false, Vec::new(), Vec::new(), Vec::new());
     let mut it = Args::new(args);
     while let Some(arg) = it.next() {
         match arg {
@@ -776,6 +780,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
             "--no-build" => no_build = true,
             "--no-watch" => no_watch = true,
             "--watch" => watch.push(PathBuf::from(it.value("--watch")?)),
+            "--allow-host" => hosts.push(allowed_host(it.value("--allow-host")?)?),
             "--env" | "--mode" | "--dir" => {
                 rest.push(arg.to_string());
                 rest.push(it.value(arg)?.to_string());
@@ -787,7 +792,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if let Some(extra) = extra.first() {
         return Err(format!("dev: unexpected argument: {extra}"));
     }
-    let site = Site { env, dir, port, no_build };
+    let site = Site { env, dir, port, no_build, hosts };
     let watching = !(no_build || no_watch);
     // A --watch path that is not there is a mistake in the command, said before anything is built
     if let Some(missing) = watch.iter().find(|path| !path.exists()) {
@@ -885,6 +890,22 @@ struct Site {
     dir: PathBuf,
     port: u16,
     no_build: bool,
+    /// `--allow-host`: names answered besides this machine's own
+    hosts: Vec<String>,
+}
+
+/// A name given to `--allow-host`, in the form a request's URL has it, which is what the front compares with: lower
+/// case, an IPv6 address in brackets and in its short form (`[fd12:0:0:0:0:0:0:1]` is kept as `[fd12::1]`), an IPv4
+/// address as four decimal numbers (`0x7f.1` is kept as `127.0.0.1`). Only a host name: a scheme, a port or a path is a
+/// mistake in the command, said before anything is built.
+fn allowed_host(value: &str) -> Result<String, String> {
+    let name = value.to_ascii_lowercase();
+    let bracketed = name.starts_with('[') && name.ends_with(']') && name.len() > 2 && name[1..name.len() - 1].chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
+    let plain = !name.is_empty() && !name.starts_with(['.', '-']) && !name.ends_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    // The name is only a host by now; a URL made of it gives the host the way URLs write it (the URL standard's rules,
+    // the same ones `URL.hostname` follows in the front)
+    let host = if bracketed || plain { reqwest::Url::parse(&format!("http://{name}/")).ok().and_then(|url| url.host_str().map(str::to_string)) } else { None };
+    host.ok_or_else(|| format!("dev: --allow-host {value}: give a host name only, without a scheme, a port or a path (dev.example.test; an IPv6 address in brackets)"))
 }
 
 /// A running workerd and the `admin.json` that points to it (removed when this is dropped).
@@ -1135,6 +1156,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         ratelimit: ratelimit.clone(),
         public,
         redirects: redirects_text.clone().unwrap_or_default(),
+        hosts: site.hosts.clone(),
         crons: crons.clone(),
     };
     write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
@@ -1348,7 +1370,39 @@ mod tests {
             ratelimit: vec![("BRAKE".to_string(), "{\"name\":\"BRAKE\",\"namespace_id\":\"1001\",\"simple\":{\"limit\":30,\"period\":60}}".to_string())],
             public: Some(("/site/.hermet/public".to_string(), "{}".to_string(), "[]".to_string())),
             redirects: "/old /new 301\n".to_string(),
+            hosts: vec!["dev.example.test".to_string()],
             crons: vec!["0 0 1 1 *".to_string()],
+        }
+    }
+
+    #[test]
+    fn allow_host_takes_a_host_name_only() {
+        assert_eq!(allowed_host("Dev.Example.test").as_deref(), Ok("dev.example.test"));
+        assert_eq!(allowed_host("192.168.1.20").as_deref(), Ok("192.168.1.20"));
+        assert_eq!(allowed_host("[fe80::1]").as_deref(), Ok("[fe80::1]"));
+        // An address is kept the way `URL.hostname` writes it, which is what the front compares with
+        for (given, kept) in [
+            ("[fd12:0:0:0:0:0:0:1]", "[fd12::1]"),
+            ("[FD12:0000:0000:0000:0000:0000:0000:0001]", "[fd12::1]"),
+            ("[0:0:0:0:0:0:0:1]", "[::1]"),
+            ("[0:0:0:0:0:0:0:0]", "[::]"),
+            ("[fd12:0:0:0:0:0:0:0]", "[fd12::]"),
+            ("[1:0:0:2:0:0:0:3]", "[1:0:0:2::3]"),
+            ("[1:0:0:2:3:0:0:4]", "[1::2:3:0:0:4]"),
+            ("[1:0:2:3:4:5:6:7]", "[1:0:2:3:4:5:6:7]"),
+            ("[::ffff:192.168.1.20]", "[::ffff:c0a8:114]"),
+            // An IPv4 address too: a part that starts with 0 is octal, one that starts with 0x is hexadecimal, and the
+            // last part fills what is left
+            ("192.168.1.020", "192.168.1.16"),
+            ("0x7f.1", "127.0.0.1"),
+            ("127.1", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"),
+            ("dev.example.test.", "dev.example.test."),
+        ] {
+            assert_eq!(allowed_host(given).as_deref(), Ok(kept), "{given}");
+        }
+        for wrong in ["", "http://dev.example.test", "dev.example.test:8787", "dev.example.test/", "fe80::1", "[]", "[:::]", "[fd12::1::2]", "[dev.example.test]", "1.2.3.4.5", "256.1.1.1", ".example", "a b", "*"] {
+            assert!(allowed_host(wrong).unwrap_err().contains("--allow-host"), "{wrong}");
         }
     }
 
@@ -1375,6 +1429,8 @@ mod tests {
         // The front holds requests until the CLI's ready signal, which reaches it through the admin door: both know the token
         assert_eq!(text.matches("(name = \"TOKEN\", text = \"t0\")").count(), 2);
         assert!(text.contains("(name = \"FRONT\", service = \"front\")"));
+        // The host names answered besides this machine's own (--allow-host) reach the front as JSON
+        assert!(text.contains("(name = \"HOSTS\", json = \"[\\\"dev.example.test\\\"]\")"), "{text}");
         // The admin door reaches the KV stand-ins too (hermet dev kv)
         assert!(text.contains("(name = \"KV_SESSIONS\", service = \"kv-SESSIONS\")"));
         // R2: the binding goes to the stand-in, and the admin door reaches it too
