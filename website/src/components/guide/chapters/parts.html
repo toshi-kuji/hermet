@@ -34,7 +34,7 @@
 <td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in that component's code</td>
 </tr>
 </tbody>
-</table></div><h2 id="files">Where the files go</h2><p>The same five kinds, by their files. A <code>.rs</code> of its own goes with work of its own: a Server Island always has one, and a part that only fills values has none.</p><div class="doc-table"><table>
+</table></div><h2 id="files">Where the files go</h2><p><strong>A part's type goes in the <code>.rs</code> of its owner. Only a shared part, which has no single owner, goes in <code>mod.rs</code>.</strong></p><p>The same five kinds, by their files. A <code>.rs</code> of its own goes with work of its own: a Server Island always has one, and a part that only fills values has none.</p><div class="doc-table"><table>
 <thead>
 <tr>
 <th>Kind</th>
@@ -104,7 +104,11 @@
 </ol><h2 id="why">Why a part that only fills values has no .rs of its own</h2><p><code>hermet::template!</code> works in any <code>.rs</code> of the site, so you could give every part a <code>.rs</code>. The build does not check where the line is. Hermet recommends the places in <a href="#files">the table above</a> for what the list of files then says:</p><ul>
 <li>A <code>.rs</code> beside an HTML file (<code>cart.rs</code>, <code>cart.html</code>) always means work of its own: reading data, or the function of a Server Island.</li>
 <li>An HTML file alone (<code>badge.html</code>) means a part that only fills values.</li>
-</ul><p>With a <code>.rs</code> for every part, you would have to open each one to find the ones with work in them.</p><p><code>mod.rs</code> is the file Rust reads for a folder: <code>src/components/mod.rs</code> is the module <code>components</code>, and what it declares with <code>pub</code> is <code>crate::components::Badge</code> in another file. It also names the other <code>.rs</code> files of its folder (<code>pub mod cart;</code>). Rust does not read a <code>.rs</code> that no <code>mod</code> line names.</p><h2 id="change">When a part changes kind</h2><ul>
+</ul><p>With a <code>.rs</code> for every part, you would have to open each one to find the ones with work in them.</p><p>The type then goes where its owner is. The owner of a part of one page is that page, so the type is in the page's <code>.rs</code>, and not in <code>src/pages/mod.rs</code>:</p><ul>
+<li>The type stays private (no <code>pub</code>), so the compiler keeps another page from using it. "Only this page uses it" is then checked, not only agreed.</li>
+<li>The type is beside the Load that fills it. Adding a field changes one file.</li>
+<li>Deleting the page (<code>article.rs</code>, <code>article.html</code>, <code>article/</code>) deletes its parts with it.</li>
+</ul><p>A badge that several pages show has no such owner. That is why its type is in <code>src/components/mod.rs</code>, with <code>pub</code>.</p><p><code>mod.rs</code> is the file Rust reads for a folder: <code>src/components/mod.rs</code> is the module <code>components</code>, and what it declares with <code>pub</code> is <code>crate::components::Badge</code> in another file. It also names the other <code>.rs</code> files of its folder (<code>pub mod cart;</code>). Rust does not read a <code>.rs</code> that no <code>mod</code> line names.</p><h2 id="change">When a part changes kind</h2><ul>
 <li><strong>A second page needs a part of one page.</strong> Move its HTML to <code>src/components/</code>, move its type to <code>src/components/mod.rs</code>, and change the path in its <code>hermet::template!</code> line.</li>
 <li><strong>A plain component gets work of its own.</strong> Create a <code>.rs</code> beside its HTML, move its type there, and name the file in <code>mod.rs</code>.</li>
 <li><strong>A part needs a <code>&lt;script&gt;</code>.</strong> It becomes a Client Island: its file has to be directly in <code>src/components/</code>, with a name of its own.</li>

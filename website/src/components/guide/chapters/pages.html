@@ -49,6 +49,8 @@ hermet::template!(NavLink, "pages/article/nav.html");
 pub async fn load(shared: Shared, params: RouteParams) -&gt; Result&lt;Option&lt;ArticleView&gt;&gt; {
     // … Markup::each(paragraphs.map(|p| Paragraph { … })) fills `paragraphs`
 }</code></pre></x-code><ul>
+<li><strong>A part's type goes in the <code>.rs</code> of its owner. Only a shared part, which has no single owner, goes in <code>mod.rs</code>.</strong> Here the owner is the page.</li>
+<li>Why not <code>src/pages/mod.rs</code>? In the page's <code>.rs</code> the type stays private (no <code>pub</code>), so the compiler keeps another page from using it; it is beside the Load that fills it; and deleting the page deletes its parts with it.</li>
 <li>The part gets no <code>.rs</code> of its own. <code>hermet::template!</code> works in any <code>.rs</code> of the site, so the build does not check this. Hermet recommends it for what the list of files then says: a <code>.rs</code> beside an HTML file always means work of its own (reading data, a function that a template wires), and an HTML file alone means a part that only fills values. You see which is which without opening them.</li>
 <li>Looking directly inside <code>pages/</code> then shows the pages of the site, and nothing else.</li>
 <li>A file under <code>src/pages/</code> cannot have a <code>&lt;script&gt;</code>. A part that needs one is a Client Island, and goes in <code>src/components/</code>.</li>
