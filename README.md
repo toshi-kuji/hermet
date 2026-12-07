@@ -707,14 +707,14 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 - **Scoped means the class names.** Classes defined in a file's own CSS (local classes) are renamed per file, for example to `counter_1a2b3c`. The `class` attributes in the HTML are renamed to match, so they never collide with `.counter` in another file. Classes in `global.css` keep their names.
   - Every class that a file's CSS names is a local class of that file. A file uses a class of `global.css` in its `class` attributes, and its CSS does not name that class.
   - A rule can reach inside a component rendered inside: `.card p { … }` in `card.html` also applies to a `<p>` of a component the card holds. To style only the card's own elements, give them a class or select a child with `>`.
-- The cascade order is `@layer global, layout, components, pages`. Component and page rules beat `global.css` regardless of specificity, and page rules beat component rules. `layout` is a file directly in `src/components/` whose name starts with `layout`; `pages` is the files under `src/pages/`; `components` is every other file under `src/components/`. `!important` is allowed only in `global.css`, where it beats every component and page rule (with layers, `!important` reverses the order).
+- The cascade order is `@layer global, layout, components, pages`. When normal declarations (without `!important`) set the same property on the same element, component and page rules beat `global.css` regardless of specificity, and page rules beat component rules. `layout` is a file directly in `src/components/` whose name starts with `layout`; `pages` is the files under `src/pages/`; `components` is every other file under `src/components/`. `!important` is allowed only in `global.css`, where it beats every component and page rule (with layers, `!important` reverses the order).
 - Express state with `data-*` or `aria-*` and select on the attribute in CSS (`[data-open]`). Do not toggle classes from JS; the build renames them, so the selector would not match.
 - A `<style>` inside Declarative Shadow DOM (`<template shadowrootmode>`) is left as is.
 - `::highlight(name)` (CSS Custom Highlight API) is allowed in component CSS and in `global.css`. The name must match the one registered in `CSS.highlights` from JS, so it is not renamed like a local class. The parentheses take a single name. This lets you show highlights without rewriting the body HTML.
 
 The build fails on:
 
-- A selector that does not start with a class from the same file (`button { … }` belongs in `global.css`)
+- A selector whose first part (before the first space or `>`) has no class from the same file: `p.note` and `.note b` are accepted, `p .note` is not (`button { … }` belongs in `global.css`)
 - A class that appears in the CSS but in no `class` attribute in the same file
 - A local class with the same name as a class in `global.css`, or duplicate `@keyframes` names within the site
 - Attribute selectors on `class` (`[class~="x"]`), ID selectors, sibling combinators (`+`, `~`), functional pseudo-classes such as `:is()` (`:nth-child()` is allowed), CSS nesting, `url(…)`, and at-rules other than `@media` and `@keyframes`

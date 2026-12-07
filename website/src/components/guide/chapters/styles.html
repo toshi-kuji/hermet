@@ -1,5 +1,5 @@
 <!-- Getting started: Styles (CSS) (/guide/styles). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p><strong>The CSS that you write in a component or a page is scoped to that file.</strong> You write a <code>&lt;style&gt;</code> in the HTML file, with plain class names, and the build makes those classes apply to that file only. You do not write anything to ask for it, and there is no naming convention to follow. CSS for the whole site goes in one file, <code>src/global.css</code>.</p><p>This chapter covers where CSS goes, what &quot;scoped&quot; means here, which rule wins, how to style a state, and what the build stops.</p><h2 id="where">Where CSS goes</h2><div class="doc-table"><table>
+<p><strong>The CSS that you write in a component or a page is scoped to that file.</strong> You write a <code>&lt;style&gt;</code> in the HTML file, with plain class names, and the build makes those classes apply to that file only. What is scoped is the class names: it is not the isolation of Shadow DOM. You do not write anything to ask for it, and there is no naming convention to follow. CSS for the whole site goes in one file, <code>src/global.css</code>.</p><p>This chapter covers where CSS goes, what &quot;scoped&quot; means here, which rule wins, how to style a state, and what the build stops.</p><h2 id="where">Where CSS goes</h2><div class="doc-table"><table>
 <thead>
 <tr>
 <th>CSS</th>
@@ -44,15 +44,15 @@
 <li><code>note</code> became <code>note_772446</code>, in the CSS and in the <code>class</code> attribute. <code>wide</code> is from <code>global.css</code>, so it kept its name.</li>
 <li>However many times a component is rendered in a page, its CSS is in the stylesheet once.</li>
 </ul><h2 id="scoped">What &quot;scoped&quot; means here</h2><p>A class that a file's own <code>&lt;style&gt;</code> defines is a <strong>local class</strong>. The build renames it with a few characters made from the file's path, in the CSS and in every <code>class</code> attribute of that file.</p><ul>
-<li>Two files can both have <code>.title</code> or <code>.row</code>. They become two different classes, so the rules of one file never reach the other.</li>
+<li>Two files can both have <code>.title</code> or <code>.row</code>. They become two different classes, so the two local classes never collide. (A rule can still match elements that another component renders inside: see below.)</li>
 <li>This is true for every file with a <code>&lt;style&gt;</code>: a page, a plain component, a Client Island, the template of a Server Island, a layout.</li>
 <li>The name is made from the path, so it is the same in every build, until you move or rename the file.</li>
 <li><code>global.css</code> is not scoped. Its classes keep their names and apply everywhere.</li>
 <li>Every class that a file's CSS names is a local class of that file. A file uses a class of <code>global.css</code> in its <code>class</code> attributes (<code>class=&quot;note wide&quot;</code>), and its CSS does not name that class: the rules for <code>.wide</code> are in <code>global.css</code>.</li>
 </ul><p>What the scope is, exactly, is the class names. Two things follow from that.</p><ul>
-<li><strong>A rule starts with a local class.</strong> <code>.note b { … }</code> is accepted; <code>b { … }</code> is not, because it would apply to every <code>&lt;b&gt;</code> of the site. Element rules go in <code>global.css</code>.</li>
+<li><strong>The first part of each selector has a local class.</strong> The first part is what comes before the first space or <code>&gt;</code>. <code>.note b { … }</code>, <code>p.note { … }</code> and <code>.note[data-kind=&quot;warn&quot;] { … }</code> are accepted. <code>b { … }</code>, <code>p .note { … }</code> and <code>[data-kind=&quot;warn&quot;] { … }</code> on its own are not: each could match elements of other files. Element rules go in <code>global.css</code>.</li>
 <li><strong>A rule can reach inside a component that is rendered inside.</strong> <code>.card p { … }</code> in <code>card.html</code> also applies to a <code>&lt;p&gt;</code> of another component that the card holds. To style only the card's own elements, give them a class (<code>.card-text</code>), or select a child with <code>&gt;</code>.</li>
-</ul><h2 id="order">Which rule wins</h2><p>The stylesheet has four layers, in this order: <code>global</code>, <code>layout</code>, <code>components</code>, <code>pages</code>. A rule in a later layer wins over a rule in an earlier one, whatever the selectors are.</p><div class="doc-table"><table>
+</ul><h2 id="order">Which rule wins</h2><p>The stylesheet has four layers, in this order: <code>global</code>, <code>layout</code>, <code>components</code>, <code>pages</code>. When normal declarations (without <code>!important</code>) set the same property on the same element, the one in the later layer wins, whatever the selectors are.</p><div class="doc-table"><table>
 <thead>
 <tr>
 <th>Layer</th>
@@ -89,13 +89,13 @@
 <li>For the same reason, a local class that no <code>class</code> attribute of the file uses stops the build: it is a typo, or a class that was meant to be added from JavaScript.</li>
 <li><code>aria-*</code> attributes work the same way (<code>[aria-expanded=&quot;true&quot;]</code>), and they tell assistive technology the state as well.</li>
 </ul><h2 id="allowed">What a file's CSS can have</h2><p>The CSS of a component or a page is a subset of CSS that the build can check and rename.</p><p><strong>Allowed</strong></p><ul>
-<li>A selector that starts with a local class: <code>.note</code>, <code>.note b</code>, <code>.note &gt; b</code>, <code>.note.big</code></li>
+<li>A selector whose first part has a local class: <code>.note</code>, <code>p.note</code>, <code>.note b</code>, <code>.note &gt; b</code>, <code>.note.big</code></li>
 <li>Attribute selectors: <code>[data-kind=&quot;new&quot;]</code>, <code>[aria-expanded=&quot;true&quot;]</code></li>
 <li>Pseudo-classes such as <code>:hover</code>, <code>:focus-visible</code>, <code>:checked</code>, <code>:first-child</code>, <code>:nth-child(2n+1)</code></li>
 <li>Pseudo-elements such as <code>::before</code>, <code>::after</code>, <code>::placeholder</code>, <code>::highlight(name)</code></li>
 <li><code>@media</code> and <code>@keyframes</code></li>
 </ul><p><strong>Not allowed (the build stops)</strong></p><ul>
-<li>A selector that starts with an element or <code>*</code></li>
+<li>A selector whose first part has no local class: <code>p</code>, <code>*</code>, <code>p .note</code>, <code>[data-kind=&quot;warn&quot;]</code></li>
 <li>An attribute selector on <code>class</code>: <code>[class~=&quot;x&quot;]</code></li>
 <li>Functional pseudo-classes such as <code>:is()</code>, <code>:not()</code>, <code>:has()</code></li>
 <li>ID selectors (<code>#main</code>) and sibling combinators (<code>+</code>, <code>~</code>)</li>
@@ -105,7 +105,7 @@
 <li>An <code>@keyframes</code> name is not renamed, so it is unique in the site. Two files with <code>@keyframes spin</code> stop the build.</li>
 <li>A local class cannot have the name of a class in <code>global.css</code>. Rename one of them, or take the rule out of the file if you meant the class of <code>global.css</code>.</li>
 <li>Quote the <code>class</code> attribute (<code>class=&quot;note&quot;</code>). The build does not rename an unquoted one, so it stops.</li>
-<li><code>global.css</code> is not checked this way: it can have any selector and <code>@supports</code>, <code>@font-face</code> and the like. <code>@import</code>, <code>@charset</code> and <code>@namespace</code> are allowed nowhere. <code>url(…)</code> is allowed only in an <code>@font-face</code> of <code>global.css</code>, for a font in <code>static/</code> (see <a href="/guide/static">Static files</a>). The site's CSP does not let CSS load an image.</li>
+<li><code>global.css</code> is not checked this way: it can have any selector and <code>@supports</code>, <code>@font-face</code> and the like. <code>@import</code>, <code>@charset</code> and <code>@namespace</code> are allowed nowhere. The build accepts <code>url(…)</code> only in an <code>@font-face</code> of <code>global.css</code>, for a font in <code>static/</code> (see <a href="/guide/static">Static files</a>), and rejects every other <code>url(…)</code>, an image included.</li>
 </ul><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> finds all of these without compiling the site. The messages below are for a file <code>src/pages/home.html</code>.</p><div class="doc-table"><table>
 <thead>
 <tr>
@@ -115,7 +115,7 @@
 </thead>
 <tbody>
 <tr>
-<td>A rule that starts with an element (<code>p { … }</code>)</td>
+<td>A selector whose first part has no local class (<code>p { … }</code>)</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: selector &quot;p&quot;: no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)</code></td>
 </tr>
 <tr>
