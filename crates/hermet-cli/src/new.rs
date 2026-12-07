@@ -149,7 +149,7 @@ fn next_steps(dir: &str) -> Vec<String> {
         "Check it (no Rust compilation, no API calls):".to_string(),
         format!("  cd {dir}"),
         "  hermet check".to_string(),
-        "Run it locally (the first run takes a few minutes: it installs worker-build and downloads workerd, about 45 MB, to the cache folder):".to_string(),
+        "Run it locally (the first run takes a few minutes: it installs worker-build, downloads workerd, about 45 MB, to the cache folder, and compiles the site for the Worker and for this machine):".to_string(),
         format!("  cd {dir}"),
         "  hermet dev".to_string(),
         "Deploy it (needs CLOUDFLARE_API_TOKEN; the account comes from CLOUDFLARE_ACCOUNT_ID or cloudflare.rs):".to_string(),

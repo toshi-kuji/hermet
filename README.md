@@ -119,7 +119,7 @@ This creates a small site (19 files) with no login and no database: two pages (o
 |---|---|
 | `Cargo.toml`, `build.rs` | `crate-type = ["cdylib", "rlib"]`, the render program (`[[bin]]`, `[package.metadata.hermet.prerender]`); depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
 | `cloudflare.rs` | The Cloudflare configuration, in Rust. Shown below |
-| `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)), and the folders of Rust files (`mod components;`, `mod manifest;`, `mod pages;`) |
+| `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)), and the folders of Rust files (`pub mod components;`, `pub mod manifest;`, `pub mod pages;`: public, because the render program uses the manifest) |
 | `src/manifest.rs` | The manifest, with two pages put into the layout with `.layout(layout)`: `/`, rendered on request (`.until_deploy()`), and `/about`, rendered at build time (`.prerender()`) and made of an HTML file alone (`hermet::html!`) |
 | `src/bin/render.rs` | The render program, one line: `hermet build` runs it to write the pages rendered at build time |
 | `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`, a fragment), a part that only this page shows (`home/step.html`, its type in `home.rs`), the about page (`about.html` alone: it shows no value, so it has no Rust file), and `mod.rs`, which lists the pages' Rust files |
@@ -660,7 +660,7 @@ A plain component (a badge, a card, one row of a list) is an HTML file, a Rust t
 ```
 
 ```rust
-// src/components/mod.rs (added at the end; the new site has this file, and `mod components;` in src/lib.rs)
+// src/components/mod.rs (added at the end; the new site has this file, and `pub mod components;` in src/lib.rs)
 pub struct Badge {
     pub kind: &'static str,
     pub label: &'static str,
