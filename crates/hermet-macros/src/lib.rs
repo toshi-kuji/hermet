@@ -7,7 +7,7 @@
 //!
 //! No syn or quote. The input is just "type name, string", so the standard proc_macro is enough.
 
-use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_islands, parse_template, scope_file, placeholder_nesting, Part};
+use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_islands, parse_template_with_offsets, scope_file, placeholder_nesting, Part};
 use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
 #[proc_macro]
@@ -57,14 +57,8 @@ pub fn html(input: TokenStream) -> TokenStream {
         }
         _ => None,
     };
-    // The type is named after the file, so a compiler message about it names the page ("`pages_about_html` is not a whole
-    // HTML document"). It is an item of the block below: two calls, or a hermet::template! of the same file, do not meet
-    let ty: String = match &rel {
-        Some(rel) => rel.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect(),
-        None => "html".to_string(),
-    };
-    let ty = if ty.starts_with(|c: char| c.is_ascii_digit()) || ty.is_empty() { format!("_{ty}") } else { ty };
-    let load = format!("async fn __hermet_html() -> ::hermet::Result<{ty}> {{ ::core::result::Result::Ok({ty}) }} __hermet_html");
+    let ty = alone_type(rel.as_deref());
+    let load = format!("async fn {ALONE_LOAD}() -> ::hermet::Result<{ty}> {{ ::core::result::Result::Ok({ty}) }} {ALONE_LOAD}");
     let expanded = match rel {
         Some(rel) => expand_file(&ty, &rel, None, None, true),
         None => Err(USAGE.into()),
@@ -327,7 +321,7 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     // Remove Light DOM <style> and rewrite local classes in class attributes (plan 11.1, D39).
     // The build rewrites the CSS side with the same function, so the names always match. <style> lines are kept as newlines, so line numbers do not shift
     let html = scope_file(rel, html).map_err(|e| format!("{rel}:{}: {}", line(e.line), e.msg))?.html;
-    let parts = parse_template(&html).map_err(|e| format!("{rel}:{}: {}", line(e.line), e.msg))?;
+    let (parts, offsets) = parse_template_with_offsets(&html).map_err(|e| format!("{rel}:{}: {}", line(e.line), e.msg))?;
 
     // The Server Island placeholders: data-island outside <template> (a browser does not search there, so nothing would fill
     // it), with the line each is on. The same function the Renderer checks the rendered page with (hermet-syntax)
@@ -341,14 +335,14 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     if alone {
         // A value has nowhere to come from, and an Island has no declaration to be wired in. Everything else a template
         // may hold is the file's own: its text, its <style>, the elements of Client Islands, {hermet:head}
-        let field = parts.iter().find_map(|part| match part {
-            Part::Text(f) | Part::Attr(f) | Part::Url(f) => Some(f),
+        // The line is the one of the placeholder the parser found: the same text may be in a comment before it
+        let field = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find_map(|(part, at)| match part {
+            Part::Text(f) | Part::Attr(f) | Part::Url(f) => Some((f, line(html[..*at].matches('\n').count() + 1))),
             Part::Lit(_) | Part::Head => None,
         });
-        if let Some(f) = field {
-            let at = html.find(&format!("{{{f}}}")).map_or(String::new(), |i| format!(":{}", line(html[..i].matches('\n').count() + 1)));
+        if let Some((f, l)) = field {
             return Err(format!(
-                "{rel}{at}: {{{f}}} takes a value, and a page given as hermet::html!(\"{rel}\") has none: the file is the whole page. Write a type with that field and a load that returns it (pub struct View {{ pub {f}: … }} and hermet::template!(View, \"{rel}\");), and give the load to Page::at"
+                "{rel}:{l}: {{{f}}} takes a value, and a page given as hermet::html!(\"{rel}\") has none: the file is the whole page. Write a type with that field and a load that returns it (pub struct View {{ pub {f}: … }} and hermet::template!(View, \"{rel}\");), and give the load to Page::at"
             )
             .into());
         }
@@ -529,6 +523,24 @@ fn valid_rel(rel: &str) -> bool {
 }
 
 /// Whether the template's file name ends in `.html` (lowercase, as the build collects them) with a name before it.
+/// The name of the `load` that `hermet::html!` writes beside the type. No file gives it to the type: see `alone_type`.
+const ALONE_LOAD: &str = "__hermet_html_load";
+
+/// The name of the type that `hermet::html!` writes for the file `rel`. It is named after the file, so a compiler message
+/// about it names the page ("`pages_about_html` is not a whole HTML document"). It is an item of the macro's block: two
+/// calls, or a hermet::template! of the same file, do not meet.
+///
+/// The name ends with `_html`, as the file's name ends with `.html`, or is `html` when the argument is not such a path
+/// (the macro reports that). So it is never `ALONE_LOAD`, and the type's constructor and the function, which are in one
+/// block, do not have one name: a file named `__hermet.html` gives the type `__hermet_html`.
+fn alone_type(rel: Option<&str>) -> String {
+    let ty: String = match rel {
+        Some(rel) if html_rel(rel) => rel.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect(),
+        _ => "html".to_string(),
+    };
+    if ty.starts_with(|c: char| c.is_ascii_digit()) { format!("_{ty}") } else { ty }
+}
+
 fn html_rel(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
     name.len() > ".html".len() && name.ends_with(".html")
@@ -537,7 +549,25 @@ fn html_rel(rel: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{html_rel, valid_rel};
+    use super::{alone_type, html_rel, valid_rel, ALONE_LOAD};
+
+    /// The type `hermet::html!` writes is named after the file, and never as the `load` written beside it: not for a
+    /// file whose name gives the load's first letters, and not for an argument that is not an HTML file
+    #[test]
+    fn the_type_of_an_html_file_alone_is_not_named_as_its_load() {
+        assert_eq!(alone_type(Some("pages/about.html")), "pages_about_html");
+        assert_eq!(alone_type(Some("__hermet.html")), "__hermet_html");
+        assert_eq!(alone_type(Some("404.html")), "_404_html");
+        for rel in ["__hermet.html", "__hermet_html_load.html", "__hermet/html/load.html", "pages/__hermet.html"] {
+            assert!(alone_type(Some(rel)).ends_with("_html"), "{rel}");
+        }
+        // Not an HTML file (the macro says so): the type is `html`, whatever the argument is
+        for rel in ["__hermet_html_load", "__hermet_html.load", "__hermet/html_load", "pages/frame.rs", ""] {
+            assert_eq!(alone_type(Some(rel)), "html", "{rel}");
+        }
+        assert_eq!(alone_type(None), "html");
+        assert!(!ALONE_LOAD.ends_with("_html") && ALONE_LOAD != "html");
+    }
 
     #[test]
     fn template_paths_have_one_spelling() {

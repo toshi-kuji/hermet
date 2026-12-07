@@ -887,6 +887,8 @@ fn an_html_file_alone_is_a_page_and_its_misuse_stops_at_compile_time() {
     fs::write(dir.join("src/pages/fragment.html"), "<p>Only the content.</p>\n").unwrap();
     // What a page made of the file alone cannot have: a field (line 8), a field in an attribute, a Server Island's placeholder
     fs::write(dir.join("src/pages/field.html"), document("<p>{text}</p>")).unwrap();
+    // The field's text is in a comment too, one line above the field
+    fs::write(dir.join("src/pages/commented.html"), document("<!-- {text} goes below -->\n<p>{text}</p>")).unwrap();
     fs::write(dir.join("src/pages/attr.html"), "<p>Before.</p>\n<a href=\"{link}\">next</a>\n").unwrap();
     fs::write(dir.join("src/pages/island.html"), document("<div data-island=\"cart\"></div>")).unwrap();
     // A placeholder only inside <template> is not one (a browser does not look there), so the file has nothing to wire
@@ -947,8 +949,9 @@ pub fn paths() -> Vec<String> { vec!["/each/a".to_string()] }
 
     let write_a_type = "Write a type";
     // [what is wrong, the line, what the compiler must say]
-    let cases: [(&str, &str, &[&str]); 9] = [
+    let cases: [(&str, &str, &[&str]); 10] = [
         ("a file with a field", r#".page(Page::at("/x", hermet::html!("pages/field.html")).until_deploy())"#, &["pages/field.html:8: {text} takes a value, and a page given as hermet::html!(\"pages/field.html\") has none", write_a_type, "hermet::template!(View, \"pages/field.html\");"]),
+        ("a file with a field, and the same text in a comment above it", r#".page(Page::at("/x", hermet::html!("pages/commented.html")).until_deploy())"#, &["pages/commented.html:9: {text} takes a value", write_a_type]),
         ("a file with a field in an attribute, in the layout", r#".page(Page::at("/x", hermet::html!("pages/attr.html")).layout(frame::layout).prerender())"#, &["pages/attr.html:2: {link} takes a value", write_a_type]),
         ("a file with a Server Island's placeholder", r#".page(Page::at("/x", hermet::html!("pages/island.html")).until_deploy())"#, &["pages/island.html:8: data-island=\"cart\" is a Server Island's placeholder, and a page given as hermet::html!(\"pages/island.html\") has no declaration to wire it in", write_a_type, "islands { \"cart\": path::to::render }"]),
         ("a fragment without the layout", r#".page(Page::at("/x", hermet::html!("pages/fragment.html")).prerender())"#, &["`pages_fragment_html` is not a whole HTML document", "put the page in the site's layout", "`.layout(f)`"]),
