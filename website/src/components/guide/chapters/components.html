@@ -188,12 +188,12 @@
 <li><code>rows</code> is a field of <code>ProductListView</code>, and the page's template has <code>&lt;ul class=&quot;products&quot;&gt;&#123;rows}&lt;/ul&gt;</code>.</li>
 <li>The link's <code>href</code> is a <code>Url</code>: <code>Url::local</code> accepts only a path on the same site.</li>
 <li>The whole files: <a href="https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list.rs">src/pages/product_list.rs</a>, <a href="https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list.html">src/pages/product_list.html</a>, <a href="https://github.com/toshi-kuji/hermet/blob/main/examples/shop/src/pages/product_list/row.html">src/pages/product_list/row.html</a>.</li>
-</ul><h2 id="css">The component's CSS</h2><p>Write the CSS of a component in a <code>&lt;style&gt;</code> in the same file, as the shop's <code>row.html</code> above does.</p><ul>
-<li>The classes that the file's own <code>&lt;style&gt;</code> defines are renamed for that file (<code>name</code> becomes <code>name_1a2b3c</code>), in the CSS and in the <code>class</code> attributes of the file. <code>.name</code> in another file is another class.</li>
+</ul><h2 id="css">The component's CSS</h2><p>Write the CSS of a component in a <code>&lt;style&gt;</code> in the same file, as the shop's <code>row.html</code> above does. <strong>That CSS is scoped to the file</strong>: you write plain class names, and the build makes them apply to this file only.</p><ul>
+<li>The build renames the classes that the file's own <code>&lt;style&gt;</code> defines (<code>name</code> becomes <code>name_1a2b3c</code>), in the CSS and in the <code>class</code> attributes of the file. <code>.name</code> in another file is another class.</li>
 <li>The CSS is in the page once, however many times the component is rendered.</li>
 <li>A rule starts with a class of the same file. Rules for elements (<code>li { … }</code>) and a class that two or more files use go in <code>src/global.css</code>, where classes keep their names. The badge is such a class: <code>badge.html</code> and the &quot;sold out&quot; notice of the product page both use <code>.badge</code>, so its rules are in <code>global.css</code>.</li>
 <li>For a kind or a state, use an attribute such as <code>data-kind</code> and select on it in the CSS. Do not add or remove a class from JavaScript: the build has renamed it.</li>
-</ul><p>The other rules are in <a href="/guide/pages#css">Styles (CSS)</a>.</p><h2 id="where">Where the file goes</h2><div class="doc-table"><table>
+</ul><p>The whole of it is in <a href="/guide/styles">Styles (CSS)</a>: which rule wins, what a file's CSS can have, and what the build stops.</p><h2 id="where">Where the file goes</h2><div class="doc-table"><table>
 <thead>
 <tr>
 <th>The component is used by</th>
