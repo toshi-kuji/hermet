@@ -19,7 +19,7 @@ pub(crate) const TAIL: &str = "</body></html>\n";
 pub(crate) const GENERATED_CACHE_CONTROL: &str = "public, max-age=0, must-revalidate";
 
 /// Why `.prerender()` is refused for a path with a `{param}`: such a path is many pages, and nothing says which exist.
-pub fn prerender_needs_list(pattern: &str) -> String {
+pub(crate) fn prerender_needs_list(pattern: &str) -> String {
     format!(
         "page {pattern} cannot be generated with .prerender(): its path has a {{param}}, so it is many pages. Write .prerender_each(paths), where paths is a function that returns the URLs to generate (fn() -> Vec<String>). .prerender() is for a path without a {{param}}"
     )

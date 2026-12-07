@@ -115,6 +115,10 @@ const parseHeaders = (text) => {
   const sitemap = await get("/sitemap.xml");
   check("/sitemap.xml is served from Static Assets and lists the generated page", sitemap.status === 200 && !sitemap.headers["server-timing"] && sitemap.text.includes(`<url><loc>${ORIGIN}${URL_PATH}</loc></url>`), `${sitemap.status} ${sitemap.text.slice(0, 300)}`);
   check("/sitemap.xml has the headers of XML (a CSP with sandbox, nosniff)", /sandbox/.test(sitemap.headers["content-security-policy"] || "") && sitemap.headers["x-content-type-options"] === "nosniff" && /xml/.test(sitemap.headers["content-type"] || ""), JSON.stringify({ csp: sitemap.headers["content-security-policy"], type: sitemap.headers["content-type"] }));
+  // The page at a path without a {param} (.prerender(), no list): written at that path, served from Static Assets, in the sitemap
+  const about = await get("/about");
+  check("/about (.prerender(), no list) is 200 from Static Assets and has its body", about.status === 200 && !about.headers["server-timing"] && about.text.includes("HERMET_PRERENDER_WORKER_FIXED"), `${about.status}`);
+  check("/sitemap.xml lists /about", sitemap.text.includes(`<url><loc>${ORIGIN}/about</loc></url>`), sitemap.text.slice(0, 300));
   check("the generated page may be kept by a browser, which asks before using its copy (Cache-Control)", page.headers["cache-control"] === "public, max-age=0, must-revalidate", page.headers["cache-control"]);
   if (js[1]) {
     const script = await get(js[1]);

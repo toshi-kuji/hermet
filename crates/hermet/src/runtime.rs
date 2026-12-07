@@ -3137,7 +3137,7 @@ impl App {
         check_route("page", &page.pattern, self.get_routes(), self.generated.fixed_files);
         if let Some(prerender) = page.prerender {
             if matches!(prerender, Prerender::ThisPath) && page.pattern.has_params() {
-                panic!("{}", crate::prerender_needs_list(&page.pattern.source()));
+                panic!("{}", crate::prerender::prerender_needs_list(&page.pattern.source()));
             }
             if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.body.per_member, page.redirect.is_some()) {
                 panic!("{why}");

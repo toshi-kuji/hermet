@@ -382,19 +382,21 @@ jobs:
         working-directory: examples/prerender-worker
         run: node tests/prerender.cjs
       # A page generated at build time is not in the Worker (Page::prerender_each on wasm32 keeps neither its load nor its list
-      # of URLs). The page's text is in the generated HTML, and must not be in the Wasm of the same build. On a Hermet
-      # that keeps the page, the same grep finds it (checked 2026-11-30 against 0f0f5f8)
-      - name: The generated page of examples/prerender-worker is in the HTML and not in the Worker's Wasm
+      # of URLs; Page::prerender, which has no list, keeps no load). Each page's text is in the generated HTML, and must
+      # not be in the Wasm of the same build: the note (prerender_each) and the about page (prerender). On a Hermet that
+      # keeps the page, the same grep finds it (checked 2026-11-30 against 0f0f5f8)
+      - name: The generated pages of examples/prerender-worker are in the HTML and not in the Worker's Wasm
         working-directory: examples/prerender-worker
         run: |
           hermet build
-          marker=HERMET_PRERENDER_WORKER_BODY
-          grep -r -q "$marker" .hermet/public || { echo "$marker is not in the generated HTML: this check has nothing to look for" >&2; exit 1; }
           # Without the file grep fails, and inside "if" that reads as "not found": the check would pass having looked at nothing
           [ -f build/index_bg.wasm ] || { echo "build/index_bg.wasm is not there: this check has nothing to look in" >&2; exit 1; }
-          if grep -q -a "$marker" build/index_bg.wasm; then
-            echo "$marker is in build/index_bg.wasm: the Worker carries a page that is generated at build time (see PageContents::into_unused_body in crates/hermet/src/runtime.rs)" >&2; exit 1
-          fi
+          for marker in HERMET_PRERENDER_WORKER_BODY HERMET_PRERENDER_WORKER_FIXED; do
+            grep -r -q "$marker" .hermet/public || { echo "$marker is not in the generated HTML: this check has nothing to look for" >&2; exit 1; }
+            if grep -q -a "$marker" build/index_bg.wasm; then
+              echo "$marker is in build/index_bg.wasm: the Worker carries a page that is generated at build time (see PageContents::into_unused_body in crates/hermet/src/runtime.rs)" >&2; exit 1
+            fi
+          done
       # hermet dev serves a copy of the public files of the build it started with: a generated page still answers after
       # its file is gone from .hermet/public, as it is while the next build runs. One test of deploy_rust.rs, by name
       # (the others of that file are not run here)

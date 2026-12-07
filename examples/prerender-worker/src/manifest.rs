@@ -10,4 +10,6 @@ pub fn app() -> App {
         // manifest and calls note::load for each URL of note::paths. In production, a request matching this path pattern
         // that reaches the Gate (a URL that was not generated) gets 404 without calling Load
         .page(Page::at("/notes/{slug}", pages::note::load).prerender_each(pages::note::paths))
+        // One page at a path without a {param}: no list, the page is written at this path (about.html)
+        .page(Page::at("/about", pages::about::load).prerender())
 }
