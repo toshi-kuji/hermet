@@ -3,7 +3,7 @@
 //  - the element skeleton the check expects (depth, tag, attribute names) matches the one the browser builds (nothing is rearranged)
 //  - every link resolves to https after the browser parses it (a same-site path becomes https://site.test)
 //  - a link written as #c-… stays on the page and names that id, and where the id is in the HTML, it is the element the
-//    browser goes to (Issue #128: an id may hold letters of any script and : . _)
+//    browser goes to (Issue #128: an id may hold letters of any script and : . _; Issue #217: an emoji, a combining mark, other punctuation)
 //  - every image is loaded from the same site
 // Exits with status 1 if there is any difference.
 //
@@ -60,7 +60,10 @@ const cases = fs.readFileSync(process.argv[2], "utf8").trim().split("\n").filter
     return { case: c.case, html: c.html, ok, same, leaked, badLinks, badFragments, badImages, browser: sk, checker: c.skeleton };
   }), cases);
   // Going to a link in a real page (not DOMParser): the element with that id becomes the target
-  const ids = ["c-見出し-2", "c-fn:1", "c-fnref:1", "c-Section_2.1", "c-1721-ストレージが2種類あった理由", "c-제목", "c-заголовок", "c-عنوان", "c-x1"];
+  const ids = ["c-見出し-2", "c-fn:1", "c-fnref:1", "c-Section_2.1", "c-1721-ストレージが2種類あった理由", "c-제목", "c-заголовок", "c-عنوان", "c-x1",
+    // Headings as people write them (Issue #217): an emoji with its variation selector, an emoji sequence joined with
+    // U+200D, a combining voiced sound mark, Devanagari with a virama, a combining accent, other punctuation
+    "c-お問い合わせ-☎\uFE0F", "c-家族-👨\u200D👩\u200D👧", "c-か\u3099いと\u3099", "c-हिन्दी-शीर्षक", "c-cafe\u0301", "c-1.2(a)/b?c=d"];
   const notReached = [];
   for (const id of ids) {
     await page.setContent(`<!doctype html><title>t</title><p><a href="#${id}">go</a></p><p id="c-other">x</p><h2 id="${id}">h</h2>`);

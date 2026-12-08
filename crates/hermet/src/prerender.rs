@@ -337,6 +337,14 @@ mod tests {
         let html = "<h2 id=\"c-見出し\">見出し</h2><p><a href=\"#c-見出し\">上へ</a> <img src=\"/img/a.png\" alt=\"図\"></p>";
         assert_eq!(built_html(html).unwrap().as_str(), html);
         // Nothing is rewritten: what is outside the list is refused, and the error says what
+        // Headings as people write them (Issue #217): an emoji, a combining voiced sound mark, Devanagari; a link to each
+        for id in ["c-お問い合わせ-☎\u{fe0f}", "c-か\u{3099}いと\u{3099}", "c-हिन्दी-शीर्षक"] {
+            let html = format!("<h2 id=\"{id}\">a</h2><p><a href=\"#{id}\">up</a></p>");
+            assert_eq!(built_html(html.as_str()).unwrap().as_str(), html);
+        }
+        for id in ["c-a b", "c-a\u{202e}b", "c-a'b", "c-100%", "c-a:~:b"] {
+            assert!(built_html(format!("<h2 id=\"{id}\">a</h2>")).is_err(), "{id:?}");
+        }
         let why = built_html("<h2 id=\"見出し\">a</h2>").unwrap_err();
         assert!(why.starts_with("built_html: ") && why.contains("id must start with c-"), "{why}");
         assert!(built_html("<script>x</script>").is_err());

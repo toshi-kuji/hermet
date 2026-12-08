@@ -409,9 +409,8 @@ impl Url {
     ///
     /// For links only: it names no page, so `Page::canonical` writes nothing for it and `Purge::Page` refuses it.
     pub fn fragment(name: &str) -> Option<Url> {
-        let direction = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-        let ok = !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>&`".contains(c) || direction(c));
-        ok.then(|| {
+        // The same list as the id of trusted HTML refuses (hermet_syntax::fragment_name_ok)
+        hermet_syntax::fragment_name_ok(name).then(|| {
             let mut out = format!("#{}", name.replace('%', "%25"));
             // Again while one is left: in `:~:~:` the second shares its first `:` with the first, and one pass leaves it
             while out.contains(":~:") {

@@ -6,7 +6,9 @@
 //! - Tags: only those used in body text (the list below). Attributes: only those allowed for each tag
 //! - `id` must start with `c-`: the prefix is reserved for this content, and the site's templates and Client Islands use
 //!   other ids, so an id here is not one the page's JS looks for (DOM clobbering). After the
-//!   prefix: letters and digits of any script, and `-` `_` `.` `:` (a heading id in Japanese, a footnote id such as `c-fn:1`)
+//!   prefix, a list of what is refused, not of what is allowed: whitespace, control characters, `"` `'` `<` `>` `&`
+//!   `` ` ``, the characters that change the direction of text, `%` and `:~:`. A heading id in any script passes, with
+//!   an emoji or a combining mark in it, and a footnote id such as `c-fn:1`
 //! - `href`: same-site path, https with a host name, or `#c-…` only (`#` and an allowed `id`). The only character reference
 //!   allowed in it is `&amp;` (query separator)
 //! - `<img>`: `src` is a same-site path, and `alt` is required
@@ -87,7 +89,7 @@ fn allowed_attr(tag: &str, attr: &str) -> bool {
 /// Whether a URL is allowed in `href`: a same-site path (starts with `/`, not `//`), https with a host name, or `#c-…`.
 /// Allowed characters are alphanumerics, `-._~:/?#@!$'()*+,;=%`, and `&amp;` as a query separator (no whitespace, no `\`).
 /// `#c-…` is `#` and an `id` this check allows ([`id_ok`]), so a link on the page can name every `id` on it: its characters
-/// are the `id`'s, not the ones above (2026-12-06, Issue #128).
+/// are the `id`'s, not the ones above (2026-12-06, Issue #128; what an `id` may hold: Issue #217).
 ///
 /// Only `&amp;` is decoded back to `&` before checking (we check the value the browser sees after decoding). Other character references (`&#47;` etc.)
 /// and a bare `&` not written as `&amp;` are rejected. Since only `&` is decoded, a `/` or `:` cannot appear from a character reference
@@ -122,22 +124,38 @@ fn trusted_src_ok(v: &str) -> bool {
     v.starts_with('/') && trusted_href_ok(v)
 }
 
-/// An `id`: `c-`, then letters and digits of any script and `-` `_` `.` `:`. The prefix is reserved for this content
-/// whatever follows it: the site's templates and Client Islands use other ids (nothing checks that they do). None of
-/// the characters ends an attribute value or starts a character reference, and none is whitespace (an `id` with
-/// whitespace cannot be linked to).
+/// Whether `name` can be the `id` of an element and be linked to with `#` and the same characters: not empty, and none
+/// of whitespace, control characters, `"` `'` `<` `>` `&` `` ` ``, and the characters that change the direction of text
+/// (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069). None of what is left ends an attribute value or starts
+/// a character reference, and a browser writes none of it another way in a fragment. `Url::fragment` and the `id` of
+/// trusted HTML ([`id_ok`]) both ask here, so a name one takes is not refused by the other for these characters.
+pub fn fragment_name_ok(name: &str) -> bool {
+    let direction = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>&`".contains(c) || direction(c))
+}
+
+/// An `id`: `c-`, then anything [`fragment_name_ok`] takes, without `%` and without `:~:`. The prefix is reserved for
+/// this content whatever follows it: the site's templates and Client Islands use other ids (nothing checks that they
+/// do).
 ///
-/// Until 2026-12-06 the rest was lowercase ASCII letters, digits and `-`. A heading id made from a heading in another
-/// script (`c-ストレージが2種類あった理由`) and a footnote id as goldmark writes it (`c-fn:1`) did not pass (Issue #128).
+/// What is refused is listed, not what is allowed (2026-12-08, Issue #217): a heading as people write it gives an id
+/// with a variation selector (U+FE0F, after an emoji), a zero width joiner, a combining voiced sound mark (U+3099) or
+/// a virama (U+094D), none of which is a letter or a digit, and no list of allowed characters keeps up with them.
+/// Until then the rest was letters and digits of any script and `-` `_` `.` `:` (Issue #128), and until 2026-12-06
+/// lowercase ASCII letters, digits and `-`.
+///
+/// `%` and `:~:` are refused because a link in trusted HTML is the id as written (`href="#c-…"`), and a browser reads
+/// those two as something else than the id: where no element has the fragment as written it decodes `%41`, and
+/// Chromium takes what follows `:~:` as a fragment directive. (`Url::fragment` takes them, and encodes them.)
 fn id_ok(v: &str) -> bool {
-    v.strip_prefix("c-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ':')))
+    v.strip_prefix("c-").is_some_and(|rest| fragment_name_ok(rest) && !v.contains('%') && !v.contains(":~:"))
 }
 
 fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
     match attr {
         "href" => trusted_href_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} href> URL must be a same-site path, https, or #c-… (the only character reference is &amp;; no whitespace): {v}")),
         "src" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} src> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {v}")),
-        "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c- and continue with letters, digits, - _ . or : only: {v}")),
+        "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c-, and what follows must not be empty or hold whitespace, a control character, \" ' < > & `, a character that changes the direction of text, % or :~: : {v:?}")),
         "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
         "role" => {
             let allowed: Vec<&str> = ROLES.iter().filter(|(_, tags)| tags.contains(&tag)).map(|(role, _)| *role).collect();
@@ -404,6 +422,16 @@ mod tests {
             "<h2 id=\"c-1721-ストレージが2種類あった理由\">1.7.2.1</h2><p><a href=\"#c-1721-ストレージが2種類あった理由\">上へ</a></p>",
             "<p>本文<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" class=\"footnote-ref\">1</a></sup></p><section aria-label=\"Footnotes\"><ol><li id=\"c-fn:1\"><p>脚注 <a href=\"#c-fnref:1\">戻る</a></p></li></ol></section>",
             "<p id=\"c-Section_2.1\">a</p>",
+            // Headings as people write them (Issue #217): an emoji with its variation selector, an emoji sequence joined
+            // with U+200D, a combining voiced sound mark, Devanagari with a virama, a combining accent; the link to each
+            "<h2 id=\"c-お問い合わせ-☎\u{fe0f}\">a</h2><p><a href=\"#c-お問い合わせ-☎\u{fe0f}\">上へ</a></p>",
+            "<h2 id=\"c-家族-👨\u{200d}👩\u{200d}👧\">a</h2><p><a href=\"#c-家族-👨\u{200d}👩\u{200d}👧\">上へ</a></p>",
+            "<h2 id=\"c-か\u{3099}いと\u{3099}\">a</h2><p><a href=\"#c-か\u{3099}いと\u{3099}\">上へ</a></p>",
+            "<h2 id=\"c-हिन्दी-शीर्षक\">a</h2><p><a href=\"#c-हिन्दी-शीर्षक\">ऊपर</a></p>",
+            "<h2 id=\"c-cafe\u{301}\">a</h2><p><a href=\"#c-cafe\u{301}\">up</a></p>",
+            // Punctuation that ends no attribute value and starts no character reference
+            "<h2 id=\"c-q+a=b;c\">a</h2>",
+            "<h2 id=\"c-1.2(a)/b?c=d\">a</h2><p><a href=\"#c-1.2(a)/b?c=d\">up</a></p>",
             "<section role=\"doc-endnotes\" aria-label=\"Footnotes\"><ol><li id=\"c-fn:2\"><p>注 <a role=\"doc-backlink\" href=\"#c-fnref:2\">戻る</a></p></li></ol></section>",
             // Footnotes as fhl 0.8.0 writes them, with the ids prefixed and the two numeric character references written as characters
             "<p>本文<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" class=\"footnote-ref\" role=\"doc-noteref\">1</a></sup></p><div class=\"footnotes\" role=\"doc-endnotes\"><hr><ol><li id=\"c-fn:1\"><p>脚注。&nbsp;<a href=\"#c-fnref:1\" class=\"footnote-backref\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p></li></ol></div>",
@@ -449,7 +477,8 @@ mod tests {
             "<img src=\"/x.png\" alt=\"x\" srcset=\"/y.png 2x\">",
             "<img src=\"/x.png\" alt=\"x\"></img>",
             "<ul><img src=\"/x.png\" alt=\"x\"></ul>",
-            // An id needs the prefix, whatever follows; no whitespace, quote, <, >, & or % in it
+            // An id needs the prefix and something after it; no whitespace, control character, quote, <, >, &, backtick,
+            // character that changes the direction of text, % or :~: in it
             "<p id=\"見出し\">a</p>",
             "<p id=\"fn:1\">a</p>",
             "<p id=\"c-a b\">a</p>",
@@ -458,7 +487,22 @@ mod tests {
             "<p id=\"c-a'b\">a</p>",
             "<p id=\"c-a>b\">a</p>",
             "<p id=\"c-%E3%81%82\">a</p>",
-            "<p id=\"c-a\u{200d}b\">a</p>",
+            "<p id=\"c-\">a</p>",
+            "<p id=\"c-a\tb\">a</p>",
+            "<p id=\"c-a\u{0}b\">a</p>",
+            "<p id=\"c-a\u{85}b\">a</p>",
+            "<p id=\"c-a`b\">a</p>",
+            "<p id=\"c-a<b\">a</p>",
+            "<p id=\"c-a&quot;b\">a</p>",
+            "<p id=\"c-a\u{202e}b\">a</p>",
+            "<p id=\"c-a\u{200f}b\">a</p>",
+            "<p id=\"c-a\u{2066}b\">a</p>",
+            "<p id=\"c-a\u{61c}b\">a</p>",
+            "<p id=\"c-100%\">a</p>",
+            "<p id=\"c-part:~:notes\">a</p>",
+            "<a href=\"#c-part:~:notes\">x</a>",
+            "<a href=\"#c-100%\">x</a>",
+            "<a href=\"#c-a\u{202e}b\">x</a>",
             "<a href=\"#fn:1\">x</a>",
             "<a href=\"#見出し\">x</a>",
             "<a href=\"#c-a b\">x</a>",

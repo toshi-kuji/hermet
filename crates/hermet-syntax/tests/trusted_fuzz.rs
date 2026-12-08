@@ -30,6 +30,9 @@ const FRAGMENTS: &[&str] = &[
     "<td colspan=\"2\">", "<th scope=\"row\">", "<ol start=\"3\">", "<time datetime=\"2026-01-01\">", "</time>",
     // Issue #128: ids in another script and with : . _, aria-label, <img>
     "<p id=\"c-見出し\">", "<p id=\"c-fn:1\">", "<p id=\"c-A_b.c\">", "<p id=\"見出し\">", "<p id=\"c-a b\">", "<p id=\"c-a&amp;b\">", "<p id=\"c-%41\">",
+    // Issue #217: what an id refuses is listed (direction characters, a backtick, a control character, % and :~:), and the rest passes
+    "<p id=\"c-☎\u{fe0f}\">", "<p id=\"c-か\u{3099}\">", "<p id=\"c-हिन्दी\">", "<p id=\"c-a\u{202e}b\">", "<p id=\"c-a`b\">", "<p id=\"c-a\u{1}b\">", "<p id=\"c-a:~:b\">", "<p id=\"c-\">",
+    "<a href=\"#c-☎\u{fe0f}\">", "<a href=\"#c-a:~:b\">", "<a href=\"#c-a%41\">", "<a href=\"#c-a\u{200f}b\">",
     "<a href=\"#c-見出し\">", "<a href=\"#c-fn:1\">", "<a href=\"#見出し\">", "<a href=\"#c-a b\">", "<a href=\"/記事\">", "<a href=\"#c-a?b\">", "<a href=\"#c-a/b\">",
     "<section aria-label=\"Footnotes\">", "<p aria-label=\"注 &amp; 記\">", "<p aria-hidden=\"true\">", "<p role=\"note\">",
     "<a href=\"#c-fn:1\" role=\"doc-noteref\">", "<div role=\"doc-endnotes\">", "<a href=\"#c-fnref:1\" role=\"doc-backlink\">", "<p role=\"button\">", "<p role=\"doc-noteref x\">", "<p role=\"\">",
@@ -147,9 +150,21 @@ const HREFS: &[&str] = &[
     "#c-fnref:1",
     "#c-Section_2.1",
     "#c-1721-ストレージが2種類あった理由",
+    // Headings as people write them (IDS below; Issue #217)
+    "#c-お問い合わせ-☎\u{fe0f}",
+    "#c-家族-👨\u{200d}👩\u{200d}👧",
+    "#c-か\u{3099}いと\u{3099}",
+    "#c-हिन्दी-शीर्षक",
+    "#c-cafe\u{301}",
+    "#c-1.2(a)/b?c=d",
 ];
 /// What follows `c-` in an id: other scripts, uppercase, and `:` `.` `_` (Issue #128). A link above names each.
-const IDS: &[&str] = &["見出し-2", "fn:1", "fnref:1", "Section_2.1", "1721-ストレージが2種類あった理由", "제목", "заголовок", "عنوان"];
+/// And headings as people write them (Issue #217): an emoji with its variation selector, an emoji sequence joined
+/// with U+200D, a combining voiced sound mark, Devanagari with a virama, a combining accent, other punctuation.
+const IDS: &[&str] = &[
+    "見出し-2", "fn:1", "fnref:1", "Section_2.1", "1721-ストレージが2種類あった理由", "제목", "заголовок", "عنوان",
+    "お問い合わせ-☎\u{fe0f}", "家族-👨\u{200d}👩\u{200d}👧", "か\u{3099}いと\u{3099}", "हिन्दी-शीर्षक", "cafe\u{301}", "1.2(a)/b?c=d",
+];
 
 fn gen_phrasing(rng: &mut Rng, depth: u32, out: &mut String) {
     for _ in 0..1 + rng.next() % 3 {
