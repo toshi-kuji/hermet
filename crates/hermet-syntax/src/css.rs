@@ -873,9 +873,13 @@ enum ClassOf {
 /// The elements a condition on the page can name: the document's root and its body.
 const PAGE_ROOTS: &[&str] = &["html", "body", ":root"];
 
-/// `html`, `body` or `:root` at the start of `part`, as a whole name (`html.dark`, not `htmlx`).
+/// `html`, `body` or `:root` at the start of `part`, as a whole name (`html.dark`, not `htmlx`), in any letter case
+/// (`HTML.dark`, `:ROOT`: an element name and a pseudo-class are ASCII case-insensitive in an HTML document).
 fn starts_with_page_root(part: &str) -> bool {
-    PAGE_ROOTS.iter().any(|root| part.strip_prefix(root).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')))
+    PAGE_ROOTS.iter().any(|root| {
+        part.get(..root.len()).is_some_and(|head| head.eq_ignore_ascii_case(root))
+            && !part[root.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    })
 }
 const PSEUDO_FUNCTIONS: &[&str] = &["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"];
 
@@ -1144,7 +1148,7 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf)
                     // :not(…) and :has(…) only narrow what the compound they are on matches, so the scope stays. The classes
                     // inside are local classes and are renamed; they do not count as the local class of the first compound
                     if within != Within::Rule {
-                        return Err(err(format!(":{name}() inside :not() or :has() is not supported")));
+                        return Err(err(format!(":{name}() inside :not(), :has(), :is() or :where() is not supported")));
                     }
                     let Some(end) = paren_end(sel, i) else { return Err(err("( is not closed".into())) };
                     let inner = if name == "not" { Within::Not } else { Within::Has };
@@ -1213,7 +1217,7 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf)
             }
             c if c.is_ascii_alphabetic() => {
                 let name = read_ident(&mut i);
-                if within == Within::Page && (!matches!(name, "html" | "body") || !out.is_empty()) {
+                if within == Within::Page && (!(name.eq_ignore_ascii_case("html") || name.eq_ignore_ascii_case("body")) || !out.is_empty()) {
                     return Err(err(format!("a condition on the page takes html, body or :root, not {name}")));
                 }
                 out.push_str(name);
@@ -1492,7 +1496,7 @@ mod tests {
         let name = |c: &str| local_class_name("components/Counter.html", c);
         let (c, d) = (name("c"), name("d"));
         let s = scope(
-            "<style>.c:is(.d, [data-open]){a:b}\n.c:where(:hover, :focus-visible){a:b}\n.c :is(h2, h3){a:b}\n:where(html.dark, body.dark) .c{a:b}\n:is(:root[data-theme=\"dark\"]) > .c b{a:b}\n:where(html.dark) .c:is(.d) b, .c{a:b}\nhtml.dark .c{a:b}\nbody[data-wide=\"a b\"] > .c b{a:b}\n:root .c{a:b}</style><p class=\"c d\">",
+            "<style>.c:is(.d, [data-open]){a:b}\n.c:where(:hover, :focus-visible){a:b}\n.c :is(h2, h3){a:b}\n:where(html.dark, body.dark) .c{a:b}\n:is(:root[data-theme=\"dark\"]) > .c b{a:b}\n:where(html.dark) .c:is(.d) b, .c{a:b}\nhtml.dark .c{a:b}\nbody[data-wide=\"a b\"] > .c b{a:b}\n:root .c{a:b}\nHTML.dark > .c{a:b}\n:where(:ROOT, Body.dark) .c{a:b}</style><p class=\"c d\">",
         )
         .unwrap();
         for want in [
@@ -1507,6 +1511,9 @@ mod tests {
             format!("html.dark .{c}{{"),
             format!("body[data-wide=\"a b\"] > .{c} b{{"),
             format!(":root .{c}{{"),
+            // Any letter case: the class is the page's here too
+            format!("HTML.dark > .{c}{{"),
+            format!(":where(:root, Body.dark) .{c}{{"),
         ] {
             assert!(s.css.contains(&want), "{want}: {}", s.css);
         }
@@ -1528,6 +1535,7 @@ mod tests {
             ("<style>:where(html#x) .c{a:b}</style><p class=\"c\">", "ID in a condition on the page"),
             ("<style>:where(html[data-x]body) .c{a:b}</style><p class=\"c\">", "two elements in one alternative"),
             ("<style>html.dark p{a:b}</style>", "the part after the condition has no local class"),
+            ("<style>HTML.dark .c{a:b}\n.dark{a:b}</style><p class=\"c dark\">", "one name as a class of the page and of the file, with HTML in capitals"),
             ("<style>html.dark body.wide .c{a:b}</style><p class=\"c\">", "two conditions in a row, written plainly"),
             ("<style>:where(html.dark) body .c{a:b}</style><p class=\"c\">", "two conditions in a row, mixed"),
             ("<style>html.dark + .c{a:b}</style><p class=\"c\">", "a sibling of html, written plainly"),
