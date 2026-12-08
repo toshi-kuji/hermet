@@ -6,13 +6,16 @@ publish = false
 description = "A Hermet demo built on Cloudflare's public status data (not a status page): static generation and pages rendered on request in one site; a weekly job stores the last 10 snapshots in the shared-data D1, the incident texts in the shared-data KV, and purges the cached page"
 
 [lib]
-# cdylib: the Worker (worker-build). rlib: the render program below uses the same manifest natively
-crate-type = ["cdylib", "rlib"]
+# cdylib: the Worker (worker-build). No rlib beside it: with one, Cargo builds the Worker without LTO. The render
+# program below reads src/lib.rs as a module instead
+crate-type = ["cdylib"]
 
 # The render program static generation runs natively (`cargo run --locked -p hermet-status -- <dir>`)
 [[bin]]
 name = "render"
 path = "src/bin/render.rs"
+# The program holds the site's code (it reads src/lib.rs): the site's tests run once, in the library
+test = false
 
 # Static generation (cloudflare.rs chooses it with Build::prerender()): the help pages are rendered by this package's render program
 [package.metadata.hermet.prerender]

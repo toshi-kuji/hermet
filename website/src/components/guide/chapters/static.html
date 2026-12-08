@@ -68,11 +68,12 @@
         .build(Build::prerender())
         .worker(Worker::new("my-site").compatibility_date("2026-11-13")))
 }</code></pre></x-code><p>In <code>Cargo.toml</code>, use <code>native</code> to name the package that holds the program that makes the HTML. If the program is in your site's own package, use the same value as the <code>[package]</code> section's <code>name</code>. The <code>[lib]</code> below updates your existing one. Do not write the same section heading twice.</p><x-code class="doc-code" data-file><span class="doc-file">Cargo.toml</span><pre><code>[lib]
-crate-type = ["cdylib", "rlib"]   # rlib: the render program uses the site's manifest
+crate-type = ["cdylib"]            # no rlib: with one, the Worker is built without LTO
 
 [[bin]]
 name = "render"
 path = "src/bin/render.rs"
+test = false                       # the site's tests run once, in the library
 
 [package.metadata.hermet.prerender]
 native = "my-site"                 # the site's own package name</code></pre></x-code><p>In <code>src/manifest.rs</code>, say which routes are generated statically.</p><ul>
@@ -91,9 +92,23 @@ pub fn paths() -&gt; Vec&lt;String&gt; {
 }
 pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {   // called at build time, once per URL of paths()
     Ok(find(params.require("slug")?))
-}</code></pre></x-code><p><code>src/bin/render.rs</code> is just the one line below. It walks the manifest. For each page with <code>.prerender()</code> or <code>.prerender_each(…)</code>, it calls that page's <code>load</code> for each URL and writes the HTML (<code>my_site</code> is the package name <code>my-site</code> with <code>-</code> replaced by <code>_</code>).</p><x-code class="doc-code" data-file><span class="doc-file">src/bin/render.rs</span><pre><code>hermet::render_main!(my_site::manifest::app);</code></pre></x-code><ul>
-<li>The same package is built twice: for the Worker and for your machine. Even so, you write the manifest, the pages' <code>load</code> and the Worker's entry point (<code>#[event(fetch)]</code>) only once, and you do not need to split them with <code>#[cfg(target_arch = "wasm32")]</code>. A <code>load</code> that calls something only your machine has, such as <code>hermet::built_html</code>, takes one attribute: see the example after this list. Keep the <code>worker</code> dependency in <code>[dependencies]</code> too.</li>
-<li>In <code>src/lib.rs</code>, the manifest must be <code>pub mod manifest;</code> so that the render program can use it (change <code>mod manifest;</code> if your site has that).</li>
+}</code></pre></x-code><p><code>src/bin/render.rs</code> is the file below. The last line is the program: it walks the manifest. For each page with <code>.prerender()</code> or <code>.prerender_each(…)</code>, it calls that page's <code>load</code> for each URL and writes the HTML. The lines before it bring your site in: the program reads <code>src/lib.rs</code> as a module.</p><x-code class="doc-code" data-file><span class="doc-file">src/bin/render.rs</span><pre><code>// The site, read from src/lib.rs as a module (the library is a cdylib alone: see Cargo.toml)
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../lib.rs"]
+mod site;
+// The site's modules at the root of this program too, so that crate::pages and crate::components
+// in the site's files mean the same here as in the Worker
+#[cfg(not(target_arch = "wasm32"))]
+use site::*;
+
+hermet::render_main!(manifest::app);</code></pre></x-code><ul>
+<li><strong>Why the program reads <code>src/lib.rs</code>:</strong> if <code>[lib]</code> has <code>rlib</code> beside <code>cdylib</code>, Cargo builds the Worker without LTO (<code>lto = true</code> in <code>[profile.release]</code> has no effect), and the Wasm is 8 to 9% larger on the sites measured. So the library is a <code>cdylib</code> alone, and the render program does not use it as a library.</li>
+<li>Your site's code is compiled twice: for the Worker and for your machine. Even so, you write the manifest, the pages' <code>load</code> and the Worker's entry point (<code>#[event(fetch)]</code>) only once, and you do not need to split them with <code>#[cfg(target_arch = "wasm32")]</code>. A <code>load</code> that calls something only your machine has, such as <code>hermet::built_html</code>, takes one attribute: see the example after this list. Keep the <code>worker</code> dependency in <code>[dependencies]</code> too.</li>
+<li>In <code>src/lib.rs</code>, write <code>pub mod</code> (or <code>pub(crate) mod</code>) for the manifest and for every module that another file names with <code>crate::…</code>. <code>use site::*;</code> brings in nothing private, so with a plain <code>mod job;</code> the render program stops compiling with <code>unresolved import</code>.</li>
+<li><code>test = false</code> on the <code>[[bin]]</code>: the render program holds your site's code, so without it <code>cargo test</code> runs your unit tests twice.</li>
+<li>In the render program your site is not a library. A <code>pub</code> function that nothing calls is reported there as never used. Remove it, or put <code>#[allow(dead_code)]</code> on it if only a test uses it.</li>
+<li>If something uses your site as a library (an integration test in <code>tests/</code>, or another crate that writes <code>use my_site::…</code>), keep <code>rlib</code>. The Worker is then built without LTO. To have both, move what the other crate uses into a package of its own.</li>
+<li><strong>A site made before this form</strong> has <code>crate-type = ["cdylib", "rlib"]</code> and <code>hermet::render_main!(my_site::manifest::app);</code>. To change it, edit two files: <code>Cargo.toml</code> and <code>src/bin/render.rs</code>, as shown above. <code>hermet update</code> does not change them. Then run <code>hermet check --full</code> and <code>hermet build</code>.</li>
 <li>A URL in the list that ends with <code>/</code> is written as a folder (<code>/notes/hello/</code> as <code>notes/hello/index.html</code>), any other as a file (<code>/notes/hello</code> as <code>notes/hello.html</code>). A path without a <code>&#123;…}</code> can use <code>.prerender_each(paths)</code> too, to be served as a folder: <code>Page::at("/about", …).prerender_each(|| vec!["/about/".into()])</code>. A path given to <code>Page::at</code> cannot end with <code>/</code>.</li>
 <li><code>.prerender()</code> on a path with a <code>&#123;…}</code> stops the manifest at startup, and the message names <code>.prerender_each(paths)</code>.</li>
 <li><strong>A page in the site's layout:</strong> put <code>.layout(layout)</code> after <code>Page::at(…)</code>: <code>Page::at("/about", pages::about::load).layout(layout).prerender()</code>. The Worker never renders a generated page, and written this way it does not carry it: neither its <code>load</code> nor its template is in the Wasm. The same page written with a <code>PageBody</code> (<code>Page::at("/about", PageBody::bundled(load).layout(layout))</code>) is generated the same and stays in the Wasm; <code>hermet build</code> prints a warning that names the page.</li>

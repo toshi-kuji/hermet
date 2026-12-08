@@ -27,7 +27,8 @@ pub mod bindings {
     hermet::bindings!();
 }
 
-mod job;
+// pub: the render program reads this file as a module, and the manifest names `crate::job`
+pub mod job;
 pub mod manifest;
 
 mod worker_entry {

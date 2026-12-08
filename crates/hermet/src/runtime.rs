@@ -2606,7 +2606,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     ///
     /// The manifest is the one place that says which pages are generated. Static generation (`hermet build` /
     /// `hermet deploy`) builds the Worker, then runs the site's render program natively (no Worker is started), which is
-    /// one line: `hermet::render_main!(my_site::manifest::app);`. It walks the manifest and, for each URL of each page
+    /// one line after the site is brought in: `hermet::render_main!(manifest::app);`. It walks the manifest and, for each URL of each page
     /// declared here, calls this page's own `load` with that URL's route values and writes the result
     /// ([`App::write_prerendered`]). `hermet build` then checks the finished HTML and `_headers`, and writes them to
     /// `.hermet/public`. (Until 2026-11-30 the render program repeated the list by hand and rendered a view of its own;

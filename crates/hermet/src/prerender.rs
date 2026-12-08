@@ -316,7 +316,9 @@ pub(crate) fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
     panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "(no message)".to_string())
 }
 
-/// The whole of a site's render program (`src/bin/render.rs`): `hermet::render_main!(my_site::manifest::app);`.
+/// A site's render program (`src/bin/render.rs`): `hermet::render_main!(manifest::app);`, after the lines that read
+/// the site's `src/lib.rs` as a module (`#[path = "../lib.rs"] mod site; use site::*;`, both natively only). A render
+/// program in a package of its own names the site's crate: `hermet::render_main!(my_site::manifest::app);`.
 ///
 /// The argument is the site's manifest function (`fn() -> App`). Natively, `main` writes every page declared with
 /// `.prerender()` or `.prerender_each(…)` ([`render_main`]). The binary is also compiled when the Worker is built (wasm32), where it has nothing

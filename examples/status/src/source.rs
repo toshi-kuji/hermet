@@ -111,6 +111,9 @@ pub fn snapshot(summary: Summary) -> Snapshot {
 }
 
 /// The slot of run number `run` (1, 2, …): runs KEPT apart share a slot, so the newest overwrites the oldest
+// Only the test below calls it. The render program reads the site as modules of its own, where `pub` does not
+// make an item used, so it would warn here
+#[allow(dead_code)]
 pub fn slot(run: u32) -> u32 {
     run % KEPT
 }
