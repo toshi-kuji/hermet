@@ -42,9 +42,10 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
     let mut classes = BTreeSet::new();
     let mut page_classes = BTreeSet::new();
     let mut keyframes = BTreeSet::new();
+    let root_classes = root_class_tokens(&html);
     // First pass: check that it can be read, and collect local classes
     for (css, line) in &styles {
-        parse_stylesheet(css, *line, &mut |c, of| {
+        parse_stylesheet(css, *line, &root_classes, &mut |c, of| {
             match of {
                 ClassOf::File => classes.insert(c.to_string()),
                 ClassOf::Page => page_classes.insert(c.to_string()),
@@ -84,7 +85,7 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
     let mut css = String::new();
     let mut ignore = BTreeSet::new();
     for (text, line) in &styles {
-        css.push_str(&parse_stylesheet(text, *line, &mut |c, of| if of == ClassOf::File { rename(c) } else { c.to_string() }, &mut ignore)?);
+        css.push_str(&parse_stylesheet(text, *line, &root_classes, &mut |c, of| if of == ClassOf::File { rename(c) } else { c.to_string() }, &mut ignore)?);
     }
     let html = rewrite_class_attrs(&html, &classes, &rename);
     Ok(Scoped { html, css, classes, keyframes, inline_styles })
@@ -495,11 +496,20 @@ fn unquoted_class_attrs(html: &str) -> Vec<usize> {
     class_attrs(html).1
 }
 
-fn class_attrs(html: &str) -> (Vec<(usize, usize)>, Vec<usize>) {
+/// The classes the file puts on its own `<html>` and `<body>` (a template that is a whole document, such as the layout).
+/// In a selector that starts with `html`, `body` or `:root`, such a class is the file's own, not a class of the page around it.
+fn root_class_tokens(html: &str) -> BTreeSet<String> {
+    class_attrs(html).2.into_iter().flat_map(|(a, b)| html[a..b].split_ascii_whitespace().filter(|t| !t.contains(['{', '}'])).map(str::to_string).collect::<Vec<_>>()).collect()
+}
+
+/// The value ranges of quoted `class` attributes, the positions of unquoted ones, and the ranges that are on `<html>` or `<body>`.
+#[allow(clippy::type_complexity)]
+fn class_attrs(html: &str) -> (Vec<(usize, usize)>, Vec<usize>, Vec<(usize, usize)>) {
     let lower = html.to_ascii_lowercase();
     let b = lower.as_bytes();
     let mut out = Vec::new();
     let mut unquoted = Vec::new();
+    let mut root = Vec::new();
     // For each open <template>, whether it is DSD
     let mut tpl: Vec<bool> = Vec::new();
     let mut i = 0;
@@ -526,7 +536,12 @@ fn class_attrs(html: &str) -> (Vec<(usize, usize)>, Vec<usize>) {
         if !inside_dsd {
             if let Some(class) = tag.attr("class") {
                 match class.value {
-                    Some(range) if class.quoted => out.push(range),
+                    Some(range) if class.quoted => {
+                        out.push(range);
+                        if matches!(tag.name, "html" | "body") {
+                            root.push(range);
+                        }
+                    }
                     Some((start, _)) => unquoted.push(start),
                     None => {}
                 }
@@ -537,7 +552,7 @@ fn class_attrs(html: &str) -> (Vec<(usize, usize)>, Vec<usize>) {
         }
         i = tag.end;
     }
-    (out, unquoted)
+    (out, unquoted, root)
 }
 
 /// Words that appear in `class` attributes (excluding words containing interpolation `{…}`).
@@ -585,6 +600,8 @@ struct Reader<'a> {
     b: &'a [u8],
     i: usize,
     line0: usize,
+    /// The classes the file puts on its own `<html>` and `<body>` (`root_class_tokens`)
+    root_classes: &'a BTreeSet<String>,
 }
 
 impl<'a> Reader<'a> {
@@ -645,8 +662,8 @@ impl<'a> Reader<'a> {
 }
 
 /// Reads CSS and returns it with local classes renamed by `rename`. Adds `@keyframes` names to `keyframes`.
-fn parse_stylesheet(css: &str, line0: usize, rename: &mut dyn FnMut(&str, ClassOf) -> String, keyframes: &mut BTreeSet<String>) -> Result<String, SyntaxError> {
-    let mut r = Reader { s: css, b: css.as_bytes(), i: 0, line0 };
+fn parse_stylesheet(css: &str, line0: usize, root_classes: &BTreeSet<String>, rename: &mut dyn FnMut(&str, ClassOf) -> String, keyframes: &mut BTreeSet<String>) -> Result<String, SyntaxError> {
+    let mut r = Reader { s: css, b: css.as_bytes(), i: 0, line0, root_classes };
     let out = parse_items(&mut r, rename, keyframes, false)?;
     if r.i < r.b.len() {
         return Err(r.err("unmatched }"));
@@ -961,7 +978,10 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf)
         // a condition on the page, the same as `:where(html.dark) .card`
         if within == Within::Rule && first_compound && (out.is_empty() || out.ends_with(' ')) && starts_with_page_root(&sel[i..]) {
             let end = compound_end(sel, i);
-            if end < b.len() {
+            // A file that is a whole document can have the class on its own <html> or <body> (<html class="shell">,
+            // `html.shell .card`). That is a local class on the first part, read as any other: the file's element, not a
+            // condition on a page around it
+            if end < b.len() && !names_class_of(&sel[i..end], r.root_classes) {
                 if had_page_condition {
                     return Err(err("two conditions on the page in a row (write them as one: html.dark[data-wide])".into()));
                 }
@@ -1035,7 +1055,9 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf)
                 compound_has_class = true;
                 out.push('.');
                 // A class of html or body is the page's: no file has it as a local class
-                out.push_str(&rename(name, if within == Within::Page { ClassOf::Page } else { ClassOf::File }));
+                // In a condition on the page, a class is the page's, unless the file has it on its own <html> or <body>
+                let page = within == Within::Page && !r.root_classes.contains(name);
+                out.push_str(&rename(name, if page { ClassOf::Page } else { ClassOf::File }));
             }
             b'#' => return Err(err("ID selectors are not allowed (use a class)".into())),
             b'*' if within == Within::Page => return Err(err("* is not allowed in a condition on the page (name html, body or :root)".into())),
@@ -1076,6 +1098,11 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf)
                 let element = b.get(i + 1) == Some(&b':');
                 i += if element { 2 } else { 1 };
                 let name = read_ident(&mut i).to_ascii_lowercase();
+                if element && within == Within::Any {
+                    // A pseudo-element is not valid in :is() or :where(): the browser drops the alternative, and the rule
+                    // would match nothing without a word
+                    return Err(err(format!("the pseudo-element ::{name} is not allowed inside :is() or :where() (write it after: .card:is(.big)::before)")));
+                }
                 if within == Within::Page && (element || name != "root" || b.get(i) == Some(&b'(') || !out.is_empty()) {
                     return Err(err(format!("a condition on the page takes html, body or :root with classes and attributes, not :{name}")));
                 }
@@ -1202,6 +1229,42 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf)
         return Err(err("no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
     }
     Ok(out)
+}
+
+/// Whether the compound has a `.class` that is in `classes` (outside `[ ]`, `( )` and quotes).
+fn names_class_of(compound: &str, classes: &BTreeSet<String>) -> bool {
+    if classes.is_empty() {
+        return false;
+    }
+    let b = compound.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut depth = 0usize;
+    let mut k = 0;
+    while k < b.len() {
+        let c = b[k];
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b'[' | b'(') => depth += 1,
+            (None, b']' | b')') => depth = depth.saturating_sub(1),
+            (None, b'.') if depth == 0 => {
+                let start = k + 1;
+                let mut end = start;
+                while end < b.len() && (b[end].is_ascii_alphanumeric() || matches!(b[end], b'-' | b'_')) {
+                    end += 1;
+                }
+                if classes.contains(&compound[start..end]) {
+                    return true;
+                }
+                k = end;
+                continue;
+            }
+            _ => {}
+        }
+        k += 1;
+    }
+    false
 }
 
 /// From `start`, the position where the compound ends: the first combinator (whitespace, `>`, `+`, `~`) outside quotes,
@@ -1479,9 +1542,41 @@ mod tests {
             ("<style>.c:is(.e){a:b}</style><p class=\"c\">", "a class inside :is() that no class attribute has"),
             ("<style>.c:is(){a:b}</style><p class=\"c\">", "empty :is()"),
             ("<style>.c:is(#x){a:b}</style><p class=\"c\">", "ID inside :is()"),
+            ("<style>.c:is(::before){a:b}</style><p class=\"c\">", "a pseudo-element inside :is()"),
+            ("<style>.c:where(::before){a:b}</style><p class=\"c\">", "a pseudo-element inside :where()"),
+            ("<style>.c:is(.d::after){a:b}</style><p class=\"c d\">", "a pseudo-element after a class inside :is()"),
+            ("<style>.c:where(::part(label)){a:b}</style><p class=\"c\">", "::part() inside :where()"),
         ] {
             assert!(scope(bad).is_err(), "{why}: {bad}");
         }
+    }
+
+    /// A template that is a whole document can have the class on its own `<html>` or `<body>`. A selector that starts there
+    /// is read as before `:is()` and `:where()` came: a local class on the first part, renamed in the HTML and in every rule.
+    #[test]
+    fn a_class_on_the_files_own_html_or_body_stays_local() {
+        let name = |c: &str| local_class_name("components/Counter.html", c);
+        let (shell, card, page) = (name("shell"), name("card"), name("page"));
+        let s = scope(
+            "<style>html.shell .card{a:b}\n.shell{a:b}\nhtml.shell p{a:b}\nhtml.shell:hover b{a:b}\nbody.page > .card{a:b}\n:where(html.shell, body.page) .card{a:b}\nhtml.dark .card{a:b}</style><html class=\"shell\"><head></head><body class=\"page\"><p class=\"card\">",
+        )
+        .unwrap();
+        for want in [
+            format!("html.{shell} .{card}{{"),
+            format!(".{shell}{{"),
+            // As before: the first part has a local class, so what follows needs none, and a pseudo-class is read
+            format!("html.{shell} p{{"),
+            format!("html.{shell}:hover b{{"),
+            format!("body.{page} > .{card}{{"),
+            format!(":where(html.{shell}, body.{page}) .{card}{{"),
+            // A class the file does not put there is still the page's (a theme a script sets)
+            format!("html.dark .{card}{{"),
+        ] {
+            assert!(s.css.contains(&want), "{want}: {}", s.css);
+        }
+        assert!(s.html.contains(&format!("<html class=\"{shell}\">")) && s.html.contains(&format!("<body class=\"{page}\">")), "{}", s.html);
+        // On another element the class does not make the selector the file's own root
+        assert!(scope("<style>html.shell .card{a:b}\n.shell{a:b}</style><div class=\"shell\"><p class=\"card\">").is_err());
     }
 
     #[test]
