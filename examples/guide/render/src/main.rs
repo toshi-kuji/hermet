@@ -307,8 +307,7 @@ fn ids_of(body: &str) -> BTreeSet<String> {
 }
 
 /// Fit a body fhl wrote to the allowlist of trusted HTML (`hermet::built_html` checks the result; it changes nothing).
-/// - An `id` gets the `c-` prefix the allowlist requires: ids starting with `c-` are reserved for such content, and the
-///   site's templates and Client Islands use other ids
+/// - An `id` gets the `c-` prefix the allowlist requires (why: the README, Trusted HTML)
 /// - A link to one of those ids gets the prefix too, and only such a link: `#x` when this page (`url`) has the id `x`, and
 ///   `/page/#x` when `/page/` is a page of the guide (a key of `ids`) that has it (the path alone names the page: a
 ///   query before the `#` is kept and not looked up). fhl writes a fragment percent-encoded
