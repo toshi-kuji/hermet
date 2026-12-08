@@ -37,6 +37,70 @@ impl CachePolicy {
     }
 }
 
+/// What a page that chose to be kept across deploys (`Page::keep_across_deploys`) is cached under, beside its path: the
+/// value the build made for the site (`Generated::html_key`: the files it serves, its Content-Security-Policy, its
+/// templates), the version the site gave the page, and the two lengths of time the page is kept for (found, and not
+/// found). An entry made by an earlier deploy is used only when all four are the same, so a deploy that changes a file,
+/// the policy or a template, raises the page's version, or changes how long the page is kept, renders it again.
+pub fn kept_key(html_key: &str, page_version: u32, ttl: u32, not_found_ttl: u32) -> String {
+    format!("{html_key}.{page_version}.{ttl}.{not_found_ttl}")
+}
+
+/// The props the Gate calls the Renderer with for a response that goes through the cache. Cloudflare keeps a response
+/// under the entrypoint, the path and these props (`ctx.props`), and, since the Worker's cache is shared by its versions
+/// (`cross_version_cache`), not under the Worker's version: Hermet names the version here itself.
+///
+/// - `kept` (from [`kept_key`]): a page kept across deploys. The version is left out, which is what lets a later deploy
+///   find the entry.
+/// - otherwise the Worker's version, so that every deploy starts empty, as before the cache was shared; with the member
+///   type for a page rendered once per member type.
+///
+/// The Renderer works out the same value for what it is about to return and refuses to return it under any other
+/// ([`renderer_props_match`]), so nothing is cached under props this function did not make.
+pub fn renderer_props(version: &str, member: Option<&str>, kept: Option<&str>) -> serde_json::Value {
+    match (kept, member) {
+        (Some(kept), _) => serde_json::json!({ "kept": kept }),
+        (None, Some(member)) => serde_json::json!({ "version": version, "member": member }),
+        (None, None) => serde_json::json!({ "version": version }),
+    }
+}
+
+/// Whether the props a Renderer call arrived with are the ones the Gate makes for this response ([`renderer_props`]).
+pub fn renderer_props_match(received: Option<&serde_json::Value>, version: &str, member: Option<&str>, kept: Option<&str>) -> bool {
+    received == Some(&renderer_props(version, member, kept))
+}
+
+/// Why `Page::keep_across_deploys` is refused on a page. `None` means the page can be kept.
+///
+/// The first version keeps pages that are public and whole: a page with a Server Island is not (the older HTML holds the
+/// placeholders of its own build, and the Gate runs the Islands of the new one), and a page with `only_for` is not public.
+/// The page also needs a length of time to be kept for, which is what the choice does not change.
+pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, islands: usize, only_for: bool, prerender: bool) -> Option<String> {
+    let mut why = Vec::new();
+    if prerender {
+        why.push("it is generated at build time (Static Assets serves it, and nothing of it is in the cache)".to_string());
+    } else {
+        match cache {
+            CachePolicy::Chosen(Cache::Ttl(_)) => {}
+            CachePolicy::UntilDeploy => why.push("it is cached with .until_deploy(), which ends at the deploy".to_string()),
+            CachePolicy::Chosen(Cache::None) => why.push("it is cached with Cache::None, so nothing of it is kept".to_string()),
+        }
+    }
+    if islands > 0 {
+        why.push(format!("it has {islands} Server Island(s) (in the page or in its layout)"));
+    }
+    if only_for {
+        why.push("it has only_for (access is restricted)".to_string());
+    }
+    if why.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "page {pattern} cannot be kept across deploys: {}. .keep_across_deploys(version) is for a public page without Server Islands that is cached with .cache(Cache::Ttl(seconds))",
+        why.join(", ")
+    ))
+}
+
 /// The tags the Renderer puts on its responses, and how purge is requested (plan 7.4).
 ///
 /// Purge only affects the cache of the entrypoint that calls it. So the Gate (forms and APIs)
@@ -482,6 +546,65 @@ mod tests {
         assert_eq!(Purge::from_row("everything", ""), Some(Purge::Everything));
         assert_eq!(purge_body(&[Purge::Tag("a".into()), Purge::Everything]).unwrap(), r#"{"purgeEverything":true}"#);
         assert!(PURGE_QUEUE_SCHEMA.contains(PURGE_QUEUE_TABLE));
+    }
+
+    /// What the Renderer's responses are kept under (Issue #165): the version for everything that ends at the deploy,
+    /// and for a page kept across deploys a value without the version.
+    #[test]
+    fn renderer_props_name_the_version_or_what_a_kept_page_was_made_of() {
+        use serde_json::json;
+        assert_eq!(renderer_props("v1", None, None), json!({ "version": "v1" }));
+        assert_eq!(renderer_props("v1", Some("member"), None), json!({ "version": "v1", "member": "member" }));
+        // A kept page: the same props under every version
+        let kept = kept_key("0123abcd", 3, 3600, 60);
+        assert_eq!(kept, "0123abcd.3.3600.60");
+        assert_eq!(renderer_props("v1", None, Some(&kept)), json!({ "kept": "0123abcd.3.3600.60" }));
+        assert_eq!(renderer_props("v1", None, Some(&kept)), renderer_props("v2", None, Some(&kept)));
+        // Each part of the key gives another entry: the site's files, policy and templates, the page's version, and the two lengths of time
+        for other in [kept_key("0123abce", 3, 3600, 60), kept_key("0123abcd", 4, 3600, 60), kept_key("0123abcd", 3, 300, 60), kept_key("0123abcd", 3, 3600, 61)] {
+            assert_ne!(other, kept);
+        }
+        // Everything else has the version, so two versions never share it
+        assert_ne!(renderer_props("v1", None, None), renderer_props("v2", None, None));
+        assert_ne!(renderer_props("v1", Some("member"), None), renderer_props("v2", Some("member"), None));
+        assert_ne!(renderer_props("v1", Some("member"), None), renderer_props("v1", Some("staff"), None));
+        // The Renderer returns a response only under the props the Gate makes for it
+        assert!(renderer_props_match(Some(&json!({ "version": "v1" })), "v1", None, None));
+        assert!(renderer_props_match(Some(&json!({ "kept": "0123abcd.3.3600.60" })), "v1", None, Some(&kept)));
+        assert!(renderer_props_match(Some(&json!({ "member": "member", "version": "v1" })), "v1", Some("member"), None));
+        for (received, member, kept) in [
+            // No props (a call that named nothing would be shared by every version)
+            (None, None, None),
+            (Some(json!({})), None, None),
+            (Some(json!(null)), None, None),
+            // Another version's, or the wrong kind for the response
+            (Some(json!({ "version": "v0" })), None, None),
+            (Some(json!({ "version": "v1" })), Some("member"), None),
+            (Some(json!({ "version": "v1", "member": "staff" })), Some("member"), None),
+            (Some(json!({ "version": "v1" })), None, Some("0123abcd.3.3600.60")),
+            (Some(json!({ "kept": "0123abcd.3.300.60" })), None, Some("0123abcd.3.3600.60")),
+            (Some(json!({ "kept": "0123abcd.3.3600.60" })), None, None),
+            (Some(json!({ "version": "v1", "kept": "0123abcd.3.3600.60" })), None, Some("0123abcd.3.3600.60")),
+        ] {
+            assert!(!renderer_props_match(received.as_ref(), "v1", member, kept), "{received:?} {member:?} {kept:?}");
+        }
+    }
+
+    #[test]
+    fn keep_across_deploys_is_for_a_public_page_with_a_ttl_and_no_server_island() {
+        let ttl = CachePolicy::Chosen(Cache::Ttl(3600));
+        assert_eq!(keep_across_deploys_refusal("/articles/{id}", ttl, 0, false, false), None);
+        let said = |cache, islands, only_for, prerender| keep_across_deploys_refusal("/a", cache, islands, only_for, prerender).expect("refused");
+        assert!(said(ttl, 2, false, false).contains("page /a cannot be kept across deploys: it has 2 Server Island(s) (in the page or in its layout). .keep_across_deploys(version) is for"));
+        assert!(said(ttl, 0, true, false).contains("it has only_for (access is restricted)"));
+        assert!(said(CachePolicy::UntilDeploy, 0, false, false).contains(".until_deploy(), which ends at the deploy"));
+        assert!(said(CachePolicy::Chosen(Cache::None), 0, false, false).contains("Cache::None, so nothing of it is kept"));
+        // A generated page says so, and not which cache it has (it has none)
+        let generated = said(CachePolicy::Chosen(Cache::None), 0, false, true);
+        assert!(generated.contains("generated at build time") && !generated.contains("Cache::None"), "{generated}");
+        // Every reason is named
+        let all = said(CachePolicy::UntilDeploy, 1, true, false);
+        assert!(all.contains("until_deploy") && all.contains("1 Server Island(s)") && all.contains("only_for"), "{all}");
     }
 
     #[test]

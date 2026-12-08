@@ -1433,6 +1433,11 @@ const K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+/// The binding every Worker gets from Hermet's configuration: Cloudflare's version metadata, from which the Gate and the
+/// Renderer read the ID of the version they run as (`hermet-config` writes it under the same name, and refuses a site's
+/// binding of that name; a test of `hermet-build` compares the two).
+pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
+
 /// SHA-256. Used only at build time (not included in the Wasm).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [

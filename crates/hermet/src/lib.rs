@@ -72,6 +72,11 @@ pub struct Generated {
     /// folder to write them to, and the modules the render program made ([`built_modules`]). Empty in a site's own package: its build writes them
     /// (the Worker does not carry them)
     pub files: &'static [(&'static str, &'static str)],
+    /// One value for what a page's HTML depends on outside the page's own Rust: the files the site serves, its
+    /// Content-Security-Policy, its templates, its public origin and the version of Hermet. A page kept across deploys
+    /// (`Page::keep_across_deploys`) is cached under it: a build with another value renders the page again. Empty where
+    /// no site was built (a check of the code alone)
+    pub html_key: &'static str,
 }
 
 pub use hermet_syntax::ElementScript;

@@ -735,6 +735,10 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
     if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || key.starts_with(|c: char| c.is_ascii_digit()) {
         return Err(format!("the secret name ({key}) must contain only alphanumeric characters and _ and must not start with a digit"));
     }
+    // The binding Hermet adds to every Worker: a secret of that name would be a second binding of the name
+    if key == hermet_syntax::WORKER_VERSION_BINDING {
+        return Err(format!("{key} is the name of Hermet's own binding (the Worker reads its version from it). Give the secret another name"));
+    }
     let credentials = Credentials::from_env()?;
     // Same checks as deploy (no build tools needed)
     let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, false, NO_API)? else {

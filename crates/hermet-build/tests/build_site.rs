@@ -156,7 +156,9 @@ fn awkward_values_reach_the_upload_metadata_unchanged() {
     assert!(
         metadata.contains(concat!(
             r#""bindings":[{"name":"EMPTY","type":"json","json":[]},{"name":"MIXED","type":"json","json":[1,"a",{"k":2}]},"#,
-            r#"{"name":"NEST","type":"json","json":{"env":{"p":1},"nested":{"x":1},"plain":2}},{"name":"env","type":"plain_text","text":"x"}]"#
+            r#"{"name":"NEST","type":"json","json":{"env":{"p":1},"nested":{"x":1},"plain":2}},{"name":"env","type":"plain_text","text":"x"},"#,
+            // Hermet's own binding comes after the site's
+            r#"{"name":"HERMET_WORKER_VERSION","type":"version_metadata"}]"#
         )),
         "{metadata}"
     );

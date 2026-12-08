@@ -228,6 +228,15 @@ jobs:
       - name: Shared KV - read-only from Shared, refused in the Gate, written by the scheduled job (tests/shared-kv.cjs)
         working-directory: examples/shared-kv-checks
         run: node tests/shared-kv.cjs
+      # Pages kept across deploys (Page::keep_across_deploys; Issue #165), in the test site examples/keep-checks on
+      # hermet dev: each cached response is a MISS and then a HIT under the key the Gate names for it (the Renderer
+      # refuses a call under any other), and Purge::Page removes the kept page and nothing else (tests/local.cjs). What a
+      # deploy does to each is seen on Cloudflare only (tests/deploys.cjs, run by hand with a token)
+      - name: Kept pages - cached under the key the Gate names, purged by Purge::Page (tests/local.cjs)
+        working-directory: examples/keep-checks
+        run: |
+          hermet build
+          sh ../../scripts/with-hermet-dev.sh 8795 /fixed default node tests/local.cjs http://127.0.0.1:8795
       # The status demo (examples/status): its tests on a saved copy of the status JSON, and the build (the Worker and the
       # help pages rendered natively). No Worker is run here: the demo is checked on Cloudflare (deploy-status.yml, mode check)
       - name: Status demo - tests and hermet build (static generation and pages rendered on request in one site)

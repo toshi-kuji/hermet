@@ -227,6 +227,9 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     let crons = format!("[{}]", plan.crons.iter().map(|c| json_string(c)).collect::<Vec<_>>().join(","));
     let mut admin_bindings =
         format!("    (name = \"TOKEN\", text = {}),\n    (name = \"FRONT\", service = \"front\"),\n    (name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\")),\n    (name = \"CRONS\", json = {}),\n", q(&plan.token), q(&crons));
+    // The Worker's version (Cloudflare's version metadata in production): one value for the run. The Gate names it in
+    // what a response is cached under, and the cache stand-in is this run's own, so one deploy is what a run stands for
+    site_bindings.push_str(&format!("    (name = {}, json = {}),\n", q(hermet_syntax::WORKER_VERSION_BINDING), q("{\"id\":\"hermet-dev\"}")));
     for (name, value) in &plan.text {
         site_bindings.push_str(&format!("    (name = {}, text = {}),\n", q(name), q(value)));
     }
@@ -368,6 +371,10 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
     let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).collect();
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
         return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email or Rate Limiting binding of mode {mode}; give the local value another name")));
+    }
+    // The binding Hermet adds to every Worker (its version): a local value of that name would take its place
+    if local_names.contains(&hermet_syntax::WORKER_VERSION_BINDING) {
+        return Ok(Some(format!("{VARS_FILE} sets {}, which is the name of Hermet's own binding (the Worker reads its version from it); give the local value another name", hermet_syntax::WORKER_VERSION_BINDING)));
     }
     Ok(None)
 }
@@ -1552,6 +1559,8 @@ mod tests {
         assert!(text.contains("(name = \"TOKEN\", text = \"t0\")") && text.contains("(name = \"D1_DB\", service = \"d1-DB\")"));
         // The front holds requests until the CLI's ready signal, which reaches it through the admin door: both know the token
         assert_eq!(text.matches("(name = \"TOKEN\", text = \"t0\")").count(), 2);
+        // The Worker's version, as a value of the run: the Gate names it in what each response is cached under
+        assert!(text.contains("(name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\")"), "{text}");
         assert!(text.contains("(name = \"FRONT\", service = \"front\")"));
         // The host names answered besides this machine's own (--allow-host) reach the front as JSON
         assert!(text.contains("(name = \"HOSTS\", json = \"[\\\"dev.example.test\\\"]\")"), "{text}");
@@ -1612,6 +1621,8 @@ mod tests {
         // R2 is served (2026-11-29); a local secret named like the bucket's binding still stops it
         assert_eq!(said(resolved(WORKER, r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#, ""), &[]), None);
         assert!(said(resolved(WORKER, r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#, ""), &["FILES"]).unwrap().contains(".dev.vars sets FILES"));
+        // The name of the binding Hermet adds (the Worker's version) is not for a local value either
+        assert!(said(resolved(WORKER, "", ""), &["HERMET_WORKER_VERSION"]).unwrap().contains(".dev.vars sets HERMET_WORKER_VERSION, which is the name of Hermet's own binding"));
         // Static generation is served (2026-11-29): its pages are public files
         assert_eq!(said(resolved("hermet-prerender", "", ""), &[]), None);
         // Public-file options the front does not follow

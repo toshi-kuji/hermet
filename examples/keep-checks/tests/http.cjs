@@ -1,0 +1,26 @@
+// Shared by local.cjs and deploys.cjs: requests with curl (as the other samples' tests; it follows the proxy settings of
+// the machine), and the parts of an answer the checks read.
+const { execFileSync } = require("child_process");
+
+function request(base, path, method = "GET") {
+  const args = ["-sS", "-i", "-H", "accept-encoding: identity", "-H", "sec-fetch-site: same-origin", "-X", method, base + path];
+  if (method === "POST") args.push("-H", "content-type: application/json", "--data", "{}");
+  const out = execFileSync("curl", args, { encoding: "utf8" }).replace(/^HTTP\/[\d.]+ 200 Connection established\r\n(?:.*\r\n)*?\r\n/i, "");
+  const split = out.indexOf("\r\n\r\n");
+  const head = out.slice(0, split);
+  const body = out.slice(split + 4);
+  const header = (name) => (head.match(new RegExp(`^${name}: (.*)$`, "im")) || [])[1];
+  // When the response was rendered: the page says it in #made, the text after "text "
+  const made = (body.match(/id="made">(\d+)</) || body.match(/^text (\d+)$/m) || [])[1];
+  return { status: Number(head.split(" ")[1]), cache: header("x-hermet-renderer-cache"), made, body, colo: (header("cf-ray") || "").split("-").pop() };
+}
+
+let failed = 0;
+function check(name, ok, detail = "") {
+  if (!ok) failed++;
+  console.log(`${ok ? "OK  " : "FAIL"} ${name}${detail ? ` | ${detail}` : ""}`);
+}
+
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+module.exports = { request, check, sleep, failures: () => failed };

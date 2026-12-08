@@ -19,8 +19,8 @@ use crate::{
 /// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
 /// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
-const SUPPORTED: [&str; 21] = [
-    "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "vars",
+const SUPPORTED: [&str; 22] = [
+    "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "version_metadata", "vars",
     "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "triggers", "build", "route", "routes", "assets", "observability",
 ];
 
@@ -514,6 +514,10 @@ impl Resolved {
             let simple = b.get("simple").map(to_json).unwrap_or_else(|| "{}".to_string());
             bindings.push(format!("{{\"name\":{},\"type\":\"ratelimit\",\"namespace_id\":{},\"simple\":{simple}}}", json_string(&s(b, "name")), json_string(&s(b, "namespace_id"))));
         }
+        // The Worker's own version (Hermet's binding; the same shape as createWorkerUploadForm in Wrangler 4.162.0)
+        if let Some(name) = lookup(&self.table, &["version_metadata", "binding"]).and_then(|v| v.as_str()) {
+            bindings.push(format!("{{\"name\":{},\"type\":\"version_metadata\"}}", json_string(name)));
+        }
         // [assets] binding (how the Worker reads the public files). Only when uploading
         if let (Some(_), Some(name)) = (assets, lookup(&self.table, &["assets", "binding"]).and_then(|v| v.as_str())) {
             bindings.push(format!("{{\"name\":{},\"type\":\"assets\"}}", json_string(name)));
@@ -607,6 +611,7 @@ compatibility_date = "2026-11-13"
 command = "worker-build --release"
 [cache]
 enabled = true
+cross_version_cache = true
 [exports.default]
 type = "worker"
 [exports.default.cache]
@@ -615,6 +620,8 @@ enabled = false
 type = "worker"
 [exports.Renderer.cache]
 enabled = true
+[version_metadata]
+binding = "HERMET_WORKER_VERSION"
 [triggers]
 crons = []
 [[d1_databases]]
@@ -745,11 +752,11 @@ id = "kv-alice"
             me.upload_metadata("index.js", None),
             concat!(
                 r#"{"main_module":"index.js","compatibility_date":"2026-11-13","#,
-                r#""cache_options":{"enabled":true},"#,
+                r#""cache_options":{"cross_version_cache":true,"enabled":true},"#,
                 r#""exports":{"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}},"#,
                 r#""bindings":[{"name":"GREETING","type":"plain_text","text":"héllo"},{"name":"LIMITS","type":"json","json":{"max":3}},"#,
                 r#"{"name":"SESSIONS","type":"kv_namespace","namespace_id":"kv-alice"},{"name":"CATALOG","type":"d1","id":"bbbb"},"#,
-                r#"{"name":"AUDIO","type":"r2_bucket","bucket_name":"audio-alice","jurisdiction":"eu"}],"#,
+                r#"{"name":"AUDIO","type":"r2_bucket","bucket_name":"audio-alice","jurisdiction":"eu"},{"name":"HERMET_WORKER_VERSION","type":"version_metadata"}],"#,
                 r#""keep_bindings":["secret_text","secret_key"]}"#
             )
         );

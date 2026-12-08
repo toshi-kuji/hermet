@@ -1221,7 +1221,10 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             return Err(ConfigError::Invalid("observability must be a JSON object (Json::obj([...]))".into()));
         }
     }
-    // Binding names: vars, storage, and the assets binding share one namespace in the Worker
+    // Binding names: vars, storage, and the assets binding share one namespace in the Worker, with the one Hermet adds
+    if worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).any(|n| n == WORKER_VERSION_BINDING) {
+        return Err(ConfigError::Invalid(format!("the binding name {WORKER_VERSION_BINDING} is Hermet's own (the Worker reads its version from it). Use another name")));
+    }
     let mut names: Vec<&str> = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).collect();
     names.sort_unstable();
     if let Some(dup) = names.windows(2).find(|w| w[0] == w[1]) {
@@ -1448,14 +1451,19 @@ impl Resolved {
     /// inherit. `hermet-build` and the CLI build their checks and the Worker upload metadata from it, and `wrangler dev` is
     /// given it as its configuration file.
     ///
-    /// Written by Hermet, never by the site: `main`, `[cache]`, and the Gate (`exports.default`, cache off) and Renderer
-    /// (`exports.Renderer`, cache on) settings. `assets` is not in it: whether the site has public files is known from the site,
+    /// Written by Hermet, never by the site: `main`, `[cache]`, the Gate (`exports.default`, cache off) and Renderer
+    /// (`exports.Renderer`, cache on) settings, and the binding the Worker reads its own version from
+    /// ([`WORKER_VERSION_BINDING`]). `assets` is not in it: whether the site has public files is known from the site,
     /// and the reader adds `assets.directory` together with [`Resolved::assets_json`].
     pub fn wrangler_json(&self) -> String {
         let obj = |fields: Vec<(&str, Json)>| Json::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
         let text = |s: &str| Json::Str(s.to_string());
         let strings = |list: &[String]| Json::Arr(list.iter().map(|s| Json::Str(s.clone())).collect());
         let cache = |on: bool| obj(vec![("enabled", Json::Bool(on))]);
+        // The Worker's cache is shared by its versions (`cross_version_cache`): what a response is kept under is then
+        // decided by Hermet alone, through the props the Gate calls the Renderer with (the version, or for a page
+        // that is kept across deploys, what that page was made of). The version comes from the binding below
+        let shared_cache = obj(vec![("enabled", Json::Bool(true)), ("cross_version_cache", Json::Bool(true))]);
         let mut top = vec![("name", text(&self.worker.name)), ("main", text("build/index.js"))];
         if let Some(account) = &self.config.account_id {
             top.push(("account_id", text(account)));
@@ -1478,8 +1486,9 @@ impl Resolved {
             top.push(("routes", Json::Arr(self.worker.domains.iter().map(|d| obj(vec![("pattern", text(d)), ("custom_domain", Json::Bool(true))])).collect())));
         }
         top.push(("build", obj(vec![("command", text(&self.build_command()))])));
-        top.push(("cache", cache(true)));
+        top.push(("cache", shared_cache));
         top.push(("exports", obj(vec![("default", obj(vec![("type", text("worker")), ("cache", cache(false))])), ("Renderer", obj(vec![("type", text("worker")), ("cache", cache(true))]))])));
+        top.push(("version_metadata", obj(vec![("binding", text(WORKER_VERSION_BINDING))])));
         if !self.worker.vars.is_empty() {
             let vars = self.worker.vars.iter().map(|(name, var)| (name.clone(), match var { Var::Text(t) => Json::Str(t.clone()), Var::Json(j) => j.clone() })).collect();
             top.push(("vars", Json::Obj(vars)));
@@ -1567,6 +1576,12 @@ impl Resolved {
         format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
+
+/// The binding Hermet adds to every Worker: Cloudflare's version metadata (`version_metadata`), from which the Gate
+/// reads the ID of the version it runs as. The ID goes into what the Renderer's responses are cached under, so that a
+/// deploy starts from an empty cache for everything except the pages that chose to be kept across deploys. A site
+/// cannot give a binding of its own this name.
+pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
 
 /// The name of the environment variable a build script takes the mode from.
 pub const MODE_ENV: &str = "HERMET_MODE";
@@ -1951,7 +1966,9 @@ mod tests {
     fn what_hermet_owns_is_always_written_and_the_site_cannot_change_it() {
         let json = evaluate(&Ctx::with_env("default", []), &site()).unwrap().wrangler_json();
         assert!(json.contains(r#""main":"build/index.js""#), "{json}");
-        assert!(json.contains(r#""cache":{"enabled":true}"#), "{json}");
+        // The cache is shared by the Worker's versions: Hermet puts the version, or what a kept page was made of, in the key itself
+        assert!(json.contains(r#""cache":{"enabled":true,"cross_version_cache":true}"#), "{json}");
+        assert!(json.contains(r#""version_metadata":{"binding":"HERMET_WORKER_VERSION"}"#), "{json}");
         // The Gate bypasses the cache, the Renderer goes through it
         assert!(json.contains(r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}}"#), "{json}");
         // Public files: not in the Wrangler-shaped configuration (the reader adds the directory when the site has them)
@@ -1983,8 +2000,8 @@ mod tests {
             r.wrangler_json(),
             concat!(
                 r#"{"name":"w","main":"build/index.js","account_id":"acc","compatibility_date":"2026-11-13","compatibility_flags":["global_fetch_strictly_public"],"#,
-                r#""workers_dev":true,"preview_urls":false,"build":{"command":"worker-build --release --features x"},"cache":{"enabled":true},"#,
-                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}},"#,
+                r#""workers_dev":true,"preview_urls":false,"build":{"command":"worker-build --release --features x"},"cache":{"enabled":true,"cross_version_cache":true},"#,
+                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}},"version_metadata":{"binding":"HERMET_WORKER_VERSION"},"#,
                 r#""vars":{"GREETING":"hi \"there\"","LIMITS":{"max":3}},"#,
                 r#""d1_databases":[{"binding":"DB","database_id":"d","database_name":"dn"}],"kv_namespaces":[{"binding":"KV","id":"k"}],"#,
                 r#""r2_buckets":[{"binding":"BUCKET","bucket_name":"b","jurisdiction":"eu"}],"triggers":{"crons":["0 * * * *"]},"observability":{"enabled":true}}"#
@@ -2004,8 +2021,8 @@ mod tests {
         assert_eq!(
             small.wrangler_json(),
             concat!(
-                r#"{"name":"w","main":"build/index.js","compatibility_date":"2026-11-13","build":{"command":"worker-build --release"},"cache":{"enabled":true},"#,
-                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}},"triggers":{"crons":[]}}"#
+                r#"{"name":"w","main":"build/index.js","compatibility_date":"2026-11-13","build":{"command":"worker-build --release"},"cache":{"enabled":true,"cross_version_cache":true},"#,
+                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}},"version_metadata":{"binding":"HERMET_WORKER_VERSION"},"triggers":{"crons":[]}}"#
             )
         );
         assert_eq!(small.assets_json(), "{}");
@@ -2175,6 +2192,9 @@ mod tests {
             // The assets binding shares the namespace of vars and storage
             (base().worker(okw().env("DB", bindings::assets())), "the binding name DB is used twice"),
             (base().worker(okw().env("GREETING", bindings::assets())), "the binding name GREETING is used twice"),
+            // The name of the binding Hermet adds is not the site's to use, whatever the kind
+            (base().worker(okw().env("HERMET_WORKER_VERSION", bindings::text("x"))), "the binding name HERMET_WORKER_VERSION is Hermet's own (the Worker reads its version from it). Use another name"),
+            (base().worker(okw().env(Kv::binding("HERMET_WORKER_VERSION"), bindings::kv().id("k"))), "the binding name HERMET_WORKER_VERSION is Hermet's own (the Worker reads its version from it). Use another name"),
             (base().worker(okw().assets(Assets::new().html_handling("sometimes"))), "assets html_handling is \"sometimes\". It must be one of: auto-trailing-slash, force-trailing-slash, drop-trailing-slash, none"),
             (base().worker(okw().assets(Assets::new().not_found_handling("spa"))), "assets not_found_handling is \"spa\". It must be one of: single-page-application, 404-page, none"),
         ];
