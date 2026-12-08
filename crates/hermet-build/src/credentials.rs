@@ -19,8 +19,12 @@ pub fn is_cloudflare_credential(name: &OsStr) -> bool {
 }
 
 /// Keeps only the entries of `vars` (this process's environment) that may be passed to a child process.
+///
+/// [`crate::CHECK_ONLY_ENV`] is withheld too: it makes a site's build script write no build, and only the `cargo check`
+/// of `hermet check --full` sets it, on its own command. Taken from the environment a command was started in, it would
+/// reach a build.
 pub fn child_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
-    vars.filter(|(k, _)| !is_cloudflare_credential(k)).collect()
+    vars.filter(|(k, _)| !is_cloudflare_credential(k) && k != crate::CHECK_ONLY_ENV).collect()
 }
 
 /// `Command` for a child process. Clears the environment, then copies back everything except Cloudflare credentials
@@ -42,6 +46,9 @@ mod tests {
             .map(|k| (OsString::from(k), OsString::from("v")));
         let kept: Vec<_> = child_env(vars.into_iter()).into_iter().map(|(k, _)| k.into_string().unwrap()).collect();
         assert_eq!(kept, ["PATH", "CF_PAGES", "MY_CLOUDFLARE_NOTE", "CARGO_TARGET_DIR"]);
+        // The variable of `hermet check --full` is not handed on from the environment either
+        let kept = child_env([(OsString::from(crate::CHECK_ONLY_ENV), OsString::from("1")), (OsString::from("PATH"), OsString::from("v"))].into_iter());
+        assert_eq!(kept.len(), 1);
     }
 
     /// A `Command` built by `command` sets its environment explicitly (a sign it was cleared and refilled). No credential names

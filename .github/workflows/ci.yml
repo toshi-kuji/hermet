@@ -449,6 +449,13 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_runs_by_following_the_printed_steps --nocapture
+      # hermet check --full on a new site with a problem the checks find and one only the compiler finds: one run names
+      # both, a configuration that cannot be read is said once, and the build after it is a build of the site. One test
+      # of deploy_rust.rs, by name
+      - name: hermet check --full lists what the checks and the compiler find in one run (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact check_full_lists_what_the_checks_and_the_compiler_find_in_one_run --nocapture
 
   deploy_mock:
     name: hermet deploy against a mock of Cloudflare's API (nothing is sent to a real account)

@@ -13,7 +13,7 @@
 </tr>
 <tr>
 <td><code>hermet check --full</code></td>
-<td data-label="What it checks">Runs <code>cargo check</code> in addition to the usual checks. It also catches misspelled template fields and similar mistakes.</td>
+<td data-label="What it checks">Runs <code>cargo check</code> in addition to the usual checks. It also catches misspelled template fields and similar mistakes. It runs also when the usual checks found problems, so one run lists both. (When <code>cloudflare.rs</code> cannot be read, it is not run.)</td>
 </tr>
 <tr>
 <td><code>hermet check --deploy</code></td>

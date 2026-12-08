@@ -168,6 +168,11 @@ pub fn run_site(site: &hermet_config::Site) {
 /// not say, and the configuration cannot.
 pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, target_arch: Option<&str>) -> Result<target::Resolved, String> {
     let text = resolved.to_json();
+    // `hermet check --full` on a site whose own checks found problems: it has listed them, and asks for the site's code to
+    // be compiled all the same, so that what only the compiler finds comes in the same run. Nothing of a build is written
+    if std::env::var(CHECK_ONLY_ENV).is_ok_and(|v| v == "1") {
+        return check_only(root, out, &text);
+    }
     let target = build(root, out, ConfigSource::Resolved(&text), target_arch)?.expect("a resolved configuration gives a resolved environment");
     // The configuration for Wrangler of this build's mode: only from a Worker build
     if writes_public(target_arch) {
@@ -179,6 +184,33 @@ pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, t
             fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, text)).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
     }
+    Ok(target)
+}
+
+/// The environment variable `hermet check --full` sets to `1` for its `cargo check` when the site's own checks found
+/// problems. The build script then stops for nothing the command has already listed, and writes only what the site's code
+/// needs to be compiled, to `OUT_DIR`: no public file and no configuration for Wrangler, so the pages and files of the
+/// last build stay as they are. Only a check reads it: nothing made this way is a Worker. Cargo runs the build script
+/// again when the value changes ([`watch_sources`]), so the build after it starts from the site as it is.
+pub const CHECK_ONLY_ENV: &str = "HERMET_CHECK_ONLY";
+
+/// What `hermet::generated!()` reads when the site's own checks found problems and only its code is checked.
+const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[] }";
+
+/// The build script under [`CHECK_ONLY_ENV`]: writes `hermet_gen.rs` and the constants of the bindings, and nothing else.
+/// The mode being compiled may have no problem itself (the command lists every mode, and the compiler takes one): then
+/// the generated code is the site's. With problems, `hermet::generated!()` gets nothing in it. A site whose configuration
+/// could not be read into an environment stops with its problems, as without the variable.
+fn check_only(root: &Path, out: &Path, config: &str) -> Result<target::Resolved, String> {
+    let mut resolved = None;
+    let code = match try_generate_parts_into(root, Site::Worker, ConfigSource::Resolved(config), &mut resolved) {
+        Ok((code, _)) => code,
+        Err(problems) if resolved.is_none() => return Err(problems_text(&problems)),
+        Err(_) => GENERATED_FOR_CHECK.to_string(),
+    };
+    let target = resolved.expect("a resolved configuration gives a resolved environment");
+    fs::write(out.join("hermet_gen.rs"), code).map_err(|e| format!("cannot write hermet_gen.rs: {e}"))?;
+    fs::write(out.join(BINDINGS_RS), bindings_code(&target)).map_err(|e| format!("cannot write {BINDINGS_RS}: {e}"))?;
     Ok(target)
 }
 
@@ -924,6 +956,7 @@ fn watch_sources(always: bool) {
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-env-changed=HERMET_FONT_CSS");
     println!("cargo:rerun-if-env-changed={FOLDERS_ENV}");
+    println!("cargo:rerun-if-env-changed={CHECK_ONLY_ENV}");
     let named = std::env::var(FOLDERS_ENV).unwrap_or_default();
     // The build script runs in the package's folder
     for folder in PUBLIC_FOLDERS {
