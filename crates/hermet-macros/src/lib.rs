@@ -94,7 +94,7 @@ pub fn build_time(attr: TokenStream, item: TokenStream) -> TokenStream {
     inner.extend("#[cfg(target_arch = \"wasm32\")]".parse::<TokenStream>().unwrap());
     let stand_in: TokenStream = format!("::core::result::Result::Err(::hermet::__build_time_only({:?}))", name.to_string()).parse().unwrap();
     inner.extend([TokenTree::Group(Group::new(Delimiter::Brace, call(stand_in)))]);
-    let mut whole: TokenStream = "#[cfg_attr(target_arch = \"wasm32\", allow(unused_variables))]".parse().unwrap();
+    let mut whole: TokenStream = "#[cfg_attr(target_arch = \"wasm32\", allow(unused_variables, unused_mut))]".parse().unwrap();
     whole.extend(out);
     whole.extend([TokenTree::Group(Group::new(Delimiter::Brace, inner))]);
     whole

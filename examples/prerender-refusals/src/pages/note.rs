@@ -29,7 +29,10 @@ pub async fn load_part(_params: RouteParams) -> Result<Option<Part>> {
 
 /// A `load` that exists only at build time, for a page that is rendered on request
 #[hermet::build_time]
-pub async fn load_built(_params: RouteParams) -> Result<Option<Part>> {
+pub async fn load_built(mut params: RouteParams) -> Result<Option<Part>> {
+    // `mut`, and used only here: the Worker's build, which has no body, must not warn about either
+    params = params.clone();
+    let _ = params;
     Ok(Some(Part))
 }
 
