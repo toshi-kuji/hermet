@@ -550,10 +550,11 @@ pub async fn load(_params: RouteParams) -> Result<Option<AboutView>> { … }   /
 
 #### Keeping a page across deploys
 
-A site with many pages made from data (articles, statutes, a catalog) renders each of them again after every deploy, in every data center, even when the deploy did not touch them (a fix to a form's handler, a change to the configuration). Such a page can keep its cached HTML across deploys:
+A site with many pages made from data (articles, statutes, a catalog) renders each of them again after every deploy, in every data center, even when the deploy did not touch them (a fix to a form's handler, a change to the configuration). Such a page can keep its cached HTML across deploys.
+
+**The number is the page's version.** With the same value, the HTML that the deploy before made can still be served. For a change after which the older HTML should not be shown any longer, raise it to a new value.
 
 ```rust
-// The number is the page's version, which the site raises when the older HTML must not be shown any longer
 .page(Page::at("/articles/{id}", pages::article::load).cache(Cache::Ttl(86_400)).keep_across_deploys(1))
 ```
 
@@ -579,6 +580,8 @@ An entry made before a deploy is used after it when all of these hold:
 **Which pages can choose it.** A public page without Server Islands (in the page or in its layout) that is cached with `.cache(Cache::Ttl(seconds))`. Older HTML holds the placeholders of its own build, and the Gate runs the Islands of the new one; keeping the two in step needs rules of its own, so this version leaves such pages out. Passing a page with a Server Island, with `only_for`, with `.until_deploy()` or `Cache::None`, or one generated at build time to the manifest stops the Worker at startup with the reason (and the build of a site with static generation, whose render program walks the manifest).
 
 A kept page's `load` and its templates run in the new build only when the page is rendered again. What must change at the deploy itself is not for a kept page.
+
+**If the version is not raised** for such a change, there is no error, and the entries that exist can be used until their original end: the seconds count from the time each was rendered, not from the deploy. There are two ways to put it right. Raising the version and deploying again moves the page to a new cache key. `Purge` removes the entries that exist now.
 
 Tested in `examples/keep-checks`: on `hermet dev` in CI (`tests/local.cjs`), and on Cloudflare by deploying the site several times, each deploy changing one thing (`tests/deploys.cjs`, run by hand with a token).
 
