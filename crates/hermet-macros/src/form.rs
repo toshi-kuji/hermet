@@ -46,8 +46,8 @@ impl Kind {
     /// The rules this kind takes, for the message when another is written
     fn rules(&self) -> &'static [&'static str] {
         match self {
-            Kind::Text => &["required", "min", "max", "email", "one_of", "raw", "hidden", "name"],
-            Kind::TextOpt => &["min", "max", "email", "one_of", "raw", "name"],
+            Kind::Text => &["required", "min", "max", "email", "one_of", "raw", "secret", "hidden", "name"],
+            Kind::TextOpt => &["min", "max", "email", "one_of", "raw", "secret", "name"],
             Kind::Number(_) => &["min", "max", "hidden", "name"],
             Kind::NumberOpt(_) => &["min", "max", "name"],
             Kind::Checkbox => &["required", "name"],
@@ -61,6 +61,7 @@ struct Rules {
     required: bool,
     email: bool,
     raw: bool,
+    secret: bool,
     hidden: bool,
     min: Option<i128>,
     max: Option<i128>,
@@ -86,7 +87,7 @@ fn string(token: Option<&TokenTree>, what: &str, at: Span) -> Result<String, Pro
 
 /// The rules inside `#[field( … )]`
 fn read_rules(group: &proc_macro::Group, rules: &mut Rules, seen: &mut Vec<(String, Span)>) -> Result<(), Problem> {
-    const KNOWN: &str = "the rules are required, min = N, max = N, email, one_of(\"a\", \"b\"), raw, hidden and name = \"…\"";
+    const KNOWN: &str = "the rules are required, min = N, max = N, email, one_of(\"a\", \"b\"), raw, secret, hidden and name = \"…\"";
     let mut tokens = group.stream().into_iter().peekable();
     while let Some(token) = tokens.next() {
         let TokenTree::Ident(rule) = &token else { return problem(format!("a rule is expected here: {KNOWN}"), token.span()) };
@@ -99,6 +100,7 @@ fn read_rules(group: &proc_macro::Group, rules: &mut Rules, seen: &mut Vec<(Stri
             "required" => rules.required = true,
             "email" => rules.email = true,
             "raw" => rules.raw = true,
+            "secret" => rules.secret = true,
             "hidden" => rules.hidden = true,
             "min" | "max" | "name" => {
                 match tokens.next() {
@@ -302,6 +304,8 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
     }
 
     let option = |n: Option<i128>, suffix: &str| n.map_or("::core::option::Option::None".to_string(), |n| format!("::core::option::Option::Some({n}{suffix})"));
+    let secret: Vec<String> = fields.iter().zip(&names).filter(|(field, _)| field.rules.secret).map(|(_, name)| format!("{name:?}")).collect();
+    let secret = secret.join(", ");
     let mut reads = String::new();
     let mut build = String::new();
     for (i, (field, name)) in fields.iter().zip(&names).enumerate() {
@@ -326,6 +330,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
     Ok(format!(
         "impl ::hermet::FormInput for {ty} {{\n\
          const ID: &'static str = {id:?};\n\
+         const SECRET: &'static [&'static str] = &[{secret}];\n\
          fn __hermet_read(reader: &mut ::hermet::FormReader<'_>) -> ::core::option::Option<Self> {{\n\
          {reads}::core::option::Option::Some(Self {{ {build}}})\n\
          }}\n\

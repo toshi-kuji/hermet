@@ -76,13 +76,18 @@ impl Reason {
 /// The component that shows a reason is the site's (`FieldError` above: one small template for the whole site), so its
 /// element, its classes and its CSS are the site's.
 ///
-/// **IDs.** The element of a field's reason gets the ID `<field>-error`, or `<form>-<field>-error` when the input type
-/// names its form (`#[form(id = "contact")]`). Two forms on one page with a field of the same name then have two IDs.
-/// [`FormState::described_by`] gives the value of the field's `aria-describedby`: the IDs the template always has (a
-/// hint under the field) and, only when there is a reason, the reason's.
+/// **IDs.** The element of a field's reason gets the ID `<field>-error`, or `<form>-<field>-error` when the form has a
+/// name: the one its input type declares (`#[form(id = "contact")]`), or the one this place of the page gives
+/// ([`FormState::with_id`], for a form that is on a page twice). [`FormState::field_id`] and [`FormState::hint_id`]
+/// give the IDs of the field and of its hint under the same name, so a template that takes all three from the state
+/// never has an ID twice. [`FormState::described_by`] gives the value of the field's `aria-describedby`: the IDs the
+/// template always has (a hint under the field) and, only when there is a reason, the reason's.
+///
+/// **A value that must not come back.** The state keeps what was sent so that the form can show it again. A field
+/// marked `secret` (a password) is left out: `value` is empty for it, and its reason is kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FormState {
-    id: &'static str,
+    id: String,
     values: Vec<(String, String)>,
     reasons: Vec<Refusal>,
 }
@@ -97,8 +102,31 @@ struct Refusal {
 impl FormState {
     /// The state of a form with nothing in it. `id` is the form's name in the IDs (`""` for none); `T::blank()` passes
     /// the one its type declares.
-    pub fn blank(id: &'static str) -> Self {
-        FormState { id, values: Vec::new(), reasons: Vec::new() }
+    pub fn blank(id: &str) -> Self {
+        FormState { id: id.to_string(), values: Vec::new(), reasons: Vec::new() }
+    }
+
+    /// The same state under another name in the IDs: for a form that is on one page more than once (a sign-up form at
+    /// the top and at the foot). Each place gives its own name, on the blank state and on the one shown again, and the
+    /// IDs of the two do not meet. `id` is lowercase letters, digits and `-`; anything else in it is left out.
+    pub fn with_id(mut self, id: &str) -> Self {
+        self.id = id.chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').collect();
+        self
+    }
+
+    /// The ID of the field's own element (`<input id>`, `<label for>`): the field's name, after the form's name when
+    /// there is one (`contact-name`).
+    pub fn field_id(&self, name: &str) -> String {
+        if self.id.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}-{name}", self.id)
+        }
+    }
+
+    /// The ID of the hint under the field: [`FormState::field_id`] and `-hint` (`contact-name-hint`).
+    pub fn hint_id(&self, name: &str) -> String {
+        format!("{}-hint", self.field_id(name))
     }
 
     /// The first value sent under `name`, as it was sent (not trimmed); empty when there is none.
@@ -162,22 +190,25 @@ impl FormState {
     /// The ID of the element that shows the reason of `name`: `<field>-error`, after the form's name when the input type
     /// declares one (`contact-name-error`).
     pub fn error_id(&self, name: &str) -> String {
-        if self.id.is_empty() {
-            format!("{name}-error")
-        } else {
-            format!("{}-{name}-error", self.id)
-        }
+        format!("{}-error", self.field_id(name))
     }
 
     /// The value of the field's `aria-describedby`: `always` (the IDs of what the template has under the field every
     /// time, a hint; `""` for none), then the ID of the reason when the field has one. Without a reason the attribute
-    /// names nothing that is not on the page.
+    /// names nothing that is not on the page. For a hint whose ID is [`FormState::hint_id`], see
+    /// [`FormState::described_by_hint`].
     pub fn described_by(&self, name: &str, always: &str) -> String {
         match (self.reason(name).is_some(), always.trim().is_empty()) {
             (false, _) => always.trim().to_string(),
             (true, true) => self.error_id(name),
             (true, false) => format!("{} {}", always.trim(), self.error_id(name)),
         }
+    }
+
+    /// [`FormState::described_by`] for a field whose hint has the ID [`FormState::hint_id`] gives it: the hint, then
+    /// the reason when there is one.
+    pub fn described_by_hint(&self, name: &str) -> String {
+        self.described_by(name, &self.hint_id(name))
     }
 
     /// The reason of `name` as HTML: none, or one of the site's component for it. `show` gets the element's ID
@@ -213,12 +244,15 @@ impl FormState {
 ///
 /// | Type | Reads | Rules |
 /// |---|---|---|
-/// | `String` | the first value, without the spaces around it, line ends as `\n` | `required`, `min`, `max` (characters), `email`, `one_of(…)`, `raw` (as sent: a password), `hidden` |
-/// | `Option<String>` | the same; `None` when nothing was entered | `min`, `max`, `email`, `one_of(…)`, `raw` |
+/// | `String` | the first value, without the spaces around it, line ends as `\n` | `required`, `min`, `max` (characters), `email`, `one_of(…)`, `raw` (as sent), `secret` (not shown again), `hidden` |
+/// | `Option<String>` | the same; `None` when nothing was entered | `min`, `max`, `email`, `one_of(…)`, `raw`, `secret` |
 /// | `i8` … `i64`, `u8` … `u64` | a whole number; nothing entered is a reason | `min`, `max` (the value), `hidden` |
 /// | `Option<` a number `>` | the same; `None` when nothing was entered | `min`, `max` |
 /// | `bool` | a checkbox: `true` when the name was sent | `required` (must be checked) |
 /// | `Vec<String>` | every value of the name, trimmed, without the empty ones | `required` (at least one), `min`, `max` (how many), `one_of(…)` (each) |
+///
+/// A password is `#[field(required, raw, secret)]`: read as sent, and left out of the [`FormState`], so the form shown
+/// again for any reason has the field empty (its own reason is still under it).
 ///
 /// `name = "…"` on any field gives the form's name of the field when it is not the Rust name (`name = "reply-by"`).
 ///
@@ -284,6 +318,9 @@ pub trait FormInput: Sized {
     /// The form's name in the IDs of its reasons (`#[form(id = "…")]`); empty when the type declares none.
     const ID: &'static str;
 
+    /// The form's names of the fields marked `secret`: their values are not kept in a [`FormState`].
+    const SECRET: &'static [&'static str];
+
     /// Reads the fields in the order they are declared. Written by the derive.
     #[doc(hidden)]
     fn __hermet_read(reader: &mut FormReader<'_>) -> Option<Self>;
@@ -320,7 +357,8 @@ impl FormData {
     /// The state of `T`'s form with the values as sent and no reason: for a handler whose own check (one that needs the
     /// database or the session) refuses an input that met every declared rule. `state.refuse(…)` adds the reason.
     pub fn state<T: FormInput>(&self) -> FormState {
-        FormState { id: T::ID, values: self.pairs().to_vec(), reasons: Vec::new() }
+        let values = self.pairs().iter().filter(|(name, _)| !T::SECRET.contains(&name.as_str())).cloned().collect();
+        FormState { id: T::ID.to_string(), values, reasons: Vec::new() }
     }
 }
 
@@ -526,6 +564,7 @@ mod tests {
     }
     impl FormInput for Contact {
         const ID: &'static str = "contact";
+        const SECRET: &'static [&'static str] = &[];
         fn __hermet_read(reader: &mut FormReader<'_>) -> Option<Self> {
             let name = reader.text("name", &TextRules { required: true, max: Some(5), ..TextRules::default() });
             let seats = reader.number::<u8>("seats", &NumberRules { min: Some(1), ..NumberRules::default() });
@@ -576,6 +615,20 @@ mod tests {
         assert_eq!(html, "");
         // Without a form name the ID is the field's alone
         assert_eq!(FormState::blank("").error_id("name"), "name-error");
+        assert_eq!((FormState::blank("").field_id("name"), FormState::blank("").hint_id("name")), ("name".to_string(), "name-hint".to_string()));
+    }
+
+    #[test]
+    fn a_form_that_is_on_a_page_twice_has_an_id_per_place() {
+        // The blank form and the one shown again take the same name, and the two places never share an ID
+        let (top, foot) = (Contact::blank().with_id("signup-top"), Contact::blank().with_id("signup-foot"));
+        assert_eq!((top.field_id("name"), top.hint_id("name"), top.error_id("name")), ("signup-top-name".to_string(), "signup-top-name-hint".to_string(), "signup-top-name-error".to_string()));
+        assert_eq!(foot.error_id("name"), "signup-foot-name-error");
+        assert_eq!(top.described_by_hint("name"), "signup-top-name-hint");
+        let refused = form("name=&seats=1").read::<Contact>().unwrap().unwrap_err().with_id("signup-foot");
+        assert_eq!(refused.described_by_hint("name"), "signup-foot-name-hint signup-foot-name-error");
+        // Only what an ID is made of is kept
+        assert_eq!(Contact::blank().with_id("Sign up\" x").field_id("name"), "ignupx-name");
     }
 
     #[test]
@@ -688,6 +741,7 @@ mod tests {
         }
         impl FormInput for Review {
             const ID: &'static str = "";
+            const SECRET: &'static [&'static str] = &["note"];
             fn __hermet_read(reader: &mut FormReader<'_>) -> Option<Self> {
                 let id = reader.number::<u64>("id", &NumberRules { hidden: true, ..NumberRules::default() });
                 let note = reader.text("note", &TextRules { required: true, ..TextRules::default() });
@@ -700,6 +754,12 @@ mod tests {
         // The hidden field is fine and a typed one is not: a reason, with the form
         let state = form("id=7&note=").read::<Review>().unwrap().unwrap_err();
         assert_eq!(state.reason("note"), Some(&Reason::Missing));
+        // A secret field's value is not in the state, whatever was refused; the others are
+        let sent = form("id=7&note=hunter2");
+        let mut state = sent.state::<Review>();
+        state.refuse("note", "Wrong.");
+        assert_eq!((state.value("note"), state.value("id"), state.message("note")), (String::new(), "7".to_string(), Some("Wrong.")));
+        assert_eq!(state.values("note"), Vec::<&str>::new());
         let read = form("id=7&note=ok").read::<Review>().unwrap().unwrap();
         assert_eq!((read.id, read.note.as_str()), (7, "ok"));
         // A hidden text: missing is broken, and so is a value outside its choices

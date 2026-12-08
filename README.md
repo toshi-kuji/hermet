@@ -1726,11 +1726,14 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
 
   ```rust
   pub async fn receive(_deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
-      if let Err(state) = form.read::<ContactInput>()? {                    // the declared rules (below); ? is a broken body, 400
-          let page = HomeView::with(ContactFormView::of(&state));           // the page's own view, with the values and the reasons
-          return Err(Reject::Invalid(InvalidPage::of(&page)));
-      }
-      // … save, then
+      let input = match form.read::<ContactInput>()? {                      // the declared rules (below); ? is a broken body, 400
+          Ok(input) => input,                                               // the checked input: input.name, input.message
+          Err(state) => {
+              let page = HomeView::with(ContactFormView::of(&state));       // the page's own view, with the values and the reasons
+              return Err(Reject::Invalid(InvalidPage::of(&page)));
+          }
+      };
+      // … save input, then
       Ok(Redirect::to(LocalUrl::new("/thanks").ok_or(Reject::BadRequest)?))
   }
   ```
@@ -1769,8 +1772,8 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
 
   | Type | Reads | Rules |
   |---|---|---|
-  | `String` | the first value, without the spaces around it, line ends as `\n` | `required`, `min`, `max` (characters), `email`, `one_of(…)`, `raw` (as sent: a password), `hidden` |
-  | `Option<String>` | the same; `None` when nothing was entered | `min`, `max`, `email`, `one_of(…)`, `raw` |
+  | `String` | the first value, without the spaces around it, line ends as `\n` | `required`, `min`, `max` (characters), `email`, `one_of(…)`, `raw` (as sent), `secret` (not shown again), `hidden` |
+  | `Option<String>` | the same; `None` when nothing was entered | `min`, `max`, `email`, `one_of(…)`, `raw`, `secret` |
   | `i8` … `i64`, `u8` … `u64` | a whole number (digits, with an optional sign); nothing entered is a reason | `min`, `max` (the value), `hidden` |
   | `Option<` a number `>` | the same; `None` when nothing was entered | `min`, `max` |
   | `bool` | a checkbox: `true` when the name was sent | `required` (must be checked) |
@@ -1790,24 +1793,48 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
         pub fn of(state: &hermet::FormState) -> Self {
             let error = |id, message| FieldError { id, message };
             ContactFormView {
-                name: state.value("name"),                                    // as sent (not trimmed)
-                name_invalid: state.invalid("name"),                          // "true" / "false", for aria-invalid
-                name_described_by: state.described_by("name", "name-hint"),   // for aria-describedby
-                name_error: state.error("name", error),                       // Markup: none, or one FieldError
-                // … the same four lines for each field
+                name: state.value("name"),                              // as sent (not trimmed)
+                name_id: state.field_id("name"),                        // "name", or "contact-name" in a named form
+                name_hint_id: state.hint_id("name"),                    // "name-hint"
+                name_invalid: state.invalid("name"),                    // "true" / "false", for aria-invalid
+                name_described_by: state.described_by_hint("name"),     // for aria-describedby: the hint, then the reason
+                name_error: state.error("name", error),                 // Markup: none, or one FieldError
+                // … the same lines for each field
             }
         }
     }
     ```
 
     ```html
-    <input id="name" name="name" value="{name}" required maxlength="100" aria-invalid="{name_invalid}" aria-describedby="{name_described_by}">
-    <p class="field-hint" id="name-hint">Up to 100 characters.</p>
+    <label for="{name_id}">Name</label>
+    <input id="{name_id}" name="name" value="{name}" required maxlength="100" aria-invalid="{name_invalid}" aria-describedby="{name_described_by}">
+    <p class="field-hint" id="{name_hint_id}">Up to 100 characters.</p>
     {name_error}
     ```
 
   - **The element that shows a reason is the site's.** Hermet puts no HTML of its own into a page's body: the site writes one small component (`FieldError` above) and every form of the site uses it, so the element, its classes and its CSS are the site's, scoped like any component's.
-  - **IDs and `aria-describedby`.** The reason of a field gets the ID `<field>-error` (`state.error_id("name")`), or `<form>-<field>-error` when the type names its form with `#[form(id = "contact")]`: two forms on one page with a field of the same name have two IDs (`contact-name-error`, `signup-name-error`). `state.described_by("name", "name-hint")` gives the attribute's value: the IDs that are always under the field (a hint; `""` for none) and, only when the field has a reason, the reason's ID after them. A field never names an element that is not on the page, and a screen reader reads the hint and then the reason.
+  - **IDs and `aria-describedby`.** The state gives the three IDs of a field: `state.field_id("name")` for the field itself (`name`), `state.hint_id("name")` for its hint (`name-hint`) and `state.error_id("name")` for its reason (`name-error`). In a form that has a name they start with it (`contact-name`, `contact-name-hint`, `contact-name-error`), and a template that takes all three from the state never has an ID twice.
+    - The form's name comes from the type, `#[form(id = "contact")]`: enough for two different forms on one page with a field of the same name.
+    - **The same form twice on one page** (a sign-up form at the top and at the foot) has one type, so each place gives its own name: `SignupInput::blank().with_id("signup-top")` for the empty form, and `state.with_id("signup-top")` on the state shown again (the handler knows which place sent it from a hidden field, or each place posts to its own path). `with_id` keeps lowercase letters, digits and `-`.
+    - `state.described_by_hint("name")` gives the value of `aria-describedby`: the hint's ID and, only when the field has a reason, the reason's ID after it. A field never names an element that is not on the page, and a screen reader reads the hint and then the reason. `state.described_by("name", ids)` is the same with IDs of the site's own in place of the hint's (`""` for a field with nothing under it).
+  - **A password is not shown again: `secret`.** The state keeps what was sent so that the form can show it, and a view copies `state.value(…)` into the field. For a password that would put it into the HTML of the 422 answer when any field is refused. A field marked `secret` is left out of the state: `state.value("password")` is empty whatever was sent, and its reason is still shown under it. Write a password as `#[field(required, raw, secret)]` (`raw`: read as sent, spaces included):
+
+    ```rust
+    #[derive(hermet::FormInput)]
+    pub struct SignupInput {
+        #[field(required, email)]
+        email: String,
+        #[field(required, raw, secret, min = 12)]
+        password: String,
+    }
+    ```
+
+    ```html
+    <input id="{password_id}" name="password" type="password" required minlength="12" aria-invalid="{password_invalid}" aria-describedby="{password_described_by}">
+    {password_error}
+    ```
+
+    The password's `<input>` has no `value` in the template at all, which is the first line of defence; `secret` covers a view that fills every field the same way, and `form.state::<T>()` in a handler's own check.
   - **A check that needs the database or the session stays in the handler**, and adds its reason to the same state: `state.refuse("name", "This name is taken.")`. For an input that met every declared rule, `form.state::<T>()` is the state with the values as sent and no reason yet. A reason about the whole form is kept under a name that is no field (`state.refuse("form", …)`, read with `state.message("form")`) and shown above the fields. `state.is_refused()` says whether there is any reason.
   - **The wording** is Hermet's, in English (`Reason::text()`: "This field is required.", "Too long: at most 100 characters."), unless the site gives its own: `state.worded(|field, reason| …)` takes one function for the whole site, which returns the text for a field and a `Reason` (`Reason::Missing`, `Reason::TooLong { max }`, …) or `None` to keep Hermet's. `Reason` is `#[non_exhaustive]`: the function needs a `_ =>` arm.
   - The `maxlength` and `required` of the HTML are written by the site, beside the rules: nothing compares the two (`examples/min-form` has a test that does). The JSON body of `Api::post` is not read this way: it is `serde`'s.

@@ -24,7 +24,7 @@ pub struct Booking {
     topics: Vec<String>,
     #[field(hidden)]
     event: u64,
-    #[field(raw, required, min = 8)]
+    #[field(raw, secret, required, min = 8)]
     #[field(name = "pass")]
     password: String,
 }
@@ -83,12 +83,17 @@ fn each_field_that_fails_has_its_reason() {
     // The IDs carry the form's name, and the values are the ones sent
     assert_eq!(state.error_id("reply-by"), "booking-reply-by-error");
     assert_eq!(state.value("email"), "ada");
+    // The password is secret: it has its reason, and its value is not in the state
+    assert_eq!((state.value("pass"), state.values("pass").len()), (String::new(), 0));
     assert_eq!(state.values("topics"), vec!["rust", "css", "html"]);
     // The blank form of the same type
     let blank = Booking::blank();
     assert!(!blank.is_refused());
     assert_eq!(blank.error_id("name"), "booking-name-error");
     assert_eq!(Search::blank().error_id("q"), "q-error");
+    // A place of the page gives its own name, on the blank state and on the one shown again
+    assert_eq!(Booking::blank().with_id("side").field_id("name"), "side-name");
+    assert_eq!(state.with_id("side").described_by_hint("name"), "side-name-hint side-name-error");
 }
 
 #[test]

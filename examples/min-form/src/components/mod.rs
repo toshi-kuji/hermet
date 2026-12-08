@@ -16,6 +16,12 @@ pub struct ContactFormView {
     message: String,
     name_invalid: &'static str,
     message_invalid: &'static str,
+    /// The IDs of each field and of its hint, from the form's state: a page that shows this form twice gives each
+    /// place a name (`state.with_id`), and no ID is on the page twice
+    name_id: String,
+    message_id: String,
+    name_hint_id: String,
+    message_hint_id: String,
     /// The IDs each field's aria-describedby names: its hint, and its reason when it has one
     name_described_by: String,
     message_described_by: String,
@@ -47,8 +53,12 @@ impl ContactFormView {
             message: state.value("message"),
             name_invalid: state.invalid("name"),
             message_invalid: state.invalid("message"),
-            name_described_by: state.described_by("name", "name-hint"),
-            message_described_by: state.described_by("message", "message-hint"),
+            name_id: state.field_id("name"),
+            message_id: state.field_id("message"),
+            name_hint_id: state.hint_id("name"),
+            message_hint_id: state.hint_id("message"),
+            name_described_by: state.described_by_hint("name"),
+            message_described_by: state.described_by_hint("message"),
             notice: Markup::each(state.is_refused().then_some(Notice)),
             name_error: state.error("name", error),
             message_error: state.error("message", error),
