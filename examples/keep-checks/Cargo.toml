@@ -1,0 +1,18 @@
+[package]
+name = "hermet-keep-checks"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Test site for tests/local.cjs and tests/deploys.cjs: which cached pages a deploy ends and which it keeps (Page::keep_across_deploys). Not a sample"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

@@ -2107,6 +2107,8 @@ pub struct Page {
     prerender: Option<Prerender>,
     /// `Page::canonical`: the page names its canonical URL itself (or says it has none).
     canonical: Option<CanonicalFn>,
+    /// `Page::keep_across_deploys`: the version the site gave the page's HTML. `None`: the page's cache ends at the deploy.
+    kept: Option<u32>,
     /// A page generated at build time whose contents the Worker still carries (it was given as a `PageBody`). Read by
     /// the render program only, which runs natively.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2513,7 +2515,7 @@ where
 
 impl<D, V, L: PageContents> PageAt<D, V, L> {
     fn with(self, cache: CachePolicy) -> Page {
-        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None, canonical: None,
+        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None, canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: false,
         }
@@ -2596,7 +2598,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
         let body = self.body.into_body();
         #[cfg(target_arch = "wasm32")]
         let body = self.body.into_unused_body();
-        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(prerender), canonical: None,
+        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(prerender), canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: L::KEPT_WHEN_GENERATED,
         }
@@ -2670,6 +2672,47 @@ impl Page {
     pub fn canonical(mut self, f: CanonicalFn) -> Self {
         self.canonical = Some(f);
         self
+    }
+
+    /// Keeps the page's cached HTML across deploys, until the seconds of its `Cache::Ttl` have passed:
+    /// `Page::at("/articles/{id}", article::load).cache(Cache::Ttl(86_400)).keep_across_deploys(1)`.
+    ///
+    /// Without it, every deploy starts from an empty cache, and each page is rendered again at its first request in each
+    /// data center. With it, an entry made before a deploy is still used after it, when all of these hold:
+    /// - **the build is the same in what the HTML depends on**: the files the site serves (`static/`, `public/`, the JS
+    ///   and CSS in `/assets/`), its Content-Security-Policy, its templates, its public origin and the version of Hermet.
+    ///   Hermet compares them (one value for the site, [`crate::Generated::html_key`]); a deploy that changes any of them
+    ///   renders the page again;
+    /// - **`version` is the same**. It is the site's to raise, when the older HTML must not be shown any longer although
+    ///   nothing above changed: the Rust that renders the page changed, the data it reads comes from another place, a
+    ///   dependency changed what it writes, the page's tags or its canonical URL changed. A deploy that leaves the page's
+    ///   HTML as it was (a form's handler, an API) leaves `version` as it is;
+    /// - **the seconds are the same** (`Cache::Ttl`, and `not_found_ttl`): after a deploy that changes them, entries
+    ///   made under the older ones are not used;
+    /// - the seconds have not passed, and nothing purged the entry. `Purge` removes an entry whichever deploy made it.
+    ///
+    /// It does not make the page live longer: the seconds count from the time the page was rendered, and a deploy
+    /// neither extends nor shortens them. What it removes is the deploy as a second reason for an entry to end. So the
+    /// seconds are how old a page may be shown, as before, and entries end at different times per page and per data center.
+    ///
+    /// For a public page without Server Islands (in the page or in its layout) that is cached with
+    /// `.cache(Cache::Ttl(seconds))`. On any other page (with a Server Island, with `only_for`, `.until_deploy()`,
+    /// `Cache::None`, generated at build time) the manifest stops at startup and says why. A page's `load` and its
+    /// templates run in the new build only when the page is rendered again, so what must change at the deploy is not
+    /// for a kept page.
+    pub fn keep_across_deploys(mut self, version: u32) -> Self {
+        self.kept = Some(version);
+        self
+    }
+
+    /// What this page is cached under when it is kept across deploys ([`crate::cache::kept_key`]); `None` for a page
+    /// whose cache ends at the deploy. The Gate and the Renderer both ask here, so they name the same entry.
+    fn kept_key(&self, html_key: &str) -> Option<String> {
+        match (self.kept, self.cache) {
+            // Without the build's value there is nothing to tell two builds apart by: the page ends at the deploy
+            (Some(version), CachePolicy::Chosen(Cache::Ttl(ttl))) if !html_key.is_empty() => Some(crate::cache::kept_key(html_key, version, ttl, self.not_found_ttl)),
+            _ => None,
+        }
     }
 
     /// The URL to write as this page's `rel="canonical"` when it is served at `path` (`None`: write none).
@@ -3258,7 +3301,8 @@ impl App {
     }
 
     /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
-    /// (`/assets/`, `/static/`, `/__hermet/`) (plan chapter 14).
+    /// (`/assets/`, `/static/`, `/__hermet/`) (plan chapter 14). So does a page that chose something it cannot have:
+    /// `.prerender()` or `.keep_across_deploys(…)` with what runs per request (see each).
     pub fn page(mut self, page: Page) -> Self {
         check_route("page", &page.pattern, self.get_routes(), self.generated.fixed_files);
         if let Some(prerender) = page.prerender {
@@ -3266,6 +3310,11 @@ impl App {
                 panic!("{}", crate::prerender::prerender_needs_list(&page.pattern.source()));
             }
             if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.body.per_member, page.redirect.is_some()) {
+                panic!("{why}");
+            }
+        }
+        if page.kept.is_some() {
+            if let Some(why) = crate::cache::keep_across_deploys_refusal(&page.pattern.source(), page.cache, page.body.islands.len(), page.only_for.is_some() || page.body.per_member, page.prerender.is_some()) {
                 panic!("{why}");
             }
         }
@@ -3706,6 +3755,34 @@ async fn reserved(req: &Request, path: &str) -> Result<Response> {
 }
 
 
+/// The ID of the Worker version this code runs as: Cloudflare's version metadata, read through the binding Hermet's
+/// configuration adds to every Worker ([`hermet_syntax::WORKER_VERSION_BINDING`]). `None` when the binding is not there or
+/// holds no ID (a Worker deployed with a configuration Hermet did not write).
+///
+/// The Worker's cache is shared by its versions, so what keeps one deploy's pages from the next is this ID in the props
+/// of each Renderer call ([`crate::cache::renderer_props`]). Without it nothing is asked of the Renderer: the caller
+/// answers 500, and the Renderer returns nothing that could be cached.
+fn worker_version(env: &Env) -> Option<String> {
+    use worker::js_sys::Reflect;
+    let binding = Reflect::get(env, &JsValue::from(hermet_syntax::WORKER_VERSION_BINDING)).ok()?;
+    if binding.is_undefined() || binding.is_null() {
+        return None;
+    }
+    Reflect::get(&binding, &JsValue::from("id")).ok()?.as_string().filter(|id| !id.is_empty())
+}
+
+/// 500 from the Gate when the Worker cannot tell its own version (see [`worker_version`]), with the reason in the log.
+fn version_missing(path: &str) -> Result<Response> {
+    console_error!("{path}: the Worker's version cannot be read (the binding {} is missing): nothing is rendered, since it could not be cached under this deploy; 500. Deploy with the configuration Hermet writes (hermet deploy, or .hermet/wrangler/<mode>.json)", hermet_syntax::WORKER_VERSION_BINDING);
+    plain(500, "Internal Server Error")
+}
+
+/// The Renderer, called with the props a response is cached under ([`crate::cache::renderer_props`]). Every GET the
+/// Gate sends to the Renderer goes through here: a call without props would be shared by every version of the Worker.
+fn renderer_with(ctx: &Context, props: &serde_json::Value) -> Result<Fetcher> {
+    Ok(Fetcher::unchecked_from_js(ctx.exports().get_with_props("Renderer", props)?))
+}
+
 async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Response> {
     // Measurement (Server-Timing; V12): the time the request was received
     let t0 = now_ms();
@@ -3741,11 +3818,11 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
     }
     // Public text (chosen together with pages; the one whose fixed segment comes first wins. The Renderer chooses with the same function)
     if app.find_download(&path).is_some() {
-        return download(&req, &ctx, &path).await;
+        return download(&req, &env, &ctx, &path).await;
     }
     // Files that are the same for everyone (cached through the Renderer; the cache handles Range)
     if app.find_public_file(&path).is_some() {
-        return public_file(&req, &ctx, &path).await;
+        return public_file(&req, &env, &ctx, &path).await;
     }
     // Per-user files (returned by the Gate alone; the Renderer is not called)
     if let Some((file, params)) = app.find_file(&path) {
@@ -3843,13 +3920,20 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
     let mut init = RequestInit::new();
     init.with_method(Method::Get);
     let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-    let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
-    // For a page with a Renderer per member type, only the member type name is passed in ctx.props. It is part of the cache key, so the cache splits per member type.
-    // User is not passed (plan 7.3)
-    let target = match (&session, page.body.per_member) {
-        (Some(s), true) => Fetcher::unchecked_from_js(ctx.exports().get_with_props("Renderer", &serde_json::json!({ "member": s.member.name() }))?),
-        _ => renderer.clone(),
+    // What the page is cached under goes in ctx.props, which is part of the cache key (crate::cache::renderer_props):
+    // - the Worker's version, so that a deploy starts from an empty cache;
+    // - for a page with a Renderer per member type, the member type name too, so the cache splits per member type.
+    //   User is not passed (plan 7.3);
+    // - for a page kept across deploys, what its HTML was made of in place of the version, so a later deploy finds it
+    let Some(version) = worker_version(&env) else {
+        return version_missing(&path);
     };
+    let member_name = match (&session, page.body.per_member) {
+        (Some(s), true) => Some(s.member.name()),
+        _ => None,
+    };
+    let kept = page.kept_key(app.generated.html_key);
+    let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, member_name, kept.as_deref()))?;
     // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
     // Islands start at the same time the Renderer is called (V12. Starting them after waiting for the Renderer delayed everything by the Renderer's time on a cache miss).
     // The order sent does not change (after the Renderer). If the Renderer is not 200, the results are discarded.
@@ -4184,11 +4268,15 @@ fn form_redirect_guard(app: &App, path: &str, response: Response) -> Result<Resp
 
 /// Public text (plan 12.1, stage 2 of D32). As with pages, the Renderer is called with a GET that holds only the path (no query, cookies,
 /// or headers). Headers are reset here. If the Renderer's Content-Type is not identical to one on the allow list, it is not returned.
-async fn download(req: &Request, ctx: &Context, path: &str) -> Result<Response> {
+async fn download(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
     let mut init = RequestInit::new();
     init.with_method(Method::Get);
     let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-    let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+    // Cached under the Worker's version: a deploy starts empty
+    let Some(version) = worker_version(env) else {
+        return version_missing(path);
+    };
+    let renderer = renderer_with(ctx, &crate::cache::renderer_props(&version, None, None))?;
     let mut renderer_res = renderer.fetch_request(renderer_req).await?;
     let status = renderer_res.status_code();
     let content_type = renderer_res.headers().get("content-type")?.unwrap_or_default();
@@ -4445,7 +4533,7 @@ const RENDERER_MADE_AT: &str = "x-hermet-renderer-made-at";
 
 /// A file that is the same for everyone (`Download::public_file`). Passes the Range (single, without If-Range) to the Renderer and lets the cache slice it.
 /// Headers are reset here. If the Renderer's Content-Type is not identical to one on the `FileKind` allow list, it is not returned.
-async fn public_file(req: &Request, ctx: &Context, path: &str) -> Result<Response> {
+async fn public_file(req: &Request, env: &Env, ctx: &Context, path: &str) -> Result<Response> {
     let headers = req.headers();
     let head = req.method() == Method::Head;
     // Range is used only for a single range, without If-Range, on GET (HEAD answers the whole size)
@@ -4458,7 +4546,11 @@ async fn public_file(req: &Request, ctx: &Context, path: &str) -> Result<Respons
     }
     init.with_headers(renderer_headers);
     let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-    let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+    // Cached under the Worker's version: a deploy starts empty
+    let Some(version) = worker_version(env) else {
+        return version_missing(path);
+    };
+    let renderer = renderer_with(ctx, &crate::cache::renderer_props(&version, None, None))?;
     let mut renderer_res = renderer.fetch_request(renderer_req).await?;
     let status = renderer_res.status_code();
     let sh = renderer_res.headers();
@@ -4808,8 +4900,22 @@ pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Res
         };
         return purge_own_cache(&body).await;
     }
+    // What this call was made with, and what the Gate makes for the response about to be returned
+    // (crate::cache::renderer_props): the two must be the same, or the response would be cached where no later request
+    // looks for it, or where another deploy would find it. A programming error in Hermet, not something a site can
+    // cause; it answers 500 without storing, so it shows at the first request
+    let props = ctx.props::<serde_json::Value>().ok();
+    let version = worker_version(&env);
+    let keyed = |member: Option<&str>, kept: Option<&str>| version.as_deref().is_some_and(|v| crate::cache::renderer_props_match(props.as_ref(), v, member, kept));
+    let not_keyed = || {
+        console_error!("{path}: the Renderer was called with props that do not name this response's cache entry ({props:?}); 500, nothing stored");
+        renderer_typed_response(500, "no-store", "text/plain; charset=utf-8", "Internal Server Error".into(), "")
+    };
     // A file that is the same for everyone. Returns the whole file with 200 (the cache handles Range)
     if let Some((file, params)) = app.find_public_file(&path) {
+        if !keyed(None, None) {
+            return not_keyed();
+        }
         let tags = cache_tag_header(&path, &(file.tags)(&params));
         const PLAIN: &str = "text/plain; charset=utf-8";
         let not_found = || renderer_typed_response(404, &format!("public, max-age={}", file.not_found_ttl), PLAIN, "Not Found".into(), &tags);
@@ -4851,6 +4957,9 @@ pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Res
     }
     // Public text. Chosen together with pages by the same function as the Gate (find_get)
     if let Some((download, params)) = app.find_download(&path) {
+        if !keyed(None, None) {
+            return not_keyed();
+        }
         let tags = cache_tag_header(&path, &(download.tags)(&params));
         const PLAIN: &str = "text/plain; charset=utf-8";
         return match (download.load)(app.shared(&env), params).await {
@@ -4868,7 +4977,7 @@ pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Res
     // Renderer per member type: look up the name the Gate put in ctx.props among this page's only_for.
     // If not found, do not render (the Gate has already checked, so only a programming error lands here)
     let member = if page.body.per_member {
-        let name = ctx.props::<serde_json::Value>().ok().and_then(|p| p.get("member")?.as_str().map(str::to_string));
+        let name = props.as_ref().and_then(|p| p.get("member")?.as_str().map(str::to_string));
         let found = name.as_deref().and_then(|n| page.only_for.as_ref()?.iter().copied().find(|m| m.name() == n));
         let Some(found) = found else {
             console_error!("{path}: a per_member page did not receive an allowed member type ({name:?})");
@@ -4878,6 +4987,9 @@ pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Res
     } else {
         None
     };
+    if !keyed(member.map(|m| m.name()), page.kept_key(app.generated.html_key).as_deref()) {
+        return not_keyed();
+    }
     let tags = cache_tag_header(&path, &(page.tags)(&params));
     let canonical = page.canonical_url(app.generated.public_origin, &path, &params);
     match (page.body.load)(app.shared(&env), params, member).await {
@@ -4962,7 +5074,7 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
 mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[] };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "" };
 
     struct LoginDoc;
     impl crate::Islands for LoginDoc {}
@@ -5032,6 +5144,80 @@ mod tests {
     fn a_login_flow_without_a_part_stops() {
         let flow = EmailLogin::new(crate::D1::binding("DB"), crate::Email::binding("MAIL")).from_var("LOGIN_FROM").message(|code| crate::LoginMessage::new("Your code", code.digits().to_string())).member(login_member);
         let _ = App::new(&GENERATED).email_login(flow.ask(login_page("/login"), ask_refused).code(login_page("/login/code"), code_refused));
+    }
+
+    /// `Page::keep_across_deploys` (Issue #165): the page is cached under the build's value, its own version and its
+    /// two lengths of time; a page that did not choose it, or a build without the value, ends at the deploy.
+    #[test]
+    fn a_kept_page_is_cached_under_what_its_html_was_made_of() {
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let page = || Page::at("/articles/{id}", login_load).cache(Cache::Ttl(3600));
+        assert_eq!(page().keep_across_deploys(2).kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.2.3600.60"));
+        // Written before or after the other settings of the page: the same entry
+        assert_eq!(page().not_found_ttl(10).keep_across_deploys(2).kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.2.3600.10"));
+        assert_eq!(page().keep_across_deploys(2).not_found_ttl(10).kept_key(KEY), page().not_found_ttl(10).keep_across_deploys(2).kept_key(KEY));
+        // Not chosen: the page ends at the deploy (the Gate names the Worker's version)
+        assert_eq!(page().kept_key(KEY), None);
+        // No value from the build (a check of the code alone): nothing to tell two builds apart by, so the same
+        assert_eq!(page().keep_across_deploys(2).kept_key(""), None);
+        // The manifest takes it, with what runs in the Gate before the Renderer (redirect_with) and a canonical URL
+        let app = App::new(&GENERATED).page(page().keep_across_deploys(1).redirect_with(|_, _| Go::Stay).canonical(|_| None).tags(|_| vec!["articles".into()]));
+        assert_eq!(app.pages[0].kept, Some(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "page /account cannot be kept across deploys: it has only_for (access is restricted)")]
+    fn a_kept_page_with_only_for_stops() {
+        const MEMBER: Member = Member::new("member");
+        // only_for written after the choice is seen too: the manifest checks the page as it arrives
+        let _ = App::new(&GENERATED).page(Page::at("/account", login_load).cache(Cache::Ttl(60)).keep_across_deploys(1).only_for([MEMBER]));
+    }
+
+    #[test]
+    #[should_panic(expected = "page /about cannot be kept across deploys: it is cached with .until_deploy(), which ends at the deploy")]
+    fn a_kept_page_with_until_deploy_stops() {
+        let _ = App::new(&GENERATED).page(Page::at("/about", login_load).until_deploy().keep_across_deploys(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "page /now cannot be kept across deploys: it is cached with Cache::None, so nothing of it is kept")]
+    fn a_kept_page_with_no_cache_stops() {
+        let _ = App::new(&GENERATED).page(Page::at("/now", login_load).cache(Cache::None).keep_across_deploys(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "page /terms cannot be kept across deploys: it is generated at build time")]
+    fn a_kept_page_generated_at_build_time_stops() {
+        let _ = App::new(&GENERATED).page(Page::at("/terms", login_load).prerender().keep_across_deploys(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "page /articles/{id} cannot be kept across deploys: it has 1 Server Island(s) (in the page or in its layout)")]
+    fn a_kept_page_with_a_server_island_stops() {
+        struct Part;
+        impl crate::Islands for Part {}
+        impl crate::EmbeddableTemplate for Part {}
+        impl crate::Template for Part {
+            fn __hermet_render(&self, _out: &mut String) {}
+        }
+        // A whole document whose template wires one Server Island
+        struct WithIsland;
+        impl crate::Islands for WithIsland {
+            const PLACEHOLDER_NAMES: &'static [&'static str] = &["cart"];
+            fn wire(islands: &mut IslandRegistry) {
+                islands.add("cart", |_deps, _session, _params| async { Ok(Part) });
+            }
+        }
+        impl crate::DocumentTemplate for WithIsland {}
+        impl crate::Template for WithIsland {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<!doctype html><html><head></head><body><div data-island=\"cart\"></div></body></html>");
+            }
+        }
+        async fn load() -> crate::Result<WithIsland> {
+            Ok(WithIsland)
+        }
+        let _ = App::new(&GENERATED).page(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).keep_across_deploys(1));
     }
 
     /// A page's canonical URL: the public origin and the path, unless the page is members-only or names its own.

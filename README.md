@@ -358,7 +358,7 @@ Files served by Static Assets (images and fonts in `static/`, Client Island JS, 
 |---|---|---|
 | Called by | Requests from browsers (except what Static Assets serves directly) | Only the Gate, through `ctx.exports`. No public URL reaches it |
 | Cache | Off: runs every time | On: on a HIT its code does not run |
-| Receives | Cookies, the session, the query string, form and API input | The path only: the Gate rebuilds the request without the query, cookies or headers. For a page with HTML per member type, also the member type name (`ctx.props`); for a file that is the same for everyone (`Download::public_file`), a single `Range` |
+| Receives | Cookies, the session, the query string, form and API input | The path only: the Gate rebuilds the request without the query, cookies or headers. In the props of the call (`ctx.props`), what the response is cached under: the Worker's version (for a page kept across deploys, what its HTML was made of in place of it), and for a page with HTML per member type the member type name; for a file that is the same for everyone (`Download::public_file`), a single `Range` |
 
 **Order within a page response.** Server Islands start when the Gate requests the page from the Renderer (they do not wait for it). A fragment that finishes early is held until the shared HTML has been sent, then fragments follow in the order they finish. If the Renderer returns anything other than 200, the Gate returns that response and sends no fragments. An Island registered twice on one page is caught by the Gate after the access decision and before the Renderer request or any Island starts (that page returns 500).
 
@@ -534,9 +534,12 @@ If the build produces any JS or CSS (that is, if the site has a `data-island`, a
 |---|---|
 | `.until_deploy()` | The page changes only when you deploy. Only pages whose Load does not take `Shared` (`PageBody::bundled`) can choose this |
 | `.cache(Cache::Ttl(seconds))` | You can state the acceptable staleness in seconds |
+| `.cache(Cache::Ttl(seconds)).keep_across_deploys(version)` | The same, and a deploy that did not change the page should not render it again ([Keeping a page across deploys](#keeping-a-page-across-deploys)) |
 | `.cache(Cache::None)` | No staleness is acceptable (the Renderer entrypoint renders it every time) |
 
-**A new version of the Worker does not reuse what the version before cached.** This holds for every response the Renderer caches (pages, and the text and files of `Download`), whichever of the three is chosen: Cloudflare puts the Worker version in the cache key. So a `Cache::Ttl` page is rendered again at its first request after a deploy, even when its seconds have not passed, and a change to a template shows at once. Files served by Static Assets and a browser's own copy are not part of this. Sharing the cache across versions (`cross_version_cache` in a Wrangler configuration) is not used, and `cloudflare.rs` has no setting for it: it is a setting of the whole Worker, and with it an until-deploy page would outlive the deploy. Leaving it off also keeps cached HTML in step with its build: older HTML can name CSS or JS files that are no longer deployed, and the Gate sends the new build's Content-Security-Policy, which can refuse the older inline styles and scripts.
+**A deploy starts from an empty cache.** This holds for every response the Renderer caches (pages, and the text and files of `Download`), whichever of the three is chosen; the one exception is a page that chose to be kept ([Keeping a page across deploys](#keeping-a-page-across-deploys)). So a `Cache::Ttl` page is rendered again at its first request after a deploy, even when its seconds have not passed, and a change to a template shows at once. Files served by Static Assets and a browser's own copy are not part of this.
+
+How Hermet does it: Cloudflare keeps a response of the Renderer under the path and the props of the call (`ctx.props`). The Worker's cache is shared by its versions (`cross_version_cache`, which Hermet writes into every mode's configuration; `cloudflare.rs` has no setting for it), and the Gate names the Worker's version in the props of each call, so two versions never read each other's entries. The version comes from a binding Hermet adds to every Worker (`HERMET_WORKER_VERSION`, Cloudflare's version metadata). For a kept page the Gate names what the page's HTML was made of in place of the version. The Renderer works out the same props for the response it is about to return and answers 500, without storing, when a call arrived with any other: nothing is cached under props Hermet did not choose. Without the version in the key, cached HTML would outlive its build: older HTML can name CSS or JS files that are no longer deployed, and the Gate sends the new build's Content-Security-Policy, which can refuse the older inline styles and scripts.
 
 An until-deploy cache entry is rendered separately in each data center, whenever the first request arrives there. If Load could read a database, each data center could keep different content until the next deploy, so writing `.until_deploy()` on a page whose Load takes `Shared` is a compile error. Data that ships with the deploy is read directly, from Rust constants or `include_str!`.
 
@@ -544,6 +547,40 @@ An until-deploy cache entry is rendered separately in each data center, whenever
 pub fn page() -> BundledPageBody { framed(PageBody::bundled(load)) }
 pub async fn load(_params: RouteParams) -> Result<Option<AboutView>> { … }   // does not take Shared
 ```
+
+#### Keeping a page across deploys
+
+A site with many pages made from data (articles, statutes, a catalog) renders each of them again after every deploy, in every data center, even when the deploy did not touch them (a fix to a form's handler, a change to the configuration). Such a page can keep its cached HTML across deploys:
+
+```rust
+// The number is the page's version, which the site raises when the older HTML must not be shown any longer
+.page(Page::at("/articles/{id}", pages::article::load).cache(Cache::Ttl(86_400)).keep_across_deploys(1))
+```
+
+An entry made before a deploy is used after it when all of these hold:
+
+- **The page chose it.** Nothing changes for a page that did not.
+- **The new build is the same in what the page's HTML depends on**: the files the site serves (`static/`, `public/`, the JS and CSS in `/assets/`), its Content-Security-Policy, its templates (every HTML file under `src/`), its public origin, and the version of Hermet. The build makes one value from them, and the page is cached under it: a deploy that changes a `<style>`, a Client Island's JS, a file in `static/` or a template renders the page again. It is one value for the whole site, so a change to CSS that the page does not use ends its entry too (which page uses which file is not followed).
+- **The page's version is the same.** The build does not see what the site's Rust does, so this part is the site's (the table below).
+- **The page's seconds are the same** (`Cache::Ttl`, and `not_found_ttl`). After a deploy that changes one hour to five minutes, the entries made under the hour are not used.
+- **The seconds have not passed, and nothing purged the entry.** `Purge` removes an entry whichever deploy made it.
+
+| The deploy changes | The page's version |
+|---|---|
+| The Rust that renders the page (`load`, the view, a function they call), so that its HTML changes | Raise it |
+| Where the page's data comes from (another table, another database) | Raise it |
+| A dependency whose output is in the HTML (a Markdown converter) | Raise it |
+| The page's tags (`.tags`) or its canonical URL (`.canonical`): the older entry carries the older ones | Raise it |
+| A form's handler, an API, a scheduled job, another page | Leave it |
+| A template, the CSS, a Client Island's JS, a file in `static/` or `public/`, the public origin, the version of Hermet | Leave it: Hermet sees these |
+
+**The seconds still decide how long an entry is used.** They count from the time the page was rendered, and a deploy neither extends nor shortens them: what the choice removes is the deploy as a second reason for an entry to end. With `Cache::Ttl` of one month and deploys in weeks 1, 2 and 5, an entry made on day 0 is used through the first two deploys and ends after a month; the entry made then is used through the third. So the seconds are, as before, how old a page may be shown. Each entry counts from its own render, so entries end at different times per page and per data center. To show changed data at once, purge the page, as without this choice.
+
+**Which pages can choose it.** A public page without Server Islands (in the page or in its layout) that is cached with `.cache(Cache::Ttl(seconds))`. Older HTML holds the placeholders of its own build, and the Gate runs the Islands of the new one; keeping the two in step needs rules of its own, so this version leaves such pages out. Passing a page with a Server Island, with `only_for`, with `.until_deploy()` or `Cache::None`, or one generated at build time to the manifest stops the Worker at startup with the reason (and the build of a site with static generation, whose render program walks the manifest).
+
+A kept page's `load` and its templates run in the new build only when the page is rendered again. What must change at the deploy itself is not for a kept page.
+
+Tested in `examples/keep-checks`: on `hermet dev` in CI (`tests/local.cjs`), and on Cloudflare by deploying the site several times, each deploy changing one thing (`tests/deploys.cjs`, run by hand with a token).
 
 A shared layout (header, footer) is a component of your site, not a Hermet mechanism. Load returns only its own view, and a function of yours puts it in the layout with `.layout(layout)`. That function returns a whole document (the layout's template has `<head>…</head>` and then `<body>`): `.layout()` closes the page, so the `PageBody` it gives (`PageBody<Closed>`, written `PageBody`) is the page as it will be served. The layout's own Islands (the header) are written in the layout's template declaration, so every page put in it gets them.
 
@@ -2264,6 +2301,7 @@ The build fails on mistakes like these:
 - A value in `form_redirects` that is not an HTTPS origin
 - In `public/`: a kind that is not allowed (HTML, JS, CSS, a file without an extension), an uppercase extension, a symbolic link, a file under `assets/`, `static/` or `__hermet/`, a path starting with `_worker.js`, more than 30 files
 - A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
+- A binding or var named `HERMET_WORKER_VERSION`: it is the binding Hermet adds to every Worker (the Worker reads its version from it). `hermet secret put` refuses the name too, and so does `hermet dev` for a line of `.dev.vars`
 - With Client Island bundling enabled (`experimental-island-bundle`): a Client Island that does not parse as an ES module, `import`/`export` declarations, `import.meta`, or a leading `#!` line
 
 The following mistakes stop the Worker when the manifest is built. (If, like the shop, the entrypoint builds `manifest::app()` on every request, every request returns 500 and the reason is logged.)
@@ -2275,6 +2313,7 @@ The following mistakes stop the Worker when the manifest is built. (If, like the
 - A route at the URL of a file in `public/`
 - `.prerender()` or `.prerender_each(…)` on a page with a Server Island, `only_for`, or `redirect_with`
 - `.prerender()` on a path with a `{param}` (it needs the list of `.prerender_each(paths)`)
+- `.keep_across_deploys(version)` on a page with a Server Island or `only_for`, on a page that is not cached with `Cache::Ttl` (`.until_deploy()`, `Cache::None`), or on one generated at build time
 
 The following mistake is caught neither by the build nor by the manifest and fails only at run time:
 
@@ -2430,6 +2469,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | `examples/search` | A render package of its own with JavaScript: a search box that is a Client Island of the render package, and the search index, a module the render program makes from the pages (`hermet::built_modules`); the site declares a Service Worker, so the search works offline | `render/src/components/search.html`, `render/src/main.rs`, `content/` | `tests/search.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
 | `examples/offline` | The site's Service Worker (`Config::service_worker`): generated pages open offline with an external font, images and a Client Island loaded later; a failed installation keeps the version before; a new version waits for open tabs; another scope and `ServiceWorker::removed()` remove the earlier registration | `cloudflare.rs`, `src/pages/doc.rs`, `src/components/note.html` | `tests/offline.cjs` (Chromium, on `hermet dev`; six deploys) | CI, manual and PR; local |
 | `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
+| `examples/keep-checks` | Pages kept across deploys (`Page::keep_across_deploys`): which cached responses a deploy ends and which it keeps, and `Purge::Page` on a kept page | `src/lib.rs` | `tests/local.cjs` (on `hermet dev`: every cached response under the key the Gate names, the purge); `tests/deploys.cjs` (deploys the site six times to Cloudflare, each deploy changing one thing: Rust alone, the page's version, its seconds, a served file) | CI, manual and PR (`local.cjs`); on Cloudflare by hand (`deploys.cjs`) |
 
 ### Local vs. production
 
@@ -2699,7 +2739,7 @@ Run `hermet deploy` (above) in the site's folder (where `cloudflare.rs` is). Whe
 
 A browser that received HTML just before a deploy may request the JS right after it; the new version does not have that JS, so the request can return 404. Only that page's Client Islands stop working (forms still work), and reloading the page fixes it. A site with a [Service Worker](#offline-pages-a-service-worker) does not have this for its generated pages: the tab keeps the files of the version it was opened under. Otherwise Hermet has no mechanism to prevent it. Whether the previous version's JS remains available for a while after the next deploy has not been verified yet.
 
-Hermet writes the settings it needs into every mode's configuration: the cache disabled for the Gate and enabled for the Renderer, `main`, and (with public files) `.hermet/public`. A mode's function returns the rest of its configuration (Worker name, compatibility date, storage, vars, cron); nothing is inherited between modes, so what modes share is ordinary Rust (a function that more than one mode calls).
+Hermet writes the settings it needs into every mode's configuration: the cache disabled for the Gate and enabled for the Renderer and shared by the Worker's versions (`cross_version_cache`), the binding the Worker reads its version from (`HERMET_WORKER_VERSION`; see [the cache and deploys](#keeping-a-page-across-deploys)), `main`, and (with public files) `.hermet/public`. A mode's function returns the rest of its configuration (Worker name, compatibility date, storage, vars, cron); nothing is inherited between modes, so what modes share is ordinary Rust (a function that more than one mode calls).
 
 ## Repository layout
 
@@ -2719,6 +2759,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/login` | Logging in with a one-time code sent by email, with no password stored (`EmailLogin`), and a page for members only |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
+| `examples/keep-checks` | Test site for pages kept across deploys (`tests/local.cjs`; `tests/deploys.cjs` deploys it to check them on Cloudflare) |
 | `examples/client-loading` | Test site for how a Client Island's JS reaches the browser (`tests/loading.cjs`; never deployed) |
 | `examples/offline` | Test site for the site's Service Worker (`tests/offline.cjs`; deployed only to check it on Cloudflare) |
 | `examples/search` | Test site for a render package of its own with JavaScript: a Client Island and a module made at build time (`tests/search.cjs`; never deployed) |

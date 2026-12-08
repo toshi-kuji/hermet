@@ -65,6 +65,7 @@ pub fn rust_config_diagnostic(mut d: Diagnostic) -> Diagnostic {
         "wrangler.gate_cache_enabled" => "config.gate_cache_enabled",
         "wrangler.renderer_cache_disabled" => "config.renderer_cache_disabled",
         "wrangler.cross_version_cache" => "config.cross_version_cache",
+        "wrangler.version_binding" => "config.version_binding",
         "wrangler.compatibility_date_old" => "config.compatibility_date_old",
         "wrangler.compatibility_date_missing" => "config.compatibility_date_missing",
         "wrangler.disable_ctx_exports" => "config.disable_ctx_exports",
@@ -195,7 +196,7 @@ pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, t
 pub const CHECK_ONLY_ENV: &str = "HERMET_CHECK_ONLY";
 
 /// What `hermet::generated!()` reads when the site's own checks found problems and only its code is checked.
-const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[] }";
+const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: \"\" }";
 
 /// The build script under [`CHECK_ONLY_ENV`]: writes `hermet_gen.rs` and the constants of the bindings, and nothing else.
 /// The mode being compiled may have no problem itself (the command lists every mode, and the compiler takes one): then
@@ -1204,6 +1205,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // the URL of the JS (which is in `assets`, as every Client Island's loaded with the page)
     #[cfg_attr(feature = "experimental-island-bundle", allow(unused_mut))]
     let mut for_elements: Vec<(Vec<String>, String)> = Vec::new();
+    // Every template as it is written (the path under src/ and the hash of the file), for `html_key`
+    let mut template_hashes: Vec<(String, [u8; 32])> = Vec::new();
     for file in &files {
         let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
         // The folder gives the role (2026-11-25, D11): src/pages/ holds pages and their parts, src/components/ everything else
@@ -1230,6 +1233,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                 continue;
             }
         };
+        template_hashes.push((in_src.clone(), sha256(src.as_bytes())));
         if let Err(e) = check_comments(&src) {
             problems.push(Diagnostic::new("html.comment", rel(file), e.msg.to_string()).line(e.line));
             continue;
@@ -1603,12 +1607,49 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // A render package of its own has no public folder to write them to (it is built for the build machine, and does
     // not know the site's folder): its render program carries them and writes them with the pages (Issue #125)
     let carried: Vec<String> = if carries_files { files.iter().map(|(path, body)| format!("({path:?}, {body:?})")).collect() } else { Vec::new() };
+    // What the HTML of a page depends on outside the page's own Rust (see `html_key`): the files the site serves are the
+    // ones in static/ (the URL has the hash of the contents), in public/, and the JS and CSS written to /assets/
+    let served = statics
+        .iter()
+        .map(|f| (f.url.clone(), sha256(&f.bytes)))
+        .chain(fixed.iter().map(|f| (f.url.clone(), sha256(&f.bytes))))
+        .chain(files.iter().map(|(path, body)| (path.clone(), sha256(body.as_bytes()))))
+        .collect();
+    let html_key = html_key(&head, &csp, public_origin.as_deref(), served, template_hashes);
     let code = format!(
-        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}] }}",
+        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?} }}",
         page_scripts.join(", "),
         carried.join(", ")
     );
     Ok((code, files))
+}
+
+/// One value for everything a page's HTML depends on outside the page's own Rust: the first 128 bits of the SHA-256 (32
+/// hex characters) of
+/// - what Hermet writes at `{hermet:head}` (the inline CSS and JS, the tags of the JS and CSS files),
+/// - the Content-Security-Policy the Gate sends with the page,
+/// - the site's public origin (the page's `rel="canonical"` is written with it),
+/// - every file the site serves, as (URL, hash of the contents): `static/`, `public/`, and the JS and CSS in `/assets/`,
+/// - every template under `src/`, as (path, hash of the file),
+/// - the version of Hermet, whose Gate finishes the HTML the Renderer returned.
+///
+/// A page that chose to be kept across deploys (`Page::keep_across_deploys`) is cached under this value. Two builds with
+/// the same value serve the same files under the same policy from the same templates, so the HTML one of them rendered
+/// names nothing the other does not serve; a build that changes any of them has another value, and renders the page
+/// again. It is one value for the site: which page uses which file is not followed, so a change to CSS that a page does
+/// not use ends its entry too. What it does not see is the site's Rust, and what a dependency writes: for those the page
+/// carries a version of its own, which the site raises.
+fn html_key(head: &str, csp: &str, public_origin: Option<&str>, mut served: Vec<(String, [u8; 32])>, mut templates: Vec<(String, [u8; 32])>) -> String {
+    served.sort();
+    templates.sort();
+    // One line per part, each value a hash or a quoted text, so that no part can be read as another
+    let mut text = format!("hermet {}\nhead {}\ncsp {}\norigin {:?}\n", env!("CARGO_PKG_VERSION"), hex(&sha256(head.as_bytes())), hex(&sha256(csp.as_bytes())), public_origin);
+    for (kind, list) in [("file", &served), ("template", &templates)] {
+        for (name, hash) in list {
+            text.push_str(&format!("{kind} {name:?} {}\n", hex(hash)));
+        }
+    }
+    hex(&sha256(text.as_bytes())[..16])
 }
 
 /// Where a site's ES modules are, relative to the site's folder (Issue #53).
@@ -2322,9 +2363,14 @@ fn check_wrangler_table(table: &toml::Table) -> Vec<Diagnostic> {
     if flag(&["exports", "Renderer", "cache", "enabled"]) != Some(true) {
         problems.push(w("wrangler.renderer_cache_disabled", "exports.Renderer.cache.enabled", "the Renderer cache is not enabled ([exports.Renderer.cache] enabled = true)".to_string()));
     }
-    // A non-boolean form (such as the string "true") is also stopped, as an attempt to use it
-    if lookup(table, &["cache", "cross_version_cache"]).is_some_and(|v| v.as_bool() != Some(false)) {
-        problems.push(w("wrangler.cross_version_cache", "cache.cross_version_cache", "cross_version_cache must not be used".to_string()));
+    // The cache is shared by the Worker's versions, and the Gate names the version (or, for a page kept across deploys,
+    // what the page was made of) in the props it calls the Renderer with. The two go together: without the binding the
+    // Gate has no version to name, and it answers 500 and caches nothing
+    if flag(&["cache", "cross_version_cache"]) != Some(true) {
+        problems.push(w("wrangler.cross_version_cache", "cache.cross_version_cache", "[cache] cross_version_cache = true is missing".to_string()));
+    }
+    if lookup(table, &["version_metadata", "binding"]).and_then(|v| v.as_str()) != Some(hermet_config::WORKER_VERSION_BINDING) {
+        problems.push(w("wrangler.version_binding", "version_metadata.binding", format!("the binding of the Worker's version is missing ([version_metadata] binding = \"{}\")", hermet_config::WORKER_VERSION_BINDING)));
     }
     match lookup(table, &["compatibility_date"]).map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())) {
         // The date from which ctx.exports is enabled by default. YYYY-MM-DD, so it can be compared as a string
@@ -2426,7 +2472,7 @@ mod tests {
         assert!(counter.starts_with("/assets/islands.") && counter_js.contains(COUNTER), "{js:?}");
         let words = format!("/assets/words.{}.js", &hex(&sha256(b"export const words = [];"))[..16]);
         assert_eq!(js.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), [counter.as_str(), words.as_str()]);
-        assert!(code.ends_with(&format!("files: &[({counter:?}, {counter_js:?}), ({words:?}, \"export const words = [];\")] }}")), "{code}");
+        assert!(code.contains(&format!("files: &[({counter:?}, {counter_js:?}), ({words:?}, \"export const words = [];\")], html_key: ")), "{code}");
         assert!(code.contains(&format!("<script type=\\\"importmap\\\">{{\\\"imports\\\":{{\\\"words\\\":\\\"{words}\\\"}}")) && code.contains(&format!("<script type=\\\"module\\\" src=\\\"{counter}\\\"")), "{code}");
         fs::remove_file(d.join("src/components/Counter.html")).unwrap();
         fs::remove_dir_all(d.join("src/modules")).unwrap();
@@ -2597,6 +2643,7 @@ name = "x"
 compatibility_date = "2026-11-13" # comment
 [cache]
 enabled = true
+cross_version_cache = true
 [exports.default]
 type = "worker"
   [exports.default.cache]
@@ -2605,11 +2652,15 @@ type = "worker"
 type = "worker"
   [exports.Renderer.cache]
   enabled = true
+[version_metadata]
+binding = "HERMET_WORKER_VERSION"
 "#;
 
     #[test]
     fn accepts_plan_config() {
         assert_eq!(check_wrangler(GOOD), Vec::<String>::new());
+        // The configuration writes the binding under the name the runtime reads it by
+        assert_eq!(hermet_config::WORKER_VERSION_BINDING, hermet_syntax::WORKER_VERSION_BINDING);
     }
 
     #[test]
@@ -2620,7 +2671,19 @@ type = "worker"
         assert!(check_wrangler(&old)[0].contains("too old"));
         let no_renderer = GOOD.replace("[exports.Renderer.cache]", "[exports.Other.cache]");
         assert!(check_wrangler(&no_renderer)[0].contains("Renderer"));
-        assert_eq!(check_wrangler("").len(), 4);
+        assert_eq!(check_wrangler("").len(), 6);
+        // The shared cache and the binding of the Worker's version: each is needed, in its exact form
+        for (changed, said) in [
+            (GOOD.replace("cross_version_cache = true\n", ""), "cross_version_cache = true is missing"),
+            (GOOD.replace("cross_version_cache = true", "cross_version_cache = false"), "cross_version_cache = true is missing"),
+            (GOOD.replace("cross_version_cache = true", "cross_version_cache = \"true\""), "cross_version_cache = true is missing"),
+            (GOOD.replace("[version_metadata]\nbinding = \"HERMET_WORKER_VERSION\"\n", ""), "the binding of the Worker's version is missing"),
+            (GOOD.replace("HERMET_WORKER_VERSION", "VERSION"), "the binding of the Worker's version is missing"),
+        ] {
+            assert_ne!(changed, GOOD, "not replaced");
+            let problems = check_wrangler(&changed);
+            assert!(problems.len() == 1 && problems[0].contains(said), "{problems:?}");
+        }
         // Boolean items refuse quoted values (TOML strings), single or double quotes
         for quoted in ["'true'", "\"true\""] {
             let s = GOOD.replacen("[cache]\nenabled = true", &format!("[cache]\nenabled = {quoted}"), 1);
@@ -3319,9 +3382,9 @@ type = "worker"
         assert!(code.contains(&format!("style-src 'self' 'sha256-{shadow}';")), "{code}");
         assert!(inline.contains(&format!("'sha256-{integrity}'")) && !code.contains(&format!("'sha256-{integrity}'")), "{code}");
         // A Worker site's build writes the file; a render package carries it, with its JS
-        assert!(code.ends_with("files: &[] }"), "{code}");
+        assert!(code.contains("files: &[], html_key: "), "{code}");
         let (carried, _, _) = parts(Site::Static);
-        assert!(carried.ends_with(&format!("files: &[({path:?}, {css:?})] }}")), "{carried}");
+        assert!(carried.contains(&format!("files: &[({path:?}, {css:?})], html_key: ")), "{carried}");
         // An unknown value stops the build, with or without CSS
         cargo("css = \"file\"");
         let codes = |site: Site| try_generate_parts(&root, site, ConfigSource::Unavailable).err().unwrap_or_default().into_iter().map(|d| (d.code, d.message)).collect::<Vec<_>>();
@@ -3469,6 +3532,59 @@ type = "worker"
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// `html_key` (Issue #165): one value for what a page's HTML depends on outside the page's own Rust. It is the same
+    /// for two builds of the same site and for a build that changes only Rust, and another when a template, a `<style>`,
+    /// a Client Island's JS, a file in `static/` or in `public/`, or the public origin changes.
+    #[test]
+    fn html_key_follows_what_a_pages_html_depends_on() {
+        let root = std::env::temp_dir().join(format!("hermet-html-key-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        let key = |code: &str| code.split("html_key: \"").nth(1).and_then(|rest| rest.split('"').next()).unwrap().to_string();
+        put("Cargo.toml", "[package]\nname = \"x\"\n");
+        put("src/lib.rs", "pub fn a() {}\n");
+        put("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p>a</p><x-now></x-now></body></html>");
+        put("src/components/now.html", "<script type=\"module\">customElements.define(\"x-now\", class extends HTMLElement {});\n</script>");
+        put("src/global.css", "p { color: black }\n");
+        put("static/logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>");
+        put("public/robots.txt", "User-agent: *\n");
+        let first = key(&generate(&root));
+        assert!(first.len() == 32 && first.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
+        assert_eq!(key(&generate(&root)), first, "the same site, built again");
+        // Rust alone: the value stays (the page's own version is what the site raises for that)
+        put("src/lib.rs", "pub fn a() { let _ = 1; }\n");
+        assert_eq!(key(&generate(&root)), first, "a change to Rust alone");
+        // Each of these gives another value, and going back gives the first one again
+        for (file, before, after) in [
+            ("src/pages/A.html", "<!doctype html><html><head>{hermet:head}</head><body><p>a</p><x-now></x-now></body></html>", "<!doctype html><html><head>{hermet:head}</head><body><p>b</p><x-now></x-now></body></html>"),
+            ("src/components/now.html", "<script type=\"module\">customElements.define(\"x-now\", class extends HTMLElement {});\n</script>", "<script type=\"module\">customElements.define(\"x-now\", class extends HTMLElement { connectedCallback() {} });\n</script>"),
+            ("src/global.css", "p { color: black }\n", "p { color: navy }\n"),
+            ("static/logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0\"/></svg>"),
+            ("public/robots.txt", "User-agent: *\n", "User-agent: *\nDisallow: /x\n"),
+        ] {
+            put(file, after);
+            assert_ne!(key(&generate(&root)), first, "{file} changed");
+            put(file, before);
+            assert_eq!(key(&generate(&root)), first, "{file} as it was");
+        }
+        // One more file served, with nothing else changed
+        put("public/humans.txt", "x\n");
+        assert_ne!(key(&generate(&root)), first, "a file added to public/");
+        fs::remove_file(root.join("public/humans.txt")).unwrap();
+        // The parts are told apart: the same text as the head or as the policy gives two values, and so do a file and a template of one name
+        let hash = sha256(b"x");
+        assert_ne!(html_key("a", "b", None, Vec::new(), Vec::new()), html_key("b", "a", None, Vec::new(), Vec::new()));
+        assert_ne!(html_key("", "", None, vec![("a".into(), hash)], Vec::new()), html_key("", "", None, Vec::new(), vec![("a".into(), hash)]));
+        assert_ne!(html_key("", "", None, Vec::new(), Vec::new()), html_key("", "", Some("https://example.com"), Vec::new(), Vec::new()));
+        // The order the files were found in does not matter
+        assert_eq!(html_key("", "", None, vec![("a".into(), hash), ("b".into(), hash)], Vec::new()), html_key("", "", None, vec![("b".into(), hash), ("a".into(), hash)], Vec::new()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// for="x-…" without load (Issue #53): the JS is in the head and the policy as every Client Island's, and Generated
     /// lists it with its elements, for the Renderer and the Gate to match against a page's HTML
     #[cfg(not(feature = "experimental-island-bundle"))]
@@ -3488,12 +3604,12 @@ type = "worker"
         put("src/components/chart.html", &format!("<script type=\"module\">{chart}</script>"));
         // Without for: nothing listed, and the head and policy a site got before
         let before = generate(&root);
-        assert!(before.contains("page_scripts: &[], files: &[] }"), "{before}");
+        assert!(before.contains("page_scripts: &[], files: &[], html_key: "), "{before}");
         put("src/components/chart.html", &format!("<script type=\"module\" for=\"x-chart x-chart-legend\">{chart}</script>"));
         let code = generate(&root);
         let (hash, integrity) = (hex(&sha256(chart.as_bytes()))[..16].to_string(), base64(&sha256(chart.as_bytes())));
-        let listed = format!("page_scripts: &[::hermet::ElementScript {{ elements: &[\"x-chart\", \"x-chart-legend\"], src: \"/assets/chart.{hash}.js\", integrity: \"{integrity}\" }}], files: &[] }}");
-        assert!(code.ends_with(&listed), "{code}");
+        let listed = format!("page_scripts: &[::hermet::ElementScript {{ elements: &[\"x-chart\", \"x-chart-legend\"], src: \"/assets/chart.{hash}.js\", integrity: \"{integrity}\" }}], files: &[], html_key: ");
+        assert!(code.contains(&listed), "{code}");
         // The head and the policy are the ones from before: every page may get the script, so the policy allows it on all
         let upto = |code: &str| code.split(", page_scripts: ").next().unwrap().to_string();
         assert_eq!(upto(&code), upto(&before));

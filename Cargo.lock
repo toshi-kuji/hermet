@@ -281,6 +281,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-keep-checks"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "worker",
+]
+
+[[package]]
 name = "hermet-knowledge-base"
 version = "0.0.0"
 dependencies = [
