@@ -3,7 +3,8 @@
 #   hermet build && sh ../../scripts/with-hermet-dev.sh 8791 / default python3 tests/refused.py
 # (python3 tests/refused.py [base URL]; default http://127.0.0.1:8791). The form stores nothing, so this writes nothing.
 #  1. A name of spaces: 422 with the contact page itself (private, no-store, the site's CSP), the same <head> as the
-#     page's GET; the note, the reason under the name, the name field marked invalid, the message kept
+#     page's GET; the note, the reason under the name, the name field marked invalid and naming its hint and its reason,
+#     the message kept. Both fields empty: a reason under each
 #  2. What was typed comes back as text: markup and quotes in the name and the message are escaped
 #  3. A message over the limit: 422, the reason under the message, every character kept
 #  4. An accepted input: 303 to /thanks. From another site: 403, whatever the input
@@ -34,7 +35,9 @@ def field(page, pattern):
     return None if m is None else html.unescape(m.group(1))
 
 s, h, get = req("/")
-check("the contact page: 200, the empty form", s == 200 and 'name="name" value=""' in get and "Not sent yet" not in get, f"{s}")
+check("the contact page: 200, the empty form; each field names its hint and no reason",
+      s == 200 and 'name="name" value=""' in get and "Not sent yet" not in get and 'aria-describedby="name-hint"' in get and 'aria-describedby="message-hint"' in get
+      and '<p class="field-hint" id="name-hint">' in get and 'class="field-error"' not in get, f"{s}")
 
 # 1. A name of spaces (the browser's required lets it through)
 s, h, page = req("/", {"name": "   ", "message": "Hello\nsecond line"})
@@ -43,8 +46,14 @@ check("a name of spaces: 422 with a page, private and no-store, with the site's 
 check("the page is the contact page: the same <head> as its GET, a whole document", head_of(page) == head_of(get) and page.rstrip().endswith("</html>"), "")
 check("the note, and the reason under the name", 'role="alert"' in page and "Not sent yet" in page and '<p class="field-error" id="name-error">Enter your name' in page, "")
 check("the name field is marked invalid and names its reason; the message is not marked",
-      re.search(r'<input id="name"[^>]*aria-invalid="true"[^>]*aria-describedby="name-error"', page) is not None and re.search(r'<textarea id="message"[^>]*aria-invalid="false"', page) is not None, "")
+      re.search(r'<input id="name"[^>]*aria-invalid="true"[^>]*aria-describedby="name-hint name-error"', page) is not None
+      and re.search(r'<textarea id="message"[^>]*aria-invalid="false"[^>]*aria-describedby="message-hint"', page) is not None and 'id="message-error"' not in page, "")
 check("the message is kept, both lines", field(page, r"<textarea[^>]*>(.*?)</textarea>") == "Hello\nsecond line", repr(field(page, r"<textarea[^>]*>(.*?)</textarea>")))
+
+s, h, page = req("/", {"name": "   ", "message": "  "})
+check("both fields empty: each has its reason, under its own ID",
+      s == 422 and '<p class="field-error" id="name-error">Enter your name' in page and '<p class="field-error" id="message-error">Enter a message' in page
+      and 'aria-describedby="message-hint message-error"' in page, f"{s}")
 
 # 2. What was typed comes back as text
 name = '"><script>alert(1)</script>'

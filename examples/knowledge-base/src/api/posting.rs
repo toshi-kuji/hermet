@@ -1,6 +1,6 @@
 //! `POST /posts/new`: saves a post, or shows the form again with what was sent and the reasons (stage 2, first half).
 //!
-//! An input that fails the checks is not saved, so the handler answers with the page itself (422, `Reject::Invalid`):
+//! An input with a reason against it is not saved, so the handler answers with the page itself (422, `Reject::Invalid`):
 //! the posting page in the site's layout, the form holding the author's text and the reasons. Nothing is kept anywhere
 //! for it. Only an input that passes becomes a row of `posts`, and then the answer is a 303.
 //!
@@ -15,13 +15,13 @@ use worker::wasm_bindgen::JsValue;
 
 use crate::{
     api::posts::DB,
-    post::{self, Errors, Input, Reason},
+    post::{self, PostInput},
     session::NAME,
 };
 
 /// The posting page again, with the input and why it was not saved
-fn refused(input: Input, errors: Errors) -> Reject {
-    Reject::Invalid(InvalidPage::in_layout(crate::pages::post_new::PostNewView::refused(input, errors), crate::components::layout))
+fn refused(state: hermet::FormState) -> Reject {
+    Reject::Invalid(InvalidPage::in_layout(crate::pages::post_new::PostNewView::of(&state), crate::components::layout))
 }
 
 fn to(path: &str) -> Redirect {
@@ -39,12 +39,15 @@ pub async fn save(deps: Deps, session: Option<Session>, form: FormData) -> Resul
     let session = session.ok_or(Reject::Login)?;
     let author = session.user.id.as_str();
     let name = session.value(NAME).unwrap_or(author);
-    let field = |name: &str| form.get(name).unwrap_or_default();
-    let input = Input::new(field("title"), field("summary"), field("body"), field("tags"));
-    let draft = match post::check(&input) {
-        Ok(draft) => draft,
-        Err(errors) => return Err(refused(input, errors)),
+    // The declared rules (the three texts), then the site's own check of the tags: every reason is shown at once
+    let (input, mut state) = match form.read::<PostInput>()? {
+        Ok(input) => (Some(input), form.state::<PostInput>()),
+        Err(state) => (None, state.worded(post::wording)),
     };
+    if let Some(reason) = post::tags_refused(form.get("tags").unwrap_or_default()) {
+        state.refuse("tags", reason);
+    }
+    let Some(draft) = input.filter(|_| !state.is_refused()).map(PostInput::draft) else { return Err(refused(state)) };
     // The ID is made here so the statements after the insert can ask "did that row go in?" by it
     let id = draft_id()?;
     let db = deps.bindings().d1(DB)?;
@@ -68,9 +71,9 @@ pub async fn save(deps: Deps, session: Option<Session>, form: FormData) -> Resul
     if outcome.saved == 1 {
         return Ok(to("/posts/saved"));
     }
-    // A limit stopped it: the form again, with that reason above it
-    let reason = if outcome.own >= post::OWN_DRAFTS_MAX { Reason::OwnLimit } else { Reason::AllLimit };
-    Err(refused(input, Errors { form: Some(reason), ..Errors::default() }))
+    // A limit stopped it: the form again, with that reason above it (kept under a name that is no field)
+    state.refuse("form", post::limit_message(outcome.own));
+    Err(refused(state))
 }
 
 /// A draft's ID: 53 random bits (a whole number a JS number holds exactly), from Web Crypto

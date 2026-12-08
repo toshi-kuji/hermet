@@ -2,13 +2,14 @@
 //! (`.until_deploy()`). The same view is shown again, with what was sent and the reason, when the handler refuses the
 //! input (422, `contact::receive`).
 
-use crate::contact::Problem;
-
 pub struct HomeView {
     name: String,
     message: String,
     name_invalid: &'static str,
     message_invalid: &'static str,
+    /// The ID of each field's reason when it has one (aria-describedby); empty otherwise
+    name_described_by: String,
+    message_described_by: String,
     /// "Not sent", above the fields, when the input was refused
     notice: hermet::Markup,
     name_error: hermet::Markup,
@@ -19,42 +20,34 @@ hermet::template!(HomeView, "pages/home.html");
 struct Notice;
 hermet::template!(Notice, "pages/home/notice.html");
 
-/// The reason under one field. `id` is what the field's aria-describedby names
+/// The reason under one field. `id` is the ID Hermet gives the reason (`contact-name-error`), which the field's
+/// aria-describedby names
 struct FieldError {
-    id: &'static str,
-    message: &'static str,
+    id: String,
+    message: String,
 }
 hermet::template!(FieldError, "pages/home/error.html");
 
 impl HomeView {
-    /// The page with an empty form
-    pub fn empty() -> Self {
-        Self::with(String::new(), String::new(), None)
-    }
-
-    /// The page with what was sent and why it was refused
-    pub fn refused(name: &str, message: &str, problem: Problem) -> Self {
-        Self::with(name.to_string(), message.to_string(), Some(problem))
-    }
-
-    fn with(name: String, message: String, problem: Option<Problem>) -> Self {
-        use hermet::Markup;
-        let on_name = matches!(problem, Some(Problem::MissingName | Problem::NameTooLong));
-        let on_message = matches!(problem, Some(Problem::MissingMessage | Problem::MessageTooLong));
-        let reason = problem.map(Problem::message).unwrap_or_default();
+    /// The page with the form as `state` has it: empty for `Contact::blank()`, or with what was sent and the reasons
+    pub fn of(state: &hermet::FormState) -> Self {
+        let error = |id, message| FieldError { id, message };
         HomeView {
-            name,
-            message,
-            name_invalid: if on_name { "true" } else { "false" },
-            message_invalid: if on_message { "true" } else { "false" },
-            notice: Markup::each(problem.map(|_| Notice)),
-            name_error: Markup::each(on_name.then_some(FieldError { id: "name-error", message: reason })),
-            message_error: Markup::each(on_message.then_some(FieldError { id: "message-error", message: reason })),
+            name: state.value("name"),
+            message: state.value("message"),
+            name_invalid: state.invalid("name"),
+            message_invalid: state.invalid("message"),
+            name_described_by: state.described_by("name", ""),
+            message_described_by: state.described_by("message", ""),
+            notice: hermet::Markup::each(state.is_refused().then_some(Notice)),
+            name_error: state.error("name", error),
+            message_error: state.error("message", error),
         }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 pub async fn load() -> hermet::Result<HomeView> {
-    Ok(HomeView::empty())
+    use hermet::FormInput;
+    Ok(HomeView::of(&crate::contact::Contact::blank()))
 }

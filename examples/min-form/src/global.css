@@ -88,7 +88,9 @@ h2 { margin: 0 0 8px; font: 400 24px/32px var(--md-font); letter-spacing: 0; } /
 
 /* The form shown again when the server refuses the input (422): a note above the fields, the reason under its field */
 .notice { border: 1px solid #b3261e; border-left-width: 4px; border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; }
-.field-error { color: #b3261e; margin: -8px 0 16px; font-size: 0.92rem; }
+/* Under a field: the hint that is always there, then the reason when the input was refused (aria-describedby names both) */
+.field-hint { margin: -20px 0 16px; padding: 0 16px; color: var(--md-on-surface-variant); font-size: 12px; line-height: 16px; letter-spacing: 0.4px; }
+.field-error { color: #b3261e; margin: -8px 0 16px; padding: 0 16px; font-size: 0.92rem; }
 @media (prefers-color-scheme: dark) {
   .notice { border-color: #f2b8b5; }
   .field-error { color: #f2b8b5; }

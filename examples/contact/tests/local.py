@@ -40,7 +40,7 @@ check("accepted: one email kept", len(kept) == 1, f"{len(kept)}")
 m = kept[0] if kept else {}
 check("the email: from and to are the configured addresses", m.get("from") == {"email": "contact@example.com"} and m.get("to") == [{"email": "owner@example.com"}], f"{m.get('from')} {m.get('to')}")
 check("the email: the subject is the site's own", m.get("subject") == "New message from the contact form", f"{m.get('subject')!r}")
-check("the email: the visitor's text is in the body, the name on one line", m.get("text") == "Name: Ada  Bcc: someone@example.com\n\nHello\nsecond line\n" and "html" not in m and "cc" not in m and "bcc" not in m, f"{m.get('text')!r}")
+check("the email: the visitor's text is in the body, the name on one line", m.get("text") == "Name: Ada Bcc: someone@example.com\n\nHello\nsecond line\n" and "html" not in m and "cc" not in m and "bcc" not in m, f"{m.get('text')!r}")
 check("the email: marked as not sent", m.get("sent") is False and m.get("binding") == "MAIL")
 
 # 2. An input that is not accepted uses nothing

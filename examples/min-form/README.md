@@ -34,10 +34,12 @@ The JS is a public file (`.hermet/public/assets/contact_form.<hash>.js`), allowe
 ## What happens on a POST
 
 1. Hermet checks that the POST comes from this site (its Origin) before the handler runs.
-2. `contact::receive` checks the fields: both are required (spaces alone count as empty), the name is at most 100
+2. `contact::receive` reads the fields into `contact::ContactInput`, whose rules Hermet checks
+   (`#[derive(hermet::FormInput)]`): both are required (spaces alone count as empty), the name is at most 100
    characters and the message at most 2000. The browser enforces the same through the form's HTML; input that gets past
    it is not accepted: the handler answers with the contact page itself, status 422, the fields holding what was sent and
-   the reason under the field it is about (`Reject::Invalid`; `ContactFormView::refused`). Nothing was saved, so
+   the reason under each field it is about (`Reject::Invalid`; `ContactFormView::of` builds the form from the
+   `hermet::FormState`, and `components/field_error.html` is the site's one component for a reason). Nothing was saved, so
    there is nothing a reload could send twice, and the response is `private, no-store`.
 3. On success it logs `contact form: a message was accepted` (not the name or the message) and answers with a 303 to
    `/thanks` (Post/Redirect/Get: reloading the thank-you page does not send the form again).
@@ -55,7 +57,7 @@ a form could answer only with a redirect.)
 ```sh
 cargo test --locked -p hermet-min-form   # the checks: blank and missing fields, over the limits, at the limits, valid input
 hermet build                             # the Worker
-sh ../../scripts/with-hermet-dev.sh 8791 / default python3 tests/refused.py   # the 422 answer and the files of public/, with curl (16 checks), on hermet dev
+sh ../../scripts/with-hermet-dev.sh 8791 / default python3 tests/refused.py   # the 422 answer and the files of public/, with curl (17 checks), on hermet dev
 ```
 
 `tests/refused.py`: a name of spaces is answered 422 with the contact page (the same `<head>` as its GET, `private,

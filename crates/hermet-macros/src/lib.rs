@@ -10,6 +10,18 @@
 use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_islands, parse_template_with_offsets, scope_file, placeholder_nesting, Part};
 use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
+mod form;
+
+/// `#[derive(hermet::FormInput)]`: a form's input as a struct, with rules on its fields (`#[field(required, max = 100)]`).
+/// What can be written is on `hermet::FormInput`.
+#[proc_macro_derive(FormInput, attributes(field, form))]
+pub fn form_input(input: TokenStream) -> TokenStream {
+    match form::expand(input) {
+        Ok(code) => code.parse().expect("the generated impl is Rust"),
+        Err(problem) => error_at(&problem.msg, problem.at),
+    }
+}
+
 #[proc_macro]
 pub fn template(input: TokenStream) -> TokenStream {
     let error = |p: Problem| match p.at {

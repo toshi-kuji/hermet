@@ -4,7 +4,7 @@
 //! - `cloudflare.rs`: the binding that sends (`MAIL`, restricted to the owner's address), the D1 database of the count
 //!   (`LIMITS`), the brake at the form's entrance (`BRAKE`) and the two addresses
 //! - `src/manifest.rs`: the two pages and the form, with the brake declared on it
-//! - `src/contact.rs`: the checks of the input, the text of the email and the time window, plain Rust tested natively
+//! - `src/contact.rs`: the form's input with its rules, the text of the email and the time window, plain Rust tested natively
 //!   (`HERMET_MODE=local cargo test -p hermet-contact`), and the handler: check, reserve one send in D1, send
 //! - `db/migrations/LIMITS/`: the table of the count
 //!

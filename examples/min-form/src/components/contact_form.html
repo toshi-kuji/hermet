@@ -3,14 +3,16 @@
 <div data-editor>
 {notice}
 <div class="text-field">
-<input id="name" name="name" value="{name}" required maxlength="100" autocomplete="name" placeholder=" " aria-invalid="{name_invalid}" aria-describedby="name-error">
-<label for="name">Name</label>
+<input id="{name_id}" name="name" value="{name}" required maxlength="100" autocomplete="name" placeholder=" " aria-invalid="{name_invalid}" aria-describedby="{name_described_by}">
+<label for="{name_id}">Name</label>
 </div>
+<p class="field-hint" id="{name_hint_id}">Up to 100 characters.</p>
 {name_error}
 <div class="text-field">
-<textarea id="message" name="message" required maxlength="2000" rows="6" placeholder=" " aria-invalid="{message_invalid}" aria-describedby="message-error">{message}</textarea>
-<label for="message">Message</label>
+<textarea id="{message_id}" name="message" required maxlength="2000" rows="6" placeholder=" " aria-invalid="{message_invalid}" aria-describedby="{message_described_by}">{message}</textarea>
+<label for="{message_id}">Message</label>
 </div>
+<p class="field-hint" id="{message_hint_id}">Up to 2000 characters.</p>
 {message_error}
 <p class="actions"><button class="button filled" type="submit" data-first>Send</button></p>
 </div>

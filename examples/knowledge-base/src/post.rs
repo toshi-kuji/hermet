@@ -1,7 +1,9 @@
-//! A post's input, as plain Rust (tested natively): what a draft may hold and what is wrong with an input.
+//! A post's input, as plain Rust (tested natively): the form's fields with their rules, and what a draft may hold.
 //!
-//! Only an input that passes `check` becomes a draft. For one that does not, the form's handler shows the posting page
-//! again with the input and the reasons (422); see `src/api/posting.rs`.
+//! The three texts are checked by the rules on `PostInput` (Hermet reads them: trimmed, line ends as `\n`, lengths in
+//! characters). The tags are this site's own check (`tags_refused`), added to the same reasons. Only an input with no
+//! reason becomes a draft. For one that has any, the form's handler shows the posting page again with the input and
+//! the reasons (422); see `src/api/posting.rs`.
 
 use crate::tags;
 
@@ -15,55 +17,20 @@ pub const OWN_DRAFTS_MAX: u32 = 5;
 pub const ALL_DRAFTS_MAX: u32 = 500;
 /// The longest slug before its ID (see `slug`)
 pub const SLUG_WORDS_MAX: usize = 60;
-/// The fields as they arrived, with line ends as `\n` (browsers send `\r\n` from a textarea) and the ends trimmed
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Input {
+
+/// What the posting form sends. The numbers are the constants above (a test holds them together), and the same as the
+/// `maxlength` in `components/post_form.html`. The form is named, so the IDs of its reasons are `post-title-error`, …
+#[derive(hermet::FormInput, Debug, Clone, PartialEq, Eq)]
+#[form(id = "post")]
+pub struct PostInput {
+    #[field(required, max = 120)]
     pub title: String,
+    #[field(required, max = 300)]
     pub summary: String,
+    #[field(required, max = 5000)]
     pub body: String,
+    /// Optional; checked by `tags_refused`
     pub tags: String,
-}
-
-impl Input {
-    pub fn new(title: &str, summary: &str, body: &str, tags: &str) -> Input {
-        let clean = |s: &str| s.replace("\r\n", "\n").trim().to_string();
-        Input { title: clean(title), summary: clean(summary), body: clean(body), tags: clean(tags) }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reason {
-    /// Nothing but spaces (the HTML's `required` lets that through)
-    Blank,
-    TooLong,
-    /// More than `TAGS_MAX` tags
-    TooMany,
-    /// A tag that is not lowercase letters, digits and hyphens
-    Invalid,
-    /// The author already has `OWN_DRAFTS_MAX` drafts
-    OwnLimit,
-    /// The site already holds `ALL_DRAFTS_MAX` drafts
-    AllLimit,
-}
-
-/// What is wrong, per field; `form` is a reason that is not about one field (a limit on the number of drafts)
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Errors {
-    pub title: Option<Reason>,
-    pub summary: Option<Reason>,
-    pub body: Option<Reason>,
-    pub tags: Option<Reason>,
-    pub form: Option<Reason>,
-}
-
-impl Errors {
-    pub fn any(&self) -> bool {
-        self.fields().iter().any(|(_, r)| r.is_some())
-    }
-
-    fn fields(&self) -> [(&'static str, Option<Reason>); 5] {
-        [("title", self.title), ("summary", self.summary), ("body", self.body), ("tags", self.tags), ("form", self.form)]
-    }
 }
 
 /// A checked input: what a draft row holds. `tags` is in the column's one form (`tags::canonical`).
@@ -75,47 +42,38 @@ pub struct Draft {
     pub tags: String,
 }
 
-fn text(value: &str, max: usize) -> Option<Reason> {
-    if value.is_empty() {
-        Some(Reason::Blank)
-    } else if value.chars().count() > max {
-        Some(Reason::TooLong)
-    } else {
-        None
+impl PostInput {
+    /// The draft of an input whose tags passed `tags_refused`
+    pub fn draft(self) -> Draft {
+        Draft { tags: tags::canonical(&self.tags), title: self.title, summary: self.summary, body: self.body }
     }
 }
 
-/// Lengths are counted in characters. Tags are optional; each piece between commas must be a tag (it is not repaired).
-pub fn check(input: &Input) -> Result<Draft, Errors> {
-    let pieces: Vec<&str> = input.tags.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
-    let tags_error = if pieces.iter().any(|t| !tags::valid_tag(t)) {
-        Some(Reason::Invalid)
+/// What is wrong with the tags as typed, if anything: each piece between commas must be a tag (it is not repaired),
+/// and there are at most `TAGS_MAX`. Tags are optional.
+pub fn tags_refused(typed: &str) -> Option<String> {
+    let pieces: Vec<&str> = typed.split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+    if pieces.iter().any(|t| !tags::valid_tag(t)) {
+        Some("A tag is lowercase letters, digits and hyphens, with commas between tags (for example: cache, get-api).".to_string())
     } else if pieces.len() > TAGS_MAX {
-        Some(Reason::TooMany)
+        Some(format!("Too many tags: at most {TAGS_MAX}."))
     } else {
         None
-    };
-    let errors = Errors { title: text(&input.title, TITLE_MAX), summary: text(&input.summary, SUMMARY_MAX), body: text(&input.body, BODY_MAX), tags: tags_error, form: None };
-    if errors.any() {
-        return Err(errors);
     }
-    Ok(Draft { title: input.title.clone(), summary: input.summary.clone(), body: input.body.clone(), tags: tags::canonical(&input.tags) })
 }
 
-/// What the author is told about a field (or about the form)
-pub fn message(field: &str, reason: Reason) -> String {
-    let max = match field {
-        "title" => TITLE_MAX,
-        "summary" => SUMMARY_MAX,
-        _ => BODY_MAX,
-    };
-    match reason {
-        Reason::Blank => "Write something here: spaces alone do not count.".to_string(),
-        Reason::TooLong => format!("Too long: at most {max} characters."),
-        Reason::TooMany => format!("Too many tags: at most {TAGS_MAX}."),
-        Reason::Invalid => "A tag is lowercase letters, digits and hyphens, with commas between tags (for example: cache, get-api).".to_string(),
-        Reason::OwnLimit => format!("You already have {OWN_DRAFTS_MAX} drafts, the most one author can keep in this demo. Your text is below, not saved."),
-        Reason::AllLimit => format!("This demo holds at most {ALL_DRAFTS_MAX} drafts and is full right now. Your text is below, not saved."),
+/// The reasons of the declared rules in this site's words (Hermet's wording is kept for the rest)
+pub fn wording(_field: &str, reason: &hermet::Reason) -> Option<String> {
+    matches!(reason, hermet::Reason::Missing).then(|| "Write something here: spaces alone do not count.".to_string())
+}
+
+/// What the author is told when a limit on the number of drafts stopped the save: `own` is how many unpublished posts
+/// the author has. Not about one field: the handler keeps it under the name `form`, and the form shows it above the fields.
+pub fn limit_message(own: u32) -> String {
+    if own >= OWN_DRAFTS_MAX {
+        format!("You already have {OWN_DRAFTS_MAX} drafts, the most one author can keep in this demo. Your text is below, not saved.")
+    } else {
+        format!("This demo holds at most {ALL_DRAFTS_MAX} drafts and is full right now. Your text is below, not saved.")
     }
 }
 
@@ -172,45 +130,68 @@ mod tests {
         assert!(slug("A/b?c#d%e é", 9).bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
     }
 
-    fn input() -> Input {
-        Input::new("Caching pages", "How pages are cached.", "First paragraph.\n\nSecond.", "cache, purge")
+    fn encode(v: &str) -> String {
+        v.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+    }
+
+    fn read(title: &str, summary: &str, body: &str, tags: &str) -> Result<PostInput, hermet::FormState> {
+        let sent = format!("title={}&summary={}&body={}&tags={}", encode(title), encode(summary), encode(body), encode(tags));
+        hermet::FormData::parse(&sent).unwrap().read::<PostInput>().unwrap().map_err(|state| state.worded(wording))
     }
 
     #[test]
     fn a_valid_input_becomes_a_draft_with_canonical_tags() {
-        let d = check(&input()).unwrap();
+        let input = read("Caching pages", "How pages are cached.", "First paragraph.\n\nSecond.", "cache, purge").unwrap();
+        assert_eq!(tags_refused(&input.tags), None);
+        let d = input.draft();
         assert_eq!((d.title.as_str(), d.tags.as_str()), ("Caching pages", "cache,purge"));
         // Tags are optional
-        assert_eq!(check(&Input { tags: String::new(), ..input() }).unwrap().tags, "");
+        assert_eq!(read("t", "s", "b", "").unwrap().draft().tags, "");
     }
 
     #[test]
     fn a_title_of_spaces_is_blank_and_the_rest_is_untouched() {
         // The HTML's required lets "   " through; the body arrives with \r\n
-        let i = Input::new("   ", "Summary", "line one\r\nline two", "");
-        assert_eq!(i.body, "line one\nline two");
-        let e = check(&i).unwrap_err();
-        assert_eq!(e, Errors { title: Some(Reason::Blank), ..Errors::default() });
+        let state = read("   ", "Summary", "line one\r\nline two", "").unwrap_err();
+        assert_eq!((state.message("title"), state.message("summary"), state.message("body")), (Some("Write something here: spaces alone do not count."), None, None));
+        assert_eq!(state.error_id("title"), "post-title-error");
+        assert_eq!(read("t", "s", "line one\r\nline two", "").unwrap().body, "line one\nline two");
     }
 
     #[test]
     fn limits_are_counted_in_characters_japanese_included() {
         let at = |n: usize| "あ".repeat(n);
-        assert!(check(&Input { title: at(TITLE_MAX), summary: at(SUMMARY_MAX), body: at(BODY_MAX), ..input() }).is_ok());
-        let e = check(&Input { title: at(TITLE_MAX + 1), summary: at(SUMMARY_MAX + 1), body: at(BODY_MAX + 1), ..input() }).unwrap_err();
-        assert_eq!((e.title, e.summary, e.body), (Some(Reason::TooLong), Some(Reason::TooLong), Some(Reason::TooLong)));
+        assert!(read(&at(TITLE_MAX), &at(SUMMARY_MAX), &at(BODY_MAX), "").is_ok());
+        let state = read(&at(TITLE_MAX + 1), &at(SUMMARY_MAX + 1), &at(BODY_MAX + 1), "").unwrap_err();
+        assert_eq!(state.message("title"), Some("Too long: at most 120 characters."));
+        assert_eq!(state.message("summary"), Some("Too long: at most 300 characters."));
+        assert_eq!(state.message("body"), Some("Too long: at most 5000 characters."));
         // \r\n counts as one character, as the textarea's own maxlength counts it
-        let lines = format!("{}\r\n", "x".repeat(BODY_MAX - 1));
-        assert!(check(&Input::new("t", "s", &format!("{lines}y"), "")).is_err());
-        assert!(check(&Input::new("t", "s", &format!("{}\r\ny", "x".repeat(BODY_MAX - 2)), "")).is_ok());
+        assert!(read("t", "s", &format!("{}\r\ny", "x".repeat(BODY_MAX - 1)), "").is_err());
+        assert!(read("t", "s", &format!("{}\r\ny", "x".repeat(BODY_MAX - 2)), "").is_ok());
+    }
+
+    #[test]
+    fn the_rules_hold_the_limits_and_the_forms_maxlength() {
+        let rules = include_str!("post.rs");
+        let html = include_str!("components/post_form.html");
+        for (field, max) in [("title", TITLE_MAX), ("summary", SUMMARY_MAX), ("body", BODY_MAX)] {
+            assert!(rules.contains(&format!("#[field(required, max = {max})]\n    pub {field}")), "{field}: the rule");
+            assert!(html.contains(&format!("name=\"{field}\"")) && html.contains(&format!("maxlength=\"{max}\"")), "{field}: the maxlength");
+        }
     }
 
     #[test]
     fn tags_are_checked_not_repaired() {
-        let with = |tags: &str| check(&Input { tags: tags.to_string(), ..input() });
-        assert_eq!(with("cache, Get API").unwrap_err().tags, Some(Reason::Invalid));
-        assert_eq!(with("a,b,c,d,e,f").unwrap_err().tags, Some(Reason::TooMany));
-        assert_eq!(with("a,b,c,d,e").unwrap().tags, "a,b,c,d,e");
-        assert_eq!(with("cache,,cache, ").unwrap().tags, "cache");
+        assert!(tags_refused("cache, Get API").unwrap().starts_with("A tag is lowercase"));
+        assert_eq!(tags_refused("a,b,c,d,e,f").as_deref(), Some("Too many tags: at most 5."));
+        assert_eq!(tags_refused("a,b,c,d,e"), None);
+        assert_eq!(read("t", "s", "b", "cache,,cache, ").unwrap().draft().tags, "cache");
+    }
+
+    #[test]
+    fn the_limit_that_stopped_a_save() {
+        assert!(limit_message(OWN_DRAFTS_MAX).starts_with("You already have 5 drafts"));
+        assert!(limit_message(1).starts_with("This demo holds at most 500 drafts"));
     }
 }

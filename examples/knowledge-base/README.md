@@ -88,7 +88,7 @@ author's text and the reasons; the editor approves a post, and it is an article 
   (member `DEMO`): they do not get the posting pages or the form (403). A session cannot be returned to
   once it ends (log out, or 7 days), and its unpublished posts with it.
 - **Saving** (`src/api/posting.rs`, `src/post.rs`). The author is the session's user, never anything in the request.
-  Only an input that passes `post::check` becomes a row of `posts` (title up to 120 characters, summary 300, body
+  Only an input with no reason against it becomes a row of `posts`: the three texts are checked by the rules declared on `post::PostInput` (`#[derive(hermet::FormInput)]`), the tags by the site's own `post::tags_refused` (title up to 120 characters, summary 300, body
   5,000, up to 5 tags; lengths are counted in characters, `\r\n` as one). An author keeps at most 5 posts that are not
   published yet and the site 500: the statement that inserts the post checks both counts, so forms sent at once cannot pass a check made before
   either insert.
@@ -141,7 +141,7 @@ purge were seen on a deployed Worker (the second Worker, d3b4d57 and 79880f4, th
 ## Build and test
 
 ```sh
-cargo test --locked -p hermet-knowledge-base   # 21 tests: src/search.rs (words, SQL), src/csv.rs, src/tags.rs (tags, the query, links), src/post.rs (a post's checks, the slug), src/session.rs (the editor's label and name check)
+cargo test --locked -p hermet-knowledge-base   # 23 tests: src/search.rs (words, SQL), src/csv.rs, src/tags.rs (tags, the query, links), src/post.rs (a post's checks, the slug), src/session.rs (the editor's label and name check)
 hermet build                                   # the Worker
 hermet-check-public                            # its public files (the Client Islands' JS)
 ```
