@@ -775,18 +775,26 @@ Templates are HTML files. `{field}` interpolates a field of the view type.
 - Express state with `data-*` or `aria-*` and select on the attribute in CSS (`[data-open]`). Do not toggle classes from JS; the build renames them, so the selector would not match.
 - `@media`, `@supports`, `@container` and `@starting-style` are allowed in a file's CSS. The rules inside are read as the rules outside them, so their local classes are renamed: a component can change with the size of its container (`@container (min-width: 30em) { .card b { … } }`). `@supports` tests a property, not `selector(…)`. A container name and an `@keyframes` name are not renamed.
 - `:not(…)` and `:has(…)` are allowed: `.menu:not([data-open])`, `.row:not(:first-child)`, `.card:has(> img)`. They only narrow what a rule matches, so they do not count as the local class of the first part, and a class inside them is a local class. Inside `:not()` write one part with no combinator; neither takes another `:not()` or `:has()` inside. Pseudo-classes for forms, popovers and custom elements are read too (`:user-invalid`, `:popover-open`, `:modal`, `:state(open)`, `::part(name)`, `::file-selector-button`).
+- `:is(…)` and `:where(…)` are allowed in two places.
+  - On a part of the file: `.card:is(.big, .small)`, `.row:where([data-open], :hover)`, `.card :is(h2, h3)`. As `:not()`, they only narrow what the part matches: they do not count as the local class of the first part, a class inside is a local class, and each alternative is one part with no combinator and no pseudo-element (CSS does not take one there: write `.card:is(.big)::before`). They do not go inside `:not()`, `:has()` or each other.
+  - Alone as the first part, as a condition on the page (next point): `:where(html.dark, body.dark) .card { … }`.
+- **A condition on the page** starts a rule with `html`, `body` or `:root`: `html.dark .card { … }`, `body[data-wide] > .card { … }`, `:where(html.dark, body.dark) .card { … }`, `:is(:root[data-theme="dark"]) .card { … }`. This keeps a component's styles for a theme in the component.
+  - The condition is `html`, `body` or `:root` with classes and attributes and nothing else (no other element, no pseudo-class), written plainly or as the alternatives of one `:is()` or `:where()`. One condition in a rule, followed by a space or `>`.
+  - The classes there are the page's (`dark`, set on `<html>`), so they are not renamed and are not local classes of the file. A name cannot be both in one file: `html.dark .card` beside `.dark { … }` stops the build, since the file's own `dark` is renamed and the condition would never match.
+  - The part after the condition is the rule's first part and must have a local class of the file (`html.dark p` is refused), so the rule still applies to this file's elements only.
+  - A file that is a whole document can have the class on its own `<html>` or `<body>` (`<html class="shell">` in the layout). There the class is the file's own: `html.shell .card`, `html.shell p` and `.shell { … }` are read as any selector that starts from a local class, and `shell` is renamed in the HTML and in every rule. A class the file does not put there (`dark`, set by a script) is still the page's.
 - A `<style>` inside Declarative Shadow DOM (`<template shadowrootmode>`) is left as is.
 - `::highlight(name)` (CSS Custom Highlight API) is allowed in component CSS and in `global.css`. The name must match the one registered in `CSS.highlights` from JS, so it is not renamed like a local class. The parentheses take a single name. This lets you show highlights without rewriting the body HTML.
 
 The build fails on:
 
-- A selector whose first part (before the first space or `>`) has no class from the same file: `p.note` and `.note b` are accepted, `p .note` is not (`button { … }` belongs in `global.css`)
+- A selector whose first part (before the first space or `>`) has no class from the same file: `p.note` and `.note b` are accepted, `p .note` is not (`button { … }` belongs in `global.css`). After a condition on the page, this is the part that follows it
 - A class that appears in the CSS but in no `class` attribute in the same file
 - A local class with the same name as a class in `global.css`, or duplicate `@keyframes` names within the site
 - Attribute selectors on `class` (`[class~="x"]`)
 - ID selectors
 - A sibling combinator (`+`, `~`) before an element without a class from the same file: `.row + .row` is accepted, `.note + p` is not (the element beside a component can belong to the template around it)
-- `:is()` and `:where()`, and a pseudo-class or pseudo-element the build does not know (so a typo is found)
+- A pseudo-class or pseudo-element the build does not know (so a typo is found)
 - CSS nesting
 - `url(…)` for anything but an image in `static/` (see [Static files](#static-files-images-and-fonts)): another site, `data:`, a path that starts with `/`, a URL without quotes
 - At-rules other than `@media`, `@supports`, `@container`, `@starting-style` and `@keyframes`: the ones for the whole site (`@font-face`, `@property`) go in `global.css`

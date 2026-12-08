@@ -96,13 +96,14 @@
 <li>Attribute selectors: <code>[data-kind=&quot;new&quot;]</code>, <code>[aria-expanded=&quot;true&quot;]</code></li>
 <li>Pseudo-classes such as <code>:hover</code>, <code>:focus-visible</code>, <code>:checked</code>, <code>:user-invalid</code>, <code>:popover-open</code>, <code>:first-child</code>, <code>:nth-child(2n+1)</code>, <code>:state(open)</code></li>
 <li><code>:not(…)</code> and <code>:has(…)</code>: <code>.menu:not([data-open])</code>, <code>.row:not(:first-child)</code>, <code>.card:has(&gt; img)</code></li>
+<li><code>:is(…)</code> and <code>:where(…)</code>: <code>.card:is(.big, .small)</code>, <code>.card :is(h2, h3)</code>, <code>.row:where([data-open], :hover)</code></li>
+<li>A condition on the page, such as a theme: <code>html.dark .card</code>, <code>:where(html.dark, body.dark) .card</code></li>
 <li>Pseudo-elements such as <code>::before</code>, <code>::after</code>, <code>::placeholder</code>, <code>::file-selector-button</code>, <code>::part(name)</code>, <code>::highlight(name)</code></li>
 <li><code>@media</code>, <code>@supports</code>, <code>@container</code>, <code>@starting-style</code> and <code>@keyframes</code></li>
 <li><code>url(&quot;…&quot;)</code> for an image in <code>static/</code>: <code>background: url(&quot;img/pattern.png&quot;)</code></li>
 </ul><p><strong>Not allowed (the build stops)</strong></p><ul>
 <li>A selector whose first part has no local class: <code>p</code>, <code>*</code>, <code>p .note</code>, <code>[data-kind=&quot;warn&quot;]</code></li>
 <li>An attribute selector on <code>class</code>: <code>[class~=&quot;x&quot;]</code></li>
-<li><code>:is()</code> and <code>:where()</code></li>
 <li>ID selectors (<code>#main</code>)</li>
 <li><code>+</code> or <code>~</code> before an element without a local class: <code>.note + p</code></li>
 <li>Other at-rules (<code>@font-face</code>, <code>@property</code>): write them in <code>global.css</code>. They are for the whole site</li>
@@ -113,6 +114,14 @@
 <li><code>@supports</code> tests a property (<code>@supports (display: grid)</code>), not a selector: a class inside <code>selector(…)</code> would not be renamed.</li>
 <li><code>@starting-style</code> has rules inside it. The form inside a rule is nesting.</li>
 <li><code>:not()</code> and <code>:has()</code> only narrow what a rule matches, so they do not count as the local class of the first part: <code>:not(.note)</code> on its own is refused. A class inside them is a local class. Inside <code>:not()</code> write one part without a space or <code>&gt;</code>; neither takes another <code>:not()</code> or <code>:has()</code> inside. <code>:has()</code> can start with <code>&gt;</code>, <code>+</code> or <code>~</code> (<code>.field:has(+ .error)</code>).</li>
+<li><code>:is()</code> and <code>:where()</code> on a part of the file work the same way: they only narrow, a class inside is a local class, and each alternative is one part without a space or <code>&gt;</code>, and without a pseudo-element (write <code>.card:is(.big)::before</code>). They do not go inside <code>:not()</code>, <code>:has()</code> or each other.</li>
+<li><strong>A condition on the page.</strong> A rule can start with <code>html</code>, <code>body</code> or <code>:root</code>, with classes and attributes: <code>html.dark .card &#123; … }</code>, <code>body[data-wide] &gt; .card &#123; … }</code>. Several at once go in one <code>:is()</code> or <code>:where()</code>: <code>:where(html.dark, body.dark) .card &#123; … }</code>. This is how a component's styles for a dark theme stay in the component.
+<ul>
+<li>The classes there are the page's (<code>dark</code> is set on <code>&lt;html&gt;</code>), so they are not renamed. One name cannot be both the page's and the file's own: <code>html.dark .card</code> beside <code>.dark &#123; … }</code> stops the build.</li>
+<li>The part after the condition is the rule's first part and needs a local class: <code>html.dark p</code> is refused.</li>
+<li>Any other element in the condition is refused (<code>main .card</code>, <code>:where(main) .card</code>): for an element inside the page, a file's CSS starts from its own class. A pseudo-class there is refused too (<code>html:hover</code>).</li>
+<li>In a file that is a whole document, such as the layout, a class that the file puts on its own <code>&lt;html&gt;</code> or <code>&lt;body&gt;</code> is the file's own class: with <code>&lt;html class="shell"&gt;</code>, <code>html.shell .card</code> starts from a local class, and <code>shell</code> is renamed like any other.</li>
+</ul></li>
 <li>A pseudo-class or pseudo-element that the build does not know stops the build, so a typo (<code>:hovr</code>) is found. A browser would drop the whole rule without a word.</li>
 <li>An <code>@keyframes</code> name is not renamed, so it is unique in the site. Two files with <code>@keyframes spin</code> stop the build. A container name (<code>@container card (…)</code>) is not renamed either.</li>
 <li>A local class cannot have the name of a class in <code>global.css</code>. Rename one of them, or take the rule out of the file if you meant the class of <code>global.css</code>.</li>
