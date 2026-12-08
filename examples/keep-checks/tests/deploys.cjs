@@ -35,15 +35,22 @@ function deploy(name, env) {
   const url = (out.match(/workers\.dev URL: (https:\/\/\S+)/) || [])[1];
   if (!url) throw new Error(`hermet deploy did not print the workers.dev URL:\n${out.slice(-2000)}`);
   base = url.replace(/\/$/, "");
-  // A new version reaches the data centers within seconds; until then the earlier one may still answer. Wait until
-  // the new one has answered ten times in a row
+  // A new version reaches the data centers within seconds; until then the earlier one may still answer, and its Gate
+  // asks for the entries of its own build. Wait until the new one alone has answered for ten seconds (40 requests in a
+  // row), and say how often the earlier one answered after the new one first did
   let inARow = 0;
-  for (let i = 0; i < 120 && inARow < 10; i++) {
+  let seenNew = false;
+  let earlierAfterNew = 0;
+  for (let i = 0; i < 400 && inARow < 40; i++) {
     const answer = request(base, "/build");
-    inARow = answer.status === 200 && answer.body === JSON.stringify(name) ? inARow + 1 : 0;
-    if (inARow < 10) sleep(500);
+    const isNew = answer.status === 200 && answer.body === JSON.stringify(name);
+    if (isNew) seenNew = true;
+    else if (seenNew) earlierAfterNew++;
+    inARow = isNew ? inARow + 1 : 0;
+    if (inARow < 40) sleep(250);
   }
-  if (inARow < 10) throw new Error(`build ${name} did not answer at ${base}/build`);
+  if (inARow < 40) throw new Error(`build ${name} did not answer at ${base}/build`);
+  if (earlierAfterNew) console.log(`the earlier build answered ${earlierAfterNew} time(s) after build ${name} first did`);
   console.log(`build ${name} answers at ${base}`);
 }
 
@@ -54,13 +61,16 @@ function renders(url, tries) {
   return seen;
 }
 
-// Requests each URL until the cache answers, and remembers every render seen (per URL)
+// Requests each URL until the cache answers, and remembers every render seen (per URL) and the data centers that
+// answered it from the cache (per URL, from the latest warm: the ones known to hold an entry)
 const known = Object.fromEntries(CACHED.map((url) => [url, new Set()]));
+const warmed = Object.fromEntries(CACHED.map((url) => [url, new Set()]));
 function warm(urls) {
   for (const url of urls) {
     const seen = [];
     for (let i = 0; i < 40 && seen.filter((r) => r.cache === "HIT").length < 8; i++) seen.push(request(base, url));
     for (const r of seen) known[url].add(r.made);
+    warmed[url] = new Set(seen.filter((r) => r.cache === "HIT").map((r) => r.colo));
     const hits = seen.filter((r) => r.cache === "HIT").length;
     check(`${url}: cached (answered from the cache ${hits} times in ${seen.length} requests)`, hits >= 8, [...new Set(seen.map((r) => r.colo))].join(","));
   }
@@ -76,11 +86,17 @@ function kept(url, why) {
   for (const r of seen) known[url].add(r.made);
 }
 
-// After something that ends the entries: no request is answered with a render made before it
+// After something that ends the entries: no request is answered with a render made before it, and a data center that
+// answered from the cache before (the latest warm) is among those that answer now. Answers from data centers that held
+// no entry would show nothing, so without one that did the check fails for lack of evidence
 function renderedAgain(url, why) {
   const seen = renders(url, 16);
+  const revisited = () => seen.some((r) => warmed[url].has(r.colo));
+  for (let i = 0; i < 48 && !revisited(); i++) seen.push(request(base, url));
   const old = seen.filter((r) => known[url].has(r.made));
-  check(`${url} is rendered again (${why})`, seen.every((r) => r.status === 200 && r.made) && old.length === 0, describe(seen));
+  const fresh = seen.every((r) => r.status === 200 && r.made) && old.length === 0;
+  const detail = `${revisited() ? "" : `no answer from a data center that held the entry (${[...warmed[url]].join(",")}): `}${describe(seen)}`;
+  check(`${url} is rendered again (${why})`, fresh && revisited(), detail);
   for (const r of seen) known[url].add(r.made);
 }
 
