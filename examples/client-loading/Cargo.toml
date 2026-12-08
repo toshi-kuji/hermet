@@ -6,8 +6,9 @@ publish = false
 description = "Test site for tests/loading.cjs: how a Client Island's JS reaches the browser. A library in src/modules/ loaded with import() (uPlot), JS loaded later (load=hover, load=visible, load=media), and JS only on the pages that have its element (for=x-chart). Not a sample; not deployed."
 
 [lib]
-# cdylib: the Worker (worker-build). rlib: the render program below uses the same manifest natively
-crate-type = ["cdylib", "rlib"]
+# cdylib: the Worker (worker-build). No rlib beside it: with one, Cargo builds the Worker without LTO. The render
+# program below reads src/lib.rs as a module instead
+crate-type = ["cdylib"]
 
 # The render program static generation runs natively (`cargo run --locked -p hermet-client-loading -- <dir>`)
 [[bin]]

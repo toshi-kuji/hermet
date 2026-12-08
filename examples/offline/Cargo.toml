@@ -6,8 +6,9 @@ publish = false
 description = "Test site for tests/offline.cjs: the site's Service Worker (Config::service_worker). Generated pages with an external font, images, and a Client Island whose JS is loaded later open offline; a page rendered on request registers it too"
 
 [lib]
-# cdylib: the Worker (worker-build). rlib: the render program below uses the same manifest natively
-crate-type = ["cdylib", "rlib"]
+# cdylib: the Worker (worker-build). No rlib beside it: with one, Cargo builds the Worker without LTO. The render
+# program below reads src/lib.rs as a module instead
+crate-type = ["cdylib"]
 
 # The render program static generation runs natively (`cargo run --locked -p hermet-offline -- <dir>`)
 [[bin]]

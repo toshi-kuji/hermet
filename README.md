@@ -117,7 +117,7 @@ This creates a small site (19 files) with no login and no database: two pages (o
 
 | File | Contents |
 |---|---|
-| `Cargo.toml`, `build.rs` | `crate-type = ["cdylib", "rlib"]`, the render program (`[[bin]]`, `[package.metadata.hermet.prerender]`); depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
+| `Cargo.toml`, `build.rs` | `crate-type = ["cdylib"]`, the render program (`[[bin]]`, `[package.metadata.hermet.prerender]`); depends on `hermet` and `worker`, with `hermet-build` and `hermet-config` as build dependencies. `build.rs` takes `cloudflare.rs` in and calls `hermet_build::run_site` |
 | `cloudflare.rs` | The Cloudflare configuration, in Rust. Shown below |
 | `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)), and the folders of Rust files (`pub mod components;`, `pub mod manifest;`, `pub mod pages;`: public, because the render program uses the manifest) |
 | `src/manifest.rs` | The manifest, with two pages put into the layout with `.layout(layout)`: `/`, rendered on request (`.until_deploy()`), and `/about`, rendered at build time (`.prerender()`) and made of an HTML file alone (`hermet::html!`) |
@@ -1048,7 +1048,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - Pages with a Server Island, `only_for`, or `redirect_with` cannot be prerendered (neither the Gate nor the Renderer entrypoint runs for them in production). Passing one to the manifest stops the Worker at startup.
   - Child processes started by static generation (the build, the render program, post-processing) do not receive environment variables starting with `CLOUDFLARE_`, nor `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY`, or `CF_EMAIL`. This keeps the deploy token out of reach of site commands (including `build.rs`). Rendering does not need them.
   - A site that chooses static generation in `cloudflare.rs` and names no render package stops in `hermet check` and `hermet build` with `site.prerender_native_missing`, which says what to write where.
-- **The render program in the site's own package** (`examples/prerender-worker`, `examples/status`): the manifest says which pages are generated, and it is the only place that does. The render program is one line: it walks the manifest and, for each URL of each page declared with `.prerender()` or `.prerender_each(paths)`, calls that page's own `load` and writes the result. The library is built twice, for the Worker (wasm32) and natively for the program. The manifest is the same for both, and a page's `load` is normally written once; a `load` that calls something only the native build has (`hermet::built_html`) is written for each, as shown below. A one-screen tool that needs no login and no storage on the server (a task list kept in the browser, a calculator, a converter) can be built this way: generate the page at build time, and put everything that happens after it in a Client Island.
+- **The render program in the site's own package** (`examples/prerender-worker`, `examples/status`): the manifest says which pages are generated, and it is the only place that does. The render program is one line and what brings the site in: it walks the manifest and, for each URL of each page declared with `.prerender()` or `.prerender_each(paths)`, calls that page's own `load` and writes the result. The site's code is compiled twice, as the Worker's library (wasm32) and natively as part of the program. The manifest is the same for both, and a page's `load` is normally written once; a `load` that calls something only the native build has (`hermet::built_html`) is written for each, as shown below. A one-screen tool that needs no login and no storage on the server (a task list kept in the browser, a calculator, a converter) can be built this way: generate the page at build time, and put everything that happens after it in a Client Island.
 
   ```rust
   // my-site/src/manifest.rs
@@ -1066,13 +1066,22 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   }
 
   // my-site/src/bin/render.rs: the whole file
-  hermet::render_main!(my_site::manifest::app);
+  // The site, read from src/lib.rs as a module (the library is a cdylib alone: see Cargo.toml)
+  #[cfg(not(target_arch = "wasm32"))]
+  #[path = "../lib.rs"]
+  mod site;
+  // The site's modules at the root of this program too, so that `crate::pages` and `crate::components` in the
+  // site's files mean the same here as in the Worker
+  #[cfg(not(target_arch = "wasm32"))]
+  use site::*;
+
+  hermet::render_main!(manifest::app);
   ```
 
   ```toml
   # my-site/Cargo.toml
   [lib]
-  crate-type = ["cdylib", "rlib"]   # rlib: the program uses the site's manifest natively
+  crate-type = ["cdylib"]            # no rlib: with one, the Worker is built without LTO
 
   [[bin]]
   name = "render"
@@ -1082,6 +1091,11 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   native = "my-site"                 # the site's own package name
   ```
 
+  - **Why the program reads `src/lib.rs`, and the library is a `cdylib` alone.** With `rlib` beside `cdylib`, Cargo does not apply `lto = true` to the crate, and the Worker's Wasm is larger: 842,816 bytes against 770,667 for the site `hermet new` makes, and 879,819 against 807,370 for this repository's website (after `hermet build`; 8 to 9%). So the render program does not use the site as a library. It reads `src/lib.rs` as a module of its own (`#[path = "../lib.rs"] mod site;`), natively only, and `use site::*;` puts the site's modules at the root of the program, where the site's files look for them (`crate::pages`, `crate::components`).
+    - A module declared in `src/lib.rs` that another file names with `crate::…` is `pub mod` (or `pub(crate) mod`): `use site::*;` brings in nothing private, and the program stops compiling with `unresolved import`.
+    - In the program the site's items are not a library's: a `pub` item that nothing calls is reported as never used there. Remove it, or mark it `#[allow(dead_code)]` if a test is what uses it.
+    - A site that is used as a library keeps `rlib`: an integration test in `tests/` or another crate that writes `use my_site::…`. It is then built without LTO. To have both, move what the other crate uses into a package of its own.
+    - **A site made before this** (with `crate-type = ["cdylib", "rlib"]` and `hermet::render_main!(my_site::manifest::app);`) changes two files: `Cargo.toml` and `src/bin/render.rs`, to the forms above. `hermet update` does not change them. Then run `hermet check --full` and `hermet build`: both must end without a new warning.
   - Only a page whose `load` does not take `Shared` can be declared with `.prerender()` or `.prerender_each(…)` (as for `.until_deploy()`; anything else does not compile). The program runs on the build machine, where there is no D1 or KV: the page uses what is deployed with the code (constants, `include_str!`, functions of the site). To generate pages from other sources, such as Markdown files converted by a tool, use a render package of its own (below). The rule is the same there: a manifest entry with `.prerender()` or `.prerender_each(…)` is optional in that form and its `load` is never called, and it still may not take `Shared`.
   - A `load` called at build time cannot use the Worker runtime either: the time (`worker::Date::now()`), random numbers, `fetch`. There is no Worker there, and such a call stops the generation.
   - The generation stops, with the URL and the page's path in the reason (exit code 1), when:

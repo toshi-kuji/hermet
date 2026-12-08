@@ -3,4 +3,12 @@
 //! the manifest declares with `.prerender()` or `.prerender_each(…)` there (the help pages), and `hermet build` checks them and moves them into
 //! `.hermet/public`.
 
-hermet::render_main!(hermet_status::manifest::app);
+// The site, read from src/lib.rs as a module: the library is a cdylib alone, so that the Worker is built with LTO
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../lib.rs"]
+mod site;
+// The site's modules at the root of this program too, so that `crate::…` in the site's files means the same here
+#[cfg(not(target_arch = "wasm32"))]
+use site::*;
+
+hermet::render_main!(manifest::app);

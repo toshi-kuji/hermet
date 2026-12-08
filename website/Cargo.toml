@@ -6,8 +6,9 @@ publish = false
 description = "The Hermet website, built with Hermet: the landing page, generated at build time (static generation) with its Client Islands"
 
 [lib]
-# cdylib: the Worker (worker-build). rlib: the render program below uses the same manifest natively
-crate-type = ["cdylib", "rlib"]
+# cdylib: the Worker (worker-build). No rlib beside it: with one, Cargo builds the Worker without LTO. The render
+# program below reads src/lib.rs as a module instead
+crate-type = ["cdylib"]
 
 # The render program static generation runs natively (`cargo run --locked -p hermet-website -- <dir>`)
 [[bin]]

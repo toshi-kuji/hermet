@@ -126,7 +126,7 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
         (".gitignore", GITIGNORE.to_string()),
         ("AGENTS.md", crate::agents::notes()),
         ("src/lib.rs", LIB_RS.to_string()),
-        ("src/bin/render.rs", RENDER_RS.replace("{crate}", &name.replace('-', "_"))),
+        ("src/bin/render.rs", RENDER_RS.to_string()),
         ("src/manifest.rs", MANIFEST_RS.to_string()),
         ("src/components/mod.rs", COMPONENTS_MOD_RS.to_string()),
         ("src/components/layout.html", LAYOUT_HTML.replace("{name}", name)),
@@ -162,9 +162,10 @@ fn next_steps(dir: &str) -> Vec<String> {
 /// Project names are limited to what works both as a Worker name and a Rust package name: lowercase letters, digits, `-`.
 /// Length is capped at the workers.dev hostname limit (63 characters).
 ///
-/// The name is also the name of the site's crate, which the render program names (`my_site::manifest::app` in
-/// `src/bin/render.rs`). A word Rust keeps for itself cannot be written there, and a crate with the name of one the site
-/// uses (`hermet`, `worker`, `std`) is two crates of one name to the compiler: such a site would not build.
+/// The name is also the name of the site's crate, which other Rust code names when it uses the site (a test, a
+/// render program in a package of its own). A word Rust keeps for itself cannot be written there, and a crate with the
+/// name of one the site uses (`hermet`, `worker`, `std`) is two crates of one name to the compiler: such a site would
+/// not build.
 fn check_name(name: &str) -> Result<(), String> {
     let ok = !name.is_empty()
         && name.len() <= 63
@@ -200,9 +201,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
-# cdylib: the Worker. rlib: the render program below uses the site's manifest
+# cdylib: the Worker. No rlib beside it: with one, Cargo builds the Worker without LTO (`lto = true` below), and the
+# Wasm is larger. The render program below reads src/lib.rs as a module instead of using this library
 [lib]
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 # The render program: `hermet build` runs it to write the pages the manifest declares with `.prerender()`
 [[bin]]
@@ -236,8 +238,9 @@ const GITIGNORE: &str = "target/\nbuild/\n.hermet/\n.dev.vars\n.wrangler/\nnode_
 
 const LIB_RS: &str = r#"//! The two entrypoints of the Worker, and the folders of the site's Rust files.
 //!
-//! This library is built twice: for the Worker (wasm32), and natively for the render program (`src/bin/render.rs`),
-//! which writes the pages that are rendered at build time.
+//! This file is read twice: as the Worker's library (wasm32), and natively as a module of the render program
+//! (`src/bin/render.rs`), which writes the pages that are rendered at build time. A module declared here that another
+//! file names with `crate::…` is `pub mod`, so that the render program sees it too.
 
 use worker::*;
 
@@ -259,9 +262,18 @@ async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
 "#;
 
 const RENDER_RS: &str = r#"//! The render program. `hermet build` runs it on the build machine: it renders each page that the manifest declares
-//! with `.prerender()` and writes the HTML to a file. This line is the whole program.
+//! with `.prerender()` and writes the HTML to a file. The last line is the whole program.
 
-hermet::render_main!({crate}::manifest::app);
+// The site, read from src/lib.rs as a module. (The Worker's library has no `rlib` to use here: see Cargo.toml.)
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../lib.rs"]
+mod site;
+// The site's modules at the root of this program too, so that `crate::pages` and `crate::components` in the site's
+// files mean the same here as in the Worker
+#[cfg(not(target_arch = "wasm32"))]
+use site::*;
+
+hermet::render_main!(manifest::app);
 "#;
 
 const MANIFEST_RS: &str = r#"//! The manifest: entry points (pages, forms, APIs), and for each page when its HTML is rendered.
