@@ -197,10 +197,11 @@ fn generate_is_callable_as_a_library() {
     let collect = |l: &str| lines.lock().unwrap().push(l.to_string());
     let quiet = |_: &str| {};
     let outcome = generate_site(&sample, &Options { progress: &collect }).unwrap_or_else(|f| panic!("generation failed: {f:?}"));
-    // The sample has the note (a path from the list), /about (the page's own path), /framed (a page in a layout), and
-    // /plain and /terms (each an HTML file alone); /on-request is rendered by the Worker, so it is not among them
-    let generated = [URL, "/about", "/framed", "/plain", "/terms", hermet_syntax::prerender::XML_RULE_URL].map(str::to_string).to_vec();
-    assert_eq!((outcome.report.html, outcome.report.rule_urls.clone()), (5, generated), "{outcome:?}");
+    // The sample has the note (a path from the list), /about (the page's own path), /framed (a page in a layout),
+    // /built (a load that exists only at build time), and /plain and /terms (each an HTML file alone); /on-request is
+    // rendered by the Worker, so it is not among them
+    let generated = [URL, "/about", "/framed", "/built", "/plain", "/terms", hermet_syntax::prerender::XML_RULE_URL].map(str::to_string).to_vec();
+    assert_eq!((outcome.report.html, outcome.report.rule_urls.clone()), (6, generated), "{outcome:?}");
     // The sample declares its public origin, so sitemap.xml is generated too, and with it the header rule for XML
     assert!(fs::read_to_string(sample.join(".hermet/public/sitemap.xml")).unwrap().contains(&format!("<loc>https://prerender-worker.example{URL}</loc>")));
     assert!(fs::read_to_string(page_html(&sample)).unwrap().contains("HERMET_PRERENDER_WORKER_BODY"));
@@ -273,7 +274,7 @@ fn generate_is_callable_as_a_library() {
     //    (it fails otherwise). Both the same-package form and the separate render package
     let check_out = |page: &str| format!(r#"["sh", "-c", "test -f \"$HERMET_PRERENDER_OUT/{page}/index.html\""]"#);
     //    The guide sample has 4 content pages and 1 table-of-contents page
-    for (sample, page, render, pages) in [("prerender-worker", "notes/hello", None, 5), ("guide", "guide/part3-handlers/3-6-connect-tcp", Some("render"), 5)] {
+    for (sample, page, render, pages) in [("prerender-worker", "notes/hello", None, 6), ("guide", "guide/part3-handlers/3-6-connect-tcp", Some("render"), 5)] {
         let copy = copy_sample(Path::new(env!("CARGO_TARGET_TMPDIR")), sample, "relative", &check_out(page), render);
         let rel = relative(&copy);
         let outcome = generate_site(&rel, &Options { progress: &quiet }).unwrap_or_else(|f| panic!("{sample} (relative path {rel:?}): {f:?}"));
