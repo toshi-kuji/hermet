@@ -25,6 +25,13 @@ pub(crate) fn prerender_needs_list(pattern: &str) -> String {
     )
 }
 
+/// Why a page rendered on request cannot have a `load` marked `#[hermet::build_time]`.
+pub(crate) fn build_time_on_request(pattern: &str) -> String {
+    format!(
+        "page {pattern} is rendered on request, and its load is marked #[hermet::build_time]: that load runs only at build time, and the Worker has no body for it. Generate the page at build time (.prerender(), or .prerender_each(paths) for a path with a {{param}}) in place of .cache(…) or .until_deploy(), or remove #[hermet::build_time] from the load and what it calls that exists only at build time (such as hermet::built_html)"
+    )
+}
+
 /// Why `Page::prerender` or `Page::prerender_each` is refused. `None` means the page can be generated.
 pub fn prerender_refusal(pattern: &str, islands: usize, only_for: bool, per_member: bool, redirect: bool) -> Option<String> {
     let mut why = Vec::new();

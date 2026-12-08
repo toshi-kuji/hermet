@@ -394,7 +394,9 @@ jobs:
       # of URLs; Page::prerender, which has no list, keeps no load). Each page's text is in the generated HTML, and must
       # not be in the Wasm of the same build: the note (prerender_each), the about page (prerender), the page in a
       # layout (Page::at(…).layout(f).prerender(); Issue #199), and the two pages made of an HTML file alone
-      # (hermet::html!, in the layout and as a whole document; Issue #197). On a Hermet that keeps the page, the same grep
+      # (hermet::html!, in the layout and as a whole document; Issue #197), and the page whose load exists only at build
+      # time (#[hermet::build_time], calling hermet::built_html; Issue #217): this build is also the check that one
+      # such load compiles for the Worker and natively. On a Hermet that keeps the page, the same grep
       # finds it (checked 2026-11-30 against 0f0f5f8; the page in a layout written as a PageBody, and an HTML file
       # alone rendered on request, 2026-12-07). The layout itself
       # must still be in the Wasm: the page rendered on request uses it (a change that dropped it for every page would
@@ -405,7 +407,7 @@ jobs:
           hermet build
           # Without the file grep fails, and inside "if" that reads as "not found": the check would pass having looked at nothing
           [ -f build/index_bg.wasm ] || { echo "build/index_bg.wasm is not there: this check has nothing to look in" >&2; exit 1; }
-          for marker in HERMET_PRERENDER_WORKER_BODY HERMET_PRERENDER_WORKER_FIXED HERMET_PRERENDER_WORKER_FRAMED HERMET_PRERENDER_WORKER_HTML_PART HERMET_PRERENDER_WORKER_HTML_WHOLE; do
+          for marker in HERMET_PRERENDER_WORKER_BODY HERMET_PRERENDER_WORKER_FIXED HERMET_PRERENDER_WORKER_FRAMED HERMET_PRERENDER_WORKER_BUILT HERMET_PRERENDER_WORKER_HTML_PART HERMET_PRERENDER_WORKER_HTML_WHOLE; do
             grep -r -q "$marker" .hermet/public || { echo "$marker is not in the generated HTML: this check has nothing to look for" >&2; exit 1; }
             if grep -q -a "$marker" build/index_bg.wasm; then
               echo "$marker is in build/index_bg.wasm: the Worker carries a page that is generated at build time (see PageContents::into_unused_body in crates/hermet/src/runtime.rs)" >&2; exit 1

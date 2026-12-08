@@ -19,7 +19,7 @@ mod session;
 mod value;
 mod webhook;
 
-pub use hermet_macros::{html, static_url, template, FormInput};
+pub use hermet_macros::{build_time, html, static_url, template, FormInput};
 pub use form::{FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules};
 pub use access::{decide, form_login_next, form_sent_from, login_location, only_for_mistake, Access, Member, Session, User};
 pub use cache::{cache_tag_header, page_path, path_tag, purge_batches, purge_body, purge_rate_limited, PurgeBatch, PURGE_BODY_MAX, PURGE_ITEMS_PER_CALL, tag_key, valid_tag, Cache, CachePolicy, Purge, PURGE_PATH, PURGE_QUEUE_SCHEMA, PURGE_QUEUE_TABLE, RENDERER_TAG, UNTIL_DEPLOY_TTL};

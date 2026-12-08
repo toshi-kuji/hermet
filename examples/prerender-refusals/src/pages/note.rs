@@ -27,6 +27,15 @@ pub async fn load_part(_params: RouteParams) -> Result<Option<Part>> {
     Ok(Some(Part))
 }
 
+/// A `load` that exists only at build time, for a page that is rendered on request
+#[hermet::build_time]
+pub async fn load_built(mut params: RouteParams) -> Result<Option<Part>> {
+    // `mut`, and used only here: the Worker's build, which has no body, must not warn about either
+    params = params.clone();
+    let _ = params;
+    Ok(Some(Part))
+}
+
 /// Its view is a whole document, so the `PageBody` goes to `Page::at` as it is; its Island comes with the template
 pub fn island_page() -> BundledPageBody<NoteWithIsland> {
     PageBody::bundled(load_island)

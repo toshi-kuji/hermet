@@ -22,6 +22,84 @@ pub fn form_input(input: TokenStream) -> TokenStream {
     }
 }
 
+/// `#[hermet::build_time]` on a page's `load`: the function runs only at build time, in the render program.
+///
+/// ```ignore
+/// #[hermet::build_time]
+/// pub async fn load(params: RouteParams) -> Result<Option<Note>> {
+///     let body = hermet::built_html(convert(params.require("slug")?)).map_err(worker::Error::RustError)?;
+///     Ok(Some(Note { body }))
+/// }
+/// ```
+///
+/// The body is compiled natively only, so it can call what the Worker's Wasm does not have (`hermet::built_html`,
+/// written with its path as above: a `use` of it at the top of the file would not compile for the Worker). In the
+/// Worker's build the function is still there, with the same name and type, so the manifest that names it compiles; if
+/// it were called there it would return an error that says the `load` is for build time only.
+///
+/// The page is still declared as generated in the manifest (`.prerender()`, `.prerender_each(paths)`). `Page::at`
+/// sees the mark: a page rendered on request with such a `load` stops the manifest at startup, also through
+/// `.layout(f)`. In a test, `load(params).await` works as before.
+///
+/// For an `async fn` without type parameters that says what it returns.
+#[proc_macro_attribute]
+pub fn build_time(attr: TokenStream, item: TokenStream) -> TokenStream {
+    const USAGE: &str = "#[hermet::build_time] goes on a page's load: `async fn load(…) -> hermet::Result<…> { … }`, without type parameters";
+    if let Some(first) = attr.into_iter().next() {
+        return error_at("#[hermet::build_time] takes no argument", first.span());
+    }
+    let tokens: Vec<TokenTree> = item.into_iter().collect();
+    let is = |t: &TokenTree, word: &str| matches!(t, TokenTree::Ident(i) if i.to_string() == word);
+    let Some(at) = tokens.iter().position(|t| is(t, "async")) else {
+        return error_at(USAGE, tokens.first().map_or_else(Span::call_site, |t| t.span()));
+    };
+    // async fn <name> ( … ) -> <type> { … }
+    let (name, args, body) = match (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3), tokens.last()) {
+        (Some(f), Some(TokenTree::Ident(name)), Some(TokenTree::Group(args)), Some(TokenTree::Group(body)))
+            if is(f, "fn") && args.delimiter() == Delimiter::Parenthesis && body.delimiter() == Delimiter::Brace && tokens.len() > at + 4 =>
+        {
+            (name, args, body)
+        }
+        _ => return error_at(USAGE, tokens[at].span()),
+    };
+    let returns = &tokens[at + 4..tokens.len() - 1];
+    let arrow = matches!((returns.first(), returns.get(1)), (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b))) if a.as_char() == '-' && b.as_char() == '>');
+    if !arrow || returns.len() < 3 || returns.iter().any(|t| is(t, "where")) {
+        return error_at(USAGE, name.span());
+    }
+    let ty: TokenStream = returns[2..].iter().cloned().collect();
+
+    let mut out: TokenStream = tokens[..at].iter().cloned().collect();
+    // The function's own tokens keep their spans, so a mistake in the body is reported where it was written
+    let head: TokenStream = format!("fn {name}").parse().expect("a function name");
+    out.extend(head);
+    out.extend([TokenTree::Group(args.clone())]);
+    out.extend("-> ::hermet::BuildTimeLoad<impl ::core::future::Future<Output = ".parse::<TokenStream>().unwrap());
+    out.extend(ty.clone());
+    out.extend(">>".parse::<TokenStream>().unwrap());
+
+    let mut inner = TokenStream::new();
+    let call = |block: TokenStream| {
+        let mut c: TokenStream = "::hermet::__build_time_load::<".parse().unwrap();
+        c.extend(ty.clone());
+        c.extend(", _>".parse::<TokenStream>().unwrap());
+        let mut arg: TokenStream = "async move".parse().unwrap();
+        arg.extend([TokenTree::Group(Group::new(Delimiter::Brace, block))]);
+        c.extend([TokenTree::Group(Group::new(Delimiter::Parenthesis, arg))]);
+        c
+    };
+    inner.extend("#[cfg(not(target_arch = \"wasm32\"))]".parse::<TokenStream>().unwrap());
+    inner.extend([TokenTree::Group(Group::new(Delimiter::Brace, call(body.stream())))]);
+    // The Worker's build: the arguments are taken and not used
+    inner.extend("#[cfg(target_arch = \"wasm32\")]".parse::<TokenStream>().unwrap());
+    let stand_in: TokenStream = format!("::core::result::Result::Err(::hermet::__build_time_only({:?}))", name.to_string()).parse().unwrap();
+    inner.extend([TokenTree::Group(Group::new(Delimiter::Brace, call(stand_in)))]);
+    let mut whole: TokenStream = "#[cfg_attr(target_arch = \"wasm32\", allow(unused_variables, unused_mut))]".parse().unwrap();
+    whole.extend(out);
+    whole.extend([TokenTree::Group(Group::new(Delimiter::Brace, inner))]);
+    whole
+}
+
 #[proc_macro]
 pub fn template(input: TokenStream) -> TokenStream {
     let error = |p: Problem| match p.at {
