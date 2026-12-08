@@ -75,8 +75,8 @@ kept = re.search(r'<textarea[^>]*>(.*?)</textarea>', page, re.S)
 check("a title of spaces: 422 with a page, private and no-store, not a redirect",
       s == 422 and h.get("content-type") == "text/html; charset=utf-8" and h.get("cache-control") == "private, no-store" and "location" not in h and "<h1>New post</h1>" in page, f"{s} {h.get('cache-control')}")
 check("nothing was saved: the author has no draft", csv_rows(a) == [], str(csv_rows(a)))
-check("the page has the whole body in the form and the reason under the title",
-      kept is not None and html.unescape(kept.group(1)).strip() == BODY.strip() and 'name="title" value=""' in page and 'aria-invalid="true"' in page.split('name="summary"')[0]
+check("the page has the whole body in the form, the title as it was sent, and the reason under the title",
+      kept is not None and html.unescape(kept.group(1)).strip() == BODY.strip() and 'name="title" value="   "' in page and 'aria-invalid="true"' in page.split('name="summary"')[0]
       and "spaces alone do not count" in page and "Not saved yet" in page and 'name="summary" value="A summary."' in page,
       f"body kept: {kept is not None and len(html.unescape(kept.group(1)).strip())} chars")
 check("the layout's header Island comes with it, for this writer", "<strong>mika</strong>" in patches.get("header", ""), str(sorted(patches)))

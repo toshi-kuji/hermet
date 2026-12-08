@@ -2,11 +2,9 @@
 //! and for the form with an input that was not saved (rendered by the form's handler for its 422 answer,
 //! `src/api/posting.rs`).
 //!
-//! The reasons are shown the way today's Hermet shows something only sometimes: each note is its own small template,
-//! and the form gets `Markup` holding none or one of them (`Markup::each`).
-use hermet::Markup;
-
-use crate::post::{self, Errors, Reason};
+//! Both are a `hermet::FormState` (the values and, for a field that was refused, its reason), so the view is built one
+//! way. The reason under a field is this site's small template; `state.error` gives none or one of it.
+use hermet::{FormState, Markup};
 
 pub struct PostForm {
     title: String,
@@ -18,6 +16,11 @@ pub struct PostForm {
     summary_invalid: &'static str,
     body_invalid: &'static str,
     tags_invalid: &'static str,
+    /// The IDs each field's aria-describedby names: the reason's when the field has one (the tags name their hint too)
+    title_described_by: String,
+    summary_described_by: String,
+    body_described_by: String,
+    tags_described_by: String,
     /// The note above the form when it was not saved (and the reason, when it is not about one field)
     notice: Markup,
     title_error: Markup,
@@ -33,56 +36,42 @@ struct Notice {
 }
 hermet::template!(Notice, "components/post_form/notice.html");
 
-/// The reason under one field. `id` is what the field's aria-describedby names
+/// The reason under one field. `id` is the ID Hermet gives the reason (`post-title-error`), which the field's
+/// aria-describedby names
 struct FieldError {
-    id: &'static str,
+    id: String,
     message: String,
 }
 hermet::template!(FieldError, "components/post_form/error.html");
 
-fn invalid(reason: Option<Reason>) -> &'static str {
-    if reason.is_some() {
-        "true"
-    } else {
-        "false"
-    }
-}
-
-fn field_error(field: &'static str, id: &'static str, reason: Option<Reason>) -> Markup {
-    Markup::each(reason.map(|r| FieldError { id, message: post::message(field, r) }))
-}
-
 impl PostForm {
-    /// The form with nothing in it
-    pub fn empty() -> PostForm {
-        PostForm::with(String::new(), String::new(), String::new(), String::new(), Errors::default())
-    }
-
-    /// The form with what was sent and why it was not saved
-    pub fn refused(input: post::Input, errors: Errors) -> PostForm {
-        PostForm::with(input.title, input.summary, input.body, input.tags, errors)
-    }
-
-    fn with(title: String, summary: String, body: String, tags: String, errors: Errors) -> PostForm {
-        let notice = match (errors.any(), errors.form) {
+    /// The form as `state` has it: empty for `PostInput::blank()`, or with what was sent and why it was not saved
+    pub fn of(state: &FormState) -> PostForm {
+        let error = |id, message| FieldError { id, message };
+        // A reason about the whole form (a limit on the number of drafts) is kept under the name "form"
+        let notice = match (state.is_refused(), state.message("form")) {
             (false, _) => None,
-            (true, Some(reason)) => Some(post::message("form", reason)),
+            (true, Some(reason)) => Some(reason.to_string()),
             (true, None) => Some("Not saved yet. Your text is below: fix what is marked and save again.".to_string()),
         };
         PostForm {
-            title,
-            summary,
-            body,
-            tags,
-            title_invalid: invalid(errors.title),
-            summary_invalid: invalid(errors.summary),
-            body_invalid: invalid(errors.body),
-            tags_invalid: invalid(errors.tags),
+            title: state.value("title"),
+            summary: state.value("summary"),
+            body: state.value("body"),
+            tags: state.value("tags"),
+            title_invalid: state.invalid("title"),
+            summary_invalid: state.invalid("summary"),
+            body_invalid: state.invalid("body"),
+            tags_invalid: state.invalid("tags"),
+            title_described_by: state.described_by("title", ""),
+            summary_described_by: state.described_by("summary", ""),
+            body_described_by: state.described_by("body", ""),
+            tags_described_by: state.described_by("tags", "post-tags-hint"),
             notice: Markup::each(notice.map(|message| Notice { message })),
-            title_error: field_error("title", "title-error", errors.title),
-            summary_error: field_error("summary", "summary-error", errors.summary),
-            body_error: field_error("body", "body-error", errors.body),
-            tags_error: field_error("tags", "tags-error", errors.tags),
+            title_error: state.error("title", error),
+            summary_error: state.error("summary", error),
+            body_error: state.error("body", error),
+            tags_error: state.error("tags", error),
         }
     }
 }

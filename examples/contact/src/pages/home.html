@@ -15,12 +15,12 @@
 <form method="post" action="/">
 {notice}
 <div class="text-field">
-<input id="name" name="name" value="{name}" required maxlength="100" autocomplete="name" placeholder=" " aria-invalid="{name_invalid}" aria-describedby="name-error">
+<input id="name" name="name" value="{name}" required maxlength="100" autocomplete="name" placeholder=" " aria-invalid="{name_invalid}" aria-describedby="{name_described_by}">
 <label for="name">Name</label>
 </div>
 {name_error}
 <div class="text-field">
-<textarea id="message" name="message" required maxlength="2000" rows="6" placeholder=" " aria-invalid="{message_invalid}" aria-describedby="message-error">{message}</textarea>
+<textarea id="message" name="message" required maxlength="2000" rows="6" placeholder=" " aria-invalid="{message_invalid}" aria-describedby="{message_described_by}">{message}</textarea>
 <label for="message">Message</label>
 </div>
 {message_error}

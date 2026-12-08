@@ -15,5 +15,5 @@ impl HomeView {
 
 #[cfg(target_arch = "wasm32")]
 pub async fn load() -> hermet::Result<HomeView> {
-    Ok(HomeView::with(crate::components::ContactFormView::empty()))
+    Ok(HomeView::with(crate::components::ContactFormView::of(&<crate::contact::ContactInput as hermet::FormInput>::blank())))
 }

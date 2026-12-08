@@ -3,7 +3,8 @@
 //! sends the browser to `/thanks` with a 303 (Post/Redirect/Get).
 //!
 //! - `src/manifest.rs`: the two pages (`Page::at(path, load)`) and the form (`Form::at`)
-//! - `src/contact.rs`: the checks of the input, plain Rust tested natively (`cargo test -p hermet-min-form`)
+//! - `src/contact.rs`: the form's input with the rules on its fields (`#[derive(hermet::FormInput)]`), tested natively
+//!   (`cargo test -p hermet-min-form`)
 //! - `src/pages/`: the views and their HTML
 //! - `src/components/contact_form.html`: the form, and a Client Island that adds a review step in the browser (nothing is
 //!   sent before "Send"). Its HTML has `required` and `maxlength`, so the browser shows the usual mistakes itself; input

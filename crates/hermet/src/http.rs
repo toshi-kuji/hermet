@@ -101,6 +101,11 @@ impl FormData {
     pub fn get(&self, name: &str) -> Option<&str> {
         self.0.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
+
+    /// Every pair, in the order sent
+    pub(crate) fn pairs(&self) -> &[(String, String)] {
+        &self.0
+    }
 }
 
 /// A page's query longer than this is not read for its Server Islands: they get no values (plan 7.2)

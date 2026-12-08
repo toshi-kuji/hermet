@@ -1726,9 +1726,8 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
 
   ```rust
   pub async fn receive(_deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
-      let (name, message) = (form.get("name").unwrap_or_default(), form.get("message").unwrap_or_default());
-      if let Err(problem) = check(Some(name), Some(message)) {
-          let page = HomeView::with(ContactFormView::refused(name, message, problem));   // the page's own view, other values
+      if let Err(state) = form.read::<ContactInput>()? {                    // the declared rules (below); ? is a broken body, 400
+          let page = HomeView::with(ContactFormView::of(&state));           // the page's own view, with the values and the reasons
           return Err(Reject::Invalid(InvalidPage::of(&page)));
       }
       // … save, then
@@ -1743,6 +1742,76 @@ pub async fn add_json(deps: Deps, session: Option<Session>, body: ApiBody) -> Re
   - **The page's Islands get no path values.** A form's path is fixed (no `{param}`), so `RouteParams` is empty for the Islands of the page shown. That fits the form's own page, or a page whose Islands read no `{param}`. It does not fit a page of another path whose Islands read its values: a product page (`/products/{id}`) shown by a form at `/cart/add` would have Islands that do not know the product. The shop's form does not use it for that reason, and because there is no typed text to keep there: when a product turns out to be sold out it adds nothing and answers the usual 303, without purging (`examples/shop/src/api/cart.rs` says why).
   - From an API it is a bare 422 (an API answers data, not pages; `tests/only-for.py` of the knowledge base checks it). A site can still show errors in place with a Client Island and `Api::post`; the two do not exclude each other.
   - `examples/min-form` (no login) and the knowledge base's posting form (in the layout, with the header Island) use it. The knowledge base first kept a refused input in a table and showed it on a second page through a Server Island, because a form could answer only 303: 184 lines of the sample went away with this.
+- **A form's input as a type: `#[derive(hermet::FormInput)]`.** The fields of a form are declared as a struct, with the rules on them. `form.read::<T>()` reads the body into it and checks the rules; the handler gets the checked input, or the values as sent with the reason of each field, ready for the page's template.
+
+  ```rust
+  #[derive(hermet::FormInput)]
+  #[form(id = "contact")]                 // optional: the form's name in the IDs of its reasons
+  pub struct ContactInput {
+      #[field(required, max = 100)]
+      name: String,
+      #[field(required, email)]
+      email: String,
+      #[field(max = 2000)]
+      message: Option<String>,
+      #[field(min = 1, max = 10)]
+      seats: u8,
+      #[field(one_of("mail", "phone"), name = "reply-by")]
+      reply_by: String,
+      #[field(required)]
+      terms: bool,
+      #[field(max = 3)]
+      topics: Vec<String>,
+      #[field(hidden)]
+      event: u64,
+  }
+  ```
+
+  | Type | Reads | Rules |
+  |---|---|---|
+  | `String` | the first value, without the spaces around it, line ends as `\n` | `required`, `min`, `max` (characters), `email`, `one_of(…)`, `raw` (as sent: a password), `hidden` |
+  | `Option<String>` | the same; `None` when nothing was entered | `min`, `max`, `email`, `one_of(…)`, `raw` |
+  | `i8` … `i64`, `u8` … `u64` | a whole number (digits, with an optional sign); nothing entered is a reason | `min`, `max` (the value), `hidden` |
+  | `Option<` a number `>` | the same; `None` when nothing was entered | `min`, `max` |
+  | `bool` | a checkbox: `true` when the name was sent | `required` (must be checked) |
+  | `Vec<String>` | every value of the name, trimmed, without the empty ones | `required` (at least one), `min`, `max` (how many), `one_of(…)` (each) |
+
+  - `name = "…"` gives the form's name of a field when it is not the Rust name. A type or a rule that is not in the table, or a rule on a type that does not take it, is a compile error at that place.
+  - **Lengths are counted in characters**, after the spaces around the text are taken off and `\r\n` is made `\n` (a browser's `maxlength` counts UTF-16 code units, so it never lets through more than `max`). A rule other than `required` applies to what was entered: a `String` without `required` may be empty. `email` checks the shape only (one `@`, a domain with a dot, no spaces; at most 254 characters) and keeps the address as typed.
+  - **Every field is checked**, and each field that fails gets one reason, its first. `form.read::<T>()` returns `Ok(Ok(input))`, or `Ok(Err(state))` with a `FormState`.
+  - **400 or 422.** A person can correct what they typed, so a rule that is not met is a reason shown with the form (422). A field marked `hidden` is one the page itself sends (`<input type="hidden">`): when it is missing or breaks its rules, the request did not come from the form as written, and `read` returns `Err(Reject::BadRequest)` (400), which `?` passes on. A text field whose name was not sent is the same as an empty one (a checkbox that is not checked sends nothing, so a missing name cannot be an error in general).
+  - **`FormState` is what the form shows**: the values and, for a field that was not accepted, its reason. `T::blank()` is the state of the empty form (the page's `load`), and `Err(state)` the one to show again, so the view is built one way:
+
+    ```rust
+    pub struct FieldError { pub id: String, pub message: String }           // the site's one component for a reason
+    hermet::template!(FieldError, "components/field_error.html");            // <p class="field-error" id="{id}">{message}</p>
+
+    impl ContactFormView {
+        pub fn of(state: &hermet::FormState) -> Self {
+            let error = |id, message| FieldError { id, message };
+            ContactFormView {
+                name: state.value("name"),                                    // as sent (not trimmed)
+                name_invalid: state.invalid("name"),                          // "true" / "false", for aria-invalid
+                name_described_by: state.described_by("name", "name-hint"),   // for aria-describedby
+                name_error: state.error("name", error),                       // Markup: none, or one FieldError
+                // … the same four lines for each field
+            }
+        }
+    }
+    ```
+
+    ```html
+    <input id="name" name="name" value="{name}" required maxlength="100" aria-invalid="{name_invalid}" aria-describedby="{name_described_by}">
+    <p class="field-hint" id="name-hint">Up to 100 characters.</p>
+    {name_error}
+    ```
+
+  - **The element that shows a reason is the site's.** Hermet puts no HTML of its own into a page's body: the site writes one small component (`FieldError` above) and every form of the site uses it, so the element, its classes and its CSS are the site's, scoped like any component's.
+  - **IDs and `aria-describedby`.** The reason of a field gets the ID `<field>-error` (`state.error_id("name")`), or `<form>-<field>-error` when the type names its form with `#[form(id = "contact")]`: two forms on one page with a field of the same name have two IDs (`contact-name-error`, `signup-name-error`). `state.described_by("name", "name-hint")` gives the attribute's value: the IDs that are always under the field (a hint; `""` for none) and, only when the field has a reason, the reason's ID after them. A field never names an element that is not on the page, and a screen reader reads the hint and then the reason.
+  - **A check that needs the database or the session stays in the handler**, and adds its reason to the same state: `state.refuse("name", "This name is taken.")`. For an input that met every declared rule, `form.state::<T>()` is the state with the values as sent and no reason yet. A reason about the whole form is kept under a name that is no field (`state.refuse("form", …)`, read with `state.message("form")`) and shown above the fields. `state.is_refused()` says whether there is any reason.
+  - **The wording** is Hermet's, in English (`Reason::text()`: "This field is required.", "Too long: at most 100 characters."), unless the site gives its own: `state.worded(|field, reason| …)` takes one function for the whole site, which returns the text for a field and a `Reason` (`Reason::Missing`, `Reason::TooLong { max }`, …) or `None` to keep Hermet's. `Reason` is `#[non_exhaustive]`: the function needs a `_ =>` arm.
+  - The `maxlength` and `required` of the HTML are written by the site, beside the rules: nothing compares the two (`examples/min-form` has a test that does). The JSON body of `Api::post` is not read this way: it is `serde`'s.
+  - No crate is added to the site's Wasm for this. `examples/min-form` (a hint and a reason under each field), `examples/contact` (a named form) and the knowledge base's posting form (the site's own check of the tags, and a reason about the whole form) use it.
 - **Only some member types (`.only_for([…])`).** `Form::at(…)`, `Api::post(…)` and `Api::get(…)` take the same `.only_for([…])` as a page: the Gate decides right after the Origin check, before it looks at the body's size or type or at the query, and the handler is not called for anyone else. Another member type gets 403 (logged with the member type). A guest who sends a form is sent to the login page with a 303, `?next=` being the page the form was sent from (its Referer, when that is this site; otherwise `/`): this also covers a session that ended between opening the page and sending, and a Client Island that falls back to submitting the form. What was typed is not kept. On a site without `App::guest_redirect`, and for an API, a guest gets 401. Without `only_for`, the handler is called for everyone, guests included, and the session is an `Option` it decides on. An `only_for` that can let no one in (no `App::sessions`, an empty list, or member types that are not in `Sessions::members`) answers 500 with the reason in the log, on a page, a form, an API or a private download alike (2026-11-28; before, a form could only refuse inside its handler, and with no 403 it answered 404).
   ```rust
   .page(Page::at("/review", pages::review::page()).until_deploy().only_for([EDITOR]))
@@ -2251,7 +2320,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 |---|---|---|---|
 | Two pages registered with `Page::at(path, load)`, cached until the next deploy | `src/manifest.rs`, `src/pages/` | `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-min-form.yml`) |
 | The form's checks (blank, too long, at the limits) match the HTML's `maxlength` | `src/contact.rs`, `src/components/contact_form.html` | `cargo test -p hermet-min-form` (4 tests) | CI, manual and PR; deploy workflow |
-| `Form::at`: 303 to `/thanks`, 403 for a POST from another site; an input that is not accepted answers 422 with the contact page, the text and the reason in it (`Reject::Invalid`), also without JS | `src/contact.rs`, `src/components/mod.rs`, `src/manifest.rs` | `tests/refused.py` (curl); Playwright (Chromium, JS off and on) by hand | `hermet dev`: CI, local (2026-11-29; before, `wrangler dev`) |
+| `Form::at`: 303 to `/thanks`, 403 for a POST from another site; the input is a type with rules (`#[derive(hermet::FormInput)]`); an input that is not accepted answers 422 with the contact page, the text and the reason under each field (`Reject::Invalid`, `FormState`), also without JS | `src/contact.rs`, `src/components/mod.rs`, `src/manifest.rs` | `tests/refused.py` (curl); Playwright (Chromium, JS off and on) by hand | `hermet dev`: CI, local (2026-11-29; before, `wrangler dev`) |
 | The review step (a Client Island), "Send" going through once, and Back from the back-forward cache (input kept, Review needed again) | `src/components/contact_form.html` | Playwright (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
 
 #### `examples/contact`: a contact form that notifies the owner by email
@@ -2296,7 +2365,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
-| Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), the checks of a post, and the editor's label and name check as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs`, `src/session.rs` | `cargo test -p hermet-knowledge-base` (21 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
+| Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), the checks of a post, and the editor's label and name check as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs`, `src/session.rs` | `cargo test -p hermet-knowledge-base` (23 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
 | Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/http.py` | Production, by hand (2026-11-28) |
 | Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/http.py` | Production, by hand (2026-11-28) |
 | The search Island: results, `?q=` kept across a reload, typed markup as text, a failed search leaving no earlier results, hidden without JS | `src/components/search.html` | `tests/browser.cjs` (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |

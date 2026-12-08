@@ -1,6 +1,6 @@
 //! The page with the empty posting form. The same HTML for every writer, so it is cached until the next
-//! deploy; only writers get it (`only_for` in the manifest). The form posts to this path; for an input that fails the
-//! checks the form's handler shows this page again, with the input and the reasons (422, `src/api/posting.rs`).
+//! deploy; only writers get it (`only_for` in the manifest). The form posts to this path; for an input that is
+//! not saved the form's handler shows this page again, with the input and the reasons (422, `src/api/posting.rs`).
 use hermet::{BundledPageBody, Markup, PageBody, Result, RouteParams};
 
 use crate::components::{framed, post_form::PostForm, PageView};
@@ -17,9 +17,9 @@ impl PageView for PostNewView {
 }
 
 impl PostNewView {
-    /// The page around the form with an input that was not saved
-    pub fn refused(input: crate::post::Input, errors: crate::post::Errors) -> PostNewView {
-        PostNewView { form: Markup::of(&PostForm::refused(input, errors)) }
+    /// The page around the form as `state` has it: empty, or with an input that was not saved
+    pub fn of(state: &hermet::FormState) -> PostNewView {
+        PostNewView { form: Markup::of(&PostForm::of(state)) }
     }
 }
 
@@ -28,5 +28,5 @@ pub fn page() -> BundledPageBody {
 }
 
 pub async fn load(_params: RouteParams) -> Result<Option<PostNewView>> {
-    Ok(Some(PostNewView { form: Markup::of(&PostForm::empty()) }))
+    Ok(Some(PostNewView::of(&<crate::post::PostInput as hermet::FormInput>::blank())))
 }

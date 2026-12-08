@@ -38,8 +38,8 @@ const out = process.argv[3] || fs.mkdtempSync(path.join(os.tmpdir(), "kb-posting
       h1: document.querySelector("h1")?.textContent || "",
     }));
     check(`${label}: a title of spaces is answered with the posting page itself (422, the address stays /posts/new)`, res.status() === 422 && page.url() === B + "/posts/new" && s.h1 === "New post", `${res.status()} ${page.url()}`);
-    check(`${label}: the form has the whole body, and the reason is tied to the title`,
-      s.body === body.trim() && s.title === "" && s.invalid === "true" && s.described.includes("spaces alone") && s.notice.includes("Not saved yet"), JSON.stringify({ chars: s.body.length, described: s.described }));
+    check(`${label}: the form has the whole body and the title as sent, and the reason is tied to the title`,
+      s.body.trim() === body.trim() && s.title === "   " && s.invalid === "true" && s.described.includes("spaces alone") && s.notice.includes("Not saved yet"), JSON.stringify({ chars: s.body.length, described: s.described }));
     if (js) {
       // The layout's Server Island runs on this page too: the header shows who is signed in
       await page.waitForSelector('[data-island="header"][data-filled]');
