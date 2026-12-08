@@ -399,6 +399,18 @@ impl Url {
         ok.then(|| Url(parsed.to_string()))
     }
 
+    /// A place on the same page: `Url::fragment("install")` is `#install`, for a table of contents, a "skip to the content"
+    /// link, a link to a footnote. The name is the `id` of the element, written with the same characters (not percent-encoded).
+    /// Refused: an empty name, whitespace, control characters, `"` `'` `<` `>` `&` `` ` ``, and the characters that change
+    /// the direction of text (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069).
+    ///
+    /// For links only: it names no page, so `Page::canonical` writes nothing for it and `Purge::Page` refuses it.
+    pub fn fragment(name: &str) -> Option<Url> {
+        let direction = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        let ok = !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>&`".contains(c) || direction(c));
+        ok.then(|| Url(format!("#{name}")))
+    }
+
     /// This URL with a query made of the pairs, each name and value percent-encoded (everything but letters, digits and
     /// `-._~`), so a value that holds `&`, `=`, `#` or a space stays one value. For the links a Server Island builds from
     /// the query it received (the next page, another order). `None` if the URL already has a query or a fragment. No
@@ -547,6 +559,21 @@ mod tests {
         assert_eq!(base.with_query(&[]).unwrap(), base);
         assert!(Url::local("/a?x=1").unwrap().with_query(&[("y", "2")]).is_none());
         assert!(Url::local("/a#top").unwrap().with_query(&[("y", "2")]).is_none());
+    }
+
+    #[test]
+    fn a_fragment_is_a_name_after_a_hash() {
+        assert_eq!(Url::fragment("install").unwrap().as_str(), "#install");
+        assert_eq!(Url::fragment("c-fn:1").unwrap().as_str(), "#c-fn:1");
+        assert_eq!(Url::fragment("ストレージが2種類あった理由").unwrap().as_str(), "#ストレージが2種類あった理由");
+        for bad in ["", "a b", "a\tb", "a\nb", "a\u{3000}b", "a\"b", "a'b", "a<b", "a>b", "a&b", "a`b", "a\u{202E}b", "a\u{200F}b", "a\u{2066}b", "a\u{061C}b", "a\u{0}b"] {
+            assert!(Url::fragment(bad).is_none(), "{bad:?}");
+        }
+        // No query after a fragment
+        assert!(Url::fragment("top").unwrap().with_query(&[("y", "2")]).is_none());
+        let mut out = String::new();
+        Url::fragment("install").unwrap().write_attr_url(&mut out);
+        assert_eq!(out, "#install");
     }
 
     #[test]

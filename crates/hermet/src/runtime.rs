@@ -2677,7 +2677,8 @@ impl Page {
     fn canonical_url(&self, origin: Option<&str>, path: &str, params: &RouteParams) -> Option<String> {
         let origin = origin?;
         match self.canonical {
-            Some(named) => named(params).map(|url| if url.as_str().starts_with('/') { format!("{origin}{}", url.as_str()) } else { url.as_str().to_string() }),
+            // A fragment (`Url::fragment`) names no page: nothing is written for it
+            Some(named) => named(params).filter(|url| !url.as_str().starts_with('#')).map(|url| if url.as_str().starts_with('/') { format!("{origin}{}", url.as_str()) } else { url.as_str().to_string() }),
             // A members-only page is not a page for search: nothing names it
             None if self.only_for.is_some() => None,
             None => Some(format!("{origin}{path}")),
@@ -5060,6 +5061,8 @@ mod tests {
         assert_eq!(members.canonical_url(origin, "/account", &params), None);
         let named = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]).canonical(|_| Url::local("/members"));
         assert_eq!(named.canonical_url(origin, "/account", &params).as_deref(), Some("https://example.com/members"));
+        let fragment = Page::at("/account", load).cache(Cache::Ttl(60)).canonical(|_| Url::fragment("top"));
+        assert_eq!(fragment.canonical_url(origin, "/account", &params), None);
         let none = Page::at("/draft", load).cache(Cache::Ttl(60)).canonical(|_| None);
         assert_eq!(none.canonical_url(origin, "/draft", &params), None);
     }
