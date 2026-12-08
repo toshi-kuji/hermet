@@ -414,7 +414,7 @@ mod tests {
         assert!(Purge::from_row("prefix", &format!("/{}", "a".repeat(2000))).is_none());
         assert!(Purge::from_row("tag", "").is_none());
         // An empty tag and an https Page become neither a purge nor a row (the result does not depend on whether the limit refused it)
-        for p in [Purge::Tag(String::new()), Purge::Page(crate::Url::https("https://shop.example/products/1").unwrap())] {
+        for p in [Purge::Tag(String::new()), Purge::Page(crate::Url::https("https://shop.example/products/1").unwrap()), Purge::Page(crate::Url::fragment("details").unwrap())] {
             assert!(!p.valid() && p.to_row().is_none() && purge_body(&[p.clone()]).is_none(), "{p:?}");
             assert!(purge_body(&[Purge::Tag("ok".into()), p.clone()]).is_none(), "{p:?}");
         }

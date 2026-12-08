@@ -34,3 +34,10 @@ fn renders_and_escapes() {
     // A light DOM <style> does not stay in the HTML (the build merges it into the site CSS)
     assert!(!html.contains("<style"), "{html}");
 }
+
+#[test]
+fn a_link_to_a_place_on_the_same_page() {
+    let card = Card { kind: String::new(), id: 7, title: String::new(), link: Url::fragment("c-fn:1").unwrap(), rows: Markup::each::<Row>([]) };
+    let html = card.to_html();
+    assert!(html.contains(r##"<a href="#c-fn:1">"##), "{html}");
+}
