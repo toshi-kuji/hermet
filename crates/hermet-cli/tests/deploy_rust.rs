@@ -971,7 +971,8 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     fs::write(&footer, footer_text.replace("</style>", "#top { color: red; }\n</style>")).unwrap();
     let run = |script: &str, log: &str| {
         let log = base.join(log);
-        let status = shell(script, &site, &repo, &log).wait().unwrap();
+        // Without colours: the compiler's lines are compared as text (CI sets CARGO_TERM_COLOR=always)
+        let status = shell(&format!("export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
         (status, fs::read_to_string(&log).unwrap_or_default())
     };
 
