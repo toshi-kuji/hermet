@@ -82,6 +82,11 @@ pub struct Generated {
 pub use hermet_syntax::ElementScript;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prerender::{built_html, built_modules};
+/// For HTML a site converts at build time (Markdown, for example), before [`built_html`]: the `id`s a converter wrote
+/// and the links to them get the `c-` prefix trusted HTML asks for, on one page and from one page to another. Only a
+/// render program has them, as it alone has `built_html`.
+#[cfg(not(target_arch = "wasm32"))]
+pub use hermet_syntax::{collect_content_ids, rewrite_content_anchors};
 
 static HEAD: OnceLock<&'static str> = OnceLock::new();
 

@@ -6,7 +6,26 @@ A footnote is a number in the text[^first]. Select it to go to the note at the e
 
 ## What the render program changes
 
-fhl writes each footnote with an `id`, a link to the note, a link back, and a `role` that tells a screen reader which is which. The render program adds the `c-` prefix to the ids and to the links, and writes two numeric character references as the characters themselves. Hermet then checks the result.
+fhl writes each footnote with an `id`, a link to the note, a link back, and a `role` that tells a screen reader which is which. Hermet adds the `c-` prefix to the ids and to the links (`hermet::rewrite_content_anchors`), and the render program writes two numeric character references as the characters themselves. Hermet then checks the result.
+
+## Headings in other scripts
+
+A converter makes the `id` of a heading from its text, so the `id` holds the characters of the heading. Hermet adds the `c-` prefix to each `id` and to each link that names it. The links below lead to the three headings after them, first as links inside this page and then as links that name the page.
+
+- In this page: [the Japanese heading](#日本語の見出し), [the heading with an emoji](#call-us-%EF%B8%8F), [the Devanagari heading](#हिन्दी-शीर्षक)
+- With the page's path: [the Japanese heading](footnotes.md#日本語の見出し), [the heading with an emoji](footnotes.md#call-us-%EF%B8%8F), [the Devanagari heading](footnotes.md#हिन्दी-शीर्षक)
+
+### 日本語の見出し
+
+A heading in Japanese.
+
+### Call us ☎️
+
+A heading that ends with an emoji.
+
+### हिन्दी शीर्षक
+
+A heading in Devanagari.
 
 [^first]: This is the first note.
 [^second]: This is the second note, with `code` in it.
