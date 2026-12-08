@@ -564,19 +564,20 @@ An entry made before a deploy is used after it when all of these hold:
 - **The new build is the same in what the page's HTML depends on**: the files the site serves (`static/`, `public/`, the JS and CSS in `/assets/`), its Content-Security-Policy, its templates (every HTML file under `src/`), its public origin, and the version of Hermet. The build makes one value from them, and the page is cached under it: a deploy that changes a `<style>`, a Client Island's JS, a file in `static/` or a template renders the page again. It is one value for the whole site, so a change to CSS that the page does not use ends its entry too (which page uses which file is not followed).
 - **The page's version is the same.** The build does not see what the site's Rust does, so this part is the site's (the table below).
 - **The page's seconds are the same** (`Cache::Ttl`, and `not_found_ttl`). After a deploy that changes one hour to five minutes, the entries made under the hour are not used.
-- **The page has the same Server Islands.** The cached HTML holds the Islands' placeholders, and the build that answers fills them, so the HTML is used only by a build that wires the same placeholders (the page's and its layout's). A deploy that puts the page in another layout, or adds or removes an Island, renders the page again, without the version being raised.
+- **The page's Server Islands have the same names.** The cached HTML holds the Islands' placeholders, and the build that answers fills them, so the HTML is used only by a build that wires placeholders of the same names (the page's and its layout's). A deploy after which the names differ (an Island added, removed or renamed, a layout whose Islands have other names) renders the page again, without the version being raised. Only the names are compared: a page moved to another layout that the site already had, with Islands of the same names, keeps its entry, and the older layout is shown until the seconds pass. Raise the version for it (the table below).
 - **The seconds have not passed, and nothing purged the entry.** `Purge` removes an entry whichever deploy made it.
 
 | The deploy changes | The page's version |
 |---|---|
 | The Rust that renders the page (`load`, the view, a function they call), so that its HTML changes | Raise it |
+| The layout the page is in, when the names of the Server Islands stay the same (also for a page without any) | Raise it |
 | Where the page's data comes from (another table, another database) | Raise it |
 | A dependency whose output is in the HTML (a Markdown converter) | Raise it |
 | The page's tags (`.tags`) or its canonical URL (`.canonical`): the older entry carries the older ones | Raise it |
 | A form's handler, an API, a scheduled job, another page | Leave it |
 | A Server Island of the page (its Rust, the data it reads) | Leave it: the Islands are not kept |
 | A template, the CSS, a Client Island's JS, a file in `static/` or `public/`, the public origin, the version of Hermet | Leave it: Hermet sees these |
-| Which Server Islands the page has (another layout, an Island added or removed) | Leave it: Hermet sees these |
+| The names of the page's Server Islands (an Island added, removed or renamed; a layout whose Islands have other names) | Leave it: Hermet sees these |
 
 **The seconds still decide how long an entry is used.** They count from the time the page was rendered, and a deploy neither extends nor shortens them: what the choice removes is the deploy as a second reason for an entry to end. With `Cache::Ttl` of one month and deploys in weeks 1, 2 and 5, an entry made on day 0 is used through the first two deploys and ends after a month; the entry made then is used through the third. So the seconds are, as before, how old a page may be shown. Each entry counts from its own render, so entries end at different times per page and per data center. To show changed data at once, purge the page, as without this choice.
 

@@ -42,13 +42,14 @@ impl CachePolicy {
 /// templates), the version the site gave the page, the two lengths of time the page is kept for (found, and not
 /// found), and the names of the Server Island placeholders in its HTML (`placeholders`: the page's and its layout's).
 /// An entry made by an earlier deploy is used only when all five are the same, so a deploy that changes a file, the
-/// policy or a template, raises the page's version, changes how long the page is kept, or changes which Server Islands
-/// the page has, renders it again.
+/// policy or a template, raises the page's version, changes how long the page is kept, or changes the names of the
+/// page's Server Islands, renders it again.
 ///
 /// The placeholders are in the key because the cached HTML holds them and the Gate of the build that answers fills
 /// them: HTML with a placeholder that build has no Island for would stay in its loading state. Which templates make a
 /// page is Rust (a layout, a `.map`), and Rust is not in the build's value, so two builds with the same value can wire
-/// different names (Issue #222). What the Islands return is not in the cache and not in the key.
+/// different names (Issue #222). What the Islands return is not in the cache and not in the key. Two layouts whose
+/// Islands have the same names give the same key: that change is the site's to mark with the page's version.
 ///
 /// The names are sorted, so the order they are wired in does not matter, and joined with `,` (a `,` or a `%` in a name
 /// is written `%2C`, `%25`, so that two lists never give the same text). A page without Server Islands has the four

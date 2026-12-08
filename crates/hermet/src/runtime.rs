@@ -2770,10 +2770,12 @@ impl Page {
     /// **A page with Server Islands** (in the page or in its layout) can be kept. What is kept is the shared HTML,
     /// with the Islands' placeholders in it. The Islands are never kept: they run at each request, in the build that
     /// answers, with the visitor's session, so a change to an Island shows at the deploy. One more condition holds for
-    /// such a page: **its placeholders are the ones the build fills**. A deploy that changes which Server Islands the
-    /// page has (the page is put in another layout, an Island is added or removed) renders it again, without `version`
-    /// being raised. What a placeholder shows when its Island returns `Ok(None)` is part of the shared HTML, and is
-    /// kept with it.
+    /// such a page: **its placeholders have the names the build fills**. A deploy after which the names of the page's
+    /// Server Islands differ (an Island added, removed or renamed, a layout whose Islands have other names) renders it
+    /// again, without `version` being raised. Only the names are compared: a page moved to another layout that the
+    /// site already had, with Islands of the same names, keeps its entry, so raise `version` for it, as for any change
+    /// to the Rust that renders the page. What a placeholder shows when its Island returns `Ok(None)` is part of the
+    /// shared HTML, and is kept with it.
     pub fn keep_across_deploys(mut self, version: u32) -> Self {
         self.kept = Some(version);
         self

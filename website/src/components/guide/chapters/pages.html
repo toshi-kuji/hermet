@@ -138,7 +138,7 @@ pub async fn load(shared: Shared, params: RouteParams) -&gt; Result&lt;Option&lt
 <li><strong>The new build is the same in what the page's HTML depends on.</strong> These are the files that the site serves (<code>static/</code>, <code>public/</code>, and the JS and CSS in <code>/assets/</code>), its Content-Security-Policy, its templates (every HTML file under <code>src/</code>), its public origin, and the version of Hermet. The build makes one value from them for the whole site. So a deploy that changes a <code>&lt;style&gt;</code>, the JS of a Client Island, a file in <code>static/</code> or a template makes the page again, even when the page does not use the file that changed.</li>
 <li><strong>The page's version is the same.</strong> This is the number that you pass. The build does not see what your Rust does, so this part is yours: see the table below.</li>
 <li><strong>The page's seconds are the same</strong> (<code>Cache::Ttl</code> and <code>not_found_ttl</code>). After a deploy that changes one hour to five minutes, the HTML that was cached under the hour is not used.</li>
-<li><strong>The page has the same Server Islands.</strong> The cached HTML has the placeholders of the Islands, and the build that answers fills them. So the HTML is used only by a build that has the same placeholders, in the page and in its layout. A deploy that puts the page in another layout, or adds or removes an Island, makes the page again. You do not raise the version for this.</li>
+<li><strong>The page's Server Islands have the same names.</strong> The cached HTML has the placeholders of the Islands, and the build that answers fills them. So the HTML is used only by a build that has placeholders of the same names, in the page and in its layout. After a deploy that changes the names (you add, remove or rename an Island, or you put the page in a layout whose Islands have other names), the page is made again. You do not raise the version for this. Hermet compares the names only. If you move the page to another layout that the site already had, and the Islands have the same names, the cached HTML is still used, and visitors see the older layout until the seconds pass. Raise the version for this change: see the table below.</li>
 <li><strong>The seconds have not passed, and nothing purged the page.</strong> <code>Purge</code> removes the cached HTML, whichever deploy made it.</li>
 </ul><div class="doc-table"><table>
 <thead>
@@ -150,6 +150,10 @@ pub async fn load(shared: Shared, params: RouteParams) -&gt; Result&lt;Option&lt
 <tbody>
 <tr>
 <td>The Rust that makes the page (<code>load</code>, the view, a function that they call), so that its HTML changes</td>
+<td data-label="The page's version">Raise it</td>
+</tr>
+<tr>
+<td>The layout that the page is in, when the names of the Server Islands stay the same (also for a page without Server Islands)</td>
 <td data-label="The page's version">Raise it</td>
 </tr>
 <tr>
@@ -177,7 +181,7 @@ pub async fn load(shared: Shared, params: RouteParams) -&gt; Result&lt;Option&lt
 <td data-label="The page's version">Leave it: Hermet sees these</td>
 </tr>
 <tr>
-<td>Which Server Islands the page has (another layout, an Island added or removed)</td>
+<td>The names of the page's Server Islands (an Island added, removed or renamed, or a layout whose Islands have other names)</td>
 <td data-label="The page's version">Leave it: Hermet sees these</td>
 </tr>
 </tbody>
