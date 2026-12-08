@@ -411,7 +411,14 @@ impl Url {
     pub fn fragment(name: &str) -> Option<Url> {
         let direction = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
         let ok = !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>&`".contains(c) || direction(c));
-        ok.then(|| Url(format!("#{}", name.replace('%', "%25").replace(":~:", ":%7E:"))))
+        ok.then(|| {
+            let mut out = format!("#{}", name.replace('%', "%25"));
+            // Again while one is left: in `:~:~:` the second shares its first `:` with the first, and one pass leaves it
+            while out.contains(":~:") {
+                out = out.replace(":~:", ":%7E:");
+            }
+            Url(out)
+        })
     }
 
     /// This URL with a query made of the pairs, each name and value percent-encoded (everything but letters, digits and
@@ -573,7 +580,7 @@ mod tests {
             assert!(Url::fragment(bad).is_none(), "{bad:?}");
         }
         // What a browser would read as something else than the id is encoded (checked in Chromium: each reaches its id)
-        for (id, written) in [("100%", "#100%25"), ("節%41", "#節%2541"), ("part:~:notes", "#part:%7E:notes"), ("a:~:b%20c", "#a:%7E:b%2520c"), ("a:~b", "#a:~b")] {
+        for (id, written) in [("100%", "#100%25"), ("節%41", "#節%2541"), ("part:~:notes", "#part:%7E:notes"), ("a:~:b%20c", "#a:%7E:b%2520c"), ("a:~b", "#a:~b"), ("a:~:~:b", "#a:%7E:%7E:b"), ("a:~::~:b", "#a:%7E::%7E:b")] {
             assert_eq!(Url::fragment(id).unwrap().as_str(), written);
         }
         // No query after a fragment
