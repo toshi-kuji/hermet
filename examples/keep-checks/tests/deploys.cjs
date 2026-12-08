@@ -1,5 +1,5 @@
-// What a deploy does to each cached response, seen on Cloudflare (Issue #165). Deploys this test site six times to the
-// account of the token, each deploy changing one thing, and looks at the cache after each:
+// What a deploy does to each cached response, seen on Cloudflare (Issues #165 and #222). Deploys this test site seven
+// times to the account of the token, each deploy changing one thing, and looks at the cache after each:
 //
 //   A  the first deploy. Every response is requested until it is answered from the cache
 //   B  Rust alone changes (what GET /build answers)      -> /kept is still answered with a render made before B;
@@ -9,6 +9,16 @@
 //   D  the page's seconds change (3600 -> 600)           -> /kept is rendered again
 //   E  a template changes (src/pages/stamp.html)       -> /kept is rendered again
 //   F  Rust alone changes again                          -> /kept is still answered with a render made before F
+//   G  /framed is put in the other layout                -> /kept is still answered with a render made before G
+//
+// /framed is a kept page with Server Islands: "who" in the page, which shows the build that runs it, and one in its
+// layout ("note-a" in layout a, "note-b" in layout b). Both layouts' templates are in every build:
+//
+//   B, F  Rust alone changes (so does what "who" shows)  -> the shared HTML is still answered with a render made
+//                                                           before the deploy, and "who" shows the new build
+//   E     a template changes                             -> /framed is rendered again
+//   G     the layout changes (a -> b), nothing else      -> /framed is rendered again, with the placeholders of
+//                                                           layout b, and the Gate fills them
 //
 // A response says when it was rendered, so "made before the deploy" is read from the response itself, and no clock is
 // compared: the renders seen before a deploy are remembered, and looked for after it. Cloudflare's cache is per data
@@ -25,13 +35,29 @@ const { request, check, sleep, failures } = require("./http.cjs");
 const root = path.join(__dirname, "..");
 const hermet = process.env.HERMET || "hermet";
 const template = path.join(root, "src", "pages", "stamp.html");
-const CACHED = ["/kept", "/timed", "/fixed", "/stamp.txt"];
+const CACHED = ["/kept", "/framed", "/timed", "/fixed", "/stamp.txt"];
 let base;
+
+// hermet deploy, run again when Cloudflare's API refused a request for coming too fast (HTTP 429): the account's limit
+// counts the requests of everything that uses the account, and hermet deploy says which steps were applied and to run
+// the same command again
+function hermetDeploy(env) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return execFileSync(hermet, ["deploy"], { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "inherit"] });
+    } catch (error) {
+      const said = String(error.stdout || "");
+      if (attempt >= 8 || !said.includes("HTTP 429")) throw error;
+      console.log(`hermet deploy was refused with HTTP 429 (attempt ${attempt}); the same command runs again in 90 seconds\n${said.trim()}`);
+      sleep(90000);
+    }
+  }
+}
 
 // Deploys the site built with these values, and waits until the new build answers
 function deploy(name, env) {
   console.log(`\n== deploy ${name} ${JSON.stringify(env)}`);
-  const out = execFileSync(hermet, ["deploy"], { cwd: root, encoding: "utf8", env: { ...process.env, ...env, KEEP_CHECK_BUILD: name }, stdio: ["ignore", "pipe", "inherit"] });
+  const out = hermetDeploy({ ...process.env, ...env, KEEP_CHECK_BUILD: name });
   const url = (out.match(/workers\.dev URL: (https:\/\/\S+)/) || [])[1];
   if (!url) throw new Error(`hermet deploy did not print the workers.dev URL:\n${out.slice(-2000)}`);
   base = url.replace(/\/$/, "");
@@ -86,6 +112,25 @@ function kept(url, why) {
   for (const r of seen) known[url].add(r.made);
 }
 
+// /framed after a deploy: every answer has the placeholders of the layout, a fragment from the Gate for each, and the
+// Island "who" run by the build that answers, also when the shared HTML is from the cache
+function islands(seen, build, layout, when) {
+  const names = `note-${layout},who`;
+  const wrong = seen.filter((r) => r.placeholders !== names || r.filled !== names || r.who !== build);
+  check(`/framed has the placeholders of layout ${layout}, and the Gate of build ${build} fills them (${when})`, seen.length > 0 && wrong.length === 0,
+    wrong.map((r) => `${r.colo}:${r.cache}:placeholders ${r.placeholders} filled ${r.filled} who ${r.who}`).join(" "));
+}
+
+// /framed after a deploy that keeps it: the shared HTML of a render made before the deploy, with the new build's Island
+function keptWithIslands(build, layout, why) {
+  const seen = renders("/framed", 16);
+  const old = seen.filter((r) => r.cache === "HIT" && known["/framed"].has(r.made));
+  check(`/framed is answered with a render made before the deploy (${why})`, old.length > 0, describe(seen));
+  islands(old, build, layout, "in the answers from the cache");
+  islands(seen, build, layout, "in every answer");
+  for (const r of seen) known["/framed"].add(r.made);
+}
+
 // After something that ends the entries: no request is answered with a render made before it, and a data center that
 // answered from the cache before (the latest warm) is among those that answer now. Answers from data centers that held
 // no entry would show nothing, so without one that did the check fails for lack of evidence
@@ -98,15 +143,18 @@ function renderedAgain(url, why) {
   const detail = `${revisited() ? "" : `no answer from a data center that held the entry (${[...warmed[url]].join(",")}): `}${describe(seen)}`;
   check(`${url} is rendered again (${why})`, fresh && revisited(), detail);
   for (const r of seen) known[url].add(r.made);
+  return seen;
 }
 
 const original = fs.readFileSync(template, "utf8");
 try {
   deploy("a", {});
   warm(CACHED);
+  islands(renders("/framed", 4), "a", "a", "the first deploy");
 
   deploy("b", {});
   kept("/kept", "Rust alone changed");
+  keptWithIslands("b", "a", "Rust alone changed, the Island's too");
   for (const url of ["/timed", "/fixed", "/stamp.txt"]) renderedAgain(url, "its cache ends at the deploy");
   warm(["/kept"]);
 
@@ -128,10 +176,17 @@ try {
   fs.writeFileSync(template, original.replace("A page of the test site", "One page of the test site"));
   deploy("e", { KEEP_CHECK_VERSION: "2", KEEP_CHECK_TTL: "600" });
   renderedAgain("/kept", "a template changed");
-  warm(["/kept"]);
+  renderedAgain("/framed", "a template changed");
+  warm(["/kept", "/framed"]);
 
   deploy("f", { KEEP_CHECK_VERSION: "2", KEEP_CHECK_TTL: "600" });
   kept("/kept", "Rust alone changed, again");
+  keptWithIslands("f", "a", "Rust alone changed, again");
+
+  // The page's version, its seconds, the templates and the served files are as in F: only the layout is another
+  deploy("g", { KEEP_CHECK_VERSION: "2", KEEP_CHECK_TTL: "600", KEEP_CHECK_LAYOUT: "b" });
+  islands(renderedAgain("/framed", "it is in another layout, which has another Server Island"), "g", "b", "after the layout changed");
+  kept("/kept", "another page's layout changed");
 } finally {
   fs.writeFileSync(template, original);
 }

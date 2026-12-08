@@ -39,11 +39,30 @@ impl CachePolicy {
 
 /// What a page that chose to be kept across deploys (`Page::keep_across_deploys`) is cached under, beside its path: the
 /// value the build made for the site (`Generated::html_key`: the files it serves, its Content-Security-Policy, its
-/// templates), the version the site gave the page, and the two lengths of time the page is kept for (found, and not
-/// found). An entry made by an earlier deploy is used only when all four are the same, so a deploy that changes a file,
-/// the policy or a template, raises the page's version, or changes how long the page is kept, renders it again.
-pub fn kept_key(html_key: &str, page_version: u32, ttl: u32, not_found_ttl: u32) -> String {
-    format!("{html_key}.{page_version}.{ttl}.{not_found_ttl}")
+/// templates), the version the site gave the page, the two lengths of time the page is kept for (found, and not
+/// found), and the names of the Server Island placeholders in its HTML (`placeholders`: the page's and its layout's).
+/// An entry made by an earlier deploy is used only when all five are the same, so a deploy that changes a file, the
+/// policy or a template, raises the page's version, changes how long the page is kept, or changes the names of the
+/// page's Server Islands, renders it again.
+///
+/// The placeholders are in the key because the cached HTML holds them and the Gate of the build that answers fills
+/// them: HTML with a placeholder that build has no Island for would stay in its loading state. Which templates make a
+/// page is Rust (a layout, a `.map`), and Rust is not in the build's value, so two builds with the same value can wire
+/// different names (Issue #222). What the Islands return is not in the cache and not in the key. Two layouts whose
+/// Islands have the same names give the same key: that change is the site's to mark with the page's version.
+///
+/// The names are sorted, so the order they are wired in does not matter, and joined with `,` (a `,` or a `%` in a name
+/// is written `%2C`, `%25`, so that two lists never give the same text). A page without Server Islands has the four
+/// first parts only.
+pub fn kept_key(html_key: &str, page_version: u32, ttl: u32, not_found_ttl: u32, placeholders: &[&str]) -> String {
+    let mut key = format!("{html_key}.{page_version}.{ttl}.{not_found_ttl}");
+    if !placeholders.is_empty() {
+        let mut names: Vec<String> = placeholders.iter().map(|name| name.replace('%', "%25").replace(',', "%2C")).collect();
+        names.sort();
+        key.push('.');
+        key.push_str(&names.join(","));
+    }
+    key
 }
 
 /// The props the Gate calls the Renderer with for a response that goes through the cache. Cloudflare keeps a response
@@ -72,10 +91,10 @@ pub fn renderer_props_match(received: Option<&serde_json::Value>, version: &str,
 
 /// Why `Page::keep_across_deploys` is refused on a page. `None` means the page can be kept.
 ///
-/// The first version keeps pages that are public and whole: a page with a Server Island is not (the older HTML holds the
-/// placeholders of its own build, and the Gate runs the Islands of the new one), and a page with `only_for` is not public.
-/// The page also needs a length of time to be kept for, which is what the choice does not change.
-pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, islands: usize, only_for: bool, prerender: bool) -> Option<String> {
+/// A kept page is public: a page with `only_for` is not. It also needs a length of time to be kept for, which is what
+/// the choice does not change. A page with Server Islands can be kept: the cache holds its shared HTML only, and the
+/// Islands run at each request in the build that answers ([`kept_key`] has their names).
+pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, only_for: bool, prerender: bool) -> Option<String> {
     let mut why = Vec::new();
     if prerender {
         why.push("it is generated at build time (Static Assets serves it, and nothing of it is in the cache)".to_string());
@@ -86,9 +105,6 @@ pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, islands: u
             CachePolicy::Chosen(Cache::None) => why.push("it is cached with Cache::None, so nothing of it is kept".to_string()),
         }
     }
-    if islands > 0 {
-        why.push(format!("it has {islands} Server Island(s) (in the page or in its layout)"));
-    }
     if only_for {
         why.push("it has only_for (access is restricted)".to_string());
     }
@@ -96,7 +112,7 @@ pub fn keep_across_deploys_refusal(pattern: &str, cache: CachePolicy, islands: u
         return None;
     }
     Some(format!(
-        "page {pattern} cannot be kept across deploys: {}. .keep_across_deploys(version) is for a public page without Server Islands that is cached with .cache(Cache::Ttl(seconds))",
+        "page {pattern} cannot be kept across deploys: {}. .keep_across_deploys(version) is for a public page that is cached with .cache(Cache::Ttl(seconds))",
         why.join(", ")
     ))
 }
@@ -556,12 +572,12 @@ mod tests {
         assert_eq!(renderer_props("v1", None, None), json!({ "version": "v1" }));
         assert_eq!(renderer_props("v1", Some("member"), None), json!({ "version": "v1", "member": "member" }));
         // A kept page: the same props under every version
-        let kept = kept_key("0123abcd", 3, 3600, 60);
+        let kept = kept_key("0123abcd", 3, 3600, 60, &[]);
         assert_eq!(kept, "0123abcd.3.3600.60");
         assert_eq!(renderer_props("v1", None, Some(&kept)), json!({ "kept": "0123abcd.3.3600.60" }));
         assert_eq!(renderer_props("v1", None, Some(&kept)), renderer_props("v2", None, Some(&kept)));
         // Each part of the key gives another entry: the site's files, policy and templates, the page's version, and the two lengths of time
-        for other in [kept_key("0123abce", 3, 3600, 60), kept_key("0123abcd", 4, 3600, 60), kept_key("0123abcd", 3, 300, 60), kept_key("0123abcd", 3, 3600, 61)] {
+        for other in [kept_key("0123abce", 3, 3600, 60, &[]), kept_key("0123abcd", 4, 3600, 60, &[]), kept_key("0123abcd", 3, 300, 60, &[]), kept_key("0123abcd", 3, 3600, 61, &[])] {
             assert_ne!(other, kept);
         }
         // Everything else has the version, so two versions never share it
@@ -590,21 +606,42 @@ mod tests {
         }
     }
 
+    /// A kept page with Server Islands (Issue #222): the names of its placeholders are part of what it is cached under,
+    /// so HTML an earlier deploy cached is used only by a build that fills the same placeholders.
     #[test]
-    fn keep_across_deploys_is_for_a_public_page_with_a_ttl_and_no_server_island() {
+    fn a_kept_page_is_cached_under_the_names_of_its_server_island_placeholders() {
+        let key = |names: &[&str]| kept_key("0123abcd", 3, 3600, 60, names);
+        assert_eq!(key(&["header", "favorite"]), "0123abcd.3.3600.60.favorite,header");
+        // The order the Islands are wired in is not part of it
+        assert_eq!(key(&["favorite", "header"]), key(&["header", "favorite"]));
+        // Another set of names is another entry: one more, one fewer, one renamed, none
+        for other in [key(&["favorite", "header", "cart"]), key(&["favorite"]), key(&["favorite", "cart"]), key(&[])] {
+            assert_ne!(other, key(&["favorite", "header"]));
+        }
+        // Two lists never give the same text, whatever the names hold
+        assert_eq!(key(&["a,b"]), "0123abcd.3.3600.60.a%2Cb");
+        assert_ne!(key(&["a,b"]), key(&["a", "b"]));
+        assert_ne!(key(&["a%2Cb"]), key(&["a,b"]));
+        // The props carry it, so the Gate and the Renderer name the same entry
+        let kept = key(&["favorite"]);
+        assert_eq!(renderer_props("v1", None, Some(&kept)), serde_json::json!({ "kept": "0123abcd.3.3600.60.favorite" }));
+        assert!(!renderer_props_match(Some(&serde_json::json!({ "kept": "0123abcd.3.3600.60" })), "v1", None, Some(&kept)));
+    }
+
+    #[test]
+    fn keep_across_deploys_is_for_a_public_page_with_a_ttl() {
         let ttl = CachePolicy::Chosen(Cache::Ttl(3600));
-        assert_eq!(keep_across_deploys_refusal("/articles/{id}", ttl, 0, false, false), None);
-        let said = |cache, islands, only_for, prerender| keep_across_deploys_refusal("/a", cache, islands, only_for, prerender).expect("refused");
-        assert!(said(ttl, 2, false, false).contains("page /a cannot be kept across deploys: it has 2 Server Island(s) (in the page or in its layout). .keep_across_deploys(version) is for"));
-        assert!(said(ttl, 0, true, false).contains("it has only_for (access is restricted)"));
-        assert!(said(CachePolicy::UntilDeploy, 0, false, false).contains(".until_deploy(), which ends at the deploy"));
-        assert!(said(CachePolicy::Chosen(Cache::None), 0, false, false).contains("Cache::None, so nothing of it is kept"));
+        assert_eq!(keep_across_deploys_refusal("/articles/{id}", ttl, false, false), None);
+        let said = |cache, only_for, prerender| keep_across_deploys_refusal("/a", cache, only_for, prerender).expect("refused");
+        assert!(said(ttl, true, false).contains("page /a cannot be kept across deploys: it has only_for (access is restricted). .keep_across_deploys(version) is for a public page that is cached with .cache(Cache::Ttl(seconds))"));
+        assert!(said(CachePolicy::UntilDeploy, false, false).contains(".until_deploy(), which ends at the deploy"));
+        assert!(said(CachePolicy::Chosen(Cache::None), false, false).contains("Cache::None, so nothing of it is kept"));
         // A generated page says so, and not which cache it has (it has none)
-        let generated = said(CachePolicy::Chosen(Cache::None), 0, false, true);
+        let generated = said(CachePolicy::Chosen(Cache::None), false, true);
         assert!(generated.contains("generated at build time") && !generated.contains("Cache::None"), "{generated}");
         // Every reason is named
-        let all = said(CachePolicy::UntilDeploy, 1, true, false);
-        assert!(all.contains("until_deploy") && all.contains("1 Server Island(s)") && all.contains("only_for"), "{all}");
+        let all = said(CachePolicy::UntilDeploy, true, false);
+        assert!(all.contains("until_deploy") && all.contains("only_for"), "{all}");
     }
 
     #[test]

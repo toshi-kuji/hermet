@@ -228,10 +228,11 @@ jobs:
       - name: Shared KV - read-only from Shared, refused in the Gate, written by the scheduled job (tests/shared-kv.cjs)
         working-directory: examples/shared-kv-checks
         run: node tests/shared-kv.cjs
-      # Pages kept across deploys (Page::keep_across_deploys; Issue #165), in the test site examples/keep-checks on
-      # hermet dev: each cached response is a MISS and then a HIT under the key the Gate names for it (the Renderer
-      # refuses a call under any other), and Purge::Page removes the kept page and nothing else (tests/local.cjs). What a
-      # deploy does to each is seen on Cloudflare only (tests/deploys.cjs, run by hand with a token)
+      # Pages kept across deploys (Page::keep_across_deploys; Issues #165 and #222), in the test site examples/keep-checks
+      # on hermet dev: each cached response is a MISS and then a HIT under the key the Gate names for it (the Renderer
+      # refuses a call under any other), the kept page with Server Islands is cached with its placeholders and the Gate
+      # fills them, and Purge::Page removes the kept page and nothing else (tests/local.cjs). What a deploy does to each
+      # is seen on Cloudflare only (tests/deploys.cjs, run by hand with a token)
       - name: Kept pages - cached under the key the Gate names, purged by Purge::Page (tests/local.cjs)
         working-directory: examples/keep-checks
         run: |
