@@ -10,7 +10,8 @@
 //      Headers match the _headers rule, and Cache-Control is the one of a generated page. The Client Island's JS is served. The public directory check (hermet-check-public) passes
 //   3. A URL that matches a route declared with prerender but was not generated: the Gate returns 404 without calling Load
 //      (Load returns a body for any URL, so if it ran the result would be 200). /__hermet/prerender is 404 too
-//   4. Pages that cannot be prerendered (Server Island, only_for): the manifest stops at startup. They are in a separate test
+//   4. Pages that cannot be prerendered (Server Island, only_for), and a page rendered on request whose load is marked
+//      #[hermet::build_time]: the manifest stops at startup. They are in a separate test
 //      site (examples/prerender-refusals), so the sample's build stays as a site's would
 //
 // Usage (in examples/prerender-worker): node tests/prerender.cjs [output JSON]
@@ -156,15 +157,17 @@ const parseHeaders = (text) => {
   // reaches the Gate builds it). hermet dev builds the site first, with NOTE_REFUSAL in the build's environment
   const refusalRoot = path.join(root, "..", "prerender-refusals");
   const { HERMET_MODE: _mode, ...envWithoutMode } = process.env;
-  for (const kind of ["island", "only_for", "layout_island"]) {
+  for (const kind of ["island", "only_for", "layout_island", "build_time"]) {
     const dd = await startDev({ port: 8798, cwd: refusalRoot, build: true, env: { ...envWithoutMode, NOTE_REFUSAL: kind } });
     const res = await get("/notes/none", 8798).catch((e) => ({ status: "cannot connect", text: String(e) }));
-    const reason = kind === "only_for" ? "it has only_for" : "it has 1 Server Island(s)";
+    // build_time: a page rendered on request, in a layout, whose load is marked #[hermet::build_time] (the Worker has
+    // no body for it). The others cannot be prerendered
+    const [stopped, reason] = kind === "build_time" ? ["page /checks/build-time is rendered on request", "its load is marked #[hermet::build_time]"] : ["cannot be prerendered", kind === "only_for" ? "it has only_for" : "it has 1 Server Island(s)"];
     // The reason appears in the Worker log (hermet dev's output). It can arrive after the response, so wait a little for it
-    for (let i = 0; i < 100 && !(dd.log().includes("cannot be prerendered") && dd.log().includes(reason)); i++) await wait(100);
+    for (let i = 0; i < 100 && !(dd.log().includes(stopped) && dd.log().includes(reason)); i++) await wait(100);
     const log = dd.log();
-    const what = { island: "a Server Island", only_for: "only_for", layout_island: "a Server Island that only its layout has (.layout after Page::at)" }[kind];
-    check(`prerendering a page with ${what} stops at startup`, res.status !== 200 && log.includes("cannot be prerendered") && log.includes(reason), `${res.status}, ${(log.match(/page [^\n]*cannot be prerendered[^\n.]*/) || ["reason not found"])[0]}`);
+    const what = { island: "prerendering a page with a Server Island", only_for: "prerendering a page with only_for", layout_island: "prerendering a page with a Server Island that only its layout has (.layout after Page::at)", build_time: "a page rendered on request with a build-time load (.layout after Page::at)" }[kind];
+    check(`${what} stops at startup`, res.status !== 200 && log.includes(stopped) && log.includes(reason), `${res.status}, ${(log.match(/page [^\n]*(cannot be prerendered|is rendered on request)[^\n.]*/) || ["reason not found"])[0]}`);
     await stopDev(dd);
   }
 

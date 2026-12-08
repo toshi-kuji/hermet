@@ -2109,6 +2109,8 @@ pub struct Page {
     canonical: Option<CanonicalFn>,
     /// `Page::keep_across_deploys`: the version the site gave the page's HTML. `None`: the page's cache ends at the deploy.
     kept: Option<u32>,
+    /// The page's `load` is marked `#[hermet::build_time]`: the Worker has no body for it.
+    build_time: bool,
     /// A page generated at build time whose contents the Worker still carries (it was given as a `PageBody`). Read by
     /// the render program only, which runs natively.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2178,6 +2180,66 @@ pub trait PageContents: Sized {
     /// it out. The render program says so for each such page ([`App::generated_pages_kept`]).
     #[doc(hidden)]
     const KEPT_WHEN_GENERATED: bool = false;
+
+    /// Whether the page's `load` is marked `#[hermet::build_time]`: only a page generated at build time can have it
+    /// ([`App::page`] refuses any other).
+    #[doc(hidden)]
+    const BUILD_TIME: bool = false;
+}
+
+/// What a `load` function given to `Page::at` returns when it is called: the future of an `async fn`, or what
+/// `#[hermet::build_time]` makes of one ([`BuildTimeLoad`]), which says so in `BUILD_TIME`. Hermet implements it.
+#[doc(hidden)]
+pub trait LoadFuture {
+    type Output;
+    type Future: Future<Output = Self::Output> + 'static;
+    const BUILD_TIME: bool = false;
+    fn into_load_future(self) -> Self::Future;
+}
+
+impl<T: Future + 'static> LoadFuture for T {
+    type Output = T::Output;
+    type Future = T;
+    fn into_load_future(self) -> T {
+        self
+    }
+}
+
+/// What a `load` marked `#[hermet::build_time]` returns. A site does not name it: `Page::at` takes the function, and
+/// `load(params).await` gives what the function was written to return.
+///
+/// It is not a future itself, which is how `Page::at` tells such a `load` from any other, and why a `PageBody` does
+/// not take one (a page whose `load` exists only at build time has nothing a `PageBody` is for: no Server Island, no
+/// member type).
+pub struct BuildTimeLoad<T>(T);
+
+impl<T: Future> std::future::IntoFuture for BuildTimeLoad<T> {
+    type Output = T::Output;
+    type IntoFuture = T;
+    fn into_future(self) -> T {
+        self.0
+    }
+}
+
+impl<T: Future + 'static> LoadFuture for BuildTimeLoad<T> {
+    type Output = T::Output;
+    type Future = T;
+    const BUILD_TIME: bool = true;
+    fn into_load_future(self) -> T {
+        self.0
+    }
+}
+
+/// What `#[hermet::build_time]` writes around the function's body. `R` is the type the function was written to return.
+#[doc(hidden)]
+pub fn __build_time_load<R, T: Future<Output = R>>(load: T) -> BuildTimeLoad<T> {
+    BuildTimeLoad(load)
+}
+
+/// What a `load` marked `#[hermet::build_time]` returns in the Worker, where its body is not compiled.
+#[doc(hidden)]
+pub fn __build_time_only(name: &str) -> Error {
+    Error::RustError(format!("`{name}` is marked #[hermet::build_time]: it runs only at build time, in the render program, and its body is not in the Worker"))
 }
 
 impl PageContents for PageBody<Closed, Placed, Placed> {
@@ -2206,6 +2268,8 @@ pub struct DirectLoad<F, M> {
 )]
 pub trait ViewLoad: Sized {
     type View: Template + 'static;
+    /// As [`PageContents::BUILD_TIME`], kept when the page is put in a layout.
+    const BUILD_TIME: bool = false;
     fn into_view_load(self) -> LoadFn<Self::View>;
 }
 
@@ -2243,6 +2307,7 @@ where
         });
         PageBody::from_load(load, false).wire_from::<L::View>().wire_from::<U>()
     }
+    const BUILD_TIME: bool = L::BUILD_TIME;
 }
 
 /// A page with a Renderer per member type, at the stage where `only_for` has not been written. It has only `.only_for()`.
@@ -2406,7 +2471,7 @@ macro_rules! direct_load {
         impl<F, Fut, O, R> IntoPageAt<(($($arg,)*), R)> for F
         where
             F: Fn($($arg),*) -> Fut + 'static,
-            Fut: Future<Output = Result<O>> + 'static,
+            Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
             type At = PageAt<$data, <O as LoadOutput<R>>::View, DirectLoad<F, (($($arg,)*), R)>>;
@@ -2417,12 +2482,12 @@ macro_rules! direct_load {
         impl<F, Fut, O, R> PageContents for DirectLoad<F, (($($arg,)*), R)>
         where
             F: Fn($($arg),*) -> Fut + 'static,
-            Fut: Future<Output = Result<O>> + 'static,
+            Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
             fn into_body(self) -> PageBody<Closed, Placed, Placed> {
                 let $load = self.load;
-                let load: LoadFn<Closed> = Box::new(move |$shared, $params, _member| rendered($call));
+                let load: LoadFn<Closed> = Box::new(move |$shared, $params, _member| rendered($call.into_load_future()));
                 PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
             }
             fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
@@ -2433,18 +2498,20 @@ macro_rules! direct_load {
                 });
                 PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
             }
+            const BUILD_TIME: bool = Fut::BUILD_TIME;
         }
         impl<F, Fut, O, R> ViewLoad for DirectLoad<F, (($($arg,)*), R)>
         where
             F: Fn($($arg),*) -> Fut + 'static,
-            Fut: Future<Output = Result<O>> + 'static,
+            Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
             type View = <O as LoadOutput<R>>::View;
+            const BUILD_TIME: bool = Fut::BUILD_TIME;
             fn into_view_load(self) -> LoadFn<Self::View> {
                 let $load = self.load;
                 Box::new(move |$shared, $params, _member| {
-                    let fut = $call;
+                    let fut = $call.into_load_future();
                     Box::pin(async move { Ok(fut.await?.into_view()) })
                 })
             }
@@ -2515,7 +2582,7 @@ where
 
 impl<D, V, L: PageContents> PageAt<D, V, L> {
     fn with(self, cache: CachePolicy) -> Page {
-        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: None, canonical: None, kept: None,
+        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: false,
         }
@@ -2598,7 +2665,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
         let body = self.body.into_body();
         #[cfg(target_arch = "wasm32")]
         let body = self.body.into_unused_body();
-        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, prerender: Some(prerender), canonical: None, kept: None,
+        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: L::KEPT_WHEN_GENERATED,
         }
@@ -3303,7 +3370,8 @@ impl App {
 
     /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
     /// (`/assets/`, `/static/`, `/__hermet/`) (plan chapter 14). So does a page that chose something it cannot have:
-    /// `.prerender()` or `.keep_across_deploys(…)` with what runs per request (see each).
+    /// `.prerender()` or `.keep_across_deploys(…)` with what runs per request (see each), or a `load` marked
+    /// `#[hermet::build_time]` on a page that is not generated at build time.
     pub fn page(mut self, page: Page) -> Self {
         check_route("page", &page.pattern, self.get_routes(), self.generated.fixed_files);
         if let Some(prerender) = page.prerender {
@@ -3313,6 +3381,9 @@ impl App {
             if let Some(why) = crate::prerender_refusal(&page.pattern.source(), page.body.islands.len(), page.only_for.is_some(), page.body.per_member, page.redirect.is_some()) {
                 panic!("{why}");
             }
+        }
+        if page.build_time && page.prerender.is_none() {
+            panic!("{}", crate::prerender::build_time_on_request(&page.pattern.source()));
         }
         if page.kept.is_some() {
             if let Some(why) = crate::cache::keep_across_deploys_refusal(&page.pattern.source(), page.cache, page.body.islands.len(), page.only_for.is_some() || page.body.per_member, page.prerender.is_some()) {
