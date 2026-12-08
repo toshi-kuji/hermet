@@ -40,13 +40,27 @@ pub fn local_class_name(rel: &str, class: &str) -> String {
 pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
     let (html, styles, inline_styles) = extract_light_styles(src)?;
     let mut classes = BTreeSet::new();
+    let mut page_classes = BTreeSet::new();
     let mut keyframes = BTreeSet::new();
     // First pass: check that it can be read, and collect local classes
     for (css, line) in &styles {
-        parse_stylesheet(css, *line, &mut |c| {
-            classes.insert(c.to_string());
+        parse_stylesheet(css, *line, &mut |c, of| {
+            match of {
+                ClassOf::File => classes.insert(c.to_string()),
+                ClassOf::Page => page_classes.insert(c.to_string()),
+            };
             c.to_string()
         }, &mut keyframes)?;
+    }
+    // A class cannot be both: the file's own is renamed in its class attributes, and the condition would look for the name
+    // as written, on <html> or <body>, and never find it
+    if let Some(c) = page_classes.intersection(&classes).next() {
+        return Err(SyntaxError {
+            line: styles.first().map_or(1, |(_, l)| *l),
+            msg: format!(
+                "the class .{c} is a class of this file in one rule and a class of the page (on html, body or :root) in another. A class of the file is renamed, so the condition on the page would never match. Use another name for one of them; in the file that has the element, start the rule from the class (.{c} .card)"
+            ),
+        });
     }
     // An unquoted class attribute is not rewritten, so its styles would silently stop applying. Reject it
     if let Some(&at) = unquoted_class_attrs(&html).first() {
@@ -70,7 +84,7 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
     let mut css = String::new();
     let mut ignore = BTreeSet::new();
     for (text, line) in &styles {
-        css.push_str(&parse_stylesheet(text, *line, &mut |c| rename(c), &mut ignore)?);
+        css.push_str(&parse_stylesheet(text, *line, &mut |c, of| if of == ClassOf::File { rename(c) } else { c.to_string() }, &mut ignore)?);
     }
     let html = rewrite_class_attrs(&html, &classes, &rename);
     Ok(Scoped { html, css, classes, keyframes, inline_styles })
@@ -631,7 +645,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Reads CSS and returns it with local classes renamed by `rename`. Adds `@keyframes` names to `keyframes`.
-fn parse_stylesheet(css: &str, line0: usize, rename: &mut dyn FnMut(&str) -> String, keyframes: &mut BTreeSet<String>) -> Result<String, SyntaxError> {
+fn parse_stylesheet(css: &str, line0: usize, rename: &mut dyn FnMut(&str, ClassOf) -> String, keyframes: &mut BTreeSet<String>) -> Result<String, SyntaxError> {
     let mut r = Reader { s: css, b: css.as_bytes(), i: 0, line0 };
     let out = parse_items(&mut r, rename, keyframes, false)?;
     if r.i < r.b.len() {
@@ -640,7 +654,7 @@ fn parse_stylesheet(css: &str, line0: usize, rename: &mut dyn FnMut(&str) -> Str
     Ok(out)
 }
 
-fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str) -> String, keyframes: &mut BTreeSet<String>, nested: bool) -> Result<String, SyntaxError> {
+fn parse_items(r: &mut Reader, rename: &mut dyn FnMut(&str, ClassOf) -> String, keyframes: &mut BTreeSet<String>, nested: bool) -> Result<String, SyntaxError> {
     let mut out = String::new();
     loop {
         r.skip()?;
@@ -832,6 +846,13 @@ enum Within {
     Page,
 }
 
+/// Whose class a selector names: the file's own (a local class, renamed), or the page's, in a condition on the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClassOf {
+    File,
+    Page,
+}
+
 /// The elements a condition on the page can name: the document's root and its body.
 const PAGE_ROOTS: &[&str] = &["html", "body", ":root"];
 
@@ -842,7 +863,7 @@ fn starts_with_page_root(part: &str) -> bool {
 const PSEUDO_FUNCTIONS: &[&str] = &["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"];
 
 /// Reads a selector list and returns it with local classes renamed.
-fn transform_selectors(r: &Reader, text: &str, rename: &mut dyn FnMut(&str) -> String) -> Result<String, SyntaxError> {
+fn transform_selectors(r: &Reader, text: &str, rename: &mut dyn FnMut(&str, ClassOf) -> String) -> Result<String, SyntaxError> {
     // Remove comments (not replaced with whitespace: .card/**/:hover is the card's own hover, not a descendant). Split the list on , only outside [ ], ( ), and quotes
     let text = remove_comments(text).map_err(|msg| r.err(format!("selector {:?}: {msg}", text.trim())))?;
     let mut out = Vec::new();
@@ -912,7 +933,7 @@ fn split_top_level_commas(s: &str) -> Vec<&str> {
 
 const SIBLING_WITHOUT_CLASS: &str = "the part after + or ~ has no local class (the element beside a component can belong to the template around it; give the element a class of this file: .row + .row)";
 
-fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> String, within: Within) -> Result<String, SyntaxError> {
+fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str, ClassOf) -> String, within: Within) -> Result<String, SyntaxError> {
     let err = |msg: String| r.err(format!("selector {sel:?}: {msg}"));
     if sel.is_empty() {
         return Err(err("empty".into()));
@@ -936,6 +957,21 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
         &sel[start..*i]
     };
     while i < b.len() {
+        // `html.dark .card`, `body[data-wide] > .card`: the first part names html, body or :root and something follows. It is
+        // a condition on the page, the same as `:where(html.dark) .card`
+        if within == Within::Rule && first_compound && (out.is_empty() || out.ends_with(' ')) && starts_with_page_root(&sel[i..]) {
+            let end = compound_end(sel, i);
+            if end < b.len() {
+                if had_page_condition {
+                    return Err(err("two conditions on the page in a row (write them as one: html.dark[data-wide])".into()));
+                }
+                out.push_str(&transform_branch(r, &sel[i..end], rename, Within::Page)?);
+                page_condition = true;
+                had_page_condition = true;
+                i = end;
+                continue;
+            }
+        }
         match b[i] {
             c if c.is_ascii_whitespace() || matches!(c, b'>' | b'+' | b'~') => {
                 // Combinators: whitespace (descendant), > (child), + and ~ (siblings)
@@ -999,11 +1035,7 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                 compound_has_class = true;
                 out.push('.');
                 // A class of html or body is the page's: no file has it as a local class
-                if within == Within::Page {
-                    out.push_str(name);
-                } else {
-                    out.push_str(&rename(name));
-                }
+                out.push_str(&rename(name, if within == Within::Page { ClassOf::Page } else { ClassOf::File }));
             }
             b'#' => return Err(err("ID selectors are not allowed (use a class)".into())),
             b'*' if within == Within::Page => return Err(err("* is not allowed in a condition on the page (name html, body or :root)".into())),
@@ -1170,6 +1202,26 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
         return Err(err("no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
     }
     Ok(out)
+}
+
+/// From `start`, the position where the compound ends: the first combinator (whitespace, `>`, `+`, `~`) outside quotes,
+/// `[ ]` and `( )`, or the end of the selector.
+fn compound_end(sel: &str, start: usize) -> usize {
+    let b = sel.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut depth = 0usize;
+    for (k, &c) in b.iter().enumerate().skip(start) {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(c),
+            (None, b'[' | b'(') => depth += 1,
+            (None, b']' | b')') => depth = depth.saturating_sub(1),
+            (None, c) if depth == 0 && (c.is_ascii_whitespace() || matches!(c, b'>' | b'+' | b'~')) => return k,
+            _ => {}
+        }
+    }
+    b.len()
 }
 
 /// From the position of `(`, finds the position of the `)` that closes it (outside quotes and `[ ]`, counting `( )` inside).
@@ -1377,7 +1429,7 @@ mod tests {
         let name = |c: &str| local_class_name("components/Counter.html", c);
         let (c, d) = (name("c"), name("d"));
         let s = scope(
-            "<style>.c:is(.d, [data-open]){a:b}\n.c:where(:hover, :focus-visible){a:b}\n.c :is(h2, h3){a:b}\n:where(html.dark, body.dark) .c{a:b}\n:is(:root[data-theme=\"dark\"]) > .c b{a:b}\n:where(html.dark) .c:is(.d) b, .c{a:b}</style><p class=\"c d\">",
+            "<style>.c:is(.d, [data-open]){a:b}\n.c:where(:hover, :focus-visible){a:b}\n.c :is(h2, h3){a:b}\n:where(html.dark, body.dark) .c{a:b}\n:is(:root[data-theme=\"dark\"]) > .c b{a:b}\n:where(html.dark) .c:is(.d) b, .c{a:b}\nhtml.dark .c{a:b}\nbody[data-wide=\"a b\"] > .c b{a:b}\n:root .c{a:b}</style><p class=\"c d\">",
         )
         .unwrap();
         for want in [
@@ -1388,6 +1440,10 @@ mod tests {
             format!(":where(html.dark, body.dark) .{c}{{"),
             format!(":is(:root[data-theme=\"dark\"]) > .{c} b{{"),
             format!(":where(html.dark) .{c}:is(.{d}) b, .{c}{{"),
+            // The same condition written without :where()
+            format!("html.dark .{c}{{"),
+            format!("body[data-wide=\"a b\"] > .{c} b{{"),
+            format!(":root .{c}{{"),
         ] {
             assert!(s.css.contains(&want), "{want}: {}", s.css);
         }
@@ -1408,6 +1464,13 @@ mod tests {
             ("<style>:where(html.dark) :where(body.wide) .c{a:b}</style><p class=\"c\">", "two conditions in a row"),
             ("<style>:where(html#x) .c{a:b}</style><p class=\"c\">", "ID in a condition on the page"),
             ("<style>:where(html[data-x]body) .c{a:b}</style><p class=\"c\">", "two elements in one alternative"),
+            ("<style>html.dark p{a:b}</style>", "the part after the condition has no local class"),
+            ("<style>html.dark body.wide .c{a:b}</style><p class=\"c\">", "two conditions in a row, written plainly"),
+            ("<style>:where(html.dark) body .c{a:b}</style><p class=\"c\">", "two conditions in a row, mixed"),
+            ("<style>html.dark + .c{a:b}</style><p class=\"c\">", "a sibling of html, written plainly"),
+            ("<style>html:hover .c{a:b}</style><p class=\"c\">", "a pseudo-class on html"),
+            ("<style>html.dark .c{a:b}\n.dark{a:b}</style><p class=\"c dark\">", "one name as a class of the page and of the file"),
+            ("<style>:where(html.c) .c{a:b}</style><p class=\"c\">", "one name as a class of the page and of the file, in one rule"),
             ("<style>:where(html:root) .c{a:b}</style><p class=\"c\">", ":root after html"),
             ("<style>:where(html[class~=\"dark\"]) .c{a:b}</style><p class=\"c\">", "attribute selector on class"),
             ("<style>.c:is(.d b){a:b}</style><p class=\"c d\">", "combinator inside :is()"),
