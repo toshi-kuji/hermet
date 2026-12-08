@@ -121,7 +121,7 @@ This creates a small site (19 files) with no login and no database: two pages (o
 | `cloudflare.rs` | The Cloudflare configuration, in Rust. Shown below |
 | `src/lib.rs` | The Gate and Renderer entrypoints (the same as the first example in [Writing a site](#writing-a-site)), and the folders of Rust files (`pub mod components;`, `pub mod manifest;`, `pub mod pages;`: public, because the render program uses the manifest) |
 | `src/manifest.rs` | The manifest, with two pages put into the layout with `.layout(layout)`: `/`, rendered on request (`.until_deploy()`), and `/about`, rendered at build time (`.prerender()`) and made of an HTML file alone (`hermet::html!`) |
-| `src/bin/render.rs` | The render program, one line: `hermet build` runs it to write the pages rendered at build time |
+| `src/bin/render.rs` | The render program: `hermet build` runs it to write the pages rendered at build time. It reads `src/lib.rs` as a module, and its last line is the program |
 | `src/pages/` | The first page: Rust (`home.rs`) and HTML (`home.html`, a fragment), a part that only this page shows (`home/step.html`, its type in `home.rs`), the about page (`about.html` alone: it shows no value, so it has no Rust file), and `mod.rs`, which lists the pages' Rust files |
 | `src/components/` | What pages share. `mod.rs` has the types and the function that puts a page into the layout; `layout.html` is the shared layout (the document); `footer.html` is a plain component with its CSS; `counter.html` is a Client Island (a `<script>`); `visit.rs` and `visit.html` are a Server Island, made for each request |
 | `.gitignore` | `target/`, `build/`, `.hermet/`, and so on |
@@ -215,7 +215,7 @@ You choose when and where HTML is rendered for each page. Static generation is a
 
 | | Rendered on request (the usual case) | Static generation: render program in the site's package | Static generation: render program in a package of its own |
 |---|---|---|---|
-| How to write it | `Page::at(…).cache(…)` or `.until_deploy()` | `Page::at(…).prerender()`, or `.prerender_each(paths)` for a path with a `{param}`, in the manifest, `Build::prerender()` in `cloudflare.rs`, a one-line `[[bin]]` of the site (`hermet::render_main!`), `native = "<the site's package>"` in Cargo.toml | `Build::prerender()` in `cloudflare.rs`, `native = "<render package>"` in Cargo.toml |
+| How to write it | `Page::at(…).cache(…)` or `.until_deploy()` | `Page::at(…).prerender()`, or `.prerender_each(paths)` for a path with a `{param}`, in the manifest, `Build::prerender()` in `cloudflare.rs`, a `[[bin]]` of the site whose program is one line (`hermet::render_main!`), `native = "<the site's package>"` in Cargo.toml | `Build::prerender()` in `cloudflare.rs`, `native = "<render package>"` in Cargo.toml |
 | When HTML is rendered | On request (by the Renderer entrypoint; the result goes into Workers Cache) | At build time (by the program, on the build machine) | At build time (by the program, on the build machine) |
 | Served by | The Worker | Static Assets (the Worker does not run) | Static Assets (the Worker does not run) |
 | Server Islands, members-only pages (`only_for`), `redirect_with` | Supported | Not supported | Not supported |
@@ -1048,7 +1048,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - Pages with a Server Island, `only_for`, or `redirect_with` cannot be prerendered (neither the Gate nor the Renderer entrypoint runs for them in production). Passing one to the manifest stops the Worker at startup.
   - Child processes started by static generation (the build, the render program, post-processing) do not receive environment variables starting with `CLOUDFLARE_`, nor `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_API_KEY`, or `CF_EMAIL`. This keeps the deploy token out of reach of site commands (including `build.rs`). Rendering does not need them.
   - A site that chooses static generation in `cloudflare.rs` and names no render package stops in `hermet check` and `hermet build` with `site.prerender_native_missing`, which says what to write where.
-- **The render program in the site's own package** (`examples/prerender-worker`, `examples/status`): the manifest says which pages are generated, and it is the only place that does. The render program is one line and what brings the site in: it walks the manifest and, for each URL of each page declared with `.prerender()` or `.prerender_each(paths)`, calls that page's own `load` and writes the result. The site's code is compiled twice, as the Worker's library (wasm32) and natively as part of the program. The manifest is the same for both, and a page's `load` is normally written once; a `load` that calls something only the native build has (`hermet::built_html`) is written for each, as shown below. A one-screen tool that needs no login and no storage on the server (a task list kept in the browser, a calculator, a converter) can be built this way: generate the page at build time, and put everything that happens after it in a Client Island.
+- **The render program in the site's own package** (`examples/prerender-worker`, `examples/status`): the manifest says which pages are generated, and it is the only place that does. The render program is one line, after the lines that bring the site in: it walks the manifest and, for each URL of each page declared with `.prerender()` or `.prerender_each(paths)`, calls that page's own `load` and writes the result. The site's code is compiled twice, as the Worker's library (wasm32) and natively as part of the program. The manifest is the same for both, and a page's `load` is normally written once; a `load` that calls something only the native build has (`hermet::built_html`) is written once too, with `#[hermet::build_time]`, as shown below. A one-screen tool that needs no login and no storage on the server (a task list kept in the browser, a calculator, a converter) can be built this way: generate the page at build time, and put everything that happens after it in a Client Island.
 
   ```rust
   // my-site/src/manifest.rs
@@ -1086,6 +1086,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   [[bin]]
   name = "render"
   path = "src/bin/render.rs"
+  test = false                       # the site's tests run once, in the library
 
   [package.metadata.hermet.prerender]
   native = "my-site"                 # the site's own package name
@@ -1093,6 +1094,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
 
   - **Why the program reads `src/lib.rs`, and the library is a `cdylib` alone.** With `rlib` beside `cdylib`, Cargo does not apply `lto = true` to the crate, and the Worker's Wasm is larger: 842,816 bytes against 770,667 for the site `hermet new` makes, and 879,819 against 807,370 for this repository's website (after `hermet build`; 8 to 9%). So the render program does not use the site as a library. It reads `src/lib.rs` as a module of its own (`#[path = "../lib.rs"] mod site;`), natively only, and `use site::*;` puts the site's modules at the root of the program, where the site's files look for them (`crate::pages`, `crate::components`).
     - A module declared in `src/lib.rs` that another file names with `crate::…` is `pub mod` (or `pub(crate) mod`): `use site::*;` brings in nothing private, and the program stops compiling with `unresolved import`.
+    - `test = false` on the `[[bin]]`: the program holds the site's code, so without it `cargo test` runs the site's unit tests twice, once in the library and once in the program.
     - In the program the site's items are not a library's: a `pub` item that nothing calls is reported as never used there. Remove it, or mark it `#[allow(dead_code)]` if a test is what uses it.
     - A site that is used as a library keeps `rlib`: an integration test in `tests/` or another crate that writes `use my_site::…`. It is then built without LTO. To have both, move what the other crate uses into a package of its own.
     - **A site made before this** (with `crate-type = ["cdylib", "rlib"]` and `hermet::render_main!(my_site::manifest::app);`) changes two files: `Cargo.toml` and `src/bin/render.rs`, to the forms above. `hermet update` does not change them. Then run `hermet check --full` and `hermet build`: both must end without a new warning.

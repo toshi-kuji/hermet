@@ -73,6 +73,7 @@ crate-type = ["cdylib"]            # no rlib: with one, the Worker is built with
 [[bin]]
 name = "render"
 path = "src/bin/render.rs"
+test = false                       # the site's tests run once, in the library
 
 [package.metadata.hermet.prerender]
 native = "my-site"                 # the site's own package name</code></pre></x-code><p>In <code>src/manifest.rs</code>, say which routes are generated statically.</p><ul>
@@ -104,6 +105,7 @@ hermet::render_main!(manifest::app);</code></pre></x-code><ul>
 <li><strong>Why the program reads <code>src/lib.rs</code>:</strong> if <code>[lib]</code> has <code>rlib</code> beside <code>cdylib</code>, Cargo builds the Worker without LTO (<code>lto = true</code> in <code>[profile.release]</code> has no effect), and the Wasm is 8 to 9% larger on the sites measured. So the library is a <code>cdylib</code> alone, and the render program does not use it as a library.</li>
 <li>Your site's code is compiled twice: for the Worker and for your machine. Even so, you write the manifest, the pages' <code>load</code> and the Worker's entry point (<code>#[event(fetch)]</code>) only once, and you do not need to split them with <code>#[cfg(target_arch = "wasm32")]</code>. A <code>load</code> that calls something only your machine has, such as <code>hermet::built_html</code>, takes one attribute: see the example after this list. Keep the <code>worker</code> dependency in <code>[dependencies]</code> too.</li>
 <li>In <code>src/lib.rs</code>, write <code>pub mod</code> (or <code>pub(crate) mod</code>) for the manifest and for every module that another file names with <code>crate::…</code>. <code>use site::*;</code> brings in nothing private, so with a plain <code>mod job;</code> the render program stops compiling with <code>unresolved import</code>.</li>
+<li><code>test = false</code> on the <code>[[bin]]</code>: the render program holds your site's code, so without it <code>cargo test</code> runs your unit tests twice.</li>
 <li>In the render program your site is not a library. A <code>pub</code> function that nothing calls is reported there as never used. Remove it, or put <code>#[allow(dead_code)]</code> on it if only a test uses it.</li>
 <li>If something uses your site as a library (an integration test in <code>tests/</code>, or another crate that writes <code>use my_site::…</code>), keep <code>rlib</code>. The Worker is then built without LTO. To have both, move what the other crate uses into a package of its own.</li>
 <li><strong>A site made before this form</strong> has <code>crate-type = ["cdylib", "rlib"]</code> and <code>hermet::render_main!(my_site::manifest::app);</code>. To change it, edit two files: <code>Cargo.toml</code> and <code>src/bin/render.rs</code>, as shown above. <code>hermet update</code> does not change them. Then run <code>hermet check --full</code> and <code>hermet build</code>.</li>

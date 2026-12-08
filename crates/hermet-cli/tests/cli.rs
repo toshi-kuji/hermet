@@ -219,7 +219,7 @@ fn update_moves_a_site_to_this_hermet_or_changes_nothing() {
     // --plan names each line and writes nothing
     let (code, out, err) = hermet(&["update", "--plan"], &site);
     assert_eq!(code, Some(0), "{out}{err}");
-    for line in [format!("Cargo.toml:21  hermet         v0.0.2 -> v{own}"), format!("Cargo.toml:25  hermet-build   v0.0.2 -> v{own}"), format!("Cargo.toml:27  hermet-config  v0.0.2 -> v{own}"), format!("render/Cargo.toml:8  hermet         v0.0.1 -> v{own}")] {
+    for line in [format!("Cargo.toml:23  hermet         v0.0.2 -> v{own}"), format!("Cargo.toml:27  hermet-build   v0.0.2 -> v{own}"), format!("Cargo.toml:29  hermet-config  v0.0.2 -> v{own}"), format!("render/Cargo.toml:8  hermet         v0.0.1 -> v{own}")] {
         assert!(out.contains(&line), "missing {line:?} in:\n{out}");
     }
     assert!(out.contains("Nothing was written (--plan).") && !out.contains("worker"), "{out}");

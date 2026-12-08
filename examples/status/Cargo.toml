@@ -14,6 +14,8 @@ crate-type = ["cdylib"]
 [[bin]]
 name = "render"
 path = "src/bin/render.rs"
+# The program holds the site's code (it reads src/lib.rs): the site's tests run once, in the library
+test = false
 
 # Static generation (cloudflare.rs chooses it with Build::prerender()): the help pages are rendered by this package's render program
 [package.metadata.hermet.prerender]

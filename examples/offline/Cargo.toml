@@ -14,6 +14,8 @@ crate-type = ["cdylib"]
 [[bin]]
 name = "render"
 path = "src/bin/render.rs"
+# The program holds the site's code (it reads src/lib.rs): the site's tests run once, in the library
+test = false
 
 # @font-face in a file of its own (/static/fonts.<hash>.css): the Service Worker stores that file and the font it names
 [package.metadata.hermet]

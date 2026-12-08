@@ -210,6 +210,8 @@ crate-type = ["cdylib"]
 [[bin]]
 name = "render"
 path = "src/bin/render.rs"
+# The program holds the site's code (it reads src/lib.rs): the site's tests run once, in the library
+test = false
 
 [package.metadata.hermet.prerender]
 native = "{name}"
