@@ -61,7 +61,8 @@ const USAGE: &str = "Usage:
   hermet check [--deploy] [--mode <name>] [--format text|json] [--full] [--dir <site folder>]
       Check the site (its own code is not compiled). --mode <name> checks that mode and, as --deploy does, also checks
       that hermet deploy can deploy it; without --mode every mode of cloudflare.rs is evaluated and the site-wide checks
-      run on default. --full also runs cargo check afterwards. (--env is another name for --mode)
+      run on default. --full also runs cargo check afterwards, also when the checks found problems. (--env is another
+      name for --mode)
   hermet check-public [<public folder>]
       Check the finished HTML and _headers of the public folder (default .hermet/public) as static generation does
       before it publishes them: the CSP and its hashes, the files a page refers to, the limits of _headers
@@ -278,15 +279,27 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     let deploy = deploy || env.is_some();
     // A site that is not configured in cloudflare.rs alone is not checked any further: its configuration would be a guess
     let files = target::diagnose_config_files(&dir);
-    let found = if files.is_empty() { gather_rust(&dir, env.as_deref(), deploy, true, true).0 } else { files };
+    // Whether the mode's configuration could be read. When it could not, the site's build script stops for the same reason
+    let (found, evaluated) = if files.is_empty() {
+        let (found, resolved) = gather_rust(&dir, env.as_deref(), deploy, true, true);
+        (found, resolved.is_some())
+    } else {
+        (files, false)
+    };
     let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
     let warnings = found.len() - errors;
 
-    // --full: run the macro checks (cargo check) only after the configuration and template checks pass
+    // --full: the site's code is compiled too (cargo check), for what only the compiler finds (a field a template does not
+    // have). Also when the checks above found problems, so that one run lists both. Not when the configuration could not
+    // be read: cargo check would stop at the build script and say that again
     let mut cargo_ok = None;
-    if full && errors == 0 {
+    if full && (errors == 0 || evaluated) {
+        if !json && errors > 0 {
+            print_text(&found);
+            println!("Problems so far: {errors}. Checking the site's code as well (cargo check)");
+        }
         // A site configured in Rust evaluates its mode in build.rs too: it must be the mode checked here
-        cargo_ok = Some(cargo_check(&dir, json, env.as_deref().unwrap_or("default"))?);
+        cargo_ok = Some(cargo_check(&dir, json, env.as_deref().unwrap_or("default"), errors > 0)?);
     }
     let ok = errors == 0 && cargo_ok != Some(false);
 
@@ -299,11 +312,17 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
         let env = env.as_deref().map(json_string).unwrap_or_else(|| "null".to_string());
         println!("{{\"ok\":{ok},\"deploy\":{deploy},\"env\":{env},\"errors\":{errors},\"warnings\":{warnings},\"cargo_check\":{cargo},\"diagnostics\":[{}]}}", list.join(","));
     } else {
-        print_text(&found);
+        // With problems and --full, the list was printed before cargo check ran, so that it stands above the compiler's output
+        if cargo_ok.is_none() || errors == 0 {
+            print_text(&found);
+        }
         let target = if deploy { format!(" (including the hermet deploy checks for mode {})", env.as_deref().unwrap_or("default")) } else { String::new() };
         match (errors, cargo_ok) {
             (0, Some(false)) => println!("No problems in the configuration or templates, but cargo check failed{target}"),
             (0, _) => println!("No problems{target}. Warnings: {warnings}"),
+            (_, Some(true)) => println!("Problems: {errors}, warnings: {warnings}{target}. cargo check found nothing more"),
+            (_, Some(false)) => println!("Problems: {errors}, warnings: {warnings}{target}, and cargo check failed (its output is above)"),
+            (_, None) if full => println!("Problems: {errors}, warnings: {warnings}{target}. cargo check was not run: the configuration could not be read, and it would stop for the same reason"),
             _ => println!("Problems: {errors}, warnings: {warnings}{target}"),
         }
     }
@@ -472,9 +491,16 @@ pub(crate) fn worker_build_tool_of(dir: &Path, me: &target::Resolved, install: b
 }
 
 /// Macro checks (typos in template fields and the like). Output is shown as is (to stderr in JSON mode).
-fn cargo_check(dir: &Path, json: bool, mode: &str) -> Result<bool, String> {
+///
+/// `with_problems`: the checks before it found problems in the site. The build script is told to stop for none of them
+/// ([`hermet_build::CHECK_ONLY_ENV`]): they are listed already, and the site's code is compiled all the same.
+fn cargo_check(dir: &Path, json: bool, mode: &str, with_problems: bool) -> Result<bool, String> {
     hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
-    cargo_check_command(dir, json, mode).status().map(|s| s.success()).map_err(|e| hermet_build::cargo_start_problem("check the site's code (cargo check)", &e))
+    let mut command = cargo_check_command(dir, json, mode);
+    if with_problems {
+        command.env(hermet_build::CHECK_ONLY_ENV, "1");
+    }
+    command.status().map(|s| s.success()).map_err(|e| hermet_build::cargo_start_problem("check the site's code (cargo check)", &e))
 }
 
 /// The `cargo check` command. The site's build.rs runs, so Cloudflare credentials are removed (fixed on 2026-11-22 in the PR #1 review.

@@ -953,6 +953,70 @@ fn wait_for(child: &mut std::process::Child, port: u16, path: &str, accept: impl
     None
 }
 
+/// `hermet check --full` on a site with a problem the checks find (an ID selector in a component's CSS) and one only the
+/// compiler finds (a field the page's type does not have): one run names both (#161). Before, the compiler was not run
+/// when the checks found a problem. Then, with the mistakes taken back: `hermet build` builds the site as it is, not
+/// what the check left for compiling (the Worker carries the page's Content-Security-Policy).
+#[test]
+fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
+    if !real_tools() {
+        return;
+    }
+    let (_, base, repo) = new_site("both");
+    let site = base.join("both");
+    let (home, footer) = (site.join("src/pages/home.html"), site.join("src/components/footer.html"));
+    let (home_text, footer_text) = (fs::read_to_string(&home).unwrap(), fs::read_to_string(&footer).unwrap());
+    assert!(home_text.contains("{message}") && footer_text.contains("</style>"), "{home_text}\n{footer_text}");
+    fs::write(&home, home_text.replace("{message}", "{mesage}")).unwrap();
+    fs::write(&footer, footer_text.replace("</style>", "#top { color: red; }\n</style>")).unwrap();
+    let run = |script: &str, log: &str| {
+        let log = base.join(log);
+        let status = shell(script, &site, &repo, &log).wait().unwrap();
+        (status, fs::read_to_string(&log).unwrap_or_default())
+    };
+
+    let (status, output) = run("hermet check --full", "check.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    let (listed, compiled) = (output.find("error [css.invalid]"), output.find("no field `mesage`"));
+    assert!(listed.is_some() && compiled.is_some() && listed < compiled, "{output}");
+    // The mistake in the template's <style> is named by the macro as well, with the same file and line
+    assert!(output.contains("error: components/footer.html:"), "{output}");
+    assert!(output.contains("Problems so far: 1.") && output.contains("and cargo check failed"), "{output}");
+
+    // As JSON: the diagnostics of the checks, and cargo_check false (the compiler's output is on standard error)
+    let (status, output) = run("hermet check --full --format json 2>/dev/null", "json.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    assert!(output.contains("\"errors\":1") && output.contains("\"cargo_check\":false") && output.contains("css.invalid"), "{output}");
+
+    // A mistake the checks find that is in no template (a file static/ does not take), and code that compiles: the
+    // compiler is run and finds nothing more. (A mistake inside a template is named by the macro too, as above.)
+    fs::write(&home, &home_text).unwrap();
+    fs::write(&footer, &footer_text).unwrap();
+    fs::create_dir_all(site.join("static")).unwrap();
+    fs::write(site.join("static/tool.exe"), "x").unwrap();
+    let (status, output) = run("hermet check --full", "one.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    assert!(output.contains("error [static.invalid]") && output.contains("cargo check found nothing more"), "{output}");
+
+    // A configuration that cannot be read: said once, and the compiler is not run (it would stop for the same reason)
+    let config = site.join("cloudflare.rs");
+    let config_text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{config_text}\nnot rust\n")).unwrap();
+    let (status, output) = run("hermet check --full", "config.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    assert!(output.contains("config.unevaluated") && output.contains("cargo check was not run") && !output.contains("Checking the site's code"), "{output}");
+    fs::write(&config, &config_text).unwrap();
+
+    // All taken back: the build after the check is a build of the site
+    fs::remove_dir_all(site.join("static")).unwrap();
+    let (status, output) = run("hermet build", "build.log");
+    assert!(status.success(), "{output}");
+    let wasm = fs::read(site.join("build/index_bg.wasm")).unwrap();
+    let policy = b"default-src 'none'";
+    assert!(wasm.windows(policy.len()).any(|w| w == policy), "the Worker has no Content-Security-Policy:\n{output}");
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// A new site runs by following the steps `hermet new` prints, as they are printed: the lines under "Run it locally" are
 /// taken from its output and run in a shell, and `/` answers 200 with the page of the generated site, served by
 /// `hermet dev` (workerd; downloaded to the cache folder on its first use, or the one `HERMET_WORKERD_BIN` names).
