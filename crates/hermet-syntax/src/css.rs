@@ -6,8 +6,8 @@
 //! - Allowed: style rules, `@media`, `@supports`, `@container`, `@starting-style`, `@keyframes`, comments
 //! - Selectors: element names, `*`, `.class`, attribute selectors (except ones targeting `class`), a fixed set of pseudo-classes and pseudo-elements,
 //!   descendant, child and sibling combinators (whitespace, `>`, `+`, `~`), lists (`,`). The first compound of each branch must contain a local class (so it only applies inside that file's component)
-//! - Not allowed: `!important` (only in `global.css`), `url(…)` other than an image in `static/`, ID selectors, a sibling combinator (`+`, `~`) before an element without a local class, `:is()` and
-//!   `:where()` (`:not()`, `:has()`, numeric expressions such as `:nth-child()` and `:state()`, `:dir()`, `:lang()` are read), nesting, other `@` rules, `\` escapes
+//! - Not allowed: `!important` (only in `global.css`), `url(…)` other than an image in `static/`, ID selectors, a sibling combinator (`+`, `~`) before an element without a local class,
+//!   nesting, other `@` rules, `\` escapes (`:not()`, `:has()`, `:is()`, `:where()`, numeric expressions such as `:nth-child()` and `:state()`, `:dir()`, `:lang()` are read)
 //!
 //! Styling is declarative (plan chapter 9): state is written as `data-*` and `aria-*`, and CSS reads the attributes. So a local class
 //! that is in the CSS but never appears in a `class` attribute in the same file (a typo, or a class meant to be toggled by JS) is an error.
@@ -816,7 +816,7 @@ const PSEUDO_ELEMENTS: &[&str] = &[
 /// Pseudo-classes that take names and not a selector: `:state(open)` (a custom element's state), `:dir(rtl)`, `:lang(en, fr)`
 const PSEUDO_NAME_FUNCTIONS: &[&str] = &["state", "dir", "lang"];
 
-/// Where a selector is read: at the top of a rule, or inside `:not(…)` or `:has(…)`.
+/// Where a selector is read: at the top of a rule, or inside `:not(…)`, `:has(…)`, `:is(…)` or `:where(…)`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Within {
     /// A branch of a rule's selector list: its first compound has a local class
@@ -825,6 +825,19 @@ enum Within {
     Not,
     /// An argument of `:has()`: may start with `>`
     Has,
+    /// An argument of `:is()` or `:where()` on a part of the file: one compound, no combinator
+    Any,
+    /// An argument of `:is()` or `:where()` that is a condition on the page (`:where(html.dark, body.dark) .card`): `html`,
+    /// `body` or `:root`, with classes and attributes. Its classes are the page's, not the file's, and are not renamed
+    Page,
+}
+
+/// The elements a condition on the page can name: the document's root and its body.
+const PAGE_ROOTS: &[&str] = &["html", "body", ":root"];
+
+/// `html`, `body` or `:root` at the start of `part`, as a whole name (`html.dark`, not `htmlx`).
+fn starts_with_page_root(part: &str) -> bool {
+    PAGE_ROOTS.iter().any(|root| part.strip_prefix(root).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')))
 }
 const PSEUDO_FUNCTIONS: &[&str] = &["nth-child", "nth-last-child", "nth-of-type", "nth-last-of-type"];
 
@@ -912,6 +925,9 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
     // The compound being read has a local class; the one being read comes after + or ~
     let mut compound_has_class = false;
     let mut after_sibling = false;
+    // The compound just read is a condition on the page (`:where(html.dark)`), and one was read before
+    let mut page_condition = false;
+    let mut had_page_condition = false;
     let read_ident = |i: &mut usize| -> &str {
         let start = *i;
         while *i < b.len() && (b[*i].is_ascii_alphanumeric() || matches!(b[*i], b'-' | b'_')) {
@@ -926,6 +942,9 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                 if within == Within::Not {
                     return Err(err("a combinator is not allowed inside :not() (write one compound: :not(.a), :not([data-open]))".into()));
                 }
+                if matches!(within, Within::Any | Within::Page) {
+                    return Err(err("a combinator is not allowed inside :is() or :where() (write one compound in each alternative: :is(.a, .b), :where(html.dark, body.dark))".into()));
+                }
                 let mut symbol: Option<u8> = None;
                 while i < b.len() && (b[i].is_ascii_whitespace() || matches!(b[i], b'>' | b'+' | b'~')) {
                     if !b[i].is_ascii_whitespace() {
@@ -938,6 +957,16 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                 }
                 if symbol.is_some() && i >= b.len() {
                     return Err(err("nothing after the combinator".into()));
+                }
+                if page_condition {
+                    // The condition is on an ancestor outside the file. The part after it is the rule's first part: it needs
+                    // a local class as any first part does, so `first_compound` stays
+                    if matches!(symbol, Some(b'+' | b'~')) {
+                        return Err(err("+ or ~ after a condition on the page (the file's elements are inside html and body: write a space or >)".into()));
+                    }
+                    page_condition = false;
+                    out.push_str(if symbol.is_some() { " > " } else { " " });
+                    continue;
                 }
                 if within == Within::Rule && first_compound && !first_has_class {
                     return Err(err("the first compound has no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)".into()));
@@ -969,9 +998,15 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                 }
                 compound_has_class = true;
                 out.push('.');
-                out.push_str(&rename(name));
+                // A class of html or body is the page's: no file has it as a local class
+                if within == Within::Page {
+                    out.push_str(name);
+                } else {
+                    out.push_str(&rename(name));
+                }
             }
             b'#' => return Err(err("ID selectors are not allowed (use a class)".into())),
+            b'*' if within == Within::Page => return Err(err("* is not allowed in a condition on the page (name html, body or :root)".into())),
             b'*' => {
                 out.push('*');
                 i += 1;
@@ -1009,7 +1044,12 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                 let element = b.get(i + 1) == Some(&b':');
                 i += if element { 2 } else { 1 };
                 let name = read_ident(&mut i).to_ascii_lowercase();
-                if element && name == "highlight" {
+                if within == Within::Page && (element || name != "root" || b.get(i) == Some(&b'(') || !out.is_empty()) {
+                    return Err(err(format!("a condition on the page takes html, body or :root with classes and attributes, not :{name}")));
+                }
+                if within == Within::Page {
+                    out.push_str(":root");
+                } else if element && name == "highlight" {
                     // ::highlight(name) (CSS Custom Highlight API. 2026-11-18). The name is registered in JS CSS.highlights and is a
                     // page-wide name, so it is not renamed like a local class. Only one identifier is allowed in the parentheses
                     if b.get(i) != Some(&b'(') {
@@ -1055,6 +1095,37 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
                     }
                     out.push_str(&format!(":{name}({})", parts.join(", ")));
                     i = end + 1;
+                } else if b.get(i) == Some(&b'(') && (name == "is" || name == "where") {
+                    if within != Within::Rule {
+                        return Err(err(format!(":{name}() inside :not(), :has(), :is() or :where() is not supported")));
+                    }
+                    let Some(end) = paren_end(sel, i) else { return Err(err("( is not closed".into())) };
+                    let alternatives: Vec<&str> = split_top_level_commas(&sel[i + 1..end]).into_iter().map(str::trim).collect();
+                    let roots = alternatives.iter().filter(|a| starts_with_page_root(a)).count();
+                    // Alone as the first part and followed by a combinator, with html, body or :root in it: a condition on the
+                    // page around the file (a theme on <html>). It names an ancestor outside the file, so the part after it
+                    // must have a local class. Anywhere else the alternatives only narrow what the part they are on matches,
+                    // as :not() does: the scope stays, and a class inside is a local class
+                    let alone = first_compound && (out.is_empty() || out.ends_with(' ')) && sel[end + 1..].starts_with(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '+' | '~'));
+                    let inner = if roots > 0 && alone {
+                        if roots < alternatives.len() {
+                            return Err(err(format!("in :{name}() as a condition on the page, every alternative names html, body or :root (:where(html.dark, body.dark))")));
+                        }
+                        if had_page_condition {
+                            return Err(err("two conditions on the page in a row (write them as one: :where(html.dark[data-wide]))".into()));
+                        }
+                        page_condition = true;
+                        had_page_condition = true;
+                        Within::Page
+                    } else {
+                        Within::Any
+                    };
+                    let mut parts = Vec::new();
+                    for part in alternatives {
+                        parts.push(transform_branch(r, part, rename, inner)?);
+                    }
+                    out.push_str(&format!(":{name}({})", parts.join(", ")));
+                    i = end + 1;
                 } else if b.get(i) == Some(&b'(') && PSEUDO_NAME_FUNCTIONS.contains(&name.as_str()) {
                     let Some(end) = sel[i..].find(')').map(|e| i + e) else { return Err(err("( is not closed".into())) };
                     let arg = sel[i + 1..end].trim();
@@ -1083,6 +1154,9 @@ fn transform_branch(r: &Reader, sel: &str, rename: &mut dyn FnMut(&str) -> Strin
             }
             c if c.is_ascii_alphabetic() => {
                 let name = read_ident(&mut i);
+                if within == Within::Page && (!matches!(name, "html" | "body") || !out.is_empty()) {
+                    return Err(err(format!("a condition on the page takes html, body or :root, not {name}")));
+                }
                 out.push_str(name);
             }
             b'\\' => return Err(err("\\ escapes are not allowed".into())),
@@ -1247,7 +1321,6 @@ mod tests {
             ("<style>.c:not(.d + .d){a:b}</style><p class=\"c d\">", "combinator inside :not()"),
             ("<style>#x{a:b}</style>", "ID"),
             ("<style>.c[class~=\"c\"]{a:b}</style><p class=\"c\">", "attribute selector on class"),
-            ("<style>.c:is(.d){a:b}</style><p class=\"c d\">", ":is()"),
             ("<style>.c:nth-child(.d){a:b}</style><p class=\"c d\">", "selector inside :nth-child"),
             ("<style>.c{a:b; .d{e:f}}</style><p class=\"c d\">", "nesting"),
             ("<style>@import \"x.css\";</style>", "@import"),
@@ -1297,6 +1370,57 @@ mod tests {
         }
     }
 
+    /// `:is()` and `:where()` (2026-12-08). On a part of the file they only narrow, as `:not()` does. Alone as the first part,
+    /// with `html`, `body` or `:root`, they are a condition on the page, and the part after them is the rule's first part.
+    #[test]
+    fn is_and_where_narrow_or_name_the_page() {
+        let name = |c: &str| local_class_name("components/Counter.html", c);
+        let (c, d) = (name("c"), name("d"));
+        let s = scope(
+            "<style>.c:is(.d, [data-open]){a:b}\n.c:where(:hover, :focus-visible){a:b}\n.c :is(h2, h3){a:b}\n:where(html.dark, body.dark) .c{a:b}\n:is(:root[data-theme=\"dark\"]) > .c b{a:b}\n:where(html.dark) .c:is(.d) b, .c{a:b}</style><p class=\"c d\">",
+        )
+        .unwrap();
+        for want in [
+            format!(".{c}:is(.{d}, [data-open]){{"),
+            format!(".{c}:where(:hover, :focus-visible){{"),
+            format!(".{c} :is(h2, h3){{"),
+            // The page's classes keep their names
+            format!(":where(html.dark, body.dark) .{c}{{"),
+            format!(":is(:root[data-theme=\"dark\"]) > .{c} b{{"),
+            format!(":where(html.dark) .{c}:is(.{d}) b, .{c}{{"),
+        ] {
+            assert!(s.css.contains(&want), "{want}: {}", s.css);
+        }
+        // A class named only in a condition on the page is not a local class of the file
+        assert!(scope("<style>:where(html.dark) .c{a:b}</style><p class=\"c\">").is_ok());
+        for (bad, why) in [
+            ("<style>:is(.c, .d){a:b}</style><p class=\"c d\">", "classes inside :is() are not the local class of the first compound"),
+            ("<style>:is(.c, p) b{a:b}</style><p class=\"c\">", "p matches an element of any file"),
+            ("<style>:where(html.dark){a:b}</style>", "a condition on the page with nothing after it"),
+            ("<style>:where(html.dark) p{a:b}</style>", "the part after the condition has no local class"),
+            ("<style>:where(html.dark) p .c{a:b}</style><p class=\"c\">", "a class further in does not make up for it"),
+            ("<style>:where(html.dark, .c) .c{a:b}</style><p class=\"c\">", "an alternative that is not html, body or :root"),
+            ("<style>:where(html.dark, main) .c{a:b}</style><p class=\"c\">", "an element that is not html or body"),
+            ("<style>:where(htmlx) .c{a:b}</style><p class=\"c\">", "a name that only starts with html"),
+            ("<style>:where(html:hover) .c{a:b}</style><p class=\"c\">", "a pseudo-class in a condition on the page"),
+            ("<style>:where(html main) .c{a:b}</style><p class=\"c\">", "a combinator in a condition on the page"),
+            ("<style>:where(html.dark) + .c{a:b}</style><p class=\"c\">", "a sibling of html"),
+            ("<style>:where(html.dark) :where(body.wide) .c{a:b}</style><p class=\"c\">", "two conditions in a row"),
+            ("<style>:where(html#x) .c{a:b}</style><p class=\"c\">", "ID in a condition on the page"),
+            ("<style>:where(html[data-x]body) .c{a:b}</style><p class=\"c\">", "two elements in one alternative"),
+            ("<style>:where(html:root) .c{a:b}</style><p class=\"c\">", ":root after html"),
+            ("<style>:where(html[class~=\"dark\"]) .c{a:b}</style><p class=\"c\">", "attribute selector on class"),
+            ("<style>.c:is(.d b){a:b}</style><p class=\"c d\">", "combinator inside :is()"),
+            ("<style>.c:is(:where(.d)){a:b}</style><p class=\"c d\">", ":where() inside :is()"),
+            ("<style>.c:not(:is(.d)){a:b}</style><p class=\"c d\">", ":is() inside :not()"),
+            ("<style>.c:is(.e){a:b}</style><p class=\"c\">", "a class inside :is() that no class attribute has"),
+            ("<style>.c:is(){a:b}</style><p class=\"c\">", "empty :is()"),
+            ("<style>.c:is(#x){a:b}</style><p class=\"c\">", "ID inside :is()"),
+        ] {
+            assert!(scope(bad).is_err(), "{why}: {bad}");
+        }
+    }
+
     #[test]
     fn not_and_has_narrow_and_rename() {
         let name = |c: &str| local_class_name("components/Counter.html", c);
@@ -1328,7 +1452,6 @@ mod tests {
             ("<style>.c:not(.e){a:b}</style><p class=\"c\">", "a class inside :not() that no class attribute has"),
             ("<style>.c:not(){a:b}</style><p class=\"c\">", "empty :not()"),
             ("<style>.c:not(.d{a:b}</style><p class=\"c d\">", ":not( not closed"),
-            ("<style>.c:where(.d){a:b}</style><p class=\"c d\">", ":where()"),
             ("<style>.c:state(a.b){a:b}</style><p class=\"c\">", "a selector inside :state()"),
             ("<style>.c::part(.d){a:b}</style><p class=\"c d\">", "a selector inside ::part()"),
             ("<style>.c:no-such{a:b}</style><p class=\"c\">", "a pseudo-class that does not exist"),
