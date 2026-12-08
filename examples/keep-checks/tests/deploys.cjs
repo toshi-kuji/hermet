@@ -38,10 +38,26 @@ const template = path.join(root, "src", "pages", "stamp.html");
 const CACHED = ["/kept", "/framed", "/timed", "/fixed", "/stamp.txt"];
 let base;
 
+// hermet deploy, run again when Cloudflare's API refused a request for coming too fast (HTTP 429): the account's limit
+// counts the requests of everything that uses the account, and hermet deploy says which steps were applied and to run
+// the same command again
+function hermetDeploy(env) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return execFileSync(hermet, ["deploy"], { cwd: root, encoding: "utf8", env, stdio: ["ignore", "pipe", "inherit"] });
+    } catch (error) {
+      const said = String(error.stdout || "");
+      if (attempt >= 8 || !said.includes("HTTP 429")) throw error;
+      console.log(`hermet deploy was refused with HTTP 429 (attempt ${attempt}); the same command runs again in 90 seconds\n${said.trim()}`);
+      sleep(90000);
+    }
+  }
+}
+
 // Deploys the site built with these values, and waits until the new build answers
 function deploy(name, env) {
   console.log(`\n== deploy ${name} ${JSON.stringify(env)}`);
-  const out = execFileSync(hermet, ["deploy"], { cwd: root, encoding: "utf8", env: { ...process.env, ...env, KEEP_CHECK_BUILD: name }, stdio: ["ignore", "pipe", "inherit"] });
+  const out = hermetDeploy({ ...process.env, ...env, KEEP_CHECK_BUILD: name });
   const url = (out.match(/workers\.dev URL: (https:\/\/\S+)/) || [])[1];
   if (!url) throw new Error(`hermet deploy did not print the workers.dev URL:\n${out.slice(-2000)}`);
   base = url.replace(/\/$/, "");
