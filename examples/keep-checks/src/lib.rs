@@ -1,23 +1,75 @@
-//! A test site, not a sample (2026-12-08; Issue #165): which cached responses a deploy ends, and which it keeps.
+//! A test site, not a sample (2026-12-08; Issues #165 and #222): which cached responses a deploy ends, and which it keeps.
 //!
 //! Every response says when it was rendered (milliseconds), so a request answered from the cache shows the time of the
 //! render that made the entry:
 //! - `/kept`: `.cache(Cache::Ttl(…)).keep_across_deploys(…)`. Kept across deploys;
+//! - `/framed`: a kept page with Server Islands, one in the page (`who`) and one in its layout (`note-a` or `note-b`).
+//!   Its shared HTML is kept across deploys; the Islands run at each request, in the build that answers;
 //! - `/timed`: `.cache(Cache::Ttl(3600))`. Ends at the deploy;
 //! - `/fixed`: `.until_deploy()`. Ends at the deploy;
 //! - `/stamp.txt`: a public text with `Cache::Ttl(3600)`. Ends at the deploy;
 //! - `GET /build`: which build answers (not cached);
 //! - `POST /purge`: `Purge::Page("/kept")`.
 //!
-//! Three values are read at build time, so that a deploy can change one thing and nothing else:
-//! - `KEEP_CHECK_BUILD`: what `/build` answers. Rust alone changes: the kept page stays;
+//! Four values are read at build time, so that a deploy can change one thing and nothing else:
+//! - `KEEP_CHECK_BUILD`: what `/build` answers, and what the Island `who` shows. Rust alone changes: the kept pages
+//!   stay, and the Island shows the new build;
 //! - `KEEP_CHECK_VERSION`: the version of `/kept` (default 1). Raised: the page is rendered again;
-//! - `KEEP_CHECK_TTL`: the seconds of `/kept` (default 3600). Changed: the page is rendered again.
+//! - `KEEP_CHECK_TTL`: the seconds of `/kept` (default 3600). Changed: the page is rendered again;
+//! - `KEEP_CHECK_LAYOUT`: the layout of `/framed`, `a` (default) or `b`. Both layouts' templates are in every build, so
+//!   the build's value stays the same; what changes is which Server Islands the page has, and it is rendered again.
 //!
-//! The fourth change is a template: `src/pages/stamp.html`. Changed, the build's value is another, and `/kept` is rendered again.
+//! The fifth change is a template: `src/pages/stamp.html`. Changed, the build's value is another, and `/kept` is rendered again.
 //!
 //! `tests/local.cjs` runs the site on `hermet dev` (one run stands for one deploy); `tests/deploys.cjs` deploys it to
 //! Cloudflare several times and looks at the same data center before and after each.
+
+/// The two layouts of `/framed` and the Server Islands. Each layout has an Island of its own name.
+pub mod components {
+    use hermet::{GetDeps, PageMain, PageMarkup, Result, RouteParams, Session};
+
+    pub struct LayoutA {
+        main: PageMarkup,
+    }
+    hermet::template!(LayoutA, "components/layout_a.html", islands { "note-a": note_a });
+
+    pub struct LayoutB {
+        main: PageMarkup,
+    }
+    hermet::template!(LayoutB, "components/layout_b.html", islands { "note-b": note_b });
+
+    pub fn layout_a<V: hermet::Template>(main: PageMain<V>) -> LayoutA {
+        LayoutA { main: main.into_markup() }
+    }
+
+    pub fn layout_b<V: hermet::Template>(main: PageMain<V>) -> LayoutB {
+        LayoutB { main: main.into_markup() }
+    }
+
+    pub struct Note {
+        layout: &'static str,
+    }
+    hermet::template!(Note, "components/note.html");
+
+    async fn note_a(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<Note> {
+        Ok(Note { layout: "a" })
+    }
+
+    async fn note_b(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<Note> {
+        Ok(Note { layout: "b" })
+    }
+
+    pub struct Who {
+        build: &'static str,
+    }
+    hermet::template!(Who, "components/who.html");
+
+    /// The Island in the page: which build runs it (KEEP_CHECK_BUILD). It is Rust, so a deploy that changes it leaves
+    /// the page's shared HTML in the cache.
+    pub async fn who(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<Who> {
+        Ok(Who { build: option_env!("KEEP_CHECK_BUILD").unwrap_or("") })
+    }
+}
 
 pub mod pages {
     pub struct StampView {
@@ -28,6 +80,15 @@ pub mod pages {
 
     fn stamp(kind: &'static str) -> hermet::Result<StampView> {
         Ok(StampView { kind, made: worker::Date::now().as_millis().to_string() })
+    }
+
+    pub struct FramedView {
+        made: String,
+    }
+    hermet::template!(FramedView, "pages/framed.html", islands { "who": crate::components::who });
+
+    pub async fn framed() -> hermet::Result<FramedView> {
+        Ok(FramedView { made: worker::Date::now().as_millis().to_string() })
     }
 
     pub async fn kept() -> hermet::Result<StampView> {
@@ -66,7 +127,7 @@ mod gate {
 mod manifest {
     use hermet::{Api, App, Cache, Download, Page};
 
-    use crate::{gate, pages};
+    use crate::{components, gate, pages};
 
     /// A whole number given at build time, or `default`.
     fn number(text: Option<&str>, default: u32) -> u32 {
@@ -76,8 +137,16 @@ mod manifest {
     pub fn app() -> App {
         let version = number(option_env!("KEEP_CHECK_VERSION"), 1);
         let ttl = number(option_env!("KEEP_CHECK_TTL"), 3600);
+        // The layout is chosen at build time: the page, its version and its seconds are the same in both
+        let framed = Page::at("/framed", pages::framed);
+        let framed = match option_env!("KEEP_CHECK_LAYOUT") {
+            None | Some("a") => framed.layout(components::layout_a).cache(Cache::Ttl(3600)),
+            Some("b") => framed.layout(components::layout_b).cache(Cache::Ttl(3600)),
+            Some(other) => panic!("KEEP_CHECK_LAYOUT is a or b, not {other:?}"),
+        };
         App::new(hermet::generated!())
             .page(Page::at("/kept", pages::kept).cache(Cache::Ttl(ttl)).keep_across_deploys(version))
+            .page(framed.keep_across_deploys(1))
             .page(Page::at("/timed", pages::timed).cache(Cache::Ttl(3600)))
             .page(Page::at("/fixed", pages::fixed).until_deploy())
             .download(Download::public("/stamp.txt", pages::text).cache(Cache::Ttl(3600)))

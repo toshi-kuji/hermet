@@ -12,7 +12,13 @@ function request(base, path, method = "GET") {
   const header = (name) => (head.match(new RegExp(`^${name}: (.*)$`, "im")) || [])[1];
   // When the response was rendered: the page says it in #made, the text after "text "
   const made = (body.match(/id="made">(\d+)</) || body.match(/^text (\d+)$/m) || [])[1];
-  return { status: Number(head.split(" ")[1]), cache: header("x-hermet-renderer-cache"), made, body, colo: (header("cf-ray") || "").split("-").pop() };
+  // For a page with Server Islands: the placeholders in the shared HTML, the ones the Gate sent a fragment for, and
+  // the build that ran the Island "who" (its fragment says it)
+  const names = (pattern) => [...body.matchAll(pattern)].map((m) => m[1]).sort().join(",");
+  const placeholders = names(/<p data-island="([^"]*)"/g);
+  const filled = names(/<hermet-patch for="([^"]*)"/g);
+  const who = (body.match(/id="who">([^<]*)</) || [])[1];
+  return { status: Number(head.split(" ")[1]), cache: header("x-hermet-renderer-cache"), made, body, placeholders, filled, who, colo: (header("cf-ray") || "").split("-").pop() };
 }
 
 let failed = 0;

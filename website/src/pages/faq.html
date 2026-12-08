@@ -129,7 +129,7 @@
         <h3><a class="anchor" href="#cache-deploy">What happens to cached pages when I deploy?</a></h3>
         <p>A deploy starts from an empty Renderer cache. In each data center, the first request that reaches the new version renders the page again, even if the previous version's <code>Cache::Ttl</code> entry still had time left. You do not need to purge the Renderer cache to publish a template change.</p>
         <p>This keeps cached HTML in step with its build. Older HTML may reference CSS or JavaScript files that are no longer deployed, and the new build's Content Security Policy may block older inline styles or scripts.</p>
-        <p>A page can choose to keep its cached HTML across deploys with <code>.keep_across_deploys(version)</code>. It is for a public page without Server Islands that is cached with <code>Cache::Ttl</code>. Its HTML is used after a deploy only when the new build has the same served files, Content Security Policy and templates, and the page's version, which you set, is the same. The TTL still decides how old the page may be.</p>
+        <p>A page can choose to keep its cached HTML across deploys with <code>.keep_across_deploys(version)</code>. It is for a public page that is cached with <code>Cache::Ttl</code>. Its HTML is used after a deploy only when the new build has the same served files, Content Security Policy and templates, and the page's version, which you set, is the same. The TTL still decides how old the page may be. If the page has Server Islands, only its shared HTML is kept: the Islands run at each request in the new build.</p>
         <p class="more">More: <a href="/guide/pages#keep-across-deploys">Keeping a page across deploys</a>.</p>
       </section>
       <section class="qa" id="island-failure">

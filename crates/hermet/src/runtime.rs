@@ -2762,11 +2762,18 @@ impl Page {
     /// neither extends nor shortens them. What it removes is the deploy as a second reason for an entry to end. So the
     /// seconds are how old a page may be shown, as before, and entries end at different times per page and per data center.
     ///
-    /// For a public page without Server Islands (in the page or in its layout) that is cached with
-    /// `.cache(Cache::Ttl(seconds))`. On any other page (with a Server Island, with `only_for`, `.until_deploy()`,
-    /// `Cache::None`, generated at build time) the manifest stops at startup and says why. A page's `load` and its
-    /// templates run in the new build only when the page is rendered again, so what must change at the deploy is not
-    /// for a kept page.
+    /// For a public page that is cached with `.cache(Cache::Ttl(seconds))`. On any other page (with `only_for`,
+    /// `.until_deploy()`, `Cache::None`, generated at build time) the manifest stops at startup and says why. A page's
+    /// `load` and its templates run in the new build only when the page is rendered again, so what must change at the
+    /// deploy is not for a kept page.
+    ///
+    /// **A page with Server Islands** (in the page or in its layout) can be kept. What is kept is the shared HTML,
+    /// with the Islands' placeholders in it. The Islands are never kept: they run at each request, in the build that
+    /// answers, with the visitor's session, so a change to an Island shows at the deploy. One more condition holds for
+    /// such a page: **its placeholders are the ones the build fills**. A deploy that changes which Server Islands the
+    /// page has (the page is put in another layout, an Island is added or removed) renders it again, without `version`
+    /// being raised. What a placeholder shows when its Island returns `Ok(None)` is part of the shared HTML, and is
+    /// kept with it.
     pub fn keep_across_deploys(mut self, version: u32) -> Self {
         self.kept = Some(version);
         self
@@ -2777,7 +2784,12 @@ impl Page {
     fn kept_key(&self, html_key: &str) -> Option<String> {
         match (self.kept, self.cache) {
             // Without the build's value there is nothing to tell two builds apart by: the page ends at the deploy
-            (Some(version), CachePolicy::Chosen(Cache::Ttl(ttl))) if !html_key.is_empty() => Some(crate::cache::kept_key(html_key, version, ttl, self.not_found_ttl)),
+            (Some(version), CachePolicy::Chosen(Cache::Ttl(ttl))) if !html_key.is_empty() => {
+                // The Server Islands the page wires: the Renderer compares them with the HTML before it returns it
+                // (check_rendered_html), so they are the placeholders in what the cache holds
+                let placeholders: Vec<&str> = self.body.islands.iter().map(|island| island.name).collect();
+                Some(crate::cache::kept_key(html_key, version, ttl, self.not_found_ttl, &placeholders))
+            }
             _ => None,
         }
     }
@@ -3386,7 +3398,7 @@ impl App {
             panic!("{}", crate::prerender::build_time_on_request(&page.pattern.source()));
         }
         if page.kept.is_some() {
-            if let Some(why) = crate::cache::keep_across_deploys_refusal(&page.pattern.source(), page.cache, page.body.islands.len(), page.only_for.is_some() || page.body.per_member, page.prerender.is_some()) {
+            if let Some(why) = crate::cache::keep_across_deploys_refusal(&page.pattern.source(), page.cache, page.only_for.is_some() || page.body.per_member, page.prerender.is_some()) {
                 panic!("{why}");
             }
         }
@@ -5263,33 +5275,41 @@ mod tests {
         let _ = App::new(&GENERATED).page(Page::at("/terms", login_load).prerender().keep_across_deploys(1));
     }
 
+    /// A kept page with Server Islands (Issue #222): the manifest takes it, and the page is cached under the names of
+    /// its placeholders too, so a build that wires other Islands does not use HTML made for these.
     #[test]
-    #[should_panic(expected = "page /articles/{id} cannot be kept across deploys: it has 1 Server Island(s) (in the page or in its layout)")]
-    fn a_kept_page_with_a_server_island_stops() {
+    fn a_kept_page_with_server_islands_is_cached_under_their_names() {
         struct Part;
         impl crate::Islands for Part {}
         impl crate::EmbeddableTemplate for Part {}
         impl crate::Template for Part {
             fn __hermet_render(&self, _out: &mut String) {}
         }
-        // A whole document whose template wires one Server Island
-        struct WithIsland;
-        impl crate::Islands for WithIsland {
-            const PLACEHOLDER_NAMES: &'static [&'static str] = &["cart"];
+        // A whole document whose template wires two Server Islands
+        struct WithIslands;
+        impl crate::Islands for WithIslands {
+            const PLACEHOLDER_NAMES: &'static [&'static str] = &["header", "favorite"];
             fn wire(islands: &mut IslandRegistry) {
-                islands.add("cart", |_deps, _session, _params| async { Ok(Part) });
+                islands.add("header", |_deps, _session, _params| async { Ok(Part) });
+                islands.add("favorite", |_deps, _session, _params| async { Ok(Part) });
             }
         }
-        impl crate::DocumentTemplate for WithIsland {}
-        impl crate::Template for WithIsland {
+        impl crate::DocumentTemplate for WithIslands {}
+        impl crate::Template for WithIslands {
             fn __hermet_render(&self, out: &mut String) {
-                out.push_str("<!doctype html><html><head></head><body><div data-island=\"cart\"></div></body></html>");
+                out.push_str("<!doctype html><html><head></head><body><div data-island=\"header\"></div><div data-island=\"favorite\"></div></body></html>");
             }
         }
-        async fn load() -> crate::Result<WithIsland> {
-            Ok(WithIsland)
+        async fn load() -> crate::Result<WithIslands> {
+            Ok(WithIslands)
         }
-        let _ = App::new(&GENERATED).page(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).keep_across_deploys(1));
+        const KEY: &str = "0123456789abcdef0123456789abcdef";
+        let app = App::new(&GENERATED).page(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).keep_across_deploys(1));
+        assert_eq!(app.pages[0].body.islands.len(), 2);
+        // Sorted, after the build's value, the page's version and the seconds
+        assert_eq!(app.pages[0].kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.1.60.60.favorite,header"));
+        // The same page without the choice ends at the deploy, as before
+        assert_eq!(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).kept_key(KEY), None);
     }
 
     /// A page's canonical URL: the public origin and the path, unless the page is members-only or names its own.

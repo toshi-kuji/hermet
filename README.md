@@ -564,6 +564,7 @@ An entry made before a deploy is used after it when all of these hold:
 - **The new build is the same in what the page's HTML depends on**: the files the site serves (`static/`, `public/`, the JS and CSS in `/assets/`), its Content-Security-Policy, its templates (every HTML file under `src/`), its public origin, and the version of Hermet. The build makes one value from them, and the page is cached under it: a deploy that changes a `<style>`, a Client Island's JS, a file in `static/` or a template renders the page again. It is one value for the whole site, so a change to CSS that the page does not use ends its entry too (which page uses which file is not followed).
 - **The page's version is the same.** The build does not see what the site's Rust does, so this part is the site's (the table below).
 - **The page's seconds are the same** (`Cache::Ttl`, and `not_found_ttl`). After a deploy that changes one hour to five minutes, the entries made under the hour are not used.
+- **The page has the same Server Islands.** The cached HTML holds the Islands' placeholders, and the build that answers fills them, so the HTML is used only by a build that wires the same placeholders (the page's and its layout's). A deploy that puts the page in another layout, or adds or removes an Island, renders the page again, without the version being raised.
 - **The seconds have not passed, and nothing purged the entry.** `Purge` removes an entry whichever deploy made it.
 
 | The deploy changes | The page's version |
@@ -573,11 +574,15 @@ An entry made before a deploy is used after it when all of these hold:
 | A dependency whose output is in the HTML (a Markdown converter) | Raise it |
 | The page's tags (`.tags`) or its canonical URL (`.canonical`): the older entry carries the older ones | Raise it |
 | A form's handler, an API, a scheduled job, another page | Leave it |
+| A Server Island of the page (its Rust, the data it reads) | Leave it: the Islands are not kept |
 | A template, the CSS, a Client Island's JS, a file in `static/` or `public/`, the public origin, the version of Hermet | Leave it: Hermet sees these |
+| Which Server Islands the page has (another layout, an Island added or removed) | Leave it: Hermet sees these |
 
 **The seconds still decide how long an entry is used.** They count from the time the page was rendered, and a deploy neither extends nor shortens them: what the choice removes is the deploy as a second reason for an entry to end. With `Cache::Ttl` of one month and deploys in weeks 1, 2 and 5, an entry made on day 0 is used through the first two deploys and ends after a month; the entry made then is used through the third. So the seconds are, as before, how old a page may be shown. Each entry counts from its own render, so entries end at different times per page and per data center. To show changed data at once, purge the page, as without this choice.
 
-**Which pages can choose it.** A public page without Server Islands (in the page or in its layout) that is cached with `.cache(Cache::Ttl(seconds))`. Older HTML holds the placeholders of its own build, and the Gate runs the Islands of the new one; keeping the two in step needs rules of its own, so this version leaves such pages out. Passing a page with a Server Island, with `only_for`, with `.until_deploy()` or `Cache::None`, or one generated at build time to the manifest stops the Worker at startup with the reason (and the build of a site with static generation, whose render program walks the manifest).
+**Which pages can choose it.** A public page that is cached with `.cache(Cache::Ttl(seconds))`, with or without Server Islands. Passing a page with `only_for`, with `.until_deploy()` or `Cache::None`, or one generated at build time to the manifest stops the Worker at startup with the reason (and the build of a site with static generation, whose render program walks the manifest).
+
+**The Islands of a kept page are never kept.** What the cache holds is the page's shared HTML: what the Renderer returns, with the Islands' placeholders and none of their content. The Islands run in the Gate at each request, in the build that answers, with the visitor's session, as on any other page. So a change to an Island shows at the deploy, and nothing of a visitor enters the cache. What a placeholder holds until its Island arrives, and what stays there when the Island returns `Ok(None)`, is part of the shared HTML: it is the same for everyone, and it can be from an earlier deploy.
 
 A kept page's `load` and its templates run in the new build only when the page is rendered again. What must change at the deploy itself is not for a kept page.
 
@@ -2332,7 +2337,7 @@ The following mistakes stop the Worker when the manifest is built. (If, like the
 - A route at the URL of a file in `public/`
 - `.prerender()` or `.prerender_each(…)` on a page with a Server Island, `only_for`, or `redirect_with`
 - `.prerender()` on a path with a `{param}` (it needs the list of `.prerender_each(paths)`)
-- `.keep_across_deploys(version)` on a page with a Server Island or `only_for`, on a page that is not cached with `Cache::Ttl` (`.until_deploy()`, `Cache::None`), or on one generated at build time
+- `.keep_across_deploys(version)` on a page with `only_for`, on a page that is not cached with `Cache::Ttl` (`.until_deploy()`, `Cache::None`), or on one generated at build time
 
 The following mistake is caught neither by the build nor by the manifest and fails only at run time:
 
@@ -2488,7 +2493,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | `examples/search` | A render package of its own with JavaScript: a search box that is a Client Island of the render package, and the search index, a module the render program makes from the pages (`hermet::built_modules`); the site declares a Service Worker, so the search works offline | `render/src/components/search.html`, `render/src/main.rs`, `content/` | `tests/search.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
 | `examples/offline` | The site's Service Worker (`Config::service_worker`): generated pages open offline with an external font, images and a Client Island loaded later; a failed installation keeps the version before; a new version waits for open tabs; another scope and `ServiceWorker::removed()` remove the earlier registration | `cloudflare.rs`, `src/pages/doc.rs`, `src/components/note.html` | `tests/offline.cjs` (Chromium, on `hermet dev`; six deploys) | CI, manual and PR; local |
 | `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
-| `examples/keep-checks` | Pages kept across deploys (`Page::keep_across_deploys`): which cached responses a deploy ends and which it keeps, and `Purge::Page` on a kept page | `src/lib.rs` | `tests/local.cjs` (on `hermet dev`: every cached response under the key the Gate names, the purge); `tests/deploys.cjs` (deploys the site six times to Cloudflare, each deploy changing one thing: Rust alone, the page's version, its seconds, a template) | CI, manual and PR (`local.cjs`); on Cloudflare by hand (`deploys.cjs`) |
+| `examples/keep-checks` | Pages kept across deploys (`Page::keep_across_deploys`), without and with Server Islands: which cached responses a deploy ends and which it keeps, and `Purge::Page` on a kept page | `src/lib.rs` | `tests/local.cjs` (on `hermet dev`: every cached response under the key the Gate names, the placeholders of the kept page with Server Islands and their fragments, the purge); `tests/deploys.cjs` (deploys the site seven times to Cloudflare, each deploy changing one thing: Rust alone, the page's version, its seconds, a template, the layout of the page with Server Islands) | CI, manual and PR (`local.cjs`); on Cloudflare by hand (`deploys.cjs`) |
 
 ### Local vs. production
 
