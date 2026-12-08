@@ -5,6 +5,8 @@
 //  - selecting the number goes to the note (the note is the page's :target)
 //  - selecting the arrow after the note goes back to the number
 //  - the roles fhl wrote are on the elements, and the page raises no error (a refusal by the policy is one)
+//  - the links to headings in Japanese, with an emoji and in Devanagari lead to those headings, inside the page and
+//    with the page's path
 // Exits with status 1 if a check fails.
 //
 // Usage, in examples/guide after hermet build:
@@ -40,6 +42,23 @@ const target = (page) => page.evaluate(() => { const t = document.querySelector(
     await back.click();
     const ref = await target(page);
     check(`note ${n}: selecting the arrow goes back to the number`, ref !== null && ref.id === `c-fnref:${n}` && ref.tag === "sup" && new URL(page.url()).hash === `#c-fnref:${n}`, { ref, url: page.url() });
+  }
+  // Headings in other scripts: each link leads to its heading, written as the id itself (a link inside the page) and
+  // percent-encoded after the page's path (the form a link from another page has). hermet::rewrite_content_anchors
+  // wrote both forms
+  const headings = ["c-日本語の見出し", "c-call-us-\ufe0f", "c-हिन्दी-शीर्षक"];
+  const links = await page.locator("main a").evaluateAll((all) => all.map((a) => a.getAttribute("href")));
+  for (const id of headings) {
+    const forms = [["inside the page", `#${id}`], ["with the page's path", `/guide/sample/footnotes/#${encodeURIComponent(id)}`]];
+    for (const [form, href] of forms) {
+      const n = links.filter((l) => l === href).length;
+      check(`heading ${JSON.stringify(id)}: one link ${form} is written ${href}`, n === 1, { n, links: links.filter((l) => l.includes("#c-") && !l.includes("fn")) });
+      if (n !== 1) continue;
+      await page.goto(`${base}/guide/sample/footnotes/`);
+      await page.locator(`a[href="${href}"]`).click();
+      const at = await target(page);
+      check(`heading ${JSON.stringify(id)}: selecting the link ${form} goes to the heading`, at !== null && at.id === id && at.tag === "h3", { at, url: page.url() });
+    }
   }
   check("the page raised no error", errors.length === 0, errors);
   await browser.close();
