@@ -89,11 +89,11 @@ fn values(html: &str) -> Vec<Value<'_>> {
                 found.push(Value { attr, start, end });
             }
         }
-        // The text of <script> and <style> is not HTML
+        // The text of <script> and <style> is not HTML: it ends at the element's own end tag (</scripture> is text)
         for raw in ["script", "style"] {
             if tag.eq_ignore_ascii_case(raw) {
                 let lower = html[i..].to_ascii_lowercase();
-                match lower.find(&format!("</{raw}")) {
+                match crate::html::find_end_tag(&lower, raw, 0) {
                     Some(end) => i += end,
                     None => return found,
                 }
@@ -167,8 +167,9 @@ pub fn collect_content_ids(html: &str) -> BTreeSet<String> {
 ///   another site, a relative path (resolve those to `/…` first).
 ///
 /// `page_path` is this page's key in `ids_by_page`, the form its links to other pages are written in (`/guide/a/`).
-/// `ids_by_page` holds what [`collect_content_ids`] returned for each page. The links of this page to itself are
-/// read against `html` itself, so a site of one page can pass an empty map.
+/// `ids_by_page` holds what [`collect_content_ids`] returned for each page. The links of this page to itself, written
+/// without a path (`#x`) or with this page's (`/guide/a/#x`), are read against `html` itself, so a site of one page
+/// can pass an empty map.
 pub fn rewrite_content_anchors(html: &str, page_path: &str, ids_by_page: &BTreeMap<String, BTreeSet<String>>) -> Result<String, String> {
     let found = values(html);
     let mut own: BTreeMap<String, &str> = BTreeMap::new();
@@ -201,8 +202,14 @@ pub fn rewrite_content_anchors(html: &str, page_path: &str, ids_by_page: &BTreeM
         } else if written.starts_with('/') && !written.starts_with("//") {
             written.find('#').and_then(|hash| {
                 let page = written[..hash].split('?').next().unwrap_or("");
-                let ids = ids_by_page.get(page)?;
-                target(&|name| ids.contains(name), &written[hash + 1..]).map(|id| format!("{}#{}", &written[..hash], fragment_encoded(&id)))
+                // This page under its own path: its ids are the ones of `html`, as for a link without a path
+                let id = if page == page_path {
+                    target(&|name| own_ids.contains(name), &written[hash + 1..])
+                } else {
+                    let ids = ids_by_page.get(page)?;
+                    target(&|name| ids.contains(name), &written[hash + 1..])
+                };
+                id.map(|id| format!("{}#{}", &written[..hash], fragment_encoded(&id)))
             })
         } else {
             None
@@ -231,6 +238,10 @@ mod tests {
         let html = "<h1 id=\"top\">T</h1><h2 id='c-kept'>K</h2><h2 ID=bare class=x>B</h2><p data-id=\"no\">p</p><!-- <h2 id=\"hidden\"> --><script>'<h2 id=\"js\">'</script><h2 id=\"節\">節</h2>";
         assert_eq!(collect_content_ids(html), ["top", "c-kept", "bare", "節"].map(String::from).into());
         assert_eq!(collect_content_ids("no tags, a < b, <p>text</p>"), BTreeSet::new());
+        // The text of <script> and <style> ends at the element's own end tag, not at one that starts the same way
+        let raw = "<script>a = '</scripture><h2 id=\"js\">';</script><style>p::after { content: '</stylesheet><h2 id=\"css\">' }</STYLE><h2 id=\"after\">A</h2><a href=\"#js\">j</a>";
+        assert_eq!(collect_content_ids(raw), ["after".to_string()].into());
+        assert_eq!(rewrite_content_anchors(raw, "/", &BTreeMap::new()).unwrap(), raw.replace("id=\"after\"", "id=\"c-after\""));
         // What cannot be read to its end gives what was read before it
         assert_eq!(collect_content_ids("<h1 id=\"a\">A</h1><h2 id=\"open"), ["a".to_string()].into());
     }
@@ -267,8 +278,16 @@ mod tests {
         let link = rewrite_content_anchors("<p><a href=\"/b/#q%E2%98%8E%EF%B8%8F\">q</a></p>", "/c/", &ids).unwrap();
         assert_eq!(link, "<p><a href=\"/b/#c-q%E2%98%8E%EF%B8%8F\">q</a></p>");
         check_trusted_html(&link).unwrap();
-        // One page alone needs no list
+        // One page alone needs no list: a link to itself is read against the page, without a path and with its own
         assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"#x\">x</a>", "/", &BTreeMap::new()).unwrap(), "<h2 id=\"c-x\">X</h2><a href=\"#c-x\">x</a>");
+        let one = "<h2 id=\"setup\">S</h2><h2 id=\"節\">節</h2><a href=\"/a/#setup\">s</a> <a href=\"/a/?v=1#%E7%AF%80\">n</a> <a href=\"/a/#gone\">g</a> <a href=\"/b/#setup\">b</a>";
+        assert_eq!(
+            rewrite_content_anchors(one, "/a/", &BTreeMap::new()).unwrap(),
+            "<h2 id=\"c-setup\">S</h2><h2 id=\"c-節\">節</h2><a href=\"/a/#c-setup\">s</a> <a href=\"/a/?v=1#c-%E7%AF%80\">n</a> <a href=\"/a/#gone\">g</a> <a href=\"/b/#setup\">b</a>"
+        );
+        // The page's own HTML decides, also when the map holds something else for it
+        let stale: BTreeMap<String, BTreeSet<String>> = [("/a/".to_string(), ["other".to_string()].into())].into();
+        assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"/a/#x\">x</a> <a href=\"/a/#other\">o</a>", "/a/", &stale).unwrap(), "<h2 id=\"c-x\">X</h2><a href=\"/a/#c-x\">x</a> <a href=\"/a/#other\">o</a>");
     }
 
     #[test]
