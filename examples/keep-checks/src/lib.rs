@@ -14,7 +14,7 @@
 //! - `KEEP_CHECK_VERSION`: the version of `/kept` (default 1). Raised: the page is rendered again;
 //! - `KEEP_CHECK_TTL`: the seconds of `/kept` (default 3600). Changed: the page is rendered again.
 //!
-//! The fourth change is a file: `public/mark.txt`. Changed, the site serves another file, and `/kept` is rendered again.
+//! The fourth change is a template: `src/pages/stamp.html`. Changed, the build's value is another, and `/kept` is rendered again.
 //!
 //! `tests/local.cjs` runs the site on `hermet dev` (one run stands for one deploy); `tests/deploys.cjs` deploys it to
 //! Cloudflare several times and looks at the same data center before and after each.

@@ -7,7 +7,7 @@
 //      POST /purge (Purge::Page("/kept"))                -> /kept is rendered again: the purge reached the entry A made
 //   C  the page's version is raised (1 -> 2)             -> /kept is rendered again
 //   D  the page's seconds change (3600 -> 600)           -> /kept is rendered again
-//   E  a file the site serves changes (public/mark.txt)  -> /kept is rendered again
+//   E  a template changes (src/pages/stamp.html)       -> /kept is rendered again
 //   F  Rust alone changes again                          -> /kept is still answered with a render made before F
 //
 // A response says when it was rendered, so "made before the deploy" is read from the response itself, and no clock is
@@ -24,7 +24,7 @@ const { request, check, sleep, failures } = require("./http.cjs");
 
 const root = path.join(__dirname, "..");
 const hermet = process.env.HERMET || "hermet";
-const mark = path.join(root, "public", "mark.txt");
+const template = path.join(root, "src", "pages", "stamp.html");
 const CACHED = ["/kept", "/timed", "/fixed", "/stamp.txt"];
 let base;
 
@@ -84,7 +84,7 @@ function renderedAgain(url, why) {
   for (const r of seen) known[url].add(r.made);
 }
 
-const original = fs.readFileSync(mark, "utf8");
+const original = fs.readFileSync(template, "utf8");
 try {
   deploy("a", {});
   warm(CACHED);
@@ -109,15 +109,15 @@ try {
   renderedAgain("/kept", "the page's seconds changed");
   warm(["/kept"]);
 
-  fs.writeFileSync(mark, "e\n");
+  fs.writeFileSync(template, original.replace("A page of the test site", "One page of the test site"));
   deploy("e", { KEEP_CHECK_VERSION: "2", KEEP_CHECK_TTL: "600" });
-  renderedAgain("/kept", "a file the site serves changed");
+  renderedAgain("/kept", "a template changed");
   warm(["/kept"]);
 
   deploy("f", { KEEP_CHECK_VERSION: "2", KEEP_CHECK_TTL: "600" });
   kept("/kept", "Rust alone changed, again");
 } finally {
-  fs.writeFileSync(mark, original);
+  fs.writeFileSync(template, original);
 }
 
 if (failures()) {
