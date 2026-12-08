@@ -169,11 +169,9 @@ pub fn run_site(site: &hermet_config::Site) {
 pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, target_arch: Option<&str>) -> Result<target::Resolved, String> {
     let text = resolved.to_json();
     // `hermet check --full` on a site whose own checks found problems: it has listed them, and asks for the site's code to
-    // be compiled all the same, so that what only the compiler finds comes in the same run
+    // be compiled all the same, so that what only the compiler finds comes in the same run. Nothing of a build is written
     if std::env::var(CHECK_ONLY_ENV).is_ok_and(|v| v == "1") {
-        if let Some(target) = check_only(root, out, &text)? {
-            return Ok(target);
-        }
+        return check_only(root, out, &text);
     }
     let target = build(root, out, ConfigSource::Resolved(&text), target_arch)?.expect("a resolved configuration gives a resolved environment");
     // The configuration for Wrangler of this build's mode: only from a Worker build
@@ -190,25 +188,30 @@ pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, t
 }
 
 /// The environment variable `hermet check --full` sets to `1` for its `cargo check` when the site's own checks found
-/// problems. The build script then stops for nothing the command has already listed: it writes what the site's code
-/// needs to be compiled (`hermet::generated!()` with nothing in it, the constants of the bindings) and no file of a build.
-/// Only a check reads it: nothing made this way is a Worker. Cargo runs the build script again when the value changes
-/// ([`watch_sources`]), so the build after it starts from the site as it is.
+/// problems. The build script then stops for nothing the command has already listed, and writes only what the site's code
+/// needs to be compiled, to `OUT_DIR`: no public file and no configuration for Wrangler, so the pages and files of the
+/// last build stay as they are. Only a check reads it: nothing made this way is a Worker. Cargo runs the build script
+/// again when the value changes ([`watch_sources`]), so the build after it starts from the site as it is.
 pub const CHECK_ONLY_ENV: &str = "HERMET_CHECK_ONLY";
 
 /// What `hermet::generated!()` reads when the site's own checks found problems and only its code is checked.
 const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[] }";
 
-/// The build script under [`CHECK_ONLY_ENV`]. `Some` when the site has problems and the files for compiling its code were
-/// written in place of a build; `None` when the site has none (the build goes on as usual). A site whose configuration
+/// The build script under [`CHECK_ONLY_ENV`]: writes `hermet_gen.rs` and the constants of the bindings, and nothing else.
+/// The mode being compiled may have no problem itself (the command lists every mode, and the compiler takes one): then
+/// the generated code is the site's. With problems, `hermet::generated!()` gets nothing in it. A site whose configuration
 /// could not be read into an environment stops with its problems, as without the variable.
-fn check_only(root: &Path, out: &Path, config: &str) -> Result<Option<target::Resolved>, String> {
+fn check_only(root: &Path, out: &Path, config: &str) -> Result<target::Resolved, String> {
     let mut resolved = None;
-    let Err(problems) = try_generate_parts_into(root, Site::Worker, ConfigSource::Resolved(config), &mut resolved) else { return Ok(None) };
-    let Some(target) = resolved else { return Err(problems_text(&problems)) };
-    fs::write(out.join("hermet_gen.rs"), GENERATED_FOR_CHECK).map_err(|e| format!("cannot write hermet_gen.rs: {e}"))?;
+    let code = match try_generate_parts_into(root, Site::Worker, ConfigSource::Resolved(config), &mut resolved) {
+        Ok((code, _)) => code,
+        Err(problems) if resolved.is_none() => return Err(problems_text(&problems)),
+        Err(_) => GENERATED_FOR_CHECK.to_string(),
+    };
+    let target = resolved.expect("a resolved configuration gives a resolved environment");
+    fs::write(out.join("hermet_gen.rs"), code).map_err(|e| format!("cannot write hermet_gen.rs: {e}"))?;
     fs::write(out.join(BINDINGS_RS), bindings_code(&target)).map_err(|e| format!("cannot write {BINDINGS_RS}: {e}"))?;
-    Ok(Some(target))
+    Ok(target)
 }
 
 /// Where Cloudflare Web Analytics' script is served from: the one host `Config::web_analytics()` adds to `script-src`.

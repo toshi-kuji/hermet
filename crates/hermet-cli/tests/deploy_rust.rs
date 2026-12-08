@@ -956,7 +956,8 @@ fn wait_for(child: &mut std::process::Child, port: u16, path: &str, accept: impl
 /// `hermet check --full` on a site with a problem the checks find (an ID selector in a component's CSS) and one only the
 /// compiler finds (a field the page's type does not have): one run names both (#161). Before, the compiler was not run
 /// when the checks found a problem. Then, with the mistakes taken back: `hermet build` builds the site as it is, not
-/// what the check left for compiling (the Worker carries the page's Content-Security-Policy).
+/// what the check left for compiling (the Worker carries the page's Content-Security-Policy). Last, a problem in another
+/// mode alone: the check writes no public file, and the page that build rendered stays.
 #[test]
 fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     if !real_tools() {
@@ -1015,6 +1016,18 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     let wasm = fs::read(site.join("build/index_bg.wasm")).unwrap();
     let policy = b"default-src 'none'";
     assert!(wasm.windows(policy.len()).any(|w| w == policy), "the Worker has no Content-Security-Policy:\n{output}");
+
+    // A problem in another mode only, and default has none: the check lists it and compiles default, and writes no
+    // public file. The page the build above rendered is still there (the check is not a build, and takes none away)
+    let about = site.join(".hermet/public/about.html");
+    let about_text = fs::read_to_string(&about).unwrap_or_else(|e| panic!("the build rendered no /about: {e}\n{output}"));
+    assert!(config_text.contains("Site::new(default)\n"), "{config_text}");
+    let dev = "\nfn dev(_: &Ctx) -> Result<Config, ConfigError> {\n    Ok(Config::new().build(Build::prerender()).worker(Worker::new(\"Not A Name\").compatibility_date(\"2026-11-13\")))\n}\n";
+    fs::write(&config, format!("{}{dev}", config_text.replace("Site::new(default)\n", "Site::new(default).mode(\"dev\", dev)\n"))).unwrap();
+    let (status, output) = run("hermet check --full", "mode.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    assert!(output.contains("error [deploy.name_invalid]") && output.contains("mode dev") && output.contains("cargo check found nothing more"), "{output}");
+    assert_eq!(fs::read_to_string(&about).ok().as_deref(), Some(about_text.as_str()), "{output}");
     let _ = fs::remove_dir_all(&base);
 }
 
