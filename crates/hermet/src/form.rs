@@ -300,6 +300,31 @@ impl FormState {
 /// }
 /// ```
 ///
+/// ```compile_fail
+/// #[derive(hermet::FormInput)]
+/// #[field(required)]              // a rule goes on a field
+/// struct Input {
+///     name: String,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #[derive(hermet::FormInput)]
+/// #[form(id = "a")]
+/// #[form(id = "b")]               // a form has one id
+/// struct Input {
+///     name: String,
+/// }
+/// ```
+///
+/// ```compile_fail
+/// #[derive(hermet::FormInput)]
+/// struct Input {
+///     #[field(required, max = 0)] // no value meets both
+///     name: String,
+/// }
+/// ```
+///
 /// ```
 /// #[derive(hermet::FormInput)]
 /// struct Input {

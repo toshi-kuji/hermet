@@ -174,6 +174,8 @@ fn read_rules(group: &proc_macro::Group, rules: &mut Rules, seen: &mut Vec<(Stri
 /// The attributes before an item or a field: `#[name( … )]` groups whose name is `wanted` are returned, the others
 /// (doc comments, `#[allow]`) are passed over
 fn attributes(tokens: &mut std::iter::Peekable<proc_macro::token_stream::IntoIter>, wanted: &str) -> Result<Vec<proc_macro::Group>, Problem> {
+    // The derive's other attribute, written at the wrong place: said, not passed over
+    let (other, place) = if wanted == "form" { ("field", "#[field( … )] goes on a field of the struct, not on the struct") } else { ("form", "#[form( … )] goes on the struct, not on a field") };
     let mut found = Vec::new();
     while matches!(tokens.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '#') {
         tokens.next();
@@ -181,9 +183,10 @@ fn attributes(tokens: &mut std::iter::Peekable<proc_macro::token_stream::IntoIte
         let mut inner = attribute.stream().into_iter();
         match (inner.next(), inner.next()) {
             (Some(TokenTree::Ident(name)), Some(TokenTree::Group(args))) if name.to_string() == wanted && args.delimiter() == Delimiter::Parenthesis => found.push(args),
-            (Some(TokenTree::Ident(name)), other) if name.to_string() == wanted => {
-                return problem(format!("#[{wanted}( … )] takes its settings in parentheses"), other.map_or(name.span(), |t| t.span()));
+            (Some(TokenTree::Ident(name)), rest) if name.to_string() == wanted => {
+                return problem(format!("#[{wanted}( … )] takes its settings in parentheses"), rest.map_or(name.span(), |t| t.span()));
             }
+            (Some(TokenTree::Ident(name)), _) if name.to_string() == other => return problem(place, name.span()),
             _ => {}
         }
     }
@@ -204,6 +207,9 @@ fn visibility(tokens: &mut std::iter::Peekable<proc_macro::token_stream::IntoIte
 fn form_id(groups: &[proc_macro::Group]) -> Result<String, Problem> {
     const USAGE: &str = "#[form(id = \"contact\")] names the form in the IDs of its reasons (contact-name-error): lowercase letters, digits and -";
     let mut id = String::new();
+    if let Some(second) = groups.get(1) {
+        return problem("#[form( … )] is written twice: a form has one id", second.span());
+    }
     for group in groups {
         let mut tokens = group.stream().into_iter();
         match (tokens.next(), tokens.next()) {
@@ -288,6 +294,9 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
         }
         if !matches!(kind, Kind::Number(_) | Kind::NumberOpt(_)) && (rules.min.is_some_and(|n| n < 0) || rules.max.is_some_and(|n| n < 0)) {
             return problem("min and max count characters (or values, for Vec<String>): they are not negative", first);
+        }
+        if rules.required && rules.max == Some(0) {
+            return problem("required with max = 0: no value meets both", first);
         }
         if rules.raw && rules.email {
             return problem("raw and email do not go together: an address is read without the spaces around it", first);
