@@ -5,11 +5,13 @@
 
 mod html;
 mod trusted;
+mod anchors;
 pub mod prerender;
 pub mod css;
 pub mod js;
 pub use css::{layer_of, local_class_name, scope_file, site_css, Scoped};
 pub use trusted::{check_trusted_html, fragment_name_ok, trusted_href_ok};
+pub use anchors::{collect_content_ids, rewrite_content_anchors};
 
 /// A template split into parts that are output as is and parts where a value is interpolated.
 #[derive(Debug, PartialEq, Eq)]

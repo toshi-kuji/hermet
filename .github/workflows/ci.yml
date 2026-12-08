@@ -328,10 +328,12 @@ jobs:
           hermet-check-public
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8793 / default node tests/loading.cjs http://127.0.0.1:8793
       # Footnotes in a converted page (examples/guide, content/guide/sample/footnotes.md), in Chromium against hermet dev:
-      # the Markdown is converted by fhl and given to the template through hermet::built_html, after the render program
-      # adds the c- prefix to the ids and their links and writes two numeric character references as characters. Each
-      # number in the text leads to its note, and the arrow after the note leads back
-      - name: Guide - footnotes of a page converted by fhl, to the note and back (tests/footnotes.cjs)
+      # the Markdown is converted by fhl and given to the template through hermet::built_html, after Hermet adds the c-
+      # prefix to the ids and their links (hermet::rewrite_content_anchors) and the render program writes two numeric
+      # character references as characters. Each number in the text leads to its note, and the arrow after the note
+      # leads back. The links to headings in Japanese, with an emoji and in Devanagari lead to those headings, written
+      # inside the page (#c-…) and with the page's path (/…/#c-%E…) (Issue #217)
+      - name: Guide - footnotes and links to headings of a page converted by fhl (tests/footnotes.cjs)
         working-directory: examples/guide
         run: |
           hermet build
