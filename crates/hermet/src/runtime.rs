@@ -2123,6 +2123,10 @@ pub type CanonicalFn = fn(&RouteParams) -> Option<Url>;
 /// The `Page::prerender_each` function: returns the list of URLs to generate (`/guide/a/` becomes `guide/a/index.html`, `/about` becomes `about.html`).
 pub type PrerenderFn = fn() -> Vec<String>;
 
+/// The `Page::prerender_each_dated` function: returns the URLs to generate, each with the date its page last changed
+/// when the site knows it.
+pub type PrerenderDatedFn = fn() -> Vec<crate::PrerenderUrl>;
+
 /// Which URLs of a page are generated at build time.
 #[derive(Clone, Copy)]
 enum Prerender {
@@ -2130,6 +2134,10 @@ enum Prerender {
     ThisPath,
     /// `.prerender_each(paths)`: each URL of the list. The Worker holds a stand-in and never reads it (see `Page::prerender`).
     Each(#[cfg_attr(target_arch = "wasm32", allow(dead_code))] PrerenderFn),
+    /// `.prerender_each_dated(paths)`: as `Each`, each URL with the date its page last changed when there is one. Not
+    /// in the Worker, which reads no list: there the page is `Each` with its stand-in, so `Page` is no larger for it.
+    #[cfg(not(target_arch = "wasm32"))]
+    EachDated(PrerenderDatedFn),
 }
 
 /// The `Page::redirect_with` function. Runs in the Gate before the Renderer is called (plan 5.7, D30).
@@ -2655,6 +2663,32 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
             Vec::new
         };
         self.generated(Prerender::Each(paths))
+    }
+
+    /// As [`Self::prerender_each`], with the date each page last changed: `paths` returns [`crate::PrerenderUrl`]s, and a
+    /// date given with `.modified(date)` is written to `sitemap.xml` as that URL's `<lastmod>`. A URL without a date
+    /// is listed without `<lastmod>`, as every URL of `.prerender()` and `.prerender_each(paths)` is.
+    ///
+    /// The date is the site's statement of when the page's content changed. Hermet does not work one out: not from
+    /// the build, the deploy or a file's time. A date that is not a date (`2026-12-01`) or a date and time with its
+    /// seconds and its time zone (`2026-12-01T09:30:00+09:00`) stops the build. A page left out of the sitemap (`Page::canonical`,
+    /// `App::own_sitemap()`, no public origin) has no use for its date, and the date is still checked.
+    ///
+    /// For a page without a `{param}` that has a date, use this method with its one URL.
+    // Inlined for the same reason as prerender_each: in the Worker the caller's `paths` is an unused value
+    #[inline(always)]
+    pub fn prerender_each_dated(self, paths: PrerenderDatedFn) -> Page
+    where
+        V: DocumentTemplate,
+    {
+        #[cfg(target_arch = "wasm32")]
+        let prerender = {
+            let _ = paths;
+            Prerender::Each(Vec::new)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let prerender = Prerender::EachDated(paths);
+        self.generated(prerender)
     }
 
     /// The page as one generated at build time. In the Worker (wasm32) its `load` is not kept
@@ -3262,19 +3296,25 @@ impl App {
     /// - a `load` that panics (it called the Worker runtime, which is not there: the time, random numbers, `fetch`).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn write_prerendered(&self, out: &std::path::Path) -> std::result::Result<usize, String> {
+        use crate::PrerenderUrl;
         let mut written = 0;
         let origin = crate::prerender::public_origin(self.generated);
         // The URLs for sitemap.xml: the generated pages whose canonical URL is their own address
-        let mut listed: Vec<String> = Vec::new();
+        let mut listed: Vec<(String, Option<String>)> = Vec::new();
         for page in &self.pages {
             let Some(prerender) = page.prerender else { continue };
             let at = page.pattern.source();
             // How the manifest named the URL, for the messages below
             let (paths, named, to_do) = match prerender {
-                Prerender::ThisPath => (vec![at.clone()], "is generated at this URL with .prerender()", "Change one of the paths"),
-                Prerender::Each(paths) => (paths(), "lists this URL in .prerender_each(…)", "Take the URL out of the list, or change one of the paths"),
+                Prerender::ThisPath => (vec![PrerenderUrl::new(at.clone())], "is generated at this URL with .prerender()", "Change one of the paths"),
+                Prerender::Each(paths) => (paths().into_iter().map(PrerenderUrl::from).collect(), "lists this URL in .prerender_each(…)", "Take the URL out of the list, or change one of the paths"),
+                Prerender::EachDated(paths) => (paths(), "lists this URL in .prerender_each_dated(…)", "Take the URL out of the list, or change one of the paths"),
             };
-            for path in paths {
+            for PrerenderUrl { path, modified } in paths {
+                // Checked for every URL, also one the sitemap leaves out: a wrong date should not wait for the day the page is listed
+                if let Some(date) = &modified {
+                    hermet_syntax::sitemap_lastmod(date).map_err(|why| format!("{path}: the page at {at} {named} with .modified(…), and {why}"))?;
+                }
                 // A URL with a trailing / is the page's path served as a folder (guide/a/index.html); the route has none
                 let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(&path) } else { &path };
                 let Some(params) = page.pattern.matches(route) else {
@@ -3286,7 +3326,7 @@ impl App {
                 }
                 let canonical = page.canonical_url(origin.as_deref(), &path, &params);
                 if let Some(origin) = origin.as_deref().filter(|origin| canonical.as_deref() == Some(format!("{origin}{path}").as_str())) {
-                    listed.push(format!("{origin}{path}"));
+                    listed.push((format!("{origin}{path}"), modified));
                 }
                 let shared = Shared { env: None, names: self.shared.clone() };
                 // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic

@@ -542,17 +542,104 @@ fn escape_xml(s: &str, apos: &str, out: &mut String) {
 /// The most URLs one sitemap file may list (the sitemap protocol's limit).
 pub const SITEMAP_MAX_URLS: usize = 50_000;
 
-/// A `sitemap.xml` listing `urls` (absolute URLs), in the order given. No `<lastmod>`: the only date known at build time
-/// is the build's, the same for every page, and a date that is not the page's is worse than none.
+/// A `sitemap.xml` listing `urls` (absolute URLs), in the order given, without `<lastmod>`.
 pub fn sitemap_xml(urls: &[String]) -> String {
+    sitemap_xml_dated(&urls.iter().map(|url| (url.clone(), None)).collect::<Vec<_>>())
+}
+
+/// A `sitemap.xml` listing absolute URLs in the order given, each with the date its page last changed when the site
+/// stated one (`<lastmod>`). Hermet never works a date out: the only date known at build time is the build's, the same
+/// for every page, and a date that is not the page's is worse than none. The dates are written as given: check each
+/// with [`sitemap_lastmod`] first.
+pub fn sitemap_xml_dated(entries: &[(String, Option<String>)]) -> String {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
-    for url in urls {
+    for (url, modified) in entries {
         out.push_str("<url><loc>");
         escape_xml(url, "&apos;", &mut out);
-        out.push_str("</loc></url>\n");
+        out.push_str("</loc>");
+        if let Some(date) = modified {
+            out.push_str("<lastmod>");
+            escape_xml(date, "&apos;", &mut out);
+            out.push_str("</lastmod>");
+        }
+        out.push_str("</url>\n");
     }
     out.push_str("</urlset>\n");
     out
+}
+
+/// Whether `date` can be a sitemap's `<lastmod>`: a date (`2026-12-01`), or a date and time with its seconds and its
+/// time zone (`2026-12-01T09:30:00+09:00`, `2026-12-01T00:30:00Z`; a fraction of the seconds may follow). `Err` says
+/// what is wrong.
+///
+/// The sitemap schema types `<lastmod>` as `xsd:date` or `xsd:dateTime`, and the sitemap protocol asks for W3C
+/// Datetime. What passes here is in both, so the value can be written as it is: the seconds are needed (`xsd:dateTime`
+/// has no form without them), a time has its zone (W3C Datetime), an offset is at most 14:00, the year is not 0000, and
+/// the date exists (no February 30).
+pub fn sitemap_lastmod(date: &str) -> Result<(), String> {
+    let wrong = |why: &str| Err(format!("{date:?} is not a date for <lastmod>: {why}. Write a date (2026-12-01), or a date and time with its seconds and its time zone (2026-12-01T09:30:00+09:00, 2026-12-01T00:30:00Z)"));
+    let b = date.as_bytes();
+    // Two ASCII digits at `at`, as a number
+    let two = |at: usize| match (b.get(at), b.get(at + 1)) {
+        (Some(h), Some(l)) if h.is_ascii_digit() && l.is_ascii_digit() => Some(u32::from(h - b'0') * 10 + u32::from(l - b'0')),
+        _ => None,
+    };
+    if b.len() < 10 || !b[..4].iter().all(u8::is_ascii_digit) || b[4] != b'-' || b[7] != b'-' {
+        return wrong("it does not start with a date as YYYY-MM-DD");
+    }
+    let year = b[..4].iter().fold(0u32, |n, d| n * 10 + u32::from(d - b'0'));
+    if year == 0 {
+        return wrong("there is no year 0000");
+    }
+    let (Some(month), Some(day)) = (two(5), two(8)) else { return wrong("it does not start with a date as YYYY-MM-DD") };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return wrong("the month is not 01 to 12"),
+    };
+    if day == 0 || day > days {
+        return wrong("that month has no such day");
+    }
+    if b.len() == 10 {
+        return Ok(());
+    }
+    // THH:MM:SS, then .fraction if written, then the zone
+    if b[10] != b'T' || b.get(13) != Some(&b':') {
+        return wrong("after the date comes T and a time as HH:MM:SS");
+    }
+    let (Some(hour), Some(minute)) = (two(11), two(14)) else { return wrong("after the date comes T and a time as HH:MM:SS") };
+    if hour > 23 || minute > 59 {
+        return wrong("the time is not between 00:00 and 23:59");
+    }
+    if b.get(16) != Some(&b':') {
+        return wrong("the time has no seconds: write them, as 09:30:00");
+    }
+    match two(17) {
+        Some(second) if second <= 59 => {}
+        _ => return wrong("the seconds are not 00 to 59"),
+    }
+    let mut at = 19;
+    if b.get(at) == Some(&b'.') {
+        let digits = b[at + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            return wrong("no digit follows the point after the seconds");
+        }
+        at += 1 + digits;
+    }
+    match &b[at..] {
+        b"Z" => Ok(()),
+        [b'+' | b'-', _, _, b':', _, _] => match (two(at + 1), two(at + 4)) {
+            // An offset is at most 14:00 (xsd:dateTime)
+            (Some(h), Some(m)) if m <= 59 && (h <= 13 || (h == 14 && m == 0)) => Ok(()),
+            (Some(_), Some(_)) => wrong("an offset is at most 14:00, with minutes 00 to 59"),
+            _ => wrong("the time zone is not Z or an offset as +09:00"),
+        },
+        [] => wrong("a time needs its time zone: Z, or an offset as +09:00"),
+        _ => wrong("the time zone is not Z or an offset as +09:00"),
+    }
 }
 
 /// Characters allowed after a tag name (`>`, whitespace, `/`). Checked so `<header>` is not taken for `<head>`, nor `</header>` for `</head>`.
@@ -1815,6 +1902,91 @@ mod tests {
     fn sitemap_lists_the_urls_escaped() {
         let xml = sitemap_xml(&["https://example.com/".to_string(), "https://example.com/a?b=1&c=2".to_string()]);
         assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n<url><loc>https://example.com/</loc></url>\n<url><loc>https://example.com/a?b=1&amp;c=2</loc></url>\n</urlset>\n");
+    }
+
+    /// A URL with a date has <lastmod>, one without has none, and a list with no date is the sitemap of before
+    #[test]
+    fn sitemap_writes_lastmod_only_for_a_url_with_a_date() {
+        let xml = sitemap_xml_dated(&[("https://example.com/a".to_string(), Some("2026-12-01".to_string())), ("https://example.com/b".to_string(), None), ("https://example.com/c".to_string(), Some("2026-12-01T09:30:00+09:00".to_string()))]);
+        assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n<url><loc>https://example.com/a</loc><lastmod>2026-12-01</lastmod></url>\n<url><loc>https://example.com/b</loc></url>\n<url><loc>https://example.com/c</loc><lastmod>2026-12-01T09:30:00+09:00</lastmod></url>\n</urlset>\n");
+        let urls = ["https://example.com/".to_string(), "https://example.com/a?b=1&c=2".to_string()];
+        assert_eq!(sitemap_xml_dated(&urls.iter().map(|u| (u.clone(), None)).collect::<Vec<_>>()), sitemap_xml(&urls));
+    }
+
+    /// Every form of date `sitemap_lastmod` accepts (also given to the schema check below)
+    const LASTMOD_ACCEPTED: [&str; 9] = ["2026-12-01", "2024-02-29", "2000-02-29", "0001-01-01", "2026-12-01T09:30:00Z", "2026-12-01T23:59:59.123+09:00", "2026-12-01T00:00:00-05:30", "2026-12-01T00:00:00+14:00", "2026-12-01T12:00:00-14:00"];
+
+    /// A sitemap with every accepted form of date is valid against the sitemap schema, and the forms refused for the
+    /// schema's sake are not. Runs when HERMET_SITEMAP_XSD names the schema file (CI downloads
+    /// https://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd); needs xmllint.
+    #[test]
+    fn a_sitemap_with_dates_is_valid_against_the_sitemap_schema() {
+        let Ok(xsd) = std::env::var("HERMET_SITEMAP_XSD") else { return };
+        let dir = std::env::temp_dir().join(format!("hermet-sitemap-schema-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let validate = |name: &str, xml: &str| {
+            let file = dir.join(name);
+            std::fs::write(&file, xml).unwrap();
+            let run = std::process::Command::new("xmllint").arg("--noout").arg("--schema").arg(&xsd).arg(&file).output().expect("xmllint runs");
+            (run.status.success(), String::from_utf8_lossy(&run.stderr).into_owned())
+        };
+        let mut urls: Vec<(String, Option<String>)> = LASTMOD_ACCEPTED.iter().enumerate().map(|(i, date)| (format!("https://example.com/{i}?a=1&b=2"), Some(date.to_string()))).collect();
+        urls.push(("https://example.com/undated".to_string(), None));
+        let (valid, said) = validate("accepted.xml", &sitemap_xml_dated(&urls));
+        assert!(valid, "{said}");
+        // The schema is the one deciding: a form sitemap_lastmod refuses for its sake does not validate when written
+        for refused in ["2026-12-01T09:30Z", "2026-12-01T09:30:00+15:00", "0000-01-01", "2026-02-30"] {
+            assert!(sitemap_lastmod(refused).is_err(), "{refused}");
+            let (valid, said) = validate("refused.xml", &sitemap_xml_dated(&[("https://example.com/".to_string(), Some(refused.to_string()))]));
+            assert!(!valid && said.contains("lastmod"), "{refused}: {said}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// <lastmod> takes a date, or a date and time with its seconds and its time zone: what is both W3C Datetime and
+    /// xsd:date or xsd:dateTime. The date must exist
+    #[test]
+    fn a_lastmod_is_a_date_or_a_date_and_time_with_its_zone() {
+        for ok in LASTMOD_ACCEPTED {
+            assert_eq!(sitemap_lastmod(ok), Ok(()), "{ok}");
+        }
+        for (wrong, why) in [
+            ("", "does not start with a date"),
+            ("2026-12", "does not start with a date"),
+            ("2026/12/01", "does not start with a date"),
+            ("26-12-01", "does not start with a date"),
+            ("2026-1-01", "does not start with a date"),
+            ("2026-13-01", "the month is not 01 to 12"),
+            ("2026-00-10", "the month is not 01 to 12"),
+            ("2026-02-30", "no such day"),
+            ("2025-02-29", "no such day"),
+            ("1900-02-29", "no such day"),
+            ("2026-12-00", "no such day"),
+            ("0000-01-01", "there is no year 0000"),
+            ("2026-12-01T09:30Z", "the time has no seconds"),
+            ("2026-12-01T09:30+09:00", "the time has no seconds"),
+            ("2026-12-01T09:30:00+15:00", "an offset is at most 14:00"),
+            ("2026-12-01T09:30:00-14:01", "an offset is at most 14:00"),
+            ("2026-12-01T09:30:00+09:60", "an offset is at most 14:00"),
+            ("2026-12-01 09:30:00Z", "after the date comes T"),
+            ("2026-12-01T0930Z", "after the date comes T"),
+            ("2026-12-01T24:00Z", "between 00:00 and 23:59"),
+            ("2026-12-01T09:60Z", "between 00:00 and 23:59"),
+            ("2026-12-01T09:30:60Z", "the seconds are not 00 to 59"),
+            ("2026-12-01T09:30:00.Z", "no digit follows the point"),
+            ("2026-12-01T09:30:00", "a time needs its time zone"),
+            ("2026-12-01T09:30", "the time has no seconds"),
+            ("2026-12-01T09:30:00+0900", "the time zone is not Z or an offset"),
+            ("2026-12-01T09:30:00+24:00", "an offset is at most 14:00"),
+            ("2026-12-01T09:30:00z", "the time zone is not Z or an offset"),
+            ("2026-12-01T09:30:00Z</lastmod>", "the time zone is not Z or an offset"),
+            ("2026-12-01\n", "after the date comes T"),
+            ("２０２６-12-01", "does not start with a date"),
+            ("Tuesday", "does not start with a date"),
+        ] {
+            let got = sitemap_lastmod(wrong).unwrap_err();
+            assert!(got.contains(why) && got.starts_with(&format!("{wrong:?} is not a date for <lastmod>")), "{wrong}: {got}");
+        }
     }
 
     /// Only a whole document is a document: `<head>…</head>` then `<body>`, outside comments, <template>, <style>, <script>

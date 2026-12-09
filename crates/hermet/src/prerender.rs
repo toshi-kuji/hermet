@@ -179,19 +179,32 @@ fn origin_from(passed: Option<String>, generated: &crate::Generated) -> Option<S
 /// that writes its pages one by one with [`write_prerendered`]; `App::write_prerendered` writes the sitemap itself.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_sitemap(out: &std::path::Path, generated: &crate::Generated, paths: &[&str]) -> Result<(), String> {
-    let Some(origin) = public_origin(generated) else { return Ok(()) };
-    let mut urls = Vec::with_capacity(paths.len());
-    for path in paths {
-        // The same reading of a path as write_prerendered: "about" (no leading /) would be written as https://example.comabout
-        hermet_syntax::prerender::output_file(path).map_err(|e| format!("sitemap.xml: {e}"))?;
-        urls.push(format!("{origin}{path}"));
+    write_sitemap_dated(out, generated, &paths.iter().map(|path| PrerenderUrl::new(*path)).collect::<Vec<_>>())
+}
+
+/// As [`write_sitemap`], with the date each page last changed: a URL given with `.modified(date)`
+/// (`PrerenderUrl::new("/guide/a/").modified("2026-12-01")`) has that date as its `<lastmod>`, and one without has
+/// none. A date in a form `<lastmod>` does not take is an `Err`, also when no sitemap is written (no public origin).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_sitemap_dated(out: &std::path::Path, generated: &crate::Generated, urls: &[PrerenderUrl]) -> Result<(), String> {
+    let origin = public_origin(generated);
+    let mut listed = Vec::with_capacity(urls.len());
+    for PrerenderUrl { path, modified } in urls {
+        if let Some(date) = modified {
+            hermet_syntax::sitemap_lastmod(date).map_err(|why| format!("sitemap.xml: {path}: {why}"))?;
+        }
+        if let Some(origin) = &origin {
+            // The same reading of a path as write_prerendered: "about" (no leading /) would be written as https://example.comabout
+            hermet_syntax::prerender::output_file(path).map_err(|e| format!("sitemap.xml: {e}"))?;
+            listed.push((format!("{origin}{path}"), modified.clone()));
+        }
     }
-    write_sitemap_file(out, &urls)
+    write_sitemap_file(out, &listed)
 }
 
 /// `sitemap.xml` in `out` with these absolute URLs. Nothing is written for an empty list.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_sitemap_file(out: &std::path::Path, urls: &[String]) -> Result<(), String> {
+pub(crate) fn write_sitemap_file(out: &std::path::Path, urls: &[(String, Option<String>)]) -> Result<(), String> {
     if urls.is_empty() {
         return Ok(());
     }
@@ -202,7 +215,7 @@ pub(crate) fn write_sitemap_file(out: &std::path::Path, urls: &[String]) -> Resu
     if file.exists() {
         return Err("sitemap.xml is already in the output folder (a page generated at /sitemap.xml?). With a public origin declared, static generation writes it".to_string());
     }
-    std::fs::write(&file, hermet_syntax::sitemap_xml(urls)).map_err(|e| format!("cannot write {}: {e}", file.display()))
+    std::fs::write(&file, hermet_syntax::sitemap_xml_dated(urls)).map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 
 /// [`write_prerendered`] for HTML that is already rendered (a page's `load`, called by `App::write_prerendered`).
@@ -334,6 +347,52 @@ macro_rules! render_main {
             $crate::render_main($app)
         }
     };
+}
+
+/// One URL of a page generated at build time, with the date the page last changed when the site knows it. The date
+/// goes to `sitemap.xml` as `<lastmod>`; a URL without one is listed without `<lastmod>`.
+///
+/// ```ignore
+/// pub fn paths() -> Vec<hermet::PrerenderUrl> {
+///     posts::all().iter().map(|post| hermet::PrerenderUrl::new(format!("/posts/{}", post.slug)).modified(post.updated)).collect()
+/// }
+/// ```
+///
+/// Give the date the page's content last changed (a post's updated date, the date in a document's front matter), not
+/// the day of the build: a search engine uses `<lastmod>` only where it is right. Hermet works no date out by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrerenderUrl {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) path: String,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) modified: Option<String>,
+}
+
+impl PrerenderUrl {
+    /// The URL to generate (`/posts/a`, or `/posts/a/` to write it as a folder), with no date.
+    pub fn new(path: impl Into<String>) -> Self {
+        PrerenderUrl { path: path.into(), modified: None }
+    }
+
+    /// The date the page last changed: a date (`2026-12-01`), or a date and time with its seconds and its
+    /// time zone (`2026-12-01T09:30:00+09:00`, `2026-12-01T00:30:00Z`). It is checked when `sitemap.xml` is written, and a
+    /// value in another form stops the build with the URL and the value.
+    pub fn modified(mut self, date: impl Into<String>) -> Self {
+        self.modified = Some(date.into());
+        self
+    }
+}
+
+impl From<String> for PrerenderUrl {
+    fn from(path: String) -> Self {
+        PrerenderUrl::new(path)
+    }
+}
+
+impl From<&str> for PrerenderUrl {
+    fn from(path: &str) -> Self {
+        PrerenderUrl::new(path)
+    }
 }
 
 #[cfg(test)]
@@ -502,6 +561,72 @@ mod tests {
     }
 
     static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "" };
+
+    /// .prerender_each_dated(paths): a URL with .modified(date) has <lastmod> in sitemap.xml, one without has none, as
+    /// the URLs of .prerender() and .prerender_each(paths). A date in another form stops the generation, also where
+    /// no sitemap is written. write_sitemap_dated takes the same list
+    #[test]
+    fn a_date_given_with_a_url_is_the_lastmod_of_the_sitemap() {
+        use crate::PrerenderUrl;
+        fn dated() -> Vec<PrerenderUrl> {
+            vec![PrerenderUrl::new("/notes/a/").modified("2026-12-01"), PrerenderUrl::new("/notes/b"), "/notes/c".into()]
+        }
+        fn about() -> Vec<PrerenderUrl> {
+            vec![PrerenderUrl::new("/about").modified("2026-11-30T09:30:00+09:00")]
+        }
+        let app = || {
+            crate::App::new(&WITH_ORIGIN)
+                .page(crate::Page::at("/notes/{slug}", note_or_c).prerender_each_dated(dated))
+                .page(crate::Page::at("/about", home).prerender_each_dated(about))
+                .page(crate::Page::at("/", home).prerender())
+                .page(crate::Page::at("/copy", home).prerender_each_dated(|| vec![PrerenderUrl::new("/copy").modified("2026-01-01")]).canonical(|_| None))
+        };
+        async fn note_or_c(params: crate::RouteParams) -> crate::Result<Option<Doc>> {
+            Ok(matches!(params.get("slug"), Some("a" | "b" | "c")).then_some(Doc("<!doctype html><html><head></head><body>n</body></html>")))
+        }
+        let out = out_dir("dated");
+        assert_eq!(app().write_prerendered(&out), Ok(6));
+        let dated_xml = |entries: &[(&str, Option<&str>)]| hermet_syntax::sitemap_xml_dated(&entries.iter().map(|(u, d)| (u.to_string(), d.map(str::to_string))).collect::<Vec<_>>());
+        // In the manifest's order; /copy has no canonical URL of its own, so it is not listed and its date is not used
+        assert_eq!(
+            std::fs::read_to_string(out.join("sitemap.xml")).unwrap(),
+            dated_xml(&[("https://example.com/notes/a/", Some("2026-12-01")), ("https://example.com/notes/b", None), ("https://example.com/notes/c", None), ("https://example.com/about", Some("2026-11-30T09:30:00+09:00")), ("https://example.com/", None)])
+        );
+        // The pages are written as with .prerender_each(paths)
+        assert!(out.join("notes/a/index.html").exists() && out.join("notes/b.html").exists() && out.join("about.html").exists());
+
+        // A date in another form stops the generation and names the URL and the value, with and without a sitemap
+        fn wrong() -> Vec<PrerenderUrl> {
+            vec![PrerenderUrl::new("/notes/a").modified("2026-12-01"), PrerenderUrl::new("/notes/b").modified("01/12/2026")]
+        }
+        for (name, generated) in [("dated-wrong", &WITH_ORIGIN), ("dated-wrong-no-origin", &GENERATED)] {
+            let dir = out_dir(name);
+            let why = crate::App::new(generated).page(crate::Page::at("/notes/{slug}", note_or_c).prerender_each_dated(wrong)).write_prerendered(&dir).unwrap_err();
+            assert!(why.starts_with("/notes/b: the page at /notes/{slug} lists this URL in .prerender_each_dated(…) with .modified(…), and \"01/12/2026\" is not a date for <lastmod>"), "{why}");
+            assert!(!dir.join("sitemap.xml").exists() && !dir.join("notes/b.html").exists());
+        }
+        // The build's date is not written for anything: a site that gives no date has the sitemap of before
+        let plain = out_dir("dated-none");
+        assert_eq!(crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/notes/{slug}", note_or_c).prerender_each_dated(|| vec!["/notes/a".into()])).write_prerendered(&plain), Ok(1));
+        assert_eq!(std::fs::read_to_string(plain.join("sitemap.xml")).unwrap(), hermet_syntax::sitemap_xml(&["https://example.com/notes/a".to_string()]));
+
+        // write_sitemap_dated, for a render program that writes its pages one by one
+        let own = out_dir("dated-own");
+        write_sitemap_dated(&own, &WITH_ORIGIN, &[PrerenderUrl::new("/guide/a/").modified("2026-12-01T00:30:00Z"), PrerenderUrl::new("/guide/b/")]).unwrap();
+        assert_eq!(std::fs::read_to_string(own.join("sitemap.xml")).unwrap(), dated_xml(&[("https://example.com/guide/a/", Some("2026-12-01T00:30:00Z")), ("https://example.com/guide/b/", None)]));
+        let refused = out_dir("dated-own-wrong");
+        for generated in [&WITH_ORIGIN, &GENERATED] {
+            let why = write_sitemap_dated(&refused, generated, &[PrerenderUrl::new("/guide/a/").modified("yesterday")]).unwrap_err();
+            assert!(why.starts_with("sitemap.xml: /guide/a/: \"yesterday\" is not a date for <lastmod>"), "{why}");
+        }
+        assert!(!refused.join("sitemap.xml").exists());
+        // write_sitemap keeps its signature: what a site wrote for it compiles as before (&[] and .into() name &str)
+        let before = out_dir("dated-own-before");
+        write_sitemap(&before, &WITH_ORIGIN, &[]).unwrap();
+        assert!(!before.join("sitemap.xml").exists());
+        write_sitemap(&before, &WITH_ORIGIN, &["/a".into(), "/b"]).unwrap();
+        assert_eq!(std::fs::read_to_string(before.join("sitemap.xml")).unwrap(), hermet_syntax::sitemap_xml(&["https://example.com/a".to_string(), "https://example.com/b".to_string()]));
+    }
 
     /// With a public origin: every generated page names its canonical URL (its own address, as it is served), and
     /// sitemap.xml lists the pages whose canonical URL is their own. Page::canonical names another URL, or none.

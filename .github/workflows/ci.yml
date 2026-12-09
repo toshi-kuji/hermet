@@ -105,6 +105,12 @@ jobs:
           key: test-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
       - name: cargo test
         run: cargo test --locked
+      # The sitemap static generation writes, with every form of date it accepts, against the schema of the sitemap protocol
+      - name: sitemap.xml against the sitemap schema (xmllint)
+        run: |
+          command -v xmllint || { sudo apt-get update && sudo apt-get install -y libxml2-utils; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/sitemap.xsd" https://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd
+          HERMET_SITEMAP_XSD="$RUNNER_TEMP/sitemap.xsd" cargo test --locked -p hermet-syntax --lib -- --exact tests::a_sitemap_with_dates_is_valid_against_the_sitemap_schema
       - name: The script that publishes the crates at a release (against a stand-in for crates.io and for cargo)
         run: bash .github/scripts/publish-crates.test.sh
       - name: The checks before the tag of a release (on copies of the files that name the version)
