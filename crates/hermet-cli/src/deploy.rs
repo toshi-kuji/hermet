@@ -9,8 +9,11 @@
 //! Uses neither Wrangler nor Node.js; calls the Cloudflare REST API directly. The API shapes are the ones confirmed in the step 0 prototype.
 //! Both commands pass the same checks as `hermet check --deploy` before calling the API.
 //!
-//! Deploy steps: build -> (with [assets]) public directory check -> public file upload -> Worker upload ->
-//! cron settings -> custom domains (only when the mode lists any) -> workers.dev settings.
+//! Deploy steps: build -> (with [assets]) public directory check -> the account's queues are read, and a queue the
+//! mode names that is missing, or a queue the Worker receives from that the mode does not name, stops here -> public
+//! file upload -> the Worker is removed from the queues the mode declares as detached -> Worker upload -> cron
+//! settings -> declared queue consumers attached or updated -> custom domains (only when the mode lists any) ->
+//! workers.dev settings.
 //!
 //! How the build runs depends on the site's setup (2026-11-22):
 //! - No public files: worker-build only
@@ -39,7 +42,7 @@ use std::{
 use hermet_build::{
     credentials,
     diag::json_string,
-    target::{self, AssetsUpload, Build, Resolved},
+    target::{self, AssetsUpload, Build, QueueConsumer, Resolved},
     prerender, Severity, PUBLIC_DIR,
 };
 
@@ -453,6 +456,16 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let public = dir.join(PUBLIC_DIR);
     println!("Target: {name} ({}). Modules to upload: {}, {} bytes", words.target, modules.len(), modules.values().map(|m| m.bytes.len()).sum::<usize>());
 
+    // Queues: what is there is read before anything is sent. A queue the mode names that is not in the account, one
+    // that another consumer has, and a queue this Worker receives from that the mode does not name stop the deploy here
+    let queue_plan = match plan_queues(&api, &me, &name) {
+        Ok(plan) => plan,
+        Err(why) => {
+            println!("Failed: queues ({why}). {NOTHING_WRITTEN}");
+            return Ok(ExitCode::from(1));
+        }
+    };
+
     let mut done: Vec<&str> = Vec::new();
     let fail = |step: &str, why: String, done: &[&str]| {
         println!("Failed: {step} ({why})");
@@ -484,6 +497,18 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         },
     };
 
+    // The Worker is removed from the queues the mode declares as detached (triggers::queue_detached) before the new
+    // Worker is sent: the Worker that is live until then still handles their messages, and the new one may not.
+    // From then on the messages wait in the queue
+    for gone in &queue_plan.detach {
+        if let Err(why) = step(api.call("DELETE", &format!("/queues/{}/consumers/{}", gone.queue_id, gone.consumer_id), &[], Body::None)) {
+            return fail(&format!("queue consumers: detaching from {} (no new Worker was published)", gone.queue), why, &done);
+        }
+    }
+    if !queue_plan.detach.is_empty() {
+        done.push("queue consumers detached");
+    }
+
     // Step 1: the Worker (JS and Wasm sent as multiple modules, not bundled). With public files, also their completion token, _headers, and _redirects
     let metadata = me.upload_metadata(&main_module, uploaded.as_ref());
     let form: Vec<(String, &[u8], &'static str)> = modules.iter().map(|(n, m)| (n.clone(), m.bytes.as_slice(), m.mime)).collect();
@@ -497,6 +522,22 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         return fail("cron triggers", why, &done);
     }
     done.push("cron triggers");
+
+    // Queue consumers the mode declares: attached now that the Worker with their handler is there, or set to the
+    // declared settings when the Worker is the queue's consumer already
+    for wanted in &queue_plan.attach {
+        let body = wanted.consumer.api_json(&name);
+        let sent = match &wanted.consumer_id {
+            Some(id) => api.call("PUT", &format!("/queues/{}/consumers/{id}", wanted.queue_id), &[], Body::Json(&body)),
+            None => api.call("POST", &format!("/queues/{}/consumers", wanted.queue_id), &[], Body::Json(&body)),
+        };
+        if let Err(why) = step(sent) {
+            return fail(&format!("queue consumers: {} on {}", wanted.consumer.consumer, wanted.consumer.queue), why, &done);
+        }
+    }
+    if !queue_plan.attach.is_empty() {
+        done.push("queue consumers");
+    }
 
     // Step 3: custom domains (only when the mode lists any, as in Wrangler: a mode without them leaves the Worker's domains as they are).
     // Before workers.dev: a first domain turns workers.dev off by default, and a domain that cannot be attached must not
@@ -519,8 +560,162 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         return fail("workers.dev settings", why, &done);
     }
 
-    report(&api, &me, &name, &script, &words, &domains, &removed);
+    report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan);
     Ok(ExitCode::SUCCESS)
+}
+
+/// A consumer the mode declares, with where it goes: the queue's ID, and the ID of the consumer this Worker has on
+/// that queue already (it is updated; without one, the Worker is attached).
+struct Attach {
+    consumer: QueueConsumer,
+    queue_id: String,
+    consumer_id: Option<String>,
+}
+
+/// This Worker's consumer on a queue the mode declares as detached (`triggers::queue_detached`).
+struct Detach {
+    queue: String,
+    queue_id: String,
+    consumer_id: String,
+}
+
+/// What the deploy does to the Worker's queue consumers, decided before anything is sent.
+#[derive(Default)]
+struct QueuePlan {
+    attach: Vec<Attach>,
+    detach: Vec<Detach>,
+    /// Queues declared as detached on which this Worker is not the consumer (or that are not in the account): nothing
+    /// to do, and the result says so
+    not_attached: Vec<String>,
+    /// Why the account's queues could not be read, for a mode that names none: the deploy goes on without having
+    /// looked for a queue this Worker still receives from, and the result says so
+    unread: Option<String>,
+}
+
+/// A queue of the account: its name, its ID, and each consumer on it as (the consumer's ID, the Worker's name for a
+/// consumer that is a Worker).
+type QueueAt = (String, String, Vec<(String, Option<String>)>);
+
+/// The queues of the account (`GET /queues`, every page). `Err` when a page cannot be read or is not in the expected form.
+fn list_queues(api: &Api) -> Result<Vec<QueueAt>, String> {
+    const PER_PAGE: usize = 100;
+    let mut queues = Vec::new();
+    for page in 1..=100 {
+        let reply = api.call("GET", &format!("/queues?page={page}&per_page={PER_PAGE}"), &[], Body::None)?;
+        if !reply.ok() {
+            return Err(reply.describe());
+        }
+        let Some(Json::Arr(items)) = reply.result() else {
+            return Err("Cloudflare's answer about the queues was not a list".to_string());
+        };
+        for item in items {
+            let text = |key: &str| item.get(key).and_then(Json::str).map(str::to_string);
+            let (Some(name), Some(id)) = (text("queue_name"), text("queue_id")) else {
+                return Err("Cloudflare's answer about the queues has a queue without its name or its ID".to_string());
+            };
+            let consumers = item.get("consumers").map(Json::list).unwrap_or_default();
+            let consumers = consumers
+                .iter()
+                .filter_map(|c| {
+                    // The Worker of a consumer is named `script` in a list of queues and `script_name` in what is sent
+                    let worker = ["script", "script_name", "service"].iter().find_map(|key| c.get(key).and_then(Json::str)).map(str::to_string);
+                    Some((c.get("consumer_id").and_then(Json::str)?.to_string(), worker))
+                })
+                .collect();
+            queues.push((name, id, consumers));
+        }
+        if items.len() < PER_PAGE {
+            return Ok(queues);
+        }
+    }
+    Err("the account has more queues than hermet deploy reads (10000)".to_string())
+}
+
+/// Decides what the deploy does about queues. The account's queues are read for every mode, also one that names
+/// none: that is how a queue this Worker still receives from is found.
+///
+/// The declared consumers are attached or updated. The Worker is removed from a queue only where the mode says so
+/// (`triggers::queue_detached`): the Worker's name on a consumer does not say who attached it (the dashboard or
+/// another tool can), so being absent from `cloudflare.rs` is not taken as a reason to remove it.
+///
+/// Stops (`Err`) before anything is sent when
+/// - a queue the mode sends to or receives from, or a dead letter queue, is not in the account (`hermet deploy`
+///   creates none);
+/// - a queue it receives from has a consumer that is not this Worker (a queue has one consumer, and another
+///   Worker's is not taken over);
+/// - this Worker is the consumer of a queue the mode names neither with `triggers::queue` nor with
+///   `triggers::queue_detached`. The new Worker would go on receiving from it, and `hermet::queue` retries every
+///   message of a queue the manifest has no consumer for, so the messages would end in the dead letter queue or be
+///   dropped. The deploy does not guess which of the two lines is meant;
+/// - the queues cannot be read and the mode names one. A mode that names none is deployed without the check, and
+///   the result says so (`unread`).
+fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String> {
+    let (producers, declared, detached) = (me.queue_producers(), me.queue_consumers(), me.queue_detached());
+    let queues = match list_queues(api) {
+        Ok(queues) => queues,
+        Err(why) if producers.is_empty() && declared.is_empty() && detached.is_empty() => return Ok(QueuePlan { unread: Some(why), ..QueuePlan::default() }),
+        Err(why) => return Err(why),
+    };
+    let mut named: Vec<&str> = producers.iter().map(|(_, queue)| queue.as_str()).chain(declared.iter().flat_map(|c| std::iter::once(c.queue.as_str()).chain(c.dead_letter_queue.as_deref()))).collect();
+    named.sort_unstable();
+    named.dedup();
+    let missing: Vec<&str> = named.into_iter().filter(|queue| !queues.iter().any(|(name, _, _)| name == queue)).collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{} not in this account: {}. hermet deploy uses queues that are there and creates none. Create {} (in the Cloudflare dashboard, or with wrangler queues create <name>), then deploy again",
+            if missing.len() == 1 { "a queue this mode names is" } else { "queues this mode names are" },
+            missing.join(", "),
+            if missing.len() == 1 { "it" } else { "them" }
+        ));
+    }
+    let mut plan = QueuePlan::default();
+    let mut taken = Vec::new();
+    for consumer in declared {
+        let Some((_, queue_id, consumers)) = queues.iter().find(|(name, _, _)| *name == consumer.queue) else { continue };
+        let own = consumers.iter().find(|(_, worker)| worker.as_deref() == Some(name));
+        if own.is_none() {
+            if let Some((_, other)) = consumers.first() {
+                taken.push(match other {
+                    Some(other) => format!("{} has the Worker {other} as its consumer", consumer.queue),
+                    None => format!("{} has a consumer that is not a Worker", consumer.queue),
+                });
+                continue;
+            }
+        }
+        plan.attach.push(Attach { queue_id: queue_id.clone(), consumer_id: own.map(|(id, _)| id.clone()), consumer });
+    }
+    if !taken.is_empty() {
+        return Err(format!("{}. A queue has one consumer, and hermet deploy does not take over another one's. Remove that consumer (in the Cloudflare dashboard), or receive from another queue", taken.join("; ")));
+    }
+    // A queue this Worker is the consumer of, named in neither way
+    let unnamed: Vec<&str> = queues
+        .iter()
+        .filter(|(queue, queue_id, consumers)| consumers.iter().any(|(_, worker)| worker.as_deref() == Some(name)) && !plan.attach.iter().any(|a| a.queue_id == *queue_id) && !detached.contains(queue))
+        .map(|(queue, _, _)| queue.as_str())
+        .collect();
+    if !unnamed.is_empty() {
+        let (first, one) = (unnamed[0], unnamed.len() == 1);
+        return Err(format!(
+            "the Worker {name} is the consumer of {}, which this mode does not name: {}. Say which is meant in cloudflare.rs: triggers::queue(…).name({first:?}) to go on receiving from it, or triggers::queue_detached({first:?}) to have this deploy remove the Worker from it{}. Without a consumer in the manifest, every message of such a queue is retried until it is moved to the dead letter queue or dropped",
+            if one { "a queue" } else { "queues" },
+            unnamed.join(", "),
+            if one { "" } else { " (one line for each queue)" }
+        ));
+    }
+    // Removed: this Worker's own consumer, on the queues the mode names for it and on no other
+    for queue in &detached {
+        let own: Vec<Detach> = queues
+            .iter()
+            .filter(|(name, _, _)| name == queue)
+            .flat_map(|(_, queue_id, consumers)| consumers.iter().filter(|(_, worker)| worker.as_deref() == Some(name)).map(move |(consumer_id, _)| (queue_id, consumer_id)))
+            .map(|(queue_id, consumer_id)| Detach { queue: queue.clone(), queue_id: queue_id.clone(), consumer_id: consumer_id.clone() })
+            .collect();
+        if own.is_empty() {
+            plan.not_attached.push(queue.clone());
+        }
+        plan.detach.extend(own);
+    }
+    Ok(plan)
 }
 
 /// Makes the Worker's custom domains the list in `origins` (`[{"hostname":"…"}]`), with the calls Wrangler makes: the
@@ -606,7 +801,7 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
 }
 
 /// Output on success. A failure to fetch anything here does not fail the deploy (the steps are already applied).
-fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String]) {
+fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan) {
     let crons = me.crons().unwrap_or_default();
     println!("Deployed: {name}");
     // Fetch the account's subdomain only when a URL is shown
@@ -629,6 +824,19 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
         println!("  domains removed (not in Worker::domains): {}", removed.join(", "));
     }
     println!("  cron: {}", if crons.is_empty() { "none".to_string() } else { crons.join(", ") });
+    // Shown only when there is something to say: a mode without queues, on a Worker that had no consumer, says nothing
+    if !queues.attach.is_empty() {
+        println!("  queue consumers: {}", queues.attach.iter().map(|a| format!("{} receives from {}", a.consumer.consumer, a.consumer.queue)).collect::<Vec<_>>().join(", "));
+    }
+    if !queues.detach.is_empty() {
+        println!("  queue consumers removed (triggers::queue_detached): {}", queues.detach.iter().map(|d| d.queue.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    if !queues.not_attached.is_empty() {
+        println!("  triggers::queue_detached: nothing to remove from {} (this Worker is not its consumer); the line can go", queues.not_attached.join(", "));
+    }
+    if let Some(why) = &queues.unread {
+        println!("  queues: the account's queues could not be read ({why}). This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at");
+    }
     let names = api.call("GET", &format!("{script}/secrets"), &[], Body::None).ok().filter(Reply::ok).and_then(|r| r.result().and_then(secret_names));
     match names {
         Some(names) if names.is_empty() => println!("  secrets: none (set the ones you need with hermet secret put <KEY>{})", words.flag),

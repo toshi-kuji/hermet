@@ -162,8 +162,10 @@ Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from n
 | | `bindings.kv({ id })`, `bindings.r2({ name, jurisdiction })` | `bindings::kv().id(…)`, `bindings::r2().name(…).jurisdiction(…)` |
 | | `bindings.sendEmail(…)` | `bindings::send_email()`, restricted with `.destination_address(…)`, `.allowed_destination_addresses([…])`, `.allowed_sender_addresses([…])` (the keys of Wrangler's `[[send_email]]`) |
 | | `bindings.rateLimit({ namespace, simple: { limit, period } })` | `bindings::rate_limit().namespace(…).simple(limit, period)` |
+| | `bindings.queue({ name })` | `bindings::queue().name(…)` |
 | | `bindings.text("…")`, `bindings.json(…)`, `bindings.assets()` | `bindings::text("…")`, `bindings::json(…)`, `bindings::assets()` |
 | What starts it | `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]` | `.triggers([triggers::scheduled("0 * * * *")])` |
+| | `triggers.queue({ name, maxBatchSize, maxBatchTimeout, maxRetries, deadLetterQueue })` | `triggers::queue(NOTIFY).name(…).max_batch_size(…).max_batch_timeout(…).max_retries(…).dead_letter_queue(…)`; `triggers::queue_detached(…)` to stop receiving from a queue |
 | Where it is published | `domains: ["example.com"]`, `workersDev`, `previewUrls` | `.domains(["example.com"])`, `.workers_dev(…)`, `.preview_urls(…)` |
 | Public files | `assets: { htmlHandling, notFoundHandling }` | `.assets(Assets::new().html_handling(…).not_found_handling(…))` |
 | Observability | `observability: { … }` | `.observability(Json::obj([…]))`, in Wrangler's key names |
@@ -189,10 +191,12 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 Where it differs, and why:
 
 - **Storage and the email binding are named by a typed constant** (`DB`, `SESSIONS`, `MAIL: Email`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
+- **A queue the site receives from has a name of the site's own** (`triggers::queue(NOTIFY)`, with `pub const NOTIFY: Consumer = Consumer::named("NOTIFY");`), where Cloudflare's trigger has the queue's name alone. The manifest registers the handler under that constant, which is the same in every mode while the queue's name may differ per mode. See [Queues](#queues-background-jobs-and-retries).
+- **A queue the Worker stops receiving from is named** (`triggers::queue_detached("my-site-jobs")`). `hermet deploy` removes the Worker as a queue's consumer only where `cloudflare.rs` says so: the Worker's name on a consumer does not say who attached it. A queue the Worker receives from that the file names in neither way stops the deploy before anything is sent. See [Queues](#queues-background-jobs-and-retries).
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
 - **The build is in the same file** (`Config::build`); Cloudflare does not keep it in `cloudflare.config.ts`: a Vite project sets it in its Vite configuration, and for a project that the Cloudflare CLI (`cf`) builds with Wrangler, `cf` generates a `wrangler.config.ts`. **`Config::web_analytics`**, **`Config::public_origin`** (canonical URLs and `sitemap.xml`) and **`Config::service_worker`** ([offline pages](#offline-pages-a-service-worker)) are Hermet's own.
-- An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage.
-- Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email). Rate Limiting is: see [Limiting requests](#limiting-requests).
+- An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage, and it does not create queues.
+- Only the settings above exist. Cloudflare's other bindings and triggers (Durable Objects, receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email). Rate Limiting is: see [Limiting requests](#limiting-requests). Queues are: see [Queues](#queues-background-jobs-and-retries).
 
 `bindings` here is the module of `hermet-config` that `cloudflare.rs` gets from `use hermet_config::*;` (`bindings::d1()` and the others). It is not the `bindings` module of the site's own library, which holds the typed constants that `hermet::bindings!()` generates from this file. A `cloudflare.rs` that declares a `bindings` module of its own writes `hermet_config::bindings::d1()`.
 
@@ -235,7 +239,7 @@ There are three ways to develop: without a local Worker (A), with `hermet dev` (
 | Wrangler (and Node.js) on the developer's machine | Not needed | Not needed | Needed |
 | What you can check locally | `hermet check` (`--deploy`, `--full`), `cargo test`, `hermet build` (static generation included), the public-directory check (`hermet check-public`), and the generated HTML (`.hermet/public`) | Everything in A, plus the Worker's responses (routes, redirects, 404s, middleware, Islands, forms), responses with `_headers` and `_redirects` applied, statically generated pages, D1, KV and R2 with local data, and the site's own caching and purging (which pages are cached, that a write purges them) on local stand-ins | Everything in A, plus the Worker's responses, responses with `_headers` applied, Service Workers, R2, and statically generated pages |
 | Where you verify the Worker's behavior | On Cloudflare, after deploying | In `hermet dev`; what Cloudflare itself does (its cache, the purge rate limit, D1, KV and R2 as services) after deploying; see [Local vs. production](#local-vs-production) | In local `wrangler dev` (Workers Cache and purge only after deploying; see [Local vs. production](#local-vs-production)) |
-| Sites it serves | Any | Sites with D1, KV, R2, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`) | Any |
+| Sites it serves | Any | Sites with D1, KV, R2, queues, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`) | Any |
 
 No CI build needs Wrangler either:
 
@@ -306,13 +310,15 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - **KV**: each binding is a namespace kept the same way (a write is read back at once). `get` (one key or a list of up to 100, by type), `getWithMetadata`, `put` (expiration, TTL, metadata), `delete` and `list` (prefix, limit, cursor) answer as Wrangler's local KV does, with the same limits and refusals (a TTL below 60 seconds, a key over 512 bytes, metadata over 1024 bytes, a value over 25 MiB): `crates/hermet-cli/tests/kv/run.sh` compares 136 answers with the ones that Wrangler gave.
   - **R2**: each binding is a bucket kept the same way (values in rows of 1 MiB). It has `head`, `get` (a range, a `Range` header, `onlyIf`), `put` (HTTP and custom metadata, checksums, `onlyIf`), `delete` and `list` (prefix, delimiter, limit, cursor), written after Wrangler's local R2: `crates/hermet-cli/tests/r2/run.sh` compares 92 answers with the ones that Wrangler gave. Multipart uploads are not there (refused).
   - **The Renderer's cache and purge**: kept in memory between the Gate and the Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-renderer-cache`), per member type where the page is, and `deps.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
-- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2, email or Rate Limiting binding stops the start.
+- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2, email, Rate Limiting or queue binding stops the start.
 - **Only requests for `localhost`, `127.0.0.1` and `[::1]` are answered.** A request for another host name gets 403, before the site or a public file is reached, and the answer names the host. `hermet dev` listens on 127.0.0.1, which limits who can connect and not the name a request is for: a page on another site whose host name is made to resolve to 127.0.0.1 would otherwise reach the local site under its own name, and the browser would treat its requests as same-origin. To open the local site under another name (a name in the hosts file, a tunnel, a proxy for a phone on the same network), allow it: `hermet dev --allow-host dev.example.test` (may be repeated; a host name only, without a port). Run by `crates/hermet-cli/tests/front/run.sh`.
 - Until the migration files are applied, every request is answered 503: no page is rendered from a half-made database (or kept by the cache stand-in). `Ready:` is printed once requests reach the site.
 - What it does not serve stops it before anything is built: public-file options beyond the folder (the assets binding, `html_handling`, `not_found_handling`).
 - **A binding that sends email sends nothing.** Each message is written to the log and kept as a JSON file under `.hermet/dev/<mode>/mail/<BINDING>/` (from, to, subject, text, html and the rest; `"sent": false`), so a person or a test can read what the site would have sent. `--fresh` removes them with the rest of the local storage. The stand-in refuses what Cloudflare refuses whatever the account, with the same `code`: an address that is not one or a message with neither text nor html (`E_VALIDATION_ERROR`), more than 50 recipients (`E_TOO_MANY_RECIPIENTS`), a recipient or a sender outside the binding's restrictions (`E_RECIPIENT_NOT_ALLOWED`, `E_SENDER_NOT_VERIFIED`), and a message with no recipient (a `TypeError` without a code). What depends on the account passes locally: verified destination addresses, sending domains, the plan, and the limits.
 - **A Rate Limiting binding counts exactly, in memory.** With a limit of 30 a minute, 30 calls with one key pass in a minute of the clock and the 31st is refused; the counts are gone when `hermet dev` stops. Cloudflare counts approximately and lets more calls pass (see [Limiting requests](#limiting-requests)). Requests carry no `cf-connecting-ip` here, so every guest is one client for a limit counted per client.
-- These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV, R2 or Email Service: the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, and a path prefix purge matches by plain text prefix. Verify those after deploying.
+- **Queues are local, kept in memory.** A binding that sends is workerd's own queue binding, served by a script of the CLI, and each queue the site receives from is delivered to the site's queue handler by itself, a moment after the send. As on Cloudflare, a batch holds up to `max_batch_size` messages, each message is acknowledged or retried on its own, and a message is delivered `max_retries` + 1 times at most, then moved to the consumer's dead letter queue (dropped when it has none); a send over Cloudflare's limits (128 KB a message, 100 messages and 256 KB a batch) is refused. Nothing is waited for: a batch starts at once (`max_batch_timeout` is not waited for), a retry is delivered again at once, and a delay asked for with a send is not waited for. Every delivery is printed with the queue, the consumer, the message's ID and how it ended (`done`, `retried`, moved, dropped); the reason of a retry is the line Hermet's runtime logs before it. A message for a queue the site has no consumer for (a queue another Worker receives from, a dead letter queue nobody reads here) is kept, up to 1000, and said. The messages are gone when `hermet dev` stops, and when it starts the site again after a change. A message serialized with v8 (`QueueContentType::V8`) is refused: JSON, text and bytes are delivered.
+  - `hermet dev queue <CONSUMER> '<JSON>'`, from another terminal in the site folder, puts one message into the queue of that consumer and waits until it is finished: `Done` (exit status 0) when the consumer finished it, `Failed` (1) with the number of deliveries when it was moved to the dead letter queue or dropped. A name that is not a consumer of the mode, and a message that is not JSON, are refused.
+- These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV, R2, Email Service or Queues: the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, a path prefix purge matches by plain text prefix, and a queue's waits, the order of its deliveries and a second delivery of a finished message are not there. Verify those after deploying.
 - **A change in the site folder is built and served.** While `hermet dev` runs it looks at the site folder (every 0.4 seconds; no file-watching library): every file except what a build writes directly under it (`.hermet`, `build`, `target`; a folder of that name deeper down, `src/pages/build` say, is looked at), and at any depth `node_modules`, names that start with a dot other than `.dev.vars`, and the files editors leave while saving. A link to a folder is followed. `--watch <path>` adds a folder or a file outside the site folder (repeatable), for example a crate the site depends on by path; a path that is not there stops the start. When something changed, it says which files and builds as at start:
   - While the build runs, the version from before keeps answering, its public files included: they are served from a copy (`.hermet/dev/<mode>/public`), so a build that rewrites `.hermet/public` does not change what is served. The copy for the new version is made before the one from before is stopped.
   - A build that passes takes its place: the workerd from before is stopped and a new one started on the same port and the same local storage, with the migration files not applied yet applied. For that moment (about a second) requests are refused or get a 503. The Renderer's cache stand-in starts empty; D1, KV and R2 data stay. `--fresh` empties the storage at start only.
@@ -2067,6 +2073,71 @@ pub async fn receive(deps: Deps, _session: Option<Session>, form: FormData) -> R
 - **What the owner sets up at Cloudflare** (dashboard, Email Service): verify the destination address the site sends to; onboard the sender's domain for Email Sending, which adds DNS records to the zone (MX and SPF on a `cf-bounce` name, a DKIM record, and a `_dmarc` record if the zone has none). On Workers Free a site sends to verified destination addresses only; Workers Paid sends to any recipient. `hermet deploy` uploads the binding and does not check any of this: a missing piece shows as one of the codes above at the first send.
 - **Locally nothing is sent**: `hermet dev` keeps each message as a file (see [`hermet dev`](#development-workflow-with-or-without-wrangler)).
 
+### Queues (background jobs and retries)
+
+A site hands work to Cloudflare Queues: a form answers at once and the slow part runs afterwards, a webhook is acknowledged and then processed, a scheduled job splits its work into pieces. Cloudflare delivers each message to a consumer in the same Worker, and delivers it again when the consumer fails.
+
+```rust
+// cloudflare.rs
+/// The binding the site sends with
+pub const JOBS: Queue = Queue::binding("JOBS");
+/// The site's name for a queue it receives from
+pub const NOTIFY: Consumer = Consumer::named("NOTIFY");
+
+Worker::new("my-site")
+    .compatibility_date("2026-11-13")
+    .env(JOBS, bindings::queue().name("my-site-jobs"))
+    .triggers([triggers::queue(NOTIFY).name("my-site-jobs").max_retries(3).dead_letter_queue("my-site-jobs-dead")])
+```
+
+```rust
+// src/manifest.rs (hermet::bindings!() gives bindings::JOBS and bindings::NOTIFY)
+App::new(hermet::generated!())
+    .form(Form::at("/posts", posts::publish))
+    .consumer(bindings::NOTIFY, jobs::notify)
+
+// The message: any type that is serde::Serialize and serde::Deserialize
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Notify {
+    pub post_id: u32,
+}
+
+// A form's handler sends, and answers without waiting for the work
+pub async fn publish(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+    let post_id = /* … save the post … */;
+    deps.queue(bindings::JOBS)?.send(&Notify { post_id }).await?;
+    Ok(Redirect::to(LocalUrl::new("/posts").ok_or(Reject::BadRequest)?))
+}
+
+// The consumer: called once per message
+pub async fn notify(job: Notify, deps: QueueDeps) -> Result<(), Retry> {
+    let db = deps.bindings().d1(bindings::DB)?;
+    /* … the work for job.post_id … */
+    Ok(())
+}
+
+// src/lib.rs: Cloudflare hands each batch here
+#[event(queue)]
+async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> {
+    hermet::queue(manifest::app(), batch, env, ctx).await
+}
+```
+
+- **The binding and the consumer are two things.** `JOBS` (a `Queue`) is a binding: the site sends with it. `NOTIFY` (a `Consumer`) is the site's name for a queue it receives from. It is not a binding: a site that only receives from a queue has no `Queue`, and Cloudflare tells a batch's queue by the queue's name. Both are declared in `cloudflare.rs` and reach the code as typed constants (`hermet::bindings!()`). A queue's name at Cloudflare may differ per mode (`my-site-jobs`, `my-site-jobs-dev`); the constants do not, so the manifest is the same in every mode, and every mode declares the same consumers (`config.bindings_differ`).
+- **`deps.queue(JOBS)?` returns the workers-rs `Queue`.** `send(&message)` sends a value that is `serde::Serialize` as JSON, which is what the consumer's argument is read from; `send_batch(messages)` sends several at once. Hermet adds no message type of its own. Cloudflare's limits apply: 128 KB a message, 100 messages and 256 KB a batch.
+  - **JSON is the one form a consumer reads.** `send` and `send_batch` send JSON, and that is what `App::consumer` decodes and what `hermet dev` delivers as Cloudflare does. The `Queue` also has `send_raw` and `send_raw_batch`, which take a JavaScript value and can send it serialized with v8 (`QueueContentType::V8`), for values JSON cannot carry; that is outside what Hermet handles. A consumer reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes (`{"0":…}`), a `Map` or a `Set` as `{}`, and a `BigInt` is not read at all (the message is retried, and ends in the dead letter queue). `hermet dev` refuses a v8 message when it is sent.
+- **Where a site can send: forms, `Api::post`, webhooks, scheduled jobs and consumers** (`Deps::queue`, `WebhookDeps::queue`, `CronDeps::queue`, `QueueDeps::queue`). Pages, Server Islands and `Api::get` cannot: what they receive (`Shared`, `GetDeps`) has no `queue`, so sending there does not compile (`scripts/check-get-deps.cjs`). A cached page is rendered once and served many times, and a GET arrives when someone merely follows a link.
+- **A consumer is a function, called once per message**, with the message read as the type of its first argument. `App::consumer` takes a function, or a closure that captures nothing; what a consumer works with comes from `QueueDeps`. `hermet::queue` calls the consumers of the manifest it is given, and no other. `Ok(())` finishes the message. `Err(Retry)` has Cloudflare deliver it again: `?` makes a `Retry` from an error of a binding (`worker::Error`) and from a `Reject`, and `Retry::because("…")` carries the site's own reason. The reason goes to the log, with the message's ID and the number of the delivery. Hermet answers Cloudflare for each message on its own, so one failing message does not have the others of its batch delivered again. The messages of a batch are handled one after another, in order.
+- **A message that cannot be read as the consumer's type is retried too**, and so ends in the dead letter queue, where it can be looked at. The log says where the JSON stopped fitting, without quoting the message.
+- **`QueueDeps`** has what a webhook's handler has (`bindings()`, `shared()`, `purge()`, `email()`, `revoke_user()`) and `queue()`, to pass the next step on. Nobody is signed in where a message is handled: there is no `Session` and no session control.
+- **A message can be delivered more than once**, also after the consumer returned `Ok`: Cloudflare delivers at least once. Write the consumer so that running it twice for one message does no harm. A message that carries the ID of a row and sets that row's state is safe as it is; for other work, record the work's ID in the same D1 `batch` as the work, as for [webhooks](#webhooks).
+- **Retries and the dead letter queue.** A message is delivered `max_retries` + 1 times at most (without the setting, Cloudflare retries 3 times). After that it moves to the consumer's `dead_letter_queue`, and is dropped when the consumer names none. A dead letter queue is a queue like any other: a second consumer can receive from it (`examples/queue` marks such jobs as given up). The settings are Cloudflare's, under its names: `max_batch_size` (1 to 100; 10 without it), `max_batch_timeout` (seconds, 0 to 60; 5 without it), `max_retries` (0 to 100) and `dead_letter_queue`. A retry delay and a limit on concurrent consumers are not in Hermet yet.
+- **`hermet deploy` uses queues that are there and creates none.** Create each queue once, in the Cloudflare dashboard or with `wrangler queues create <name>`. A deploy reads the account's queues before it sends anything: a queue the mode sends to or receives from, or a dead letter queue, that is not there stops it, and so does a queue it receives from that has another consumer (a queue has one consumer, and another Worker's is not taken over). Then it attaches the Worker to the queues of `triggers::queue(…)`, or sets the consumer it has there to the declared settings: see [hermet deploy](#hermet-deploy).
+- **To stop receiving from a queue, say so**: put `triggers::queue_detached("my-site-jobs")` in the place of its `triggers::queue(…)` (and take its `App::consumer` out of the manifest), and deploy. That deploy removes the Worker as the queue's consumer, before it sends the new Worker; the messages then wait in the queue. Taking `triggers::queue(…)` out without it stops the next deploy before anything is sent, with the name of the queue: the Worker is still the queue's consumer at Cloudflare, and a Worker without a consumer for a queue has every message of it retried, then moved to the dead letter queue or dropped. The deploy asks for one of the two lines and removes nothing by itself. The line can stay or go afterwards: where the Worker is not the queue's consumer, it does nothing, and the result says so.
+  - Why a deploy does not remove what is merely absent from `cloudflare.rs`: a consumer carries the Worker's name and nothing about who attached it. One added in the Cloudflare dashboard or by another tool looks the same as one an earlier deploy attached, so absence is not taken as a reason to remove it.
+- **Locally the queues are in memory, and delivered at once**: see [`hermet dev`](#development-workflow-with-or-without-wrangler). `hermet dev queue NOTIFY '{"post_id":7}'` puts a message in by hand.
+- **`App::purge_queue` is something else**: a table in the site's D1 that holds cache purges for the scheduled job ([Scheduled jobs and the purge queue](#scheduled-jobs-and-the-purge-queue)). It does not use Cloudflare Queues.
+
 ### Limiting requests
 
 A public form or API needs a brake: a contact form must not let one client flood the owner's inbox, and a login form must not be tried without end. Hermet has two limiters for it, with different jobs: a brake, counted by Cloudflare's Rate Limiting binding, which slows a flood down, and an exact limit, counted in the site's D1, which holds a number. The brake comes first here; the exact limit is under [A number that holds](#a-number-that-holds-limitexact).
@@ -2346,6 +2417,9 @@ The build fails on mistakes like these:
 - A value in `form_redirects` that is not an HTTPS origin
 - In `public/`: a kind that is not allowed (HTML, JS, CSS, a file without an extension), an uppercase extension, a symbolic link, a file under `assets/`, `static/` or `__hermet/`, a path starting with `_worker.js`, more than 30 files
 - A binding name that is a different kind (D1, KV, R2) in different modes (`config.bindings_differ`)
+- Queues in `cloudflare.rs` (every mode): a binding that sends or a consumer without the name of its queue; a consumer name that cannot be a Rust constant, is used twice, or is also a binding's name; two consumers on one queue; a queue that is both received from and declared as detached (`triggers::queue_detached`), or declared as detached twice; a dead letter queue that is the consumer's own queue, or dead letter queues that lead back to it through the other consumers (a ring); `max_batch_size` outside 1 to 100, `max_batch_timeout` outside 0 to 60, `max_retries` outside 0 to 100; a queue's setting on `triggers::scheduled(…)` or `triggers::queue_detached(…)`; modes that do not declare the same consumers (`config.bindings_differ`)
+- Sending to a queue from a page's `load`, a Server Island or `Api::get` (what they receive has no `queue`: the code does not compile)
+- A consumer that is a closure which captures something (`App::consumer` takes a function, or a closure that captures nothing: the code does not compile)
 - A binding or var named `HERMET_WORKER_VERSION`: it is the binding Hermet adds to every Worker (the Worker reads its version from it). `hermet secret put` refuses the name too, and so does `hermet dev` for a line of `.dev.vars`
 - With Client Island bundling enabled (`experimental-island-bundle`): a Client Island that does not parse as an ES module, `import`/`export` declarations, `import.meta`, or a leading `#!` line
 
@@ -2358,13 +2432,16 @@ The following mistakes stop the Worker when the manifest is built. (If, like the
 - A route at the URL of a file in `public/`
 - `.prerender()`, `.prerender_each(…)` or `.prerender_each_dated(…)` on a page with a Server Island, `only_for`, or `redirect_with`
 - `.prerender()` on a path with a `{param}` (it needs the list of `.prerender_each(paths)`)
+- A consumer registered twice in one manifest (`App::consumer`)
 - `.keep_across_deploys(version)` on a page with `only_for`, on a page that is not cached with `Cache::Ttl` (`.until_deploy()`, `Cache::None`), or on one generated at build time
 
 A date given with `.modified(date)` in `.prerender_each_dated(paths)` is checked by the render program, during static generation, and not by the Worker (the Worker does not carry the list or its dates). A date `<lastmod>` does not take (`2026-02-30`, a time without its seconds or its zone) fails the build, with the URL and the value.
 
-The following mistake is caught neither by the build nor by the manifest and fails only at run time:
+The following mistakes are caught neither by the build nor by the manifest and fail only at run time:
 
 - **Passing a `u64` or `i64` to D1's `bind`.** A Rust `u64` or `i64` becomes a BigInt when converted to a JS value. D1 does not accept BigInt, so the statement fails when executed (`D1_TYPE_ERROR: Type 'bigint' not supported`) and the handler returns 500 (this happened in the favorites feature of `examples/law`, which passed a timestamp in milliseconds). Convert to `f64`, or to an integer type no wider than `i32`/`u32`, before binding (`(worker::Date::now().as_millis() as f64).into()`). An `f64` represents integers exactly only up to 2^53; pass larger IDs as strings. This is workers-rs and D1 behavior, not Hermet's.
+- **A queue the site receives from, without its handler.** `triggers::queue(NOTIFY)` in `cloudflare.rs` with no `.consumer(bindings::NOTIFY, …)` in the manifest, or a site without `#[event(queue)]` in `src/lib.rs`: no message of that queue is ever finished. Each one is retried and then moved to the dead letter queue, or dropped. The log says which (`the manifest has no App::consumer for this queue`), and `hermet dev` says it at the first delivery.
+- **A queue the Worker receives from that `cloudflare.rs` does not name** (a `triggers::queue(…)` taken out without `triggers::queue_detached(…)`, or a consumer attached in the dashboard). `hermet deploy` stops before it sends anything and names the queue: write `triggers::queue(…)` to go on receiving from it, or `triggers::queue_detached(…)` to have the deploy remove the Worker from it. This is found at the deploy, not at the build, because it is read from the account. Not found: when the token cannot read the account's queues and the mode names none, the deploy goes on and its result says that this was not looked at.
 
 ## Testing and deploying
 
@@ -2377,7 +2454,7 @@ These are the tests for Hermet itself (this repository). Run them from the repos
 ```sh
 cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
 node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
-node scripts/check-get-deps.cjs   # GET entry-point types: sessions() and purge() cannot be called from GetDeps (compiled for wasm32; also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from GetDeps; a consumer cannot be a closure that captures (compiled for wasm32; also runs in CI)
 ```
 
 To compare template parsing and escaping against how a browser (Chromium) parses the output:
@@ -2465,6 +2542,19 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | `Deps::limit_exact`: 20 emails in each hour of the clock, counted in D1, then 429 with `Retry-After` and no email | `src/contact.rs`, `db/migrations/LIMITS/` | `tests/local.py` | CI, every push |
 | The brake at the form's entrance (`Form::limit`, `Limit::brake(BRAKE).per_client()`): past it, 429 without `Retry-After` before the body is read | `cloudflare.rs`, `src/manifest.rs` | `tests/local.py` | CI, every push (`hermet dev`, which counts exactly) |
 
+#### `examples/queue`: background jobs with Cloudflare Queues
+
+[examples/queue/README.md](examples/queue/README.md). Not deployed as a demo. Its deploy and its flow were run against Cloudflare by hand (2026-12-09); CI checks the deploy against a mock of the API.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| The binding that sends, the two consumers with their queues, retries and the dead letter queue, in both modes | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
+| The form's choices and the labels of the states | `src/jobs.rs` | `HERMET_MODE=local cargo test -p hermet-queue` (3 tests) | CI, every push |
+| `Deps::queue`: the form adds the jobs, sends their numbers in one batch and answers 303 without waiting; a value the form does not have (400) and a POST from another site (403) add none | `src/jobs.rs` | `tests/local.py` | CI, every push (`hermet dev`, which keeps the queues in memory) |
+| `App::consumer`: one batch with a job that succeeds and one that fails; the first is done after 1 delivery, only the second is delivered again (3 deliveries with `max_retries(2)`), then it is moved to the dead letter queue, where the second consumer marks it as given up | `src/jobs.rs`, `src/manifest.rs`, `src/lib.rs` | `tests/local.py` | CI, every push (`hermet dev`) |
+| `hermet dev queue`: a message put in by hand is finished (exit status 0), or ends in the dead letter queue (1); a message that does not fit the consumer's type is retried and moved too; a name that is not a consumer and a message that is not JSON are refused | `crates/hermet-cli/src/dev/queue.js` | `tests/local.py` | CI, every push |
+| `hermet deploy` for this sample: the queues are read first, the Worker is attached to both, it is removed from a queue only where `triggers::queue_detached` names it, and a missing queue, another Worker's consumer or a queue the Worker receives from that `cloudflare.rs` does not name stops the deploy before anything is sent; a site without queues is checked the same way | `crates/hermet-cli/src/deploy.rs` | `crates/hermet-cli/tests/deploy_mock.rs` | CI, every push (a mock of the API). Run against Cloudflare by hand on 2026-12-09 |
+
 #### `examples/login`: logging in with a code sent by email
 
 [examples/login/README.md](examples/login/README.md). Not deployed as a demo: sending to any address needs Email Sending on the Workers Paid plan.
@@ -2529,6 +2619,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | Rate Limiting | A stand-in that counts exactly, in memory | Miniflare's simulator (counts exactly) | Approximate, per location: more calls than the limit can pass |
 | D1, KV, R2 | Stand-ins on workerd's SQLite; limits and replication are not there, and R2 has no multipart uploads | Miniflare's simulators | The services |
 | Cron triggers | Not fired on their schedule; `hermet dev cron` runs the scheduled job once | Not fired on their schedule; a local URL runs the job once | Fired on their schedule |
+| Queues | A stand-in in memory: a batch starts at once, a retry is delivered again at once, a delay is not waited for; `hermet dev queue` puts a message in | Miniflare's simulator (not run with a Hermet site) | The service: a batch waits up to `max_batch_timeout`, and a message can be delivered again after it was finished |
 | Compression (gzip, br) | Not compressed | Island fragments are buffered until the end. Use `Accept-Encoding: identity` to see streaming | Streamed chunk by chunk |
 | Several `_headers` rules matching the same URL | Applied in the order written | Applied in the order written | Not necessarily in the order written (with `/x/a/` and `/x/*`, the wildcard's value came first). Do not write rules that depend on order |
 | A `_redirects` source containing `..` (`/g/x/../old/`) | Collapsed (to `/g/old/`) and redirected, as in `wrangler dev` | Collapsed (to `/g/old/`) and redirected | Not redirected |
@@ -2643,7 +2734,15 @@ hermet deploy --mode dev --no-build
 
 - The account is chosen in the same order as the pinned Wrangler (4.162.0): `Config::account_id` in `cloudflare.rs` → the `CLOUDFLARE_ACCOUNT_ID` environment variable → the account visible to the token, if there is exactly one. With two or more, none, or a list that cannot be read to the end, it stops without choosing. It prints which source was used at the start. GitHub Actions Variables (`vars.…`) become environment variables only if you list them under `env:` in the workflow (for example `CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}`).
 - Before writing anything to Cloudflare, both `deploy` and `secret put` run the same checks as `hermet check --deploy` (for that mode) and write nothing if there is a problem. (Only when the account is looked up from the token is a GET that lists accounts sent first; a missing `cloudflare.rs` or a Wrangler configuration file next to it stops even before that.) `secret put` and `deploy --no-build`, which do not build, skip the build-related checks.
-- The steps are: build → (with public files) public-directory check → static file upload → Worker upload (JS and Wasm as separate modules, not bundled) → cron triggers → custom domains (only when the mode lists any) → `workers.dev` and preview URL settings.
+- The steps are: build → (with public files) public-directory check → the account's queues are read → static file upload → the Worker is removed from the queues declared as detached → Worker upload (JS and Wasm as separate modules, not bundled) → cron triggers → the declared queue consumers are attached or updated → custom domains (only when the mode lists any) → `workers.dev` and preview URL settings.
+- **Queues: a deploy attaches what is declared, and removes only what is declared as detached** (`triggers::queue(…)`, `triggers::queue_detached(…)`; see [Queues](#queues-background-jobs-and-retries)).
+  - The account's queues are read first, for every mode (one call for each 100 queues). The deploy stops there, with nothing written, when a queue the mode sends to or receives from or a dead letter queue is not in the account (`hermet deploy` creates none), when a queue it receives from has a consumer that is not this Worker, or when this Worker is the consumer of a queue the mode names neither with `triggers::queue(…)` nor with `triggers::queue_detached(…)`.
+  - The last one is the case of a `triggers::queue(…)` that was taken out, and of a consumer attached in the dashboard or by another tool. The deploy does not remove it (it cannot tell who attached it) and does not go on (the new Worker would receive from a queue it may have no consumer for, and `hermet::queue` retries every message of such a queue until it is moved to the dead letter queue or dropped). It names the queue and asks for one of the two lines. A site that handles such a queue in its own `#[event(queue)]` declares it with `triggers::queue(…)`.
+  - When the list cannot be read: a mode that names a queue stops. A mode that names none is deployed, and the result says that the queues were not looked at.
+  - The Worker is removed from each queue of `triggers::queue_detached(…)` on which it is the consumer, before the new Worker is sent: the Worker that is live until then still handles that queue's messages, and the new one may not. From then on the messages wait in the queue (Cloudflare keeps them for the queue's retention). A queue named there on which the Worker is not the consumer, or that is not in the account, changes nothing.
+  - The declared consumers are attached after the Worker is sent, so the Worker that receives has the handler. One the Worker has already is replaced by the declared settings: a setting the mode leaves out is left out of what is sent, and Cloudflare sets it back to its default; a dead letter queue the mode no longer names is taken off the consumer (run against Cloudflare on 2026-12-09: after a deploy without `.max_retries(2).dead_letter_queue(…)`, the consumer had `max_retries` 3 and no dead letter queue).
+  - Another Worker's consumer is never changed or removed.
+  - The token: by the description of Cloudflare's API, a token that may edit Workers scripts (which a deploy needs already) may also read the account's queues and attach and remove a consumer; the account permission "Queues" (Edit) is accepted for the same calls. This was read from the API's description. The deploy was run against Cloudflare with a token whose permissions could not be read from the run, so which permission it used is not confirmed.
 - **To build and deploy in separate jobs, use `hermet build` and then `hermet deploy --no-build`.** `--no-build` neither builds nor runs static generation. It takes the artifacts `hermet build` left (the folder of `main` (`build/`), `.hermet/public`, and the build record `.hermet/build-record.json`), checks that they are what the record describes for that mode and its configuration, runs the same checks (configuration, public directory, presence of the Worker files), and deploys them. If something is missing or does not match, it stops before calling the API. In the deploy job, none of the site's build code (`build.rs` and so on) runs, and neither worker-build nor Node.js is needed.
   - Hermet cannot know which commit the artifacts were built from. Hand over the `build/`, `.hermet/public` and `.hermet/build-record.json` of one `hermet build` together.
   - By default, GitHub Actions `upload-artifact` excludes folders whose names start with `.` (`.hermet/public`). Set `include-hidden-files: true` or pack both folders into a tar file.
@@ -2870,6 +2969,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
+| `examples/queue` | Background jobs with Cloudflare Queues: a form that queues jobs, a consumer that retries, and a second consumer on the dead letter queue |
 | `examples/login` | Logging in with a one-time code sent by email, with no password stored (`EmailLogin`), and a page for members only |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |

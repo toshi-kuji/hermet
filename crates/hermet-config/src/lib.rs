@@ -170,6 +170,32 @@ pub struct Email(&'static str);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimit(&'static str);
 
+/// The name of a Queues binding: a queue the Worker sends to (Cloudflare Queues).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Queue(&'static str);
+/// The site's name for a queue the Worker receives from. Each mode says which queue that is
+/// (`triggers::queue(NOTIFY).name("my-site-jobs")`), and the site's manifest names the consumer by this constant, so the
+/// manifest is the same in every mode. It is not a binding: a Worker needs none to receive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Consumer(&'static str);
+
+impl Queue {
+    pub const fn binding(name: &'static str) -> Self {
+        Queue(name)
+    }
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+impl Consumer {
+    pub const fn named(name: &'static str) -> Self {
+        Consumer(name)
+    }
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
 impl D1 {
     pub const fn binding(name: &'static str) -> Self {
         D1(name)
@@ -241,6 +267,12 @@ struct EmailSender {
     allowed_sender_addresses: Vec<String>,
 }
 
+/// The queue a Queues binding sends to (the resolved form of [`bindings::QueueBinding`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct QueueProducer {
+    queue: String,
+}
+
 /// What a Rate Limiting binding counts with (the resolved form of [`bindings::RateLimitBinding`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RateLimiter {
@@ -286,6 +318,12 @@ pub mod bindings {
         pub(crate) namespace: Option<String>,
         pub(crate) simple: Option<(u32, u32)>,
     }
+    /// A Queues binding (`[[queues.producers]]` in Wrangler): the Worker sends messages to the queue through it. `name`,
+    /// the queue's name at Cloudflare, is required. The queue is made by the site's owner; a deploy does not create it.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct QueueBinding {
+        pub(crate) name: Option<String>,
+    }
     /// A string the Worker reads as `env.NAME`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TextBinding(pub(crate) String);
@@ -310,6 +348,9 @@ pub mod bindings {
     }
     pub fn rate_limit() -> RateLimitBinding {
         RateLimitBinding::default()
+    }
+    pub fn queue() -> QueueBinding {
+        QueueBinding::default()
     }
     pub fn text(value: impl Into<String>) -> TextBinding {
         TextBinding(value.into())
@@ -367,6 +408,13 @@ pub mod bindings {
             self
         }
     }
+    impl QueueBinding {
+        /// The queue's name at Cloudflare (`my-site-jobs`).
+        pub fn name(mut self, name: impl Into<String>) -> Self {
+            self.name = Some(name.into());
+            self
+        }
+    }
     impl RateLimitBinding {
         /// The namespace the counts are kept in: a positive whole number of the site's choosing, written as text
         /// (`"1001"`), unique in the Cloudflare account. Two bindings with the same namespace share their counts,
@@ -384,26 +432,94 @@ pub mod bindings {
 }
 
 /// What starts a Worker other than a request: the values given to [`Worker::triggers`]. As `triggers` in Cloudflare's
-/// `cloudflare.config.ts`; of its kinds, Hermet has the schedule.
+/// `cloudflare.config.ts`; of its kinds, Hermet has the schedule and the queue.
 pub mod triggers {
     /// One trigger of a Worker.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Trigger(pub(crate) Kind);
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) enum Kind {
-        Scheduled(String),
+        /// The schedule, and the queue settings written on it by mistake
+        Scheduled(String, Vec<&'static str>),
+        Queue(QueueTrigger),
+        /// A queue the Worker stops receiving from, and the queue settings written on it by mistake
+        Detached(String, Vec<&'static str>),
+    }
+    /// A queue the Worker receives from, with the settings of its consumer.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct QueueTrigger {
+        pub(crate) consumer: &'static str,
+        pub(crate) queue: Option<String>,
+        pub(crate) max_batch_size: Option<u32>,
+        pub(crate) max_batch_timeout: Option<u32>,
+        pub(crate) max_retries: Option<u32>,
+        pub(crate) dead_letter_queue: Option<String>,
     }
     /// A cron schedule (`"0 * * * *"`) on which the Worker's scheduled job runs. `triggers.scheduled({ schedule })` at Cloudflare.
     pub fn scheduled(schedule: impl Into<String>) -> Trigger {
-        Trigger(Kind::Scheduled(schedule.into()))
+        Trigger(Kind::Scheduled(schedule.into(), Vec::new()))
+    }
+    /// A queue the Worker receives from: Cloudflare delivers the queue's messages to the Worker, which hands each to the
+    /// function the manifest registers for `consumer` (`App::consumer`). `triggers.queue({ name, … })` at Cloudflare.
+    ///
+    /// `.name(queue)` is required: the queue's name at Cloudflare, which a mode may choose for itself. The other
+    /// settings are Cloudflare's, each with Cloudflare's default when left out:
+    /// `triggers::queue(NOTIFY).name("my-site-jobs").max_retries(3).dead_letter_queue("my-site-jobs-dead")`.
+    pub fn queue(consumer: crate::Consumer) -> Trigger {
+        Trigger(Kind::Queue(QueueTrigger { consumer: consumer.name(), queue: None, max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None }))
+    }
+    /// A queue the Worker no longer receives from, by its name at Cloudflare: the next deploy removes this Worker as
+    /// the queue's consumer. `triggers::queue_detached("my-site-jobs")`.
+    ///
+    /// A deploy attaches the Worker to the queues of `triggers::queue(…)` and removes it from the queues named here,
+    /// and from no other: a consumer that `cloudflare.rs` does not name is never removed, whoever attached it, and
+    /// a queue the Worker receives from that is named in neither way stops the deploy before anything is sent. So
+    /// to stop receiving from a queue, put this in the place of its `triggers::queue(…)`, deploy, and take the line
+    /// out again whenever you like: when the Worker is not that queue's consumer, or the queue is gone, it does nothing.
+    pub fn queue_detached(queue: impl Into<String>) -> Trigger {
+        Trigger(Kind::Detached(queue.into(), Vec::new()))
+    }
+    impl Trigger {
+        fn queue_setting(mut self, setting: &'static str, set: impl FnOnce(&mut QueueTrigger)) -> Self {
+            match &mut self.0 {
+                Kind::Queue(q) => set(q),
+                Kind::Scheduled(_, misplaced) | Kind::Detached(_, misplaced) => misplaced.push(setting),
+            }
+            self
+        }
+        /// Of a queue trigger: the queue's name at Cloudflare (`my-site-jobs`). The queue is made by the site's owner;
+        /// a deploy does not create it.
+        pub fn name(self, queue: impl Into<String>) -> Self {
+            let queue = queue.into();
+            self.queue_setting("name", |q| q.queue = Some(queue))
+        }
+        /// Of a queue trigger: the most messages in one batch (1 to 100; Cloudflare's default is 10).
+        pub fn max_batch_size(self, messages: u32) -> Self {
+            self.queue_setting("max_batch_size", |q| q.max_batch_size = Some(messages))
+        }
+        /// Of a queue trigger: the most seconds Cloudflare waits for a batch to fill (0 to 60; Cloudflare's default is 5).
+        pub fn max_batch_timeout(self, seconds: u32) -> Self {
+            self.queue_setting("max_batch_timeout", |q| q.max_batch_timeout = Some(seconds))
+        }
+        /// Of a queue trigger: how many times a message that failed is delivered again (0 to 100; Cloudflare's default
+        /// is 3). After that it goes to the dead letter queue, or is discarded when there is none.
+        pub fn max_retries(self, retries: u32) -> Self {
+            self.queue_setting("max_retries", |q| q.max_retries = Some(retries))
+        }
+        /// Of a queue trigger: the queue a message goes to after its last retry failed, by its name at Cloudflare.
+        /// Without one such a message is discarded.
+        pub fn dead_letter_queue(self, queue: impl Into<String>) -> Self {
+            let queue = queue.into();
+            self.queue_setting("dead_letter_queue", |q| q.dead_letter_queue = Some(queue))
+        }
     }
 }
 
 /// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`],
-/// [`Email`], [`RateLimit`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
+/// [`Email`], [`RateLimit`], [`Queue`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
 #[diagnostic::on_unimplemented(
     message = "this binding cannot be given to `Worker::env` under a name of type `{N}`",
-    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`, a `Queue` constant `bindings::queue()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
 )]
 pub trait BindingFor<N>: Sized {
     #[doc(hidden)]
@@ -443,6 +559,14 @@ impl BindingFor<Email> for bindings::SendEmailBinding {
                 allowed_sender_addresses: self.allowed_sender_addresses,
             }),
         ));
+    }
+}
+impl BindingFor<Queue> for bindings::QueueBinding {
+    fn add(self, name: Queue, worker: &mut Worker) {
+        if self.name.is_none() {
+            worker.not_given.push(format!("the queue of {} is not given: add .name(…) to bindings::queue()", name.0));
+        }
+        worker.storage.push((name.0, Storage::Queue(QueueProducer { queue: self.name.unwrap_or_default() })));
     }
 }
 impl BindingFor<RateLimit> for bindings::RateLimitBinding {
@@ -663,6 +787,7 @@ enum Storage {
     R2(R2Bucket),
     Email(EmailSender),
     RateLimit(RateLimiter),
+    Queue(QueueProducer),
 }
 
 /// One Worker: its name, its compatibility date, what its code reaches (`env`), what starts it (`triggers`) and where it
@@ -680,6 +805,12 @@ pub struct Worker {
     vars: Vec<(String, Var)>,
     storage: Vec<(&'static str, Storage)>,
     crons: Vec<String>,
+    /// The queues the Worker receives from (`triggers::queue`)
+    consumers: Vec<triggers::QueueTrigger>,
+    /// The queues the Worker stops receiving from (`triggers::queue_detached`)
+    detached: Vec<String>,
+    /// A queue setting written on a trigger that is not a queue, in words
+    trigger_misuse: Vec<String>,
     domains: Vec<String>,
     workers_dev: Option<bool>,
     preview_urls: Option<bool>,
@@ -698,6 +829,9 @@ impl Worker {
             vars: Vec::new(),
             storage: Vec::new(),
             crons: Vec::new(),
+            consumers: Vec::new(),
+            detached: Vec::new(),
+            trigger_misuse: Vec::new(),
             domains: Vec::new(),
             workers_dev: None,
             preview_urls: None,
@@ -718,18 +852,37 @@ impl Worker {
     ///   `.env(FILES, bindings::r2().name("…"))`. The constant's type decides which binding fits.
     /// - Sending email, under a typed constant: `.env(MAIL, bindings::send_email())`.
     /// - Rate Limiting, under a typed constant: `.env(BRAKE, bindings::rate_limit().namespace("1001").simple(30, 60))`.
+    /// - A queue to send to, under a typed constant: `.env(JOBS, bindings::queue().name("my-site-jobs"))`.
     /// - A value, under a plain name: `.env("GREETING", bindings::text("hi"))`, `.env("LIMITS", bindings::json(…))`.
     /// - The public files: `.env("ASSETS", bindings::assets())`.
     pub fn env<N, B: BindingFor<N>>(mut self, name: N, binding: B) -> Self {
         binding.add(name, &mut self);
         self
     }
-    /// What starts the Worker other than a request: `.triggers([triggers::scheduled("0 * * * *")])`. The list replaces
-    /// the one set before, and a deploy makes the Worker's cron triggers this list (none, when it is empty or not set).
+    /// What starts the Worker other than a request: `.triggers([triggers::scheduled("0 * * * *")])`, and
+    /// `triggers::queue(NOTIFY).name("my-site-jobs")` for a queue the Worker receives from. The list replaces the one set
+    /// before. A deploy makes the Worker's cron triggers this list (none, when it is empty or not set). It attaches the
+    /// Worker to the queues of `triggers::queue(…)` and removes it from those of `triggers::queue_detached(…)`; a
+    /// queue the Worker receives from that the list does not name stops the deploy.
     pub fn triggers(mut self, triggers: impl IntoIterator<Item = triggers::Trigger>) -> Self {
-        self.crons = triggers.into_iter().map(|t| match t.0 {
-            triggers::Kind::Scheduled(schedule) => schedule,
-        }).collect();
+        (self.crons, self.consumers, self.detached, self.trigger_misuse) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for trigger in triggers {
+            match trigger.0 {
+                triggers::Kind::Scheduled(schedule, misplaced) => {
+                    if let Some(setting) = misplaced.first() {
+                        self.trigger_misuse.push(format!("triggers::scheduled({schedule:?}) has .{setting}(…), which is a setting of triggers::queue(…)"));
+                    }
+                    self.crons.push(schedule);
+                }
+                triggers::Kind::Queue(queue) => self.consumers.push(queue),
+                triggers::Kind::Detached(queue, misplaced) => {
+                    if let Some(setting) = misplaced.first() {
+                        self.trigger_misuse.push(format!("triggers::queue_detached({queue:?}) has .{setting}(…), which is a setting of triggers::queue(…)"));
+                    }
+                    self.detached.push(queue);
+                }
+            }
+        }
         self
     }
     /// Observability settings, as a JSON object in the shape of Wrangler's `[observability]`. It goes into the Worker upload as is.
@@ -1035,6 +1188,93 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     if let Some(missing) = worker.not_given.first() {
         return Err(ConfigError::Invalid(missing.clone()));
     }
+    if let Some(misuse) = worker.trigger_misuse.first() {
+        return Err(ConfigError::Invalid(misuse.clone()));
+    }
+    // The queues the Worker receives from. The name is the site's own and becomes a Rust constant, as a binding's does
+    for c in &worker.consumers {
+        let name = c.consumer;
+        let mut chars = name.chars();
+        let first_ok = chars.next().is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
+        if !first_ok || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+            let what = if is_placeholder(name) { "is still a placeholder (<…>)" } else { "is not usable: a letter or _ first, then letters, digits and _" };
+            return Err(ConfigError::Invalid(format!("the consumer name {name:?} {what}")));
+        }
+        // The manifest names a consumer by its constant alone, and these five cannot be a Rust identifier in any spelling
+        if ["_", "self", "Self", "crate", "super"].contains(&name) {
+            return Err(ConfigError::Invalid(format!("the consumer name {name:?} cannot be a Rust constant. Use another name")));
+        }
+        let Some(queue) = &c.queue else {
+            return Err(ConfigError::Invalid(format!("the queue of the consumer {name} is not given: add .name(…) to triggers::queue({name})")));
+        };
+        for (what, value) in std::iter::once(("queue", queue.as_str())).chain(c.dead_letter_queue.as_deref().map(|d| ("dead letter queue", d))) {
+            if value.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!("the {what} of the consumer {name} is empty")));
+            }
+            if is_placeholder(value) {
+                return Err(ConfigError::Placeholder(format!("the {what} of the consumer {name} (\"{value}\") is still a placeholder (<…>)")));
+            }
+            if value.trim() != value {
+                return Err(ConfigError::Invalid(format!("the {what} of the consumer {name} ({value:?}) starts or ends with whitespace")));
+            }
+        }
+        if c.dead_letter_queue.as_deref() == Some(queue.as_str()) {
+            return Err(ConfigError::Invalid(format!("the dead letter queue of the consumer {name} is its own queue ({queue}): a message that failed its last retry would be delivered again without end. Name another queue")));
+        }
+        // Cloudflare's limits; anything else would only show as an API error, after the Worker was uploaded
+        if c.max_batch_size.is_some_and(|n| !(1..=100).contains(&n)) {
+            return Err(ConfigError::Invalid(format!("max_batch_size of the consumer {name} is {}. Cloudflare takes 1 to 100", c.max_batch_size.unwrap_or_default())));
+        }
+        if c.max_batch_timeout.is_some_and(|n| n > 60) {
+            return Err(ConfigError::Invalid(format!("max_batch_timeout of the consumer {name} is {} seconds. Cloudflare takes 0 to 60", c.max_batch_timeout.unwrap_or_default())));
+        }
+        if c.max_retries.is_some_and(|n| n > 100) {
+            return Err(ConfigError::Invalid(format!("max_retries of the consumer {name} is {}. Cloudflare takes 0 to 100", c.max_retries.unwrap_or_default())));
+        }
+    }
+    for (i, c) in worker.consumers.iter().enumerate() {
+        if worker.consumers[..i].iter().any(|before| before.consumer == c.consumer) {
+            return Err(ConfigError::Invalid(format!("the consumer name {} is used twice", c.consumer)));
+        }
+        if let Some(before) = worker.consumers[..i].iter().find(|before| before.queue == c.queue) {
+            return Err(ConfigError::Invalid(format!("the consumers {} and {} name the same queue ({}). A Worker receives from a queue once", before.consumer, c.consumer, c.queue.as_deref().unwrap_or_default())));
+        }
+    }
+    // A ring of dead letter queues among the consumers declared here: the dead letter queue of one is the queue of
+    // the next, and the last one's is the queue of the first. Each queue has one consumer (checked above), so there
+    // is one path to follow from each consumer, and it is at most as long as the list
+    for start in &worker.consumers {
+        let mut path = vec![start];
+        while let Some(next) = path.last().and_then(|c| c.dead_letter_queue.as_deref()).and_then(|dlq| worker.consumers.iter().find(|c| c.queue.as_deref() == Some(dlq))) {
+            if next.consumer == start.consumer {
+                let names = path.iter().map(|c| c.consumer).collect::<Vec<_>>().join(", ");
+                let queues = path.iter().chain(std::iter::once(&start)).map(|c| c.queue.as_deref().unwrap_or_default()).collect::<Vec<_>>().join(" → ");
+                return Err(ConfigError::Invalid(format!("the dead letter queues of the consumers {names} form a ring ({queues}): a message that failed its last retry in each of them would be delivered again without end. Name another queue")));
+            }
+            if path.iter().any(|c| c.consumer == next.consumer) || path.len() >= worker.consumers.len() {
+                break; // a ring further on, which the pass that starts inside it reports
+            }
+            path.push(next);
+        }
+    }
+    // The queues the Worker stops receiving from
+    for (i, queue) in worker.detached.iter().enumerate() {
+        if queue.trim().is_empty() {
+            return Err(ConfigError::Invalid("the queue of triggers::queue_detached(…) is empty".to_string()));
+        }
+        if is_placeholder(queue) {
+            return Err(ConfigError::Placeholder(format!("the queue of triggers::queue_detached(\"{queue}\") is still a placeholder (<…>)")));
+        }
+        if queue.trim() != queue {
+            return Err(ConfigError::Invalid(format!("the queue of triggers::queue_detached({queue:?}) starts or ends with whitespace")));
+        }
+        if worker.detached[..i].contains(queue) {
+            return Err(ConfigError::Invalid(format!("triggers::queue_detached({queue:?}) is written twice")));
+        }
+        if let Some(c) = worker.consumers.iter().find(|c| c.queue.as_deref() == Some(queue.as_str())) {
+            return Err(ConfigError::Invalid(format!("the queue {queue} is both received from (the consumer {}) and detached (triggers::queue_detached). Keep one of the two", c.consumer)));
+        }
+    }
     // The two ways to restrict where an email binding sends are a choice: one address, or a list
     for (binding, storage) in &worker.storage {
         if let Storage::Email(e) = storage {
@@ -1074,6 +1314,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
                 .chain(e.allowed_sender_addresses.iter().map(|a| ("allowed sender address", a.as_str())))
                 .collect(),
             Storage::RateLimit(r) => vec![("namespace", r.namespace.as_str())],
+            Storage::Queue(q) => vec![("queue", q.queue.as_str())],
         };
         for (what, value) in values {
             if value.trim().is_empty() {
@@ -1229,6 +1470,10 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     names.sort_unstable();
     if let Some(dup) = names.windows(2).find(|w| w[0] == w[1]) {
         return Err(ConfigError::Invalid(format!("the binding name {} is used twice", dup[0])));
+    }
+    // A consumer's name and a binding's name become constants side by side (`hermet::bindings!()`)
+    if let Some(c) = worker.consumers.iter().find(|c| names.contains(&c.consumer)) {
+        return Err(ConfigError::Invalid(format!("{} names both a binding and a consumer. Give the consumer another name: the site's code gets one constant for each", c.consumer)));
     }
     Ok(Resolved { mode: ctx.mode().to_string(), config, worker })
 }
@@ -1388,6 +1633,13 @@ fn bindings_difference(all: &[Resolved]) -> Option<(Vec<String>, String)> {
         if let Some((name, kind)) = theirs.iter().find(|(n, _)| !mine.contains_key(*n)) {
             return Some((modes, format!("the binding {name} ({kind}) is in mode {b} and not in mode {a}. Every mode must have the same bindings (the site's code uses one constant for each)")));
         }
+        // The consumers: the manifest registers a function for each by its constant, in every mode
+        let consumers = |r: &Resolved| -> std::collections::BTreeSet<&'static str> { r.worker.consumers.iter().map(|c| c.consumer).collect() };
+        let (first_c, other_c) = (consumers(first), consumers(other));
+        if let Some(name) = first_c.symmetric_difference(&other_c).next() {
+            let (has, lacks) = if first_c.contains(name) { (a, b) } else { (b, a) };
+            return Some((modes, format!("the consumer {name} is in mode {has} and not in mode {lacks}. Every mode must have the same consumers (the site's manifest names each by one constant); a mode names its own queue")));
+        }
     }
     None
 }
@@ -1396,6 +1648,7 @@ fn kind_words(s: &Storage) -> &'static str {
     match s {
         Storage::Email(_) => "a binding that sends email",
         Storage::RateLimit(_) => "a Rate Limiting binding",
+        Storage::Queue(_) => "a queue to send to",
         Storage::D1(_) => "a D1 database",
         Storage::Kv(_) => "a KV namespace",
         Storage::R2(_) => "an R2 bucket",
@@ -1493,7 +1746,7 @@ impl Resolved {
             let vars = self.worker.vars.iter().map(|(name, var)| (name.clone(), match var { Var::Text(t) => Json::Str(t.clone()), Var::Json(j) => j.clone() })).collect();
             top.push(("vars", Json::Obj(vars)));
         }
-        let (mut d1, mut kv, mut r2, mut email, mut ratelimits) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut d1, mut kv, mut r2, mut email, mut ratelimits, mut producers) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (binding, storage) in &self.worker.storage {
             match storage {
                 Storage::D1(db) => {
@@ -1531,12 +1784,36 @@ impl Resolved {
                     ("namespace_id", text(&r.namespace)),
                     ("simple", obj(vec![("limit", Json::Int(r.limit.into())), ("period", Json::Int(r.period.into()))])),
                 ])),
+                // Wrangler's `[[queues.producers]]`
+                Storage::Queue(q) => producers.push(obj(vec![("binding", text(binding)), ("queue", text(&q.queue))])),
             }
         }
         for (key, list) in [("d1_databases", d1), ("kv_namespaces", kv), ("r2_buckets", r2), ("send_email", email), ("ratelimits", ratelimits)] {
             if !list.is_empty() {
                 top.push((key, Json::Arr(list)));
             }
+        }
+        // Wrangler's `[queues]`, with two keys of Hermet's: `consumer` in a consumer, the site's name for it, and
+        // `detached`, the queues a deploy removes the Worker from (written only when there are any). Left out when
+        // the Worker has none of the three
+        if !producers.is_empty() || !self.worker.consumers.is_empty() || !self.worker.detached.is_empty() {
+            let consumers = self.worker.consumers.iter().map(|c| {
+                let mut item = vec![("consumer", text(c.consumer)), ("queue", text(c.queue.as_deref().unwrap_or_default()))];
+                for (key, value) in [("max_batch_size", c.max_batch_size), ("max_batch_timeout", c.max_batch_timeout), ("max_retries", c.max_retries)] {
+                    if let Some(n) = value {
+                        item.push((key, Json::Int(n.into())));
+                    }
+                }
+                if let Some(d) = &c.dead_letter_queue {
+                    item.push(("dead_letter_queue", text(d)));
+                }
+                obj(item)
+            }).collect();
+            let mut queues = vec![("producers", Json::Arr(producers)), ("consumers", Json::Arr(consumers))];
+            if !self.worker.detached.is_empty() {
+                queues.push(("detached", strings(&self.worker.detached)));
+            }
+            top.push(("queues", obj(queues)));
         }
         // Always written, an empty list too: the cron settings are replaced on every deploy
         top.push(("triggers", obj(vec![("crons", strings(&self.worker.crons))])));
@@ -2222,6 +2499,130 @@ mod tests {
         }
         // A real date older than the minimum is a different message
         assert_eq!(why(check(Worker::new("w"), "2025-11-16")), "compatibility_date is too old (2025-11-16). Use 2025-11-17 or later");
+    }
+
+    /// A queue to send to is a binding; a queue to receive from is a trigger, under a name of the site's
+    #[test]
+    fn queues_to_send_to_and_to_receive_from() {
+        const JOBS: Queue = Queue::binding("JOBS");
+        const NOTIFY: Consumer = Consumer::named("NOTIFY");
+        const DEAD: Consumer = Consumer::named("DEAD");
+        let w = || Worker::new("w");
+        let json = check(w().env(JOBS, bindings::queue().name("my-site-jobs")), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""queues":{"producers":[{"binding":"JOBS","queue":"my-site-jobs"}],"consumers":[]}"#), "{json}");
+        // A Worker that only receives has no binding. Settings left out are not written (Cloudflare's defaults apply)
+        let json = check(w().triggers([triggers::queue(NOTIFY).name("my-site-jobs")]), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""queues":{"producers":[],"consumers":[{"consumer":"NOTIFY","queue":"my-site-jobs"}]}"#), "{json}");
+        let full = triggers::queue(NOTIFY).name("my-site-jobs").max_batch_size(25).max_batch_timeout(0).max_retries(3).dead_letter_queue("my-site-jobs-dead");
+        let json = check(w().env(JOBS, bindings::queue().name("my-site-jobs")).triggers([triggers::scheduled("0 * * * *"), full.clone(), triggers::queue(DEAD).name("my-site-jobs-dead")]), "2026-11-13").unwrap().wrangler_json();
+        assert!(
+            json.contains(concat!(
+                r#""queues":{"producers":[{"binding":"JOBS","queue":"my-site-jobs"}],"consumers":["#,
+                r#"{"consumer":"NOTIFY","queue":"my-site-jobs","max_batch_size":25,"max_batch_timeout":0,"max_retries":3,"dead_letter_queue":"my-site-jobs-dead"},"#,
+                r#"{"consumer":"DEAD","queue":"my-site-jobs-dead"}]}"#
+            )),
+            "{json}"
+        );
+        assert!(json.contains(r#""triggers":{"crons":["0 * * * *"]}"#), "{json}");
+        // A site without a queue: the key is not written
+        assert!(!check(w(), "2026-11-13").unwrap().wrangler_json().contains("queues"));
+
+        let why = |r: Result<Resolved, ConfigError>| r.unwrap_err().to_string();
+        assert_eq!(why(check(w().env(JOBS, bindings::queue()), "2026-11-13")), "the queue of JOBS is not given: add .name(…) to bindings::queue()");
+        assert_eq!(why(check(w().env(JOBS, bindings::queue().name("")), "2026-11-13")), "the queue of JOBS is empty");
+        assert_eq!(why(check(w().env(JOBS, bindings::queue().name("<your-queue>")), "2026-11-13")), "the queue of JOBS (\"<your-queue>\") is still a placeholder (<…>)");
+        assert_eq!(why(check(w().env(JOBS, bindings::queue().name("q")).env("JOBS", bindings::text("x")), "2026-11-13")), "the binding name JOBS is used twice");
+        let q = || triggers::queue(NOTIFY).name("q");
+        let cases: Vec<(Vec<triggers::Trigger>, &str)> = vec![
+            (vec![triggers::queue(NOTIFY)], "the queue of the consumer NOTIFY is not given: add .name(…) to triggers::queue(NOTIFY)"),
+            (vec![triggers::queue(NOTIFY).name(" q")], "the queue of the consumer NOTIFY (\" q\") starts or ends with whitespace"),
+            (vec![triggers::queue(NOTIFY).name("<queue>")], "the queue of the consumer NOTIFY (\"<queue>\") is still a placeholder (<…>)"),
+            (vec![q().dead_letter_queue("")], "the dead letter queue of the consumer NOTIFY is empty"),
+            (vec![q().dead_letter_queue("q")], "the dead letter queue of the consumer NOTIFY is its own queue (q): a message that failed its last retry would be delivered again without end. Name another queue"),
+            (vec![q().max_batch_size(0)], "max_batch_size of the consumer NOTIFY is 0. Cloudflare takes 1 to 100"),
+            (vec![q().max_batch_size(101)], "max_batch_size of the consumer NOTIFY is 101. Cloudflare takes 1 to 100"),
+            (vec![q().max_batch_timeout(61)], "max_batch_timeout of the consumer NOTIFY is 61 seconds. Cloudflare takes 0 to 60"),
+            (vec![q().max_retries(101)], "max_retries of the consumer NOTIFY is 101. Cloudflare takes 0 to 100"),
+            (vec![q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("q")], "the dead letter queues of the consumers NOTIFY, DEAD form a ring (q → d → q): a message that failed its last retry in each of them would be delivered again without end. Name another queue"),
+            // A longer ring, entered from a consumer that is not part of it: the ring is named, not the way into it
+            (vec![triggers::queue(Consumer::named("IN")).name("in").dead_letter_queue("q"), q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("e"), triggers::queue(Consumer::named("LAST")).name("e").dead_letter_queue("q")], "the dead letter queues of the consumers NOTIFY, DEAD, LAST form a ring (q → d → e → q): a message that failed its last retry in each of them would be delivered again without end. Name another queue"),
+            (vec![q(), triggers::queue(NOTIFY).name("other")], "the consumer name NOTIFY is used twice"),
+            (vec![q(), triggers::queue(DEAD).name("q")], "the consumers NOTIFY and DEAD name the same queue (q). A Worker receives from a queue once"),
+            (vec![triggers::queue(Consumer::named("my-queue")).name("q")], "the consumer name \"my-queue\" is not usable: a letter or _ first, then letters, digits and _"),
+            (vec![triggers::queue(Consumer::named("self")).name("q")], "the consumer name \"self\" cannot be a Rust constant. Use another name"),
+            (vec![triggers::scheduled("0 * * * *").max_retries(3)], "triggers::scheduled(\"0 * * * *\") has .max_retries(…), which is a setting of triggers::queue(…)"),
+        ];
+        for (list, want) in cases {
+            assert_eq!(why(check(w().triggers(list), "2026-11-13")), want);
+        }
+        // A chain that ends is not a ring: the dead letter queue of one consumer is received by another, whose own
+        // dead letter queue has no consumer here
+        assert!(check(w().triggers([q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("e")]), "2026-11-13").is_ok());
+        // One name cannot be both: the site's code gets one constant for each
+        assert_eq!(
+            why(check(w().env(JOBS, bindings::queue().name("q")).triggers([triggers::queue(Consumer::named("JOBS")).name("q")]), "2026-11-13")),
+            "JOBS names both a binding and a consumer. Give the consumer another name: the site's code gets one constant for each"
+        );
+        // A second call replaces the list, the consumers with it
+        let json = check(w().triggers([q()]).triggers([triggers::scheduled("0 * * * *")]), "2026-11-13").unwrap().wrangler_json();
+        assert!(!json.contains("queues") && json.contains(r#""crons":["0 * * * *"]"#), "{json}");
+    }
+
+    /// A queue the Worker stops receiving from is named: a deploy removes the Worker from that queue and no other
+    #[test]
+    fn queues_to_stop_receiving_from() {
+        const NOTIFY: Consumer = Consumer::named("NOTIFY");
+        let w = || Worker::new("w");
+        // Alone: the Worker receives from no queue any more
+        let json = check(w().triggers([triggers::queue_detached("old-jobs")]), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""queues":{"producers":[],"consumers":[],"detached":["old-jobs"]}"#), "{json}");
+        // Beside a consumer of another queue (the queue was renamed), in the order written
+        let json = check(w().triggers([triggers::queue(NOTIFY).name("jobs"), triggers::queue_detached("old-jobs"), triggers::queue_detached("older-jobs")]), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""consumers":[{"consumer":"NOTIFY","queue":"jobs"}],"detached":["old-jobs","older-jobs"]}"#), "{json}");
+        // Without one the key is not written
+        assert!(!check(w().triggers([triggers::queue(NOTIFY).name("jobs")]), "2026-11-13").unwrap().wrangler_json().contains("detached"));
+
+        let why = |list: Vec<triggers::Trigger>| check(w().triggers(list), "2026-11-13").unwrap_err().to_string();
+        assert_eq!(why(vec![triggers::queue_detached("")]), "the queue of triggers::queue_detached(…) is empty");
+        assert_eq!(why(vec![triggers::queue_detached("<queue>")]), "the queue of triggers::queue_detached(\"<queue>\") is still a placeholder (<…>)");
+        assert_eq!(why(vec![triggers::queue_detached("q ")]), "the queue of triggers::queue_detached(\"q \") starts or ends with whitespace");
+        assert_eq!(why(vec![triggers::queue_detached("q"), triggers::queue_detached("q")]), "triggers::queue_detached(\"q\") is written twice");
+        assert_eq!(
+            why(vec![triggers::queue(NOTIFY).name("q"), triggers::queue_detached("q")]),
+            "the queue q is both received from (the consumer NOTIFY) and detached (triggers::queue_detached). Keep one of the two"
+        );
+        assert_eq!(why(vec![triggers::queue_detached("q").max_retries(3)]), "triggers::queue_detached(\"q\") has .max_retries(…), which is a setting of triggers::queue(…)");
+        // A second call replaces the list, this with it
+        assert!(!check(w().triggers([triggers::queue_detached("q")]).triggers([]), "2026-11-13").unwrap().wrangler_json().contains("queues"));
+    }
+
+    /// Every mode declares the same consumers, each with a queue of its own choice
+    #[test]
+    fn modes_must_share_their_consumers() {
+        const NOTIFY: Consumer = Consumer::named("NOTIFY");
+        fn with(queue: Option<&str>, name: &str) -> Result<Config, ConfigError> {
+            let w = Worker::new(name).compatibility_date("2026-11-13").env(DB, bindings::d1().id("id"));
+            Ok(base().worker(match queue {
+                Some(q) => w.triggers([triggers::queue(NOTIFY).name(q)]),
+                None => w,
+            }))
+        }
+        fn production(_: &Ctx) -> Result<Config, ConfigError> {
+            with(Some("jobs"), "w")
+        }
+        fn dev_own_queue(_: &Ctx) -> Result<Config, ConfigError> {
+            with(Some("jobs-dev"), "w-dev")
+        }
+        fn dev_without(_: &Ctx) -> Result<Config, ConfigError> {
+            with(None, "w-dev")
+        }
+        let all = |site: &Site| -> Vec<Resolved> { ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), site).unwrap()).collect() };
+        assert!(check_same_bindings(&all(&Site::new(production).mode("dev", dev_own_queue))).is_ok());
+        let e = check_same_bindings(&all(&Site::new(production).mode("dev", dev_without))).unwrap_err();
+        assert_eq!(e.code(), "config.bindings_differ");
+        assert!(e.to_string().starts_with("the consumer NOTIFY is in mode default and not in mode dev."), "{e}");
+        let e = check_same_bindings(&all(&Site::new(dev_without).mode("dev", dev_own_queue))).unwrap_err();
+        assert!(e.to_string().starts_with("the consumer NOTIFY is in mode dev and not in mode default."), "{e}");
     }
 
     #[test]

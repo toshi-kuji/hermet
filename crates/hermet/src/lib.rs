@@ -46,7 +46,7 @@ pub use login::{login_address, login_code_from, login_code_typed, login_id_ok, l
 mod runtime;
 pub use runtime::*;
 
-pub use binding::{BindingName, Email, Kv, RateLimit, D1, R2};
+pub use binding::{BindingName, Consumer, Email, Kv, Queue, RateLimit, D1, R2};
 
 /// Values decided by the build (hermet-build). Loaded with `hermet::generated!()`.
 pub struct Generated {

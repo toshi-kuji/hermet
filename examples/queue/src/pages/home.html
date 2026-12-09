@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermet queue sample</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+{hermet:head}
+</head>
+<body>
+<header class="top-app-bar"><h1>Hermet queue sample</h1></header>
+<main>
+<h2>Queue jobs</h2>
+<p class="supporting">The form puts jobs into a queue (Cloudflare Queues) and answers at once. A consumer in the same Worker runs them afterwards. A job that fails is delivered again; after three deliveries it moves to the dead letter queue, where a second consumer marks it as given up.</p>
+<form method="post" action="/">
+<fieldset>
+<legend>Jobs to queue</legend>
+<label><input type="radio" name="jobs" value="both" checked> One that succeeds and one that fails, in one batch</label>
+<label><input type="radio" name="jobs" value="succeeds"> One that succeeds</label>
+<label><input type="radio" name="jobs" value="fails"> One that fails</label>
+</fieldset>
+<p class="actions"><button class="button filled" type="submit">Queue</button></p>
+</form>
+<h2>The latest jobs</h2>
+<p class="supporting">Reload the page to see them move on. Nothing you type is stored: a job is its number and its kind. The table keeps the latest 20.</p>
+<div class="card"><table>
+<thead><tr><th>Job</th><th>Kind</th><th>State</th><th>Deliveries</th></tr></thead>
+<tbody>{jobs}</tbody>
+</table></div>
+</main>
+</body>
+</html>

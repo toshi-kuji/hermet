@@ -1,7 +1,8 @@
 //! Typed binding names: which storage a name is, in its type.
 //!
 //! A site configured in Rust (`cloudflare.rs`) gets one constant per storage binding from its build
-//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, `MAIL: Email` for a binding that sends email, and `BRAKE: RateLimit` for a Rate Limiting binding. The places that take a binding of one kind
+//! (`hermet::bindings!()`): `CATALOG: D1`, `SESSIONS: Kv`, `FILES: R2`, `MAIL: Email` for a binding that sends email, `BRAKE: RateLimit` for a Rate Limiting binding, and `JOBS: Queue` for a binding that sends to a queue
+//! (a queue the site receives from gets a `Consumer` constant, which is not a binding). The places that take a binding of one kind
 //! (`App::shared_d1`, `Sessions::kv`, `App::shared_r2`, `Bindings::d1`, ...) take that kind's type, so a KV constant passed
 //! where a D1 is expected does not compile.
 //!
@@ -38,7 +39,7 @@ macro_rules! binding {
     };
 }
 
-/// What names a binding of kind `K` (`D1`, `Kv`, `R2`, `Email`, `RateLimit`) where one is used at run time: the typed constant of that kind,
+/// What names a binding of kind `K` (`D1`, `Kv`, `R2`, `Email`, `RateLimit`, `Queue`) where one is used at run time: the typed constant of that kind,
 /// or a plain string of any lifetime (`&str`, `&String`, `String`). A typed constant of another kind is not one, so it
 /// does not compile.
 pub trait BindingName<K> {
@@ -95,8 +96,41 @@ binding!(
     RateLimit
 );
 names!(RateLimit);
+binding!(
+    /// The name of a binding that sends to a queue (Cloudflare Queues).
+    Queue
+);
+names!(Queue);
 
-/// The typed constants of the site's storage, email and Rate Limiting bindings, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
+/// A queue the site receives from: the site's name for it and the queue's name at Cloudflare in the mode being built.
+///
+/// It is not a binding (a Worker that only receives has none). The build writes one constant per
+/// `triggers::queue(NAME)` of `cloudflare.rs` next to the binding constants (`hermet::bindings!()`), and
+/// `App::consumer` takes it. The queue's name may differ per mode; the site's name does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Consumer {
+    name: &'static str,
+    queue: &'static str,
+}
+
+impl Consumer {
+    /// The consumer called `name` in the site, receiving from the queue `queue` (the generated constants are made with this).
+    pub const fn of(name: &'static str, queue: &'static str) -> Self {
+        Consumer { name, queue }
+    }
+
+    /// The site's name for the consumer.
+    pub const fn name(self) -> &'static str {
+        self.name
+    }
+
+    /// The queue's name at Cloudflare in the mode being built.
+    pub const fn queue(self) -> &'static str {
+        self.queue
+    }
+}
+
+/// The typed constants of the site's storage, email, Rate Limiting and queue bindings and of the queues it receives from, written by the build (`hermet_build::run_site`) from `cloudflare.rs`.
 /// Use it inside a module of the site:
 ///
 /// ```ignore

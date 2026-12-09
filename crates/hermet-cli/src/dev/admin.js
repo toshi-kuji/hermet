@@ -4,6 +4,8 @@
 // POST /d1/<BINDING>/query | /d1/<BINDING>/apply | /ready (tells the front that requests may now reach the site)
 // POST /whoami: answers "hermet dev\n" (how the CLI tells this door from another program on the same port)
 // POST /cron (body: a cron expression, or empty): runs the site's scheduled job once, as that cron trigger would
+// POST /queue (body: { consumer, body }): puts one JSON message into the queue of that consumer, and answers when the
+//   message is finished (done, moved to the dead letter queue, or dropped): { queue, id, deliveries, end }
 // POST /d1/<BINDING>/file (SQL text): every statement of it, or none
 // GET, PUT, DELETE /r2/<BINDING>/object?key=… and GET /r2/<BINDING>/list?prefix=…: passed to the R2 stand-in's own way in
 // GET, PUT, DELETE /kv/<BINDING>/<key> and GET /kv/<BINDING>/ (list): passed to the KV stand-in as the binding would send them
@@ -24,6 +26,14 @@ export default {
       if (!asked && crons.length > 1) return refuse(`this mode has ${crons.length} cron triggers (${crons.map((c) => JSON.stringify(c)).join(", ")}): name one with --cron`);
       const cron = asked || crons[0];
       return env.CRON.fetch("http://site/cron", { method: "POST", body: JSON.stringify({ cron }) });
+    }
+    if (request.method === "POST" && url.pathname === "/queue") {
+      const consumers = env.CONSUMERS;
+      const asked = await request.json();
+      const refuse = (why) => new Response(why + "\n", { status: 400 });
+      if (consumers.length === 0) return refuse("this mode receives from no queue (triggers::queue in cloudflare.rs)");
+      if (!consumers.includes(asked.consumer)) return refuse(`${JSON.stringify(asked.consumer)} is not a consumer of this mode (${consumers.join(", ")})`);
+      return env.QUEUES.fetch("http://queues/put", { method: "POST", body: JSON.stringify(asked) });
     }
     const kv = /^\/kv\/([A-Za-z0-9_]+)(\/.*)$/.exec(url.pathname);
     if (kv) {

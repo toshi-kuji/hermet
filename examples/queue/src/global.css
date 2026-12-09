@@ -1,0 +1,60 @@
+/* Material Design 3 (M3), written as CSS: the baseline color scheme (light and dark), its type scale and shapes, and the
+   components this site uses (small top app bar, a filled button, an outlined card with a table).
+   No Material library and no font files: Roboto where the device has it, the system font otherwise. */
+:root {
+  color-scheme: light dark;
+  --md-primary: #6750a4;
+  --md-on-primary: #ffffff;
+  --md-surface: #fef7ff;
+  --md-on-surface: #1d1b20;
+  --md-on-surface-variant: #49454f;
+  --md-surface-container: #f3edf7;
+  --md-outline-variant: #cac4d0;
+  --md-error: #b3261e;
+  --md-done: #146c2e;
+  --md-font: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --md-primary: #d0bcff;
+    --md-on-primary: #381e72;
+    --md-surface: #141218;
+    --md-on-surface: #e6e0e9;
+    --md-on-surface-variant: #cac4d0;
+    --md-surface-container: #211f26;
+    --md-outline-variant: #49454f;
+    --md-error: #f2b8b5;
+    --md-done: #7ddc95;
+  }
+}
+* { box-sizing: border-box; }
+/* Body large */
+body { margin: 0; background: var(--md-surface); color: var(--md-on-surface); font: 400 16px/24px var(--md-font); letter-spacing: 0.5px; }
+
+/* Small top app bar */
+.top-app-bar { height: 64px; display: flex; align-items: center; padding: 0 16px; background: var(--md-surface-container); }
+.top-app-bar h1 { margin: 0; font: 400 22px/28px var(--md-font); letter-spacing: 0; } /* Title large */
+
+main { max-width: 600px; margin: 0 auto; padding: 24px 16px 48px; }
+h2 { margin: 24px 0 8px; font: 400 24px/32px var(--md-font); letter-spacing: 0; } /* Headline small */
+.supporting { margin: 0 0 24px; color: var(--md-on-surface-variant); font-size: 14px; line-height: 20px; letter-spacing: 0.25px; } /* Body medium */
+
+fieldset { margin: 0 0 16px; padding: 8px 16px 12px; border: 1px solid var(--md-outline-variant); border-radius: 12px; }
+legend { padding: 0 4px; color: var(--md-on-surface-variant); font-size: 14px; }
+fieldset label { display: block; padding: 8px 0; }
+input[type="radio"] { accent-color: var(--md-primary); margin-right: 8px; }
+
+/* Filled button */
+.actions { margin: 0; }
+.button { height: 40px; padding: 0 24px; border: 0; border-radius: 20px; font: 500 14px/20px var(--md-font); letter-spacing: 0.1px; cursor: pointer; }
+.button.filled { background: var(--md-primary); color: var(--md-on-primary); }
+.button:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+
+/* Outlined card with the table of the jobs */
+.card { border: 1px solid var(--md-outline-variant); border-radius: 12px; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 20px; }
+th, td { padding: 12px 16px; text-align: left; }
+th { color: var(--md-on-surface-variant); font-weight: 500; }
+tbody tr { border-top: 1px solid var(--md-outline-variant); }
+tr[data-state="done"] .state { color: var(--md-done); }
+tr[data-state="given up"] .state { color: var(--md-error); }

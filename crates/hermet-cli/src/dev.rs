@@ -28,7 +28,7 @@
 //! and the purge rate limit are not here; those stay checked in production.
 //!
 //! `hermet dev d1 <BINDING> <SQL> | --file <file>`, `hermet dev kv <BINDING> get|put|delete|list`, `hermet dev r2 <BINDING>
-//! get|put|delete|list` and `hermet dev cron` ([`store`]) read and write the local D1, KV and R2 of a `hermet dev` that is running, and run its scheduled job, from another terminal. The running one leaves where its admin port is
+//! get|put|delete|list`, `hermet dev cron` and `hermet dev queue <CONSUMER> '<JSON>'` ([`store`]) read and write the local D1, KV and R2 of a `hermet dev` that is running, run its scheduled job, and put a message into a queue it receives from, from another terminal. The running one leaves where its admin port is
 //! (127.0.0.1, with a token) in `.hermet/dev/<mode>/admin.json`, for this user only (folder 0700, file 0600 on Unix):
 //! written once the site is ready (after the migrations), removed when the run ends.
 //!
@@ -66,6 +66,7 @@ const ADMIN_JS: &str = include_str!("dev/admin.js");
 const EMAIL_JS: &str = include_str!("dev/email.js");
 const EMAIL_MESSAGE_JS: &str = include_str!("dev/email_message.js");
 const RATELIMIT_JS: &str = include_str!("dev/ratelimit.js");
+const QUEUE_JS: &str = include_str!("dev/queue.js");
 
 /// The compatibility date of the stand-ins (the pinned workerd's own date)
 const STAND_IN_DATE: &str = "2026-11-13";
@@ -203,6 +204,29 @@ pub(crate) struct Plan {
     pub(crate) hosts: Vec<String>,
     /// The mode's cron triggers (`hermet dev cron` runs the scheduled job for one of them)
     pub(crate) crons: Vec<String>,
+    /// The bindings that send to a queue: the binding's name and the queue's
+    pub(crate) queues: Vec<(String, String)>,
+    /// The queues the site receives from (`hermet dev queue` puts a message into one of them)
+    pub(crate) consumers: Vec<target::QueueConsumer>,
+}
+
+/// The consumers as the `CONSUMERS` binding of `queue.js`: `{ "<queue>": { consumer, maxBatchSize, maxRetries,
+/// deadLetterQueue } }`, with Cloudflare's defaults where the configuration gives none (10 messages, 3 retries).
+pub(crate) fn consumers_json(consumers: &[target::QueueConsumer]) -> String {
+    let items: Vec<String> = consumers
+        .iter()
+        .map(|c| {
+            format!(
+                "{}:{{\"consumer\":{},\"maxBatchSize\":{},\"maxRetries\":{},\"deadLetterQueue\":{}}}",
+                json_string(&c.queue),
+                json_string(&c.consumer),
+                c.max_batch_size.unwrap_or(10),
+                c.max_retries.unwrap_or(3),
+                c.dead_letter_queue.as_deref().map(json_string).unwrap_or_else(|| "null".to_string())
+            )
+        })
+        .collect();
+    format!("{{{}}}", items.join(","))
 }
 
 /// The module name of the site's entry (`entry.js` imports the built main module from under `worker/`).
@@ -227,6 +251,8 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     let crons = format!("[{}]", plan.crons.iter().map(|c| json_string(c)).collect::<Vec<_>>().join(","));
     let mut admin_bindings =
         format!("    (name = \"TOKEN\", text = {}),\n    (name = \"FRONT\", service = \"front\"),\n    (name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\")),\n    (name = \"CRONS\", json = {}),\n", q(&plan.token), q(&crons));
+    let consumer_names = format!("[{}]", plan.consumers.iter().map(|c| json_string(&c.consumer)).collect::<Vec<_>>().join(","));
+    admin_bindings.push_str(&format!("    (name = \"CONSUMERS\", json = {}),\n", q(&consumer_names)));
     // The Worker's version (Cloudflare's version metadata in production): one value for the run. The Gate names it in
     // what a response is cached under, and the cache stand-in is this run's own, so one deploy is what a run stands for
     site_bindings.push_str(&format!("    (name = {}, json = {}),\n", q(hermet_syntax::WORKER_VERSION_BINDING), q("{\"id\":\"hermet-dev\"}")));
@@ -282,6 +308,20 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
             q(name),
             q(rules)
         ));
+    }
+    // Queues: one Worker holds every queue of the mode. A binding that sends is workerd's own queue binding, served by
+    // that Worker (the props say which queue); the Worker delivers to the site through an entrypoint of entry.js
+    if !plan.queues.is_empty() || !plan.consumers.is_empty() {
+        services.push_str(&format!(
+            "    (name = \"queues\", worker = ({},\n      bindings = [(name = \"SITE\", service = (name = \"site\", entrypoint = \"HermetDevQueue\")), (name = \"CONSUMERS\", json = {})])),\n",
+            stand_in("queue.js"),
+            q(&consumers_json(&plan.consumers))
+        ));
+        admin_bindings.push_str("    (name = \"QUEUES\", service = (name = \"queues\", props = (json = \"{\\\"admin\\\":true}\"))),\n");
+    }
+    for (name, queue) in &plan.queues {
+        let props = format!("{{\"queue\":{}}}", json_string(queue));
+        site_bindings.push_str(&format!("    (name = {}, queue = (name = \"queues\", props = (json = {}))),\n", q(name), q(&props)));
     }
     let extensions = if extension_modules.is_empty() { String::new() } else { format!("  extensions = [(modules = [\n{extension_modules}  ])],\n") };
     for (name, rules) in &plan.email {
@@ -367,10 +407,10 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
             return Ok(Some(format!("mode {mode} sets public-file options ({}) that hermet dev does not follow yet", extra.join(", "))));
         }
     }
-    // A local secret named like a D1, KV, R2, email or Rate Limiting binding would give the Worker two bindings of one name
-    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).collect();
+    // A local secret named like a D1, KV, R2, email, Rate Limiting or queue binding would give the Worker two bindings of one name
+    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).chain(me.queue_producers().into_iter().map(|(name, _)| name)).collect();
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
-        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email or Rate Limiting binding of mode {mode}; give the local value another name")));
+        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email, Rate Limiting or queue binding of mode {mode}; give the local value another name")));
     }
     // The binding Hermet adds to every Worker (its version): a local value of that name would take its place
     if local_names.contains(&hermet_syntax::WORKER_VERSION_BINDING) {
@@ -559,7 +599,7 @@ pub(crate) fn path_segment(key: &str) -> String {
 /// `hermet dev` that is running for the mode, through its admin door (`admin.json` says where it is). Nothing here
 /// reaches Cloudflare, and no Cloudflare token is read.
 fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
-    let usage = "usage: hermet dev d1 <BINDING> \"<SQL>\" | --file <file> [--mode <name>] [--dir <site folder>]\n       hermet dev r2 <BINDING> get <key> | put <key> --path <file> [--content-type <type>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | put <key> --path <file> [--ttl <seconds>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]";
+    let usage = "usage: hermet dev d1 <BINDING> \"<SQL>\" | --file <file> [--mode <name>] [--dir <site folder>]\n       hermet dev r2 <BINDING> get <key> | put <key> --path <file> [--content-type <type>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | put <key> --path <file> [--ttl <seconds>] | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]\n       hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]\n       hermet dev queue <CONSUMER> '<JSON>' [--mode <name>] [--dir <site folder>]";
     // Options, then the words. After a lone `--` every argument is a word, so SQL or a value may start with `--`
     let (mut ttl, mut prefix, mut cron, mut from_file, mut sql_file, mut content_type, mut options, mut words) = (None, None, None, None, None, None, Vec::new(), Vec::new());
     let mut it = Args::new(args);
@@ -595,6 +635,15 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     if kind == "cron" && !words.is_empty() {
         return Err("usage: hermet dev cron [--cron \"<expression>\"] [--mode <name>] [--dir <site folder>]".to_string());
     }
+    if kind == "queue" {
+        let queue_usage = "usage: hermet dev queue <CONSUMER> '<JSON>' [--mode <name>] [--dir <site folder>]";
+        let [_, message] = words[..] else {
+            return Err(queue_usage.to_string());
+        };
+        if Json::parse(message).is_none() {
+            return Err(format!("dev queue: the message is not JSON: {message}\n{queue_usage}"));
+        }
+    }
     let binding = if kind == "cron" { "" } else { *words.first().ok_or(usage)? };
     // An option that the words do not take is refused, not passed over
     if ttl.is_some() && !(kind == "kv" && words.get(1) == Some(&"put")) {
@@ -623,6 +672,8 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     // What to send
     let (method, path, body) = match (kind, words.get(1..).unwrap_or_default()) {
         ("cron", _) => ("POST", "/cron".to_string(), Some(cron.clone().unwrap_or_default())),
+        // The message is JSON already (checked above): it goes in as it was typed
+        ("queue", [message]) => ("POST", "/queue".to_string(), Some(format!("{{\"consumer\":{},\"body\":{message}}}", json_string(binding)))),
         // One statement as a word, or a file of statements (--file): one of the two
         ("d1", [sql]) if sql_file.is_none() => ("POST", format!("/d1/{binding}/query"), Some(format!("[{{\"sql\":{}}}]", json_string(sql)))),
         ("d1", []) if sql_file.is_some() => ("POST", format!("/d1/{binding}/file"), Some(String::new())),
@@ -669,7 +720,7 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
     // Ten minutes for what carries a file (an SQL file, an object, a value from a file): it can be large. Fifteen for
     // the scheduled job, which answers when it has ended. One minute for the rest (a statement, a key, a list)
     let carries_file = sql_file.is_some() || from_file.is_some() || (kind == "r2" && matches!(words.get(1), Some(&"get")));
-    let client = reqwest::blocking::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).timeout(if kind == "cron" { CRON_WAIT } else if carries_file { LONG_WAIT } else { SHORT_WAIT }).build().map_err(|e| format!("failed to set up the HTTP client: {e}"))?;
+    let client = reqwest::blocking::Client::builder().no_proxy().connect_timeout(Duration::from_secs(5)).timeout(if kind == "cron" || kind == "queue" { CRON_WAIT } else if carries_file { LONG_WAIT } else { SHORT_WAIT }).build().map_err(|e| format!("failed to set up the HTTP client: {e}"))?;
     let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
     let mut request = client.request(method.clone(), format!("http://127.0.0.1:{port}{path}")).header("x-hermet-dev-token", token);
     if let Some(kind_of) = &content_type {
@@ -711,7 +762,22 @@ fn store(kind: &str, args: &[String]) -> Result<ExitCode, String> {
                 other => fail(format!("the scheduled handler ended with {other} (cron {})", field("cron"))),
             }
         }
-        ("cron", 400) => fail(text.trim().to_string()),
+        ("cron", 400) | ("queue", 400) => fail(text.trim().to_string()),
+        // The message was put in and is finished: handled, or given up on after the consumer's retries
+        ("queue", 200) => {
+            let json = Json::parse(&text);
+            let field = |name: &str| json.as_ref().and_then(|j| j.get(name)).and_then(Json::str).unwrap_or("?").to_string();
+            let deliveries = json.as_ref().and_then(|j| j.get("deliveries")).and_then(Json::number).map(|n| n as u64).unwrap_or(0);
+            let times = if deliveries == 1 { "1 delivery".to_string() } else { format!("{deliveries} deliveries") };
+            match field("end").as_str() {
+                "done" => {
+                    println!("Done: {binding} finished the message ({times}; queue {}, message {})", field("queue"), field("id"));
+                    Ok(ExitCode::SUCCESS)
+                }
+                "dropped" => fail(format!("{binding} did not finish the message in {times}: dropped, the consumer has no dead letter queue (queue {}, message {}). Each try and its reason are in the output of hermet dev", field("queue"), field("id"))),
+                other => fail(format!("{binding} did not finish the message in {times}: moved to the {other} (queue {}, message {}). Each try and its reason are in the output of hermet dev", field("queue"), field("id"))),
+            }
+        }
         ("d1", 404) | ("kv", 404) if method != reqwest::Method::GET || kind == "d1" => fail(format!("mode {mode} has no {} binding named {binding}", if kind == "d1" { "D1" } else { "KV" })),
         ("r2", 404) if text.trim() == "not found" => fail(format!("mode {mode} has no R2 binding named {binding}")),
         ("r2", 404) => fail("no such key".to_string()),
@@ -772,7 +838,7 @@ impl Drop for AdminFile {
 }
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
-    if let Some((kind @ ("d1" | "kv" | "r2" | "cron"), rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
+    if let Some((kind @ ("d1" | "kv" | "r2" | "cron" | "queue"), rest)) = args.split_first().map(|(a, rest)| (a.as_str(), rest)) {
         return store(kind, rest);
     }
     // Take out this command's own flags before deploy::common rejects them as unknown
@@ -1112,6 +1178,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     let (d1_names, kv_names, r2_names) = (bound(&me, "d1_databases"), bound(&me, "kv_namespaces"), bound(&me, "r2_buckets"));
     let email = email_bound(&me);
     let ratelimit = ratelimit_bound(&me);
+    let (queues, consumers) = (me.queue_producers(), me.queue_consumers());
 
     let bin = match workerd::binary() {
         Ok(bin) => bin,
@@ -1217,8 +1284,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         }
         None => None,
     };
-    let files: [(&str, String); 9] =
-        [("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
+    let files: [(&str, String); 10] =
+        [("queue.js", QUEUE_JS.to_string()), ("ratelimit.js", RATELIMIT_JS.to_string()), ("email.js", EMAIL_JS.to_string()), ("email_message.js", EMAIL_MESSAGE_JS.to_string()), ("entry.js", ENTRY_JS.replace("__MAIN__", &format!("./worker/{main_module}"))), ("front.js", FRONT_JS.to_string()), ("d1.js", D1_JS.to_string()), ("kv.js", KV_JS.to_string()), ("r2.js", R2_JS.to_string()), ("admin.js", ADMIN_JS.to_string())];
     for (name, content) in &files {
         fs::write(folder.join(name), content).map_err(io(format!("cannot write {}", folder.join(name).display())))?;
     }
@@ -1241,6 +1308,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         redirects: redirects_text.clone().unwrap_or_default(),
         hosts: site.hosts.clone(),
         crons: crons.clone(),
+        queues: queues.clone(),
+        consumers: consumers.clone(),
     };
     write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
     // For hermet dev d1, kv, r2 and cron: where this run's admin door is. One left by a run that was killed is
@@ -1317,6 +1386,15 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     }
     for (binding, _) in &ratelimit {
         println!("  Rate Limiting {binding}: counted exactly here, in memory; Cloudflare counts approximately, and more calls than the limit can pass there");
+    }
+    for (binding, queue) in &queues {
+        println!("  Queue {binding}: local ({queue}), kept in memory");
+    }
+    for consumer in &consumers {
+        println!(
+            "  Consumer {}: receives from {} here, without waiting (a batch starts at once, a retry is delivered again at once). Put a message in by hand with: hermet dev queue {} '<JSON>'",
+            consumer.consumer, consumer.queue, consumer.consumer
+        );
     }
     if !local.is_empty() {
         println!("  {VARS_FILE}: {}", local.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "));
@@ -1503,6 +1581,11 @@ mod tests {
             redirects: "/old /new 301\n".to_string(),
             hosts: vec!["dev.example.test".to_string()],
             crons: vec!["0 0 1 1 *".to_string()],
+            queues: vec![("JOBS".to_string(), "my-\"jobs".to_string())],
+            consumers: vec![
+                target::QueueConsumer { consumer: "NOTIFY".to_string(), queue: "my-\"jobs".to_string(), max_batch_size: Some(5), max_batch_timeout: Some(30), max_retries: Some(2), dead_letter_queue: Some("my-dead".to_string()) },
+                target::QueueConsumer { consumer: "GIVEN_UP".to_string(), queue: "my-dead".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None },
+            ],
         }
     }
 
@@ -1585,6 +1668,16 @@ mod tests {
         assert!(text.contains("(name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\"))"));
         assert!(text.contains("(name = \"CRONS\", json = \"[\\\"0 0 1 1 *\\\"]\")"));
         assert_eq!(text.matches("HermetDevCron").count(), 1);
+        // Queues: one Worker holds them. It alone reaches the entrypoint that hands a batch to the site, and knows each
+        // consumer's settings (Cloudflare's defaults where the configuration gives none); the site's binding that sends
+        // is workerd's queue binding with the queue's name as props; the admin door knows the consumers' names and
+        // reaches the Worker as the one that may put a message in (hermet dev queue)
+        assert!(text.contains("(name = \"queues\", worker = (modules = [(name = \"queue.js\", esModule = embed \"queue.js\")]"), "{text}");
+        assert!(text.contains("bindings = [(name = \"SITE\", service = (name = \"site\", entrypoint = \"HermetDevQueue\")), (name = \"CONSUMERS\", json = \"{\\\"my-\\\\\\\"jobs\\\":{\\\"consumer\\\":\\\"NOTIFY\\\",\\\"maxBatchSize\\\":5,\\\"maxRetries\\\":2,\\\"deadLetterQueue\\\":\\\"my-dead\\\"},\\\"my-dead\\\":{\\\"consumer\\\":\\\"GIVEN_UP\\\",\\\"maxBatchSize\\\":10,\\\"maxRetries\\\":3,\\\"deadLetterQueue\\\":null}}\")]"), "{text}");
+        assert_eq!(text.matches("HermetDevQueue").count(), 1);
+        assert!(text.contains("(name = \"JOBS\", queue = (name = \"queues\", props = (json = \"{\\\"queue\\\":\\\"my-\\\\\\\"jobs\\\"}\")))"), "{text}");
+        assert!(text.contains("(name = \"CONSUMERS\", json = \"[\\\"NOTIFY\\\",\\\"GIVEN_UP\\\"]\")"), "{text}");
+        assert!(text.contains("(name = \"QUEUES\", service = (name = \"queues\", props = (json = \"{\\\"admin\\\":true}\")))"), "{text}");
         assert!(text.contains("(name = \"public\", disk = (path = \"/site/.hermet/public\", writable = false, allowDotfiles = true))"));
         // The token and the admin's databases are not among the site's bindings
         let site = text.split("const site :Workerd.Worker").nth(1).unwrap();
@@ -1593,8 +1686,15 @@ mod tests {
 
     #[test]
     fn configuration_without_public_files_or_storage() {
-        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), public: None, ..plan() }).unwrap();
+        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), public: None, queues: Vec::new(), consumers: Vec::new(), ..plan() }).unwrap();
         assert!(!text.contains("extensions") && !text.contains("\"mail\""));
+        // No queue: no Worker for them, and the admin door has no consumer to put a message for
+        assert!(!text.contains("queue.js") && !text.contains("QUEUES") && !text.contains("HermetDevQueue") && text.contains("(name = \"CONSUMERS\", json = \"[]\")"), "{text}");
+        // A site that only receives has the Worker and no binding; one that only sends has the binding, and its messages are kept
+        let receives = config(&Plan { queues: Vec::new(), ..plan() }).unwrap();
+        assert!(receives.contains("queue.js") && !receives.contains("queue = (name = \"queues\""), "{receives}");
+        let sends = config(&Plan { consumers: Vec::new(), ..plan() }).unwrap();
+        assert!(sends.contains("queue.js") && sends.contains("(name = \"JOBS\", queue = (name = \"queues\"") && sends.contains("(name = \"CONSUMERS\", json = \"{}\")"), "{sends}");
         assert!(!text.contains("name = \"public\"") && !text.contains("PUBLIC") && text.contains("(name = \"FILES\", json = \"{}\")"));
         assert!(!text.contains("d1-") && !text.contains("kv-"));
         assert!(config(&Plan { modules: vec!["data.bin".to_string()], ..plan() }).unwrap_err().contains("data.bin"));
@@ -1621,6 +1721,10 @@ mod tests {
         // R2 is served (2026-11-29); a local secret named like the bucket's binding still stops it
         assert_eq!(said(resolved(WORKER, r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#, ""), &[]), None);
         assert!(said(resolved(WORKER, r#","r2_buckets":[{"binding":"FILES","bucket_name":"f"}]"#, ""), &["FILES"]).unwrap().contains(".dev.vars sets FILES"));
+        // A queue binding is served; a local secret named like it stops the start. A consumer's name is not a binding
+        let queues = r#","queues":{"producers":[{"binding":"JOBS","queue":"q"}],"consumers":[{"consumer":"NOTIFY","queue":"q"}]}"#;
+        assert_eq!(said(resolved(WORKER, queues, ""), &["NOTIFY"]), None);
+        assert!(said(resolved(WORKER, queues, ""), &["JOBS"]).unwrap().contains(".dev.vars sets JOBS, which is the name of a D1, KV, R2, email, Rate Limiting or queue binding"));
         // The name of the binding Hermet adds (the Worker's version) is not for a local value either
         assert!(said(resolved(WORKER, "", ""), &["HERMET_WORKER_VERSION"]).unwrap().contains(".dev.vars sets HERMET_WORKER_VERSION, which is the name of Hermet's own binding"));
         // Static generation is served (2026-11-29): its pages are public files
@@ -1653,6 +1757,13 @@ mod tests {
         assert!(run("cron", &["now"]).starts_with("usage: hermet dev cron"));
         assert!(run("cron", &["--ttl", "600"]).contains("--ttl goes with kv put only"));
         assert!(run("d1", &["DB", "SELECT 1", "--cron", "* * * * *"]).contains("unknown argument: --cron"));
+        // queue takes the consumer's name and one message, which is JSON
+        assert!(run("queue", &[]).starts_with("usage: hermet dev queue <CONSUMER> '<JSON>'"));
+        assert!(run("queue", &["NOTIFY"]).starts_with("usage: hermet dev queue"));
+        assert!(run("queue", &["NOTIFY", "{}", "{}"]).starts_with("usage: hermet dev queue"));
+        assert!(run("queue", &["NOTIFY", "{post_id: 7}"]).starts_with("dev queue: the message is not JSON: {post_id: 7}\nusage: hermet dev queue"));
+        assert!(run("queue", &["NOTIFY", "{}", "--ttl", "600"]).contains("--ttl goes with kv put only"));
+        assert!(run("queue", &["NOTIFY", "{}", "--cron", "* * * * *"]).contains("unknown argument: --cron"));
         assert!(run("kv", &["SESSIONS", "get", "k", "--path", "Cargo.toml"]).contains("--path goes with kv put only"));
         assert!(run("kv", &["SESSIONS", "put", "k", "v", "--path", "Cargo.toml"]).starts_with("usage:"));
         assert!(run("kv", &["SESSIONS", "put", ".", "--path", "no-such-file"]).contains("cannot be a key"));
