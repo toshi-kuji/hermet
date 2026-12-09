@@ -45,7 +45,7 @@ node tests/session-ttl.cjs                 # shortening the configured TTL also 
 
 The tests that read or write D1 or KV directly (`head`, `sold-out`, `islands`, `relogin`, `session-race`, `session-ttl`) go through `tests/store.cjs`: against a local URL it calls `hermet dev d1 DB "<SQL>"` and `hermet dev kv SESSIONS …` on the running `hermet dev` (run the tests in this folder with `hermet` on `PATH`).
 
-Pass a deployed URL as an argument to run the same tests against production. There, `tests/store.cjs` reaches the production D1 and KV with `npx --yes wrangler@4.162.0 … --remote` (the shop has no `package.json`; the version is pinned in that file), which needs Node.js and a Cloudflare API token.
+Pass a deployed URL as an argument to run the same tests against production. There, `tests/store.cjs` reaches the production D1 and KV with `npx --yes wrangler@4.172.1 … --remote` (the shop has no `package.json`; the version is pinned in that file), which needs Node.js and a Cloudflare API token.
 
 For the differences between a local run and production (caching, purge, compression), see "Local vs. production" in the repository README.
 

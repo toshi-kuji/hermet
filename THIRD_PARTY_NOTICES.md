@@ -9,7 +9,7 @@ are not listed here: Cargo fetches them, with their own licenses, and none of th
 - License: MIT OR Apache-2.0 (used here under the MIT license below)
 - Used: `hermet dev` runs a site on workerd without Wrangler, with stand-ins of its own for what Wrangler's local mode
   provides: public files (`crates/hermet-cli/src/dev/front.js`), D1 (`d1.js`), KV (`kv.js`) and R2 (`r2.js`). They were
-  written to answer as Wrangler 4.162.0 does: the rules for `_redirects`, `_headers` and the file for a URL follow its
+  written to answer as Wrangler 4.172.1 does: the rules for `_redirects`, `_headers` and the file for a URL follow its
   asset worker, the limits and the words of the refusals of KV and R2 follow Miniflare's, and the answers Wrangler gave
   are recorded for comparison (`crates/hermet-cli/tests/front`, `r2`, `d1`, `kv`). `hermet deploy` names and types
   public files as Wrangler does (`crates/hermet-cli/src/assets.rs`), and the splitting of `_headers` rules past the
@@ -48,7 +48,7 @@ DEALINGS IN THE SOFTWARE.
 - [github.com/broofa/mime](https://github.com/broofa/mime)
 - License: MIT
 - Used: the table of file extensions and their types (`crates/hermet-cli/src/mime_table.rs`), generated from the table
-  of mime 4.0.7 as bundled in Wrangler 4.162.0, so that a public file gets the same type as with Wrangler.
+  of mime 4.0.7 as bundled in Wrangler 4.172.1, so that a public file gets the same type as with Wrangler.
 
 ```
 MIT License

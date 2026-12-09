@@ -66,6 +66,11 @@ export default {
     await step("get many, a key named __proto__", async () => JSON.stringify([...(await kv.get(["__proto__", "a"]))]));
     await step("getWithMetadata many with an empty value", async () => JSON.stringify([...(await kv.getWithMetadata(["empty", "meta"]))]));
     await step("getWithMetadata many as json, the JSON null", async () => JSON.stringify([...(await kv.getWithMetadata(["json-null", "meta"], "json"))]));
+    await put("the JSON null, no metadata given", "json-null-bare", "null");
+    await put("the JSON null, with the metadata null", "json-null-meta-null", "null", { metadata: null });
+    await step("getWithMetadata many as json, the JSON null with metadata, without, with the metadata null, and a key that is not there", async () => JSON.stringify([...(await kv.getWithMetadata(["json-null", "json-null-bare", "json-null-meta-null", "json", "missing"], "json"))]));
+    await step("get one, the JSON null without metadata", async () => JSON.stringify(await kv.getWithMetadata("json-null-bare", "json")));
+    await step("get one, the JSON null with the metadata null", async () => JSON.stringify(await kv.getWithMetadata("json-null-meta-null", "json")));
     await step("getWithMetadata many, a key named __proto__", async () => JSON.stringify([...(await kv.getWithMetadata(["__proto__", "meta"]))]));
     await step("get one, the JSON null", async () => JSON.stringify(await kv.getWithMetadata("json-null", "json")));
     await step("get 101 keys", async () => JSON.stringify([...(await kv.get(Array.from({ length: 101 }, (_, i) => `k${i}`)))].length));

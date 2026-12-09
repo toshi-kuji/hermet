@@ -11,7 +11,7 @@
 //!   executable; nothing of npm or Node.js is run), checked against the SHA-256 written here before anything is unpacked,
 //!   then unpacked with the system's `tar`. The request carries nothing about the site or the user.
 //!
-//! The SHA-256 values were taken on 2026-11-29 from the registry's files. The Linux x86-64 executable is the one the
+//! The SHA-256 values were taken on 2026-12-09 from the registry's files. The Linux x86-64 executable is the one the
 //! stand-ins were run on; the other four packages are pinned by hash and were not run.
 
 use std::{
@@ -20,22 +20,22 @@ use std::{
     time::Duration,
 };
 
-/// The pinned version (the one Wrangler 4.162.0, the version Hermet is compared with, ships)
-pub(crate) const VERSION: &str = "1.20261113.1";
+/// The pinned version (the one Wrangler 4.172.1, the version Hermet is compared with, ships)
+pub(crate) const VERSION: &str = "1.20261207.1";
 
 /// What `workerd --version` prints for [`VERSION`]
-const VERSION_LINE: &str = "workerd 2026-11-13";
+const VERSION_LINE: &str = "workerd 2026-12-07";
 
 /// The environment variable that names an executable to use instead of the pinned download
 pub(crate) const BIN_ENV: &str = "HERMET_WORKERD_BIN";
 
 /// (OS, CPU) as `std::env::consts` names them, the package's platform name, and the SHA-256 of its `.tgz`
 const PACKAGES: [(&str, &str, &str, &str); 5] = [
-    ("linux", "x86_64", "linux-64", "754d8e9f3e21e0bae048ed8dc2f9fe3f3ea25326ac7d8ab24436319812502f19"),
-    ("linux", "aarch64", "linux-arm64", "4abc6ce84f874005b8fb33017b238f90adbc43093ee65879a8f454e31a53aedc"),
-    ("macos", "x86_64", "darwin-64", "0a2f5f7e9c3768c1c86b6ad2cba7828d93322e6a0c9d21e51c997ee7680809ba"),
-    ("macos", "aarch64", "darwin-arm64", "b4e484a973092dd6c2d7ebb3642fd2e84a1fa258e8e52c0d3e2c02c26831f541"),
-    ("windows", "x86_64", "windows-64", "2787c56d7fe091639b7ffe5dcef341158ce42cbda1aa3b7b7b2d78a755f87305"),
+    ("linux", "x86_64", "linux-64", "f8757b44df8774328af48781fa5a3e151ba3ccb29182ec0cc9a463ee6a185ede"),
+    ("linux", "aarch64", "linux-arm64", "a9493082cb23213c18937fa43d68737b9b53e48b191ba6e4a00b0d0364be2858"),
+    ("macos", "x86_64", "darwin-64", "f5ce3266c428b1af0f2f6ecef73d65ad307f985855896aae20c1d1fae09528a3"),
+    ("macos", "aarch64", "darwin-arm64", "5fc7c89d275f6a82f48511e82b32af8db2005a2a2633d19a3711d4b4b4c8fadf"),
+    ("windows", "x86_64", "windows-64", "ba1d0b978e1ecf3b33c1ffa87bf747c77b78a175f7d95731dc0a0c63f1c2111b"),
 ];
 
 /// The package for an OS and CPU: (platform name, SHA-256 of the `.tgz`)
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn url_names_the_pinned_version() {
-        assert_eq!(package_url("linux-64"), "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261113.1.tgz");
+        assert_eq!(package_url("linux-64"), "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261207.1.tgz");
     }
 
     /// The version line follows from the version number (`1.YYYYMMDD.N`)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # The front of hermet dev (src/dev/front.js: _redirects, the file for a URL, _headers) against the answers Wrangler
-# 4.162.0 gave for the same public files (pub/), URL by URL (urls.txt) and for GET, HEAD and POST (2026-11-29).
+# 4.172.1 gave for the same public files (pub/), URL by URL (urls.txt) and for GET, HEAD and POST (2026-12-09).
 #   bash run.sh            compares front.js, run by workerd alone, with expected.txt; exit 1 on any difference
 #   bash run.sh record     writes expected.txt from wrangler dev (WRANGLER names its executable); only for a new Wrangler
 # workerd is the one hermet dev downloaded (the newest under the cache folder), or HERMET_WORKERD_BIN.
@@ -39,4 +39,4 @@ hosts="$(host "localhost:$port") $(host "127.0.0.1:$port") $(host "[::1]:$port")
 curl -s -H "Host: other.example.test" "http://127.0.0.1:$port/docs/b.txt" | grep -q -- "--allow-host other.example.test" || { echo "front.js: the 403 does not say how to allow the host"; exit 1; }
 echo "front.js: a request for another host name gets 403; this machine's names and the one allowed are answered"
 answers $port > "$work/got.txt" || exit 1
-if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "front.js: $(wc -l < expected.txt) answers, all as Wrangler 4.162.0 gave them"; else echo "front.js differs from the recorded answers (< recorded, > front.js):"; head -40 "$work/diff"; tail -5 "$work/log"; exit 1; fi
+if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "front.js: $(wc -l < expected.txt) answers, all as Wrangler 4.172.1 gave them"; else echo "front.js differs from the recorded answers (< recorded, > front.js):"; head -40 "$work/diff"; tail -5 "$work/log"; exit 1; fi

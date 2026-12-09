@@ -1,5 +1,5 @@
 #!/bin/bash
-# hermet dev's R2 stand-in (src/dev/r2.js) against what Wrangler 4.162.0's local R2 gave for the same calls
+# hermet dev's R2 stand-in (src/dev/r2.js) against what Wrangler 4.172.1's local R2 gave for the same calls
 # (worker.js: puts, heads, gets with ranges and conditions, lists, deletes; values of 0 bytes, exactly 1 MiB, 2.5 MiB).
 #   bash run.sh            runs worker.js by workerd alone on r2.js and compares with expected.txt; exit 1 on a difference
 #   bash run.sh record     writes expected.txt from wrangler dev (WRANGLER names its executable); only for a new Wrangler
@@ -27,4 +27,4 @@ mkdir "$work/state" && cp worker.js config.capnp "$work/" && cp ../../src/dev/r2
 (cd "$work" && exec "$bin" serve config.capnp >"$work/log" 2>&1) &
 pid=$!
 for i in $(seq 30); do curl -s -m 60 -o "$work/got.txt" -f "http://127.0.0.1:8794/run" && break; sleep 0.5; done
-if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "r2.js: $(wc -l < expected.txt) answers, all as Wrangler 4.162.0's local R2 gave them"; else echo "r2.js differs from the recorded answers (< recorded, > r2.js):"; head -60 "$work/diff" | cut -c1-400; tail -5 "$work/log"; exit 1; fi
+if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "r2.js: $(wc -l < expected.txt) answers, all as Wrangler 4.172.1's local R2 gave them"; else echo "r2.js differs from the recorded answers (< recorded, > r2.js):"; head -60 "$work/diff" | cut -c1-400; tail -5 "$work/log"; exit 1; fi

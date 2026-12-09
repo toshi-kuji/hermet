@@ -212,7 +212,7 @@ pub struct HeaderBlock {
 }
 
 /// Splits `_headers` into rules using the same rules as Wrangler (2026-11-23. Checked against Wrangler 4.162.0's parseHeaders and
-/// miniflare's asset-worker). Cleanup (removing the previous run's rules) uses the same splitting.
+/// miniflare's asset-worker; 4.172.1's parseHeaders reads the same way, 2026-12-09). Cleanup (removing the previous run's rules) uses the same splitting.
 /// - Lines are read with surrounding whitespace removed (indentation does not matter). Empty lines, `#` lines, and lines over 2,000 characters are skipped
 /// - A line starting with `/` or `something://` is a URL. If the URL is invalid, the lines up to the next URL are not used
 /// - A line containing `:` is `name: value` (not used if the name has whitespace or the name or value is empty). `! name` is a removal line

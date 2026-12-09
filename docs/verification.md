@@ -98,7 +98,7 @@ Not run: a host name that has a DNS record of its own (the token of the check co
 
 ### Why 100
 
-`_headers` can have up to 100 rules. This is the Cloudflare Static Assets limit, and Wrangler 4.162.0 has the same value (`MAX_HEADER_RULES = 100`). Beyond it, it warns and ignores the remaining rules. A local `wrangler dev` was confirmed to use rules up to the 101st and to ignore them from the 102nd.
+`_headers` can have up to 100 rules. This is the Cloudflare Static Assets limit, and Wrangler 4.172.1 has the same value (the default of `maxRules` in its `parseHeaders`). Beyond it, it warns and ignores the remaining rules. A local `wrangler dev` was confirmed to use rules up to the 101st and to ignore them from the 102nd.
 
 Static generation writes one rule per page, so a site hits this limit at around 100 pages. So, only when there are more than 100 rules, the rules of pages in the same parent folder that add the same headers are merged into one rule `/parent-folder/:p/` (since 2026-11-23). `:p` matches exactly one segment that contains no `/`. With 100 rules or fewer, nothing is merged (the served responses do not change at all).
 
