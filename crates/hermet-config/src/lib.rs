@@ -472,8 +472,9 @@ pub mod triggers {
     /// the queue's consumer. `triggers::queue_detached("my-site-jobs")`.
     ///
     /// A deploy attaches the Worker to the queues of `triggers::queue(…)` and removes it from the queues named here,
-    /// and from no other: a consumer that `cloudflare.rs` does not name is left as it is, whoever attached it. So to
-    /// stop receiving from a queue, put this in the place of its `triggers::queue(…)`, deploy, and take the line
+    /// and from no other: a consumer that `cloudflare.rs` does not name is never removed, whoever attached it, and
+    /// a queue the Worker receives from that is named in neither way stops the deploy before anything is sent. So
+    /// to stop receiving from a queue, put this in the place of its `triggers::queue(…)`, deploy, and take the line
     /// out again whenever you like: when the Worker is not that queue's consumer, or the queue is gone, it does nothing.
     pub fn queue_detached(queue: impl Into<String>) -> Trigger {
         Trigger(Kind::Detached(queue.into(), Vec::new()))
@@ -862,7 +863,7 @@ impl Worker {
     /// `triggers::queue(NOTIFY).name("my-site-jobs")` for a queue the Worker receives from. The list replaces the one set
     /// before. A deploy makes the Worker's cron triggers this list (none, when it is empty or not set). It attaches the
     /// Worker to the queues of `triggers::queue(…)` and removes it from those of `triggers::queue_detached(…)`; a
-    /// consumer on a queue the list does not name is left as it is.
+    /// queue the Worker receives from that the list does not name stops the deploy.
     pub fn triggers(mut self, triggers: impl IntoIterator<Item = triggers::Trigger>) -> Self {
         (self.crons, self.consumers, self.detached, self.trigger_misuse) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for trigger in triggers {
@@ -1794,7 +1795,7 @@ impl Resolved {
         }
         // Wrangler's `[queues]`, with two keys of Hermet's: `consumer` in a consumer, the site's name for it, and
         // `detached`, the queues a deploy removes the Worker from (written only when there are any). Left out when
-        // the Worker has none of the three; a deploy then makes no call about queues
+        // the Worker has none of the three
         if !producers.is_empty() || !self.worker.consumers.is_empty() || !self.worker.detached.is_empty() {
             let consumers = self.worker.consumers.iter().map(|c| {
                 let mut item = vec![("consumer", text(c.consumer)), ("queue", text(c.queue.as_deref().unwrap_or_default()))];

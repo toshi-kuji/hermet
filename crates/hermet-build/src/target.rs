@@ -511,7 +511,7 @@ impl Resolved {
     }
 
     /// The queues a deploy removes the Worker from as their consumer (`triggers::queue_detached`). Nothing else is
-    /// ever removed: a consumer on a queue the configuration does not name is not this list's.
+    /// ever removed: a consumer on a queue the configuration does not name stops the deploy instead.
     pub fn queue_detached(&self) -> Vec<String> {
         let list = lookup(&self.table, &["queues", "detached"]).and_then(|v| v.as_array());
         list.into_iter().flatten().filter_map(|item| item.as_str()).map(str::to_string).collect()

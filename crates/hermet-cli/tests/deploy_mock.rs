@@ -18,8 +18,9 @@
 //! Queues (`queue_consumers_against_a_mock_api`, examples/queue): the account's queues are read before anything is sent; a
 //! missing queue, or one another consumer has, stops the deploy there; the declared consumers are attached or updated
 //! after the Worker is sent; the Worker is removed from a queue only where `triggers::queue_detached` names it, before
-//! the Worker is sent, and a consumer `cloudflare.rs` does not name is left as it is. A mode that names no queue makes
-//! no call about queues (`a_mode_without_queues_makes_no_queue_call`).
+//! the Worker is sent; a queue the Worker receives from that `cloudflare.rs` does not name stops the deploy before
+//! anything is sent, and nothing is removed. A mode that names no queue is checked the same way
+//! (`a_mode_without_queues_is_checked_too`).
 #![cfg(unix)]
 
 use std::{
@@ -385,9 +386,9 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     assert!(ok, "{out}");
     assert!(out.contains("Target: plain (mode default)"), "{out}");
     let routes = mock.routes();
-    assert_eq!(routes[..3], ["PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
-    // A mode that names no queue makes no call about queues, and nothing is said about them
-    assert!(!routes.iter().any(|r| r.contains("/queues")), "{routes:?}");
+    // The account's queues are read first, also for a mode that names none: a queue the Worker still receives from
+    // is looked for. With none, nothing is said about queues
+    assert_eq!(routes[..4], ["GET /queues?page=1&per_page=100", "PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
     assert!(!out.contains("queue"), "nothing is said about queues: {out}");
     assert!(!routes.iter().any(|r| r.contains("assets")), "the public file API is not called: {routes:?}");
     assert!(!routes.iter().any(|r| r.contains("/domains")), "without Worker::domains the domains API is not called: {routes:?}");
@@ -418,7 +419,7 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     // The mock API splits the files into 2 batches if there are 2 or more, 1 batch if there is one
     let files = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().matches("\"hash\":").count();
     assert!(files >= 1, "{routes:?}");
-    assert!(session == 0 && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "session -> upload per batch -> Worker: {routes:?}");
+    assert!(session == 1 && routes[0].starts_with("GET /queues?") && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "session -> upload per batch -> Worker: {routes:?}");
     // Uploads authenticate with the JWT from the session; everything else uses the account token
     for r in mock.log.lock().unwrap().iter() {
         let want = if r.route().starts_with("POST /workers/assets/upload") { UPLOAD_JWT } else { TOKEN };
@@ -798,11 +799,24 @@ fn queue_consumers_against_a_mock_api() {
     assert!(!routes.iter().any(|r| r.starts_with("DELETE ")), "{routes:?}");
 
     // 2. The Worker is the consumer of both already (as the list of queues names it, `script`; and as the consumers API
-    // does, `script_name`): they are updated in place. It is also the consumer of a queue the mode does not name,
-    // attached by someone else (the dashboard, another tool) or by an earlier deploy: that one is not removed. Who
-    // attached it cannot be told from the Worker's name, so it is left as it is and the result names it (review of #237)
+    // does, `script_name`), and also of a queue the mode does not name, attached by someone else (the dashboard,
+    // another tool) or by an earlier deploy. Who attached it cannot be told from the Worker's name, so it is not
+    // removed (review of #237); and the new Worker would go on receiving from a queue it may have no consumer for, so
+    // the deploy stops before anything is sent and asks which of the two lines is meant
     const ATTACHED: &str = r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[{"consumer_id":"c-jobs","script":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[{"consumer_id":"c-dead","script_name":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-old","queue_name":"hermet-queue-old","consumers":[{"consumer_id":"c-old","script":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-other","queue_name":"someone-elses","consumers":[{"consumer_id":"c-other","script":"other-worker","type":"worker"}]}]"#;
+    const UPDATED: &str = r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[{"consumer_id":"c-jobs","script":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[{"consumer_id":"c-dead","script_name":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-old","queue_name":"hermet-queue-old","consumers":[]},{"queue_id":"q-other","queue_name":"someone-elses","consumers":[{"consumer_id":"c-other","script":"other-worker","type":"worker"}]}]"#;
     let mock = Mock::start_queues(ATTACHED);
+    let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("Failed: queues (the Worker hermet-queue-local is the consumer of a queue, which this mode does not name: hermet-queue-old. Say which is meant in cloudflare.rs: triggers::queue(…).name(\"hermet-queue-old\") to go on receiving from it, or triggers::queue_detached(\"hermet-queue-old\") to have this deploy remove the Worker from it."),
+        "{out}"
+    );
+    assert!(out.contains("Nothing was written to Cloudflare") && !out.contains("someone-elses"), "{out}");
+    assert_eq!(mock.routes(), [read.clone()], "nothing is removed and nothing is sent");
+
+    // 2a. With every queue it receives from named, the two consumers are updated in place
+    let mock = Mock::start_queues(UPDATED);
     let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
     assert!(ok, "{out}");
     let routes = steps(&mock);
@@ -812,8 +826,7 @@ fn queue_consumers_against_a_mock_api() {
         "{routes:?}"
     );
     assert_eq!(mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#);
-    assert!(!mock.routes().iter().any(|r| r.starts_with("DELETE ")), "a consumer cloudflare.rs does not name is not removed: {:?}", mock.routes());
-    assert!(out.contains("  queue consumers left as they are: this Worker is also the consumer of hermet-queue-old, which this mode does not name."), "{out}");
+    assert!(!mock.routes().iter().any(|r| r.starts_with("DELETE ")), "{:?}", mock.routes());
     assert!(!out.contains("queue consumers removed") && !out.contains("someone-elses"), "{out}");
 
     // 2b. The mode declares that queue as detached: the Worker is removed from it, and from no other, after the
@@ -838,19 +851,19 @@ fn queue_consumers_against_a_mock_api() {
     );
     assert_eq!(all.iter().filter(|r| r.starts_with("DELETE ")).count(), 1, "{all:?}");
     assert!(out.contains("  queue consumers removed (triggers::queue_detached): hermet-queue-old\n"), "{out}");
-    assert!(!out.contains("left as they are") && !out.contains("nothing to remove"), "{out}");
+    assert!(!out.contains("nothing to remove"), "{out}");
 
     // 2c. The line may stay: a queue declared as detached on which the Worker is not the consumer (it was removed
     // already, another Worker has it, or the queue is gone) changes nothing, and the result says the line can go.
     // Another Worker's consumer is never removed
     fs::write(site.join("cloudflare.rs"), detaching("hermet-queue-old someone-elses hermet-queue-gone")).unwrap();
-    let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[{"consumer_id":"c-jobs","script":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[{"consumer_id":"c-dead","script_name":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-old","queue_name":"hermet-queue-old","consumers":[]},{"queue_id":"q-other","queue_name":"someone-elses","consumers":[{"consumer_id":"c-other","script":"other-worker","type":"worker"}]}]"#);
+    let mock = Mock::start_queues(UPDATED);
     let (ok, out) = deploy(&site, local, &mock);
     assert!(ok, "{out}");
     assert!(!mock.routes().iter().any(|r| r.starts_with("DELETE ")), "{:?}", mock.routes());
     assert!(out.contains("  triggers::queue_detached: nothing to remove from hermet-queue-old, someone-elses, hermet-queue-gone (this Worker is not its consumer); the line can go\n"), "{out}");
     fs::write(site.join("cloudflare.rs"), &config).unwrap();
-    let (ok, out) = deploy(&site, local, &Mock::start_queues(ATTACHED));
+    let (ok, out) = deploy(&site, local, &Mock::start_queues(UPDATED));
     assert!(ok, "the sample's own configuration is built again for the cases below: {out}");
 
     // 3. A queue the mode names is not in the account (here the dead letter queue): nothing is written
@@ -894,11 +907,11 @@ fn queue_consumers_against_a_mock_api() {
     let _ = fs::remove_dir_all(&site);
 }
 
-/// A site that names no queue makes no call about queues, whatever its Worker is attached to (a consumer added in the
-/// dashboard, or left from an earlier configuration): nothing is read and nothing is removed. The same site with a
-/// queue declared as detached is removed from that queue and from no other; there the queues must be readable.
+/// A site that names no queue is checked too: the account's queues are read, and a queue its Worker is still the
+/// consumer of (added in the dashboard, or left from an earlier configuration) stops the deploy before anything is
+/// sent. Nothing is removed. Declared as detached, the Worker is removed from that queue and from no other.
 #[test]
-fn a_mode_without_queues_makes_no_queue_call() {
+fn a_mode_without_queues_is_checked_too() {
     if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
         eprintln!("runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
         return;
@@ -911,33 +924,50 @@ fn a_mode_without_queues_makes_no_queue_call() {
     let site = base.join("plain-site");
     plain(&site);
     let script = "/workers/scripts/plain-site";
+    let read = "GET /queues?page=1&per_page=100";
     const QUEUES: &str = r#"[{"queue_id":"q-1","queue_name":"jobs","consumers":[{"consumer_id":"c-1","script":"plain-site","type":"worker"}]},{"queue_id":"q-2","queue_name":"other","consumers":[{"consumer_id":"c-2","script":"other-worker","type":"worker"}]},{"queue_id":"q-3","queue_name":"kept","consumers":[{"consumer_id":"c-3","script":"plain-site","type":"worker"}]}]"#;
 
-    // The Worker is the consumer of two queues, and cloudflare.rs names none: no queue call, nothing removed
-    for queues in [QUEUES, "refused"] {
-        let mock = Mock::start_queues(queues);
-        let (ok, out) = deploy(&site, None, &mock);
-        assert!(ok, "{out}");
-        let routes = mock.routes();
-        assert_eq!(routes[..3], [format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{routes:?}");
-        assert!(!routes.iter().any(|r| r.contains("/queues")), "{routes:?}");
-        assert!(!out.contains("queue"), "{out}");
-    }
+    // The Worker is the consumer of two queues, and cloudflare.rs names none: the deploy stops and names both
+    let mock = Mock::start_queues(QUEUES);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("Failed: queues (the Worker plain-site is the consumer of queues, which this mode does not name: jobs, kept. Say which is meant in cloudflare.rs: triggers::queue(…).name(\"jobs\") to go on receiving from it, or triggers::queue_detached(\"jobs\") to have this deploy remove the Worker from it (one line for each queue)."),
+        "{out}"
+    );
+    assert!(out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), [read]);
 
-    // One of them is declared as detached: the Worker is removed from it before the Worker is sent. The other queue
-    // it is the consumer of is left, and named; another Worker's consumer is not touched
+    // The queues cannot be read (a token that may not): a mode that names none is deployed as before, and the result
+    // says that the check was not made
+    let mock = Mock::start_queues("refused");
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(ok, "{out}");
+    let routes = mock.routes();
+    assert_eq!(routes[..4], [read, &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
+    assert!(out.contains("  queues: the account's queues could not be read (HTTP 403: Authentication error") && out.contains("This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at\n"), "{out}");
+
+    // One of the two is declared as detached and the other is not named: still stopped, for the other one
     let config = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
     let date = ".compatibility_date(";
     assert_eq!(config.matches(date).count(), 1);
-    fs::write(site.join("cloudflare.rs"), config.replace(date, ".triggers([triggers::queue_detached(\"jobs\")]).compatibility_date(")).unwrap();
+    let detaching = |queues: &str| config.replace(date, &format!(".triggers([{}]).compatibility_date(", queues.split(' ').map(|q| format!("triggers::queue_detached({q:?})")).collect::<Vec<_>>().join(", ")));
+    fs::write(site.join("cloudflare.rs"), detaching("jobs")).unwrap();
+    let mock = Mock::start_queues(QUEUES);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok && out.contains("is the consumer of a queue, which this mode does not name: kept.") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), [read]);
+
+    // Both are declared as detached: the Worker is removed from them before it is sent; another Worker's consumer
+    // is not touched
+    fs::write(site.join("cloudflare.rs"), detaching("jobs kept")).unwrap();
     let mock = Mock::start_queues(QUEUES);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     let routes = mock.routes();
-    assert_eq!(routes[..5], ["GET /queues?page=1&per_page=100", "DELETE /queues/q-1/consumers/c-1", &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
-    assert_eq!(routes.iter().filter(|r| r.starts_with("DELETE ")).count(), 1, "{routes:?}");
-    assert!(out.contains("  queue consumers removed (triggers::queue_detached): jobs\n"), "{out}");
-    assert!(out.contains("  queue consumers left as they are: this Worker is also the consumer of kept, which this mode does not name."), "{out}");
+    assert_eq!(routes[..6], [read, "DELETE /queues/q-1/consumers/c-1", "DELETE /queues/q-3/consumers/c-3", &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
+    assert_eq!(routes.iter().filter(|r| r.starts_with("DELETE ")).count(), 2, "{routes:?}");
+    assert!(out.contains("  queue consumers removed (triggers::queue_detached): jobs, kept\n"), "{out}");
 
     // A mode that names a queue needs the list: when it cannot be read, nothing is written
     let mock = Mock::start_queues("refused");

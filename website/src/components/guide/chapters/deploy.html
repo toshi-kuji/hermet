@@ -34,7 +34,7 @@ hermet<span class="w"> </span>deploy<span class="w">                  </span><sp
 <li>Runs the same checks as <code>hermet check --deploy</code>. If it finds a problem, it stops before writing anything to Cloudflare</li>
 <li>Builds (a site with static generation also renders its pages here)</li>
 <li>Checks the public files (<code>.hermet/public</code>)</li>
-<li>For a mode that names a queue: reads the account's queues. If a queue the mode sends to or receives from is not there, or a queue it receives from has another consumer, it stops before writing anything</li>
+<li>Reads the account's queues. If a queue the mode sends to or receives from is not there, a queue it receives from has another consumer, or the Worker is the consumer of a queue the mode does not name, it stops before writing anything</li>
 <li>Uploads the static files (only those that Cloudflare does not have yet)</li>
 <li>Removes the Worker from the queues the mode declares as detached (<code>triggers::queue_detached</code>), and from no other</li>
 <li>Uploads the Worker</li>

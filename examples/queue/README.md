@@ -87,10 +87,13 @@ hermet deploy
 
 The deploy attaches the Worker to both queues with the declared settings. If one of the queues is not in the account,
 or already has another Worker as its consumer, it stops before it writes anything. It removes the Worker from a queue
-only where `cloudflare.rs` names the queue with `triggers::queue_detached(…)`.
+only where `cloudflare.rs` names the queue with `triggers::queue_detached(…)`, and it stops in the same way when the
+Worker is the consumer of a queue the file does not name.
 
-Not deployed as a demo, and its deploy has not been run against Cloudflare from this repository: the steps of
-`hermet deploy` for queues are checked against a mock of the API (`crates/hermet-cli/tests/deploy_mock.rs`).
+Not deployed as a demo. The deploy and the flow of `tests/local.py` (a job that is done after one delivery, one that
+is delivered 3 times and then given up through the dead letter queue) were run against Cloudflare by hand on
+2026-12-09; CI checks the steps of `hermet deploy` for queues against a mock of the API
+(`crates/hermet-cli/tests/deploy_mock.rs`).
 
 The brake needs nothing set up at Cloudflare: its namespace (`"1003"` in `cloudflare.rs`) is a number of the site's
 choosing. If the account already uses that number for another binding, change it, or the two share their counts.
