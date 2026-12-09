@@ -15,7 +15,7 @@ hermet-syntax = { version = "=0.10.0", path = "../hermet-syntax" }
 hermet-config = { version = "=0.10.0", path = "../hermet-config" }
 toml = "1.2"
 # Normalize form_redirects origins with the same URL parser as at runtime (hermet's url) (2026-11-20). Runs only at build time
-url = "2"
+url = "2.5.9"
 # Experiment (2026-11-21): bundle the site's Client Island JS into one external JS file (follow-up to V9 in the plan; reduces the
 # JS the browser fetches from the network on a first view that needs JS). Not the default. It is currently an experimental feature used in production by the shop; official support will be decided once another site has a concrete need (plan 9.2). Only when enabled,
 # oxc's syntax and semantic checks are used to check both the original Client Islands and the bundle as ES Modules. Runs only at build time
