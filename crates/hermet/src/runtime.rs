@@ -692,6 +692,11 @@ impl Deps {
     ///
     /// The queue is the workers-rs type as it is: `send(&message)` takes a value that is `serde::Serialize` and sends
     /// it as JSON, which is what the consumer's argument is read from; `send_batch` sends several at once.
+    /// JSON is the one form `App::consumer` reads and `hermet dev` delivers as Cloudflare does. `send_raw` and
+    /// `send_raw_batch` with `QueueContentType::V8` send values JSON cannot carry, and are outside that: a consumer
+    /// reads the body through `JSON.stringify`, so a `Uint8Array` arrives as an object of indexes and a `Map` or a
+    /// `Set` as `{}`, a `BigInt` is not read at all (the message is retried), and `hermet dev` refuses a v8 message
+    /// when it is sent.
     ///
     /// Here, on `WebhookDeps`, on `CronDeps` and on `QueueDeps` only. `GetDeps` (pages, Server Islands, `Api::get`) has
     /// no `queue`, for the reason it has no `email`: a cached page is rendered once and served many times, and a GET
@@ -1135,16 +1140,28 @@ type ConsumerFn = std::rc::Rc<dyn Fn(&str, QueueDeps) -> Boxed<std::result::Resu
 
 struct Registered {
     consumer: crate::Consumer,
-    /// The handler's type: tells the manifest being built again (the same handler) from a second handler for one consumer
-    handler: std::any::TypeId,
+    /// The handler: its type as a function pointer, and its address. A handler is a function and holds no state of
+    /// an `App` (`App::consumer` takes nothing else), so the same one registered by another `App` is the same handler
+    handler: (std::any::TypeId, usize),
     call: ConsumerFn,
 }
 
+/// Every consumer the `App`s of this Worker registered, and which of them each `App` holds.
+struct Consumers {
+    /// One entry per consumer and handler, whichever `App` registered it first
+    entries: Vec<Registered>,
+    /// The consumers of an `App`, as indexes into `entries`. `App::consumers` names one of these sets (its index
+    /// plus one). An `App` built again with the same consumers gets the set it had: a site builds its manifest on
+    /// every request, and neither list grows with the requests
+    sets: Vec<Vec<usize>>,
+}
+
 thread_local! {
-    /// The consumers `App::consumer` registered in this Worker. They are kept here and not in the `App`: a field of
-    /// `App` is built and dropped in every Worker, and a site without queues would carry that code (140 bytes of Wasm
-    /// when measured, 2026-12-09). Kept here, a site that never calls `App::consumer` has nothing of it.
-    static CONSUMERS: std::cell::RefCell<Vec<Registered>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The consumers are kept here, and an `App` holds the number of its own set (`App::consumers`), which is all
+    /// `hermet::queue` looks into: an `App` that registered no consumer has none, whatever other `App`s of the
+    /// Worker registered. They are not a list inside the `App` because such a field is built and dropped in every
+    /// Worker, and a site without queues would carry that code (140 bytes of Wasm when measured, 2026-12-09).
+    static CONSUMERS: std::cell::RefCell<Consumers> = const { std::cell::RefCell::new(Consumers { entries: Vec::new(), sets: Vec::new() }) };
 }
 
 /// The batch the site's `#[event(queue)]` receives and hands to `hermet::queue`.
@@ -1162,8 +1179,8 @@ pub type QueueBatch = MessageBatch<JsValue>;
 /// consumer must be safe to run twice for one message.
 pub async fn queue(app: App, batch: QueueBatch, env: Env, ctx: Context) -> Result<()> {
     let name = batch.queue();
-    // `app` was built just before this call (`hermet::queue(manifest::app(), …)`), which registered the consumers
-    let Some((consumer, handle)) = CONSUMERS.with(|all| all.borrow().iter().find(|c| c.consumer.queue() == name).map(|c| (c.consumer, c.call.clone()))) else {
+    // Only the consumers of the `App` given here: another `App` of this Worker may have registered others
+    let Some((consumer, _, handle)) = app.consumer_of(&name) else {
         console_error!("queue {name}: the manifest has no App::consumer for this queue; every message of the batch is retried");
         batch.retry_all();
         return Ok(());
@@ -3366,6 +3383,10 @@ pub struct App {
     public_files: Vec<PublicFile>,
     webhooks: Vec<Webhook>,
     sessions: Option<std::rc::Rc<Sessions>>,
+    /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
+    /// (Where this field stands moves the Wasm of a site without queues by a few bytes either way: here it is 4
+    /// bytes under what it was before the field, at the end 4 over. Measured 2026-12-09.)
+    consumers: u32,
     login: Option<Url>,
     shared: std::rc::Rc<SharedNames>,
     shared_r2: Vec<(&'static str, &'static str)>,
@@ -3385,7 +3406,7 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new() }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), consumers: 0 }
     }
 
     /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
@@ -3582,33 +3603,50 @@ impl App {
     /// A message can be delivered more than once, also after it was handled: write the handler so that running it
     /// twice for one message does no harm (record what was done, in the same D1 `batch` as the work).
     ///
-    /// The site's `#[event(queue)]` hands the batches to `hermet::queue`. Stops at startup if two different handlers
-    /// are registered for one consumer.
-    pub fn consumer<T, F, Fut>(self, consumer: crate::Consumer, handle: F) -> Self
+    /// The handler is a function, or a closure that captures nothing (anything else does not compile): what a
+    /// consumer works with comes from `QueueDeps`.
+    ///
+    /// The site's `#[event(queue)]` hands the batches to `hermet::queue`, which calls the consumers of the `App` it is
+    /// given and no other. Stops at startup if a consumer is registered twice.
+    pub fn consumer<T, Fut>(mut self, consumer: crate::Consumer, handle: fn(T, QueueDeps) -> Fut) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
-        F: Fn(T, QueueDeps) -> Fut + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
     {
-        let handler = std::any::TypeId::of::<F>();
-        let call: ConsumerFn = std::rc::Rc::new(move |text: &str, deps| match serde_json::from_str::<T>(text) {
-            Ok(job) => Box::pin(handle(job, deps)) as Boxed<std::result::Result<(), Retry>>,
-            Err(e) => {
-                // serde's message can quote a value of the message: only where it stopped goes to the log
-                let why = format!("the message does not fit the consumer's type ({:?} at column {} of its JSON)", e.classify(), e.column());
-                Box::pin(async move { Err(Retry(why)) })
-            }
-        });
-        CONSUMERS.with(|all| {
+        // The handler is a function pointer, so it carries nothing of this `App`: one entry serves every `App` that
+        // registers it. (A closure that captures would be a different handler in each `App`; it does not compile here.)
+        // The pointer's type is part of what names it: two functions of different types never share an entry
+        let handler = (std::any::TypeId::of::<fn(T, QueueDeps) -> Fut>(), handle as usize);
+        self.consumers = CONSUMERS.with(|all| {
             let mut all = all.borrow_mut();
-            match all.iter_mut().find(|c| c.consumer.name() == consumer.name()) {
-                // The manifest is built again (a site builds it on every request): the same handler takes its own place
-                Some(known) => {
-                    assert!(known.handler == handler, "App::consumer: two handlers are registered for the consumer {}", consumer.name());
-                    known.call = call;
+            let mut set = match self.consumers {
+                0 => Vec::new(),
+                id => all.sets[id as usize - 1].clone(),
+            };
+            assert!(!set.iter().any(|&i| all.entries[i].consumer.name() == consumer.name()), "App::consumer: the consumer {} is registered twice", consumer.name());
+            let same = |e: &Registered| e.handler == handler && e.consumer.name() == consumer.name() && e.consumer.queue() == consumer.queue();
+            let entry = match all.entries.iter().position(same) {
+                Some(entry) => entry,
+                None => {
+                    let call: ConsumerFn = std::rc::Rc::new(move |text: &str, deps| match serde_json::from_str::<T>(text) {
+                        Ok(job) => Box::pin(handle(job, deps)) as Boxed<std::result::Result<(), Retry>>,
+                        Err(e) => {
+                            // serde's message can quote a value of the message: only where it stopped goes to the log
+                            let why = format!("the message does not fit the consumer's type ({:?} at column {} of its JSON)", e.classify(), e.column());
+                            Box::pin(async move { Err(Retry(why)) })
+                        }
+                    });
+                    all.entries.push(Registered { consumer, handler, call });
+                    all.entries.len() - 1
                 }
-                None => all.push(Registered { consumer, handler, call }),
-            }
+            };
+            set.push(entry);
+            let known = all.sets.iter().position(|s| *s == set);
+            let at = known.unwrap_or_else(|| {
+                all.sets.push(set);
+                all.sets.len() - 1
+            });
+            at as u32 + 1
         });
         self
     }
@@ -3836,6 +3874,15 @@ impl App {
         check_route("Webhook", &webhook.pattern, self.post_routes(), self.generated.fixed_files);
         self.webhooks.push(webhook);
         self
+    }
+
+    /// The consumer this `App` registered for a queue: the consumer's name, what names its handler, and the handler.
+    fn consumer_of(&self, queue: &str) -> Option<(crate::Consumer, (std::any::TypeId, usize), ConsumerFn)> {
+        let set = self.consumers.checked_sub(1)? as usize;
+        CONSUMERS.with(|all| {
+            let all = all.borrow();
+            all.sets[set].iter().map(|&i| &all.entries[i]).find(|e| e.consumer.queue() == queue).map(|e| (e.consumer, e.handler, e.call.clone()))
+        })
     }
 
     /// Paths of entry points that answer POST (forms, POST APIs, webhooks). Only one per shape.
@@ -5428,6 +5475,80 @@ mod tests {
             .message(|code| crate::LoginMessage::new("Your code", code.digits().to_string()))
             .member(login_member)
             .then("/account")
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Job {}
+    async fn first_handler(_job: Job, _deps: QueueDeps) -> std::result::Result<(), Retry> {
+        Ok(())
+    }
+    async fn second_handler(_job: Job, _deps: QueueDeps) -> std::result::Result<(), Retry> {
+        Ok(())
+    }
+    const NOTIFY: crate::Consumer = crate::Consumer::of("NOTIFY", "site-jobs");
+    const GIVEN_UP: crate::Consumer = crate::Consumer::of("GIVEN_UP", "site-dead");
+    fn handler_of<T: 'static, Fut: 'static>(handle: fn(T, QueueDeps) -> Fut) -> (std::any::TypeId, usize) {
+        (std::any::TypeId::of::<fn(T, QueueDeps) -> Fut>(), handle as usize)
+    }
+    fn registry_sizes() -> (usize, usize) {
+        CONSUMERS.with(|all| (all.borrow().entries.len(), all.borrow().sets.len()))
+    }
+
+    /// The consumers `hermet::queue` calls are the ones of the `App` it is given (review of #237): an `App` built
+    /// later on the same thread does not get what an earlier one registered.
+    #[test]
+    fn an_app_has_only_the_consumers_it_registered() {
+        let with = App::new(&GENERATED).consumer(NOTIFY, first_handler);
+        let found = with.consumer_of("site-jobs").map(|(consumer, handler, _)| (consumer.name(), handler));
+        assert_eq!(found, Some(("NOTIFY", handler_of(first_handler))));
+        assert!(with.consumer_of("site-dead").is_none());
+
+        // An App without consumers, built after one that has them
+        let without = App::new(&GENERATED);
+        assert!(without.consumer_of("site-jobs").is_none());
+
+        // An App with a consumer of another queue does not get the first App's queue, nor the first one this one's
+        let other = App::new(&GENERATED).consumer(GIVEN_UP, second_handler);
+        assert!(other.consumer_of("site-jobs").is_none());
+        assert_eq!(other.consumer_of("site-dead").map(|(consumer, ..)| consumer.name()), Some("GIVEN_UP"));
+        assert!(with.consumer_of("site-dead").is_none());
+
+        // The same consumer with another handler in another App: each App calls its own
+        let replaced = App::new(&GENERATED).consumer(NOTIFY, second_handler);
+        assert_eq!(replaced.consumer_of("site-jobs").map(|(_, handler, _)| handler), Some(handler_of(second_handler)));
+        assert_eq!(with.consumer_of("site-jobs").map(|(_, handler, _)| handler), Some(handler_of(first_handler)));
+
+        // Both consumers in one App, in either order
+        let both = App::new(&GENERATED).consumer(GIVEN_UP, second_handler).consumer(NOTIFY, first_handler);
+        assert_eq!(both.consumer_of("site-jobs").map(|(_, handler, _)| handler), Some(handler_of(first_handler)));
+        assert_eq!(both.consumer_of("site-dead").map(|(_, handler, _)| handler), Some(handler_of(second_handler)));
+    }
+
+    /// A site builds its manifest on every request: building the same one again adds nothing to what is kept.
+    #[test]
+    fn building_the_same_manifest_again_keeps_nothing_more() {
+        let build = || App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer(GIVEN_UP, second_handler);
+        let first = build();
+        let sizes = registry_sizes();
+        assert_eq!(sizes, (2, 2));
+        for _ in 0..100 {
+            let again = build();
+            assert_eq!(again.consumers, first.consumers);
+        }
+        assert_eq!(registry_sizes(), sizes);
+    }
+
+    #[test]
+    #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
+    fn a_consumer_registered_twice_in_one_app_stops_it() {
+        let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer(NOTIFY, second_handler);
+    }
+
+    /// The same handler twice is the same mistake: the second line of the manifest does nothing
+    #[test]
+    #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
+    fn the_same_handler_twice_for_one_consumer_stops_it_too() {
+        let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer(NOTIFY, first_handler);
     }
 
     /// The login flow is a set of routes: its two pages (GET) and the form behind each (POST), at the pages' paths.

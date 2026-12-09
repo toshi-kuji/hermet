@@ -360,7 +360,7 @@ fn diagnose(me: &Resolved) -> Vec<Diagnostic> {
             _ => out.push(mine(w("deploy.unsupported_key", key, format!("hermet deploy does not support {key} yet. Ignoring it silently would produce a Worker that differs from {}, so the deploy stops", crate::CONFIG_RS)))),
         }
     }
-    for (table, allowed) in [("triggers", &["crons"][..]), ("queues", &["producers", "consumers"][..]), ("build", &["command"][..]), ("assets", &ASSETS_SUPPORTED[..])] {
+    for (table, allowed) in [("triggers", &["crons"][..]), ("queues", &["producers", "consumers", "detached"][..]), ("build", &["command"][..]), ("assets", &ASSETS_SUPPORTED[..])] {
         if let Some(t) = me.table.get(table).and_then(|v| v.as_table()) {
             for key in t.keys().filter(|k| !allowed.contains(&k.as_str())) {
                 out.push(mine(w("deploy.unsupported_key", format!("{table}.{key}"), format!("hermet deploy does not support {table}.{key} yet"))));
@@ -508,6 +508,13 @@ impl Resolved {
                 dead_letter_queue: text(t, "dead_letter_queue"),
             })
             .collect()
+    }
+
+    /// The queues a deploy removes the Worker from as their consumer (`triggers::queue_detached`). Nothing else is
+    /// ever removed: a consumer on a queue the configuration does not name is not this list's.
+    pub fn queue_detached(&self) -> Vec<String> {
+        let list = lookup(&self.table, &["queues", "detached"]).and_then(|v| v.as_array());
+        list.into_iter().flatten().filter_map(|item| item.as_str()).map(str::to_string).collect()
     }
 
     /// The queues the Worker sends to (`bindings::queue`): the binding's name and the queue's.
@@ -809,8 +816,14 @@ id = "kv-alice"
         assert!(code.contains("pub const r#JOBS: ::hermet::Queue = ::hermet::Queue::binding(\"JOBS\");"), "{code}");
         assert!(code.contains("pub const r#NOTIFY: ::hermet::Consumer = ::hermet::Consumer::of(\"NOTIFY\", \"my-site-jobs\");"), "{code}");
         assert!(code.contains("pub const r#DEAD: ::hermet::Consumer = ::hermet::Consumer::of(\"DEAD\", \"my-site-jobs-dead\");"), "{code}");
+        // The queues a deploy removes the Worker from: read by the deploy alone (not in the upload, no constant)
+        assert!(me.queue_detached().is_empty());
+        let d = with("[queues]\ndetached = [\"old-jobs\", \"older-jobs\"]");
+        assert_eq!(codes(&d), [] as [&str; 0]);
+        assert_eq!(resolved(&d).queue_detached(), ["old-jobs", "older-jobs"]);
+        assert!(!resolved(&d).upload_metadata("index.js", None).contains("old-jobs") && !crate::bindings_code(&resolved(&d)).contains("old"));
         // A site without queues: no consumer, and a key of [queues] Hermet does not know stops the deploy
-        assert!(resolved(BASE).queue_consumers().is_empty() && resolved(BASE).queue_producers().is_empty());
+        assert!(resolved(BASE).queue_consumers().is_empty() && resolved(BASE).queue_producers().is_empty() && resolved(BASE).queue_detached().is_empty());
         assert_eq!(codes(&with("[queues]\nother = 1")), ["deploy.unsupported_key"]);
     }
 

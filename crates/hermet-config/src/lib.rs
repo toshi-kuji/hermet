@@ -442,6 +442,8 @@ pub mod triggers {
         /// The schedule, and the queue settings written on it by mistake
         Scheduled(String, Vec<&'static str>),
         Queue(QueueTrigger),
+        /// A queue the Worker stops receiving from, and the queue settings written on it by mistake
+        Detached(String, Vec<&'static str>),
     }
     /// A queue the Worker receives from, with the settings of its consumer.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -466,11 +468,21 @@ pub mod triggers {
     pub fn queue(consumer: crate::Consumer) -> Trigger {
         Trigger(Kind::Queue(QueueTrigger { consumer: consumer.name(), queue: None, max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None }))
     }
+    /// A queue the Worker no longer receives from, by its name at Cloudflare: the next deploy removes this Worker as
+    /// the queue's consumer. `triggers::queue_detached("my-site-jobs")`.
+    ///
+    /// A deploy attaches the Worker to the queues of `triggers::queue(…)` and removes it from the queues named here,
+    /// and from no other: a consumer that `cloudflare.rs` does not name is left as it is, whoever attached it. So to
+    /// stop receiving from a queue, put this in the place of its `triggers::queue(…)`, deploy, and take the line
+    /// out again whenever you like: when the Worker is not that queue's consumer, or the queue is gone, it does nothing.
+    pub fn queue_detached(queue: impl Into<String>) -> Trigger {
+        Trigger(Kind::Detached(queue.into(), Vec::new()))
+    }
     impl Trigger {
         fn queue_setting(mut self, setting: &'static str, set: impl FnOnce(&mut QueueTrigger)) -> Self {
             match &mut self.0 {
                 Kind::Queue(q) => set(q),
-                Kind::Scheduled(_, misplaced) => misplaced.push(setting),
+                Kind::Scheduled(_, misplaced) | Kind::Detached(_, misplaced) => misplaced.push(setting),
             }
             self
         }
@@ -794,6 +806,8 @@ pub struct Worker {
     crons: Vec<String>,
     /// The queues the Worker receives from (`triggers::queue`)
     consumers: Vec<triggers::QueueTrigger>,
+    /// The queues the Worker stops receiving from (`triggers::queue_detached`)
+    detached: Vec<String>,
     /// A queue setting written on a trigger that is not a queue, in words
     trigger_misuse: Vec<String>,
     domains: Vec<String>,
@@ -815,6 +829,7 @@ impl Worker {
             storage: Vec::new(),
             crons: Vec::new(),
             consumers: Vec::new(),
+            detached: Vec::new(),
             trigger_misuse: Vec::new(),
             domains: Vec::new(),
             workers_dev: None,
@@ -845,10 +860,11 @@ impl Worker {
     }
     /// What starts the Worker other than a request: `.triggers([triggers::scheduled("0 * * * *")])`, and
     /// `triggers::queue(NOTIFY).name("my-site-jobs")` for a queue the Worker receives from. The list replaces the one set
-    /// before, and a deploy makes the Worker's cron triggers and the queues it is the consumer of this list (none, when
-    /// it is empty or not set).
+    /// before. A deploy makes the Worker's cron triggers this list (none, when it is empty or not set). It attaches the
+    /// Worker to the queues of `triggers::queue(…)` and removes it from those of `triggers::queue_detached(…)`; a
+    /// consumer on a queue the list does not name is left as it is.
     pub fn triggers(mut self, triggers: impl IntoIterator<Item = triggers::Trigger>) -> Self {
-        (self.crons, self.consumers, self.trigger_misuse) = (Vec::new(), Vec::new(), Vec::new());
+        (self.crons, self.consumers, self.detached, self.trigger_misuse) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for trigger in triggers {
             match trigger.0 {
                 triggers::Kind::Scheduled(schedule, misplaced) => {
@@ -858,6 +874,12 @@ impl Worker {
                     self.crons.push(schedule);
                 }
                 triggers::Kind::Queue(queue) => self.consumers.push(queue),
+                triggers::Kind::Detached(queue, misplaced) => {
+                    if let Some(setting) = misplaced.first() {
+                        self.trigger_misuse.push(format!("triggers::queue_detached({queue:?}) has .{setting}(…), which is a setting of triggers::queue(…)"));
+                    }
+                    self.detached.push(queue);
+                }
             }
         }
         self
@@ -1215,6 +1237,41 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         }
         if let Some(before) = worker.consumers[..i].iter().find(|before| before.queue == c.queue) {
             return Err(ConfigError::Invalid(format!("the consumers {} and {} name the same queue ({}). A Worker receives from a queue once", before.consumer, c.consumer, c.queue.as_deref().unwrap_or_default())));
+        }
+    }
+    // A ring of dead letter queues among the consumers declared here: the dead letter queue of one is the queue of
+    // the next, and the last one's is the queue of the first. Each queue has one consumer (checked above), so there
+    // is one path to follow from each consumer, and it is at most as long as the list
+    for start in &worker.consumers {
+        let mut path = vec![start];
+        while let Some(next) = path.last().and_then(|c| c.dead_letter_queue.as_deref()).and_then(|dlq| worker.consumers.iter().find(|c| c.queue.as_deref() == Some(dlq))) {
+            if next.consumer == start.consumer {
+                let names = path.iter().map(|c| c.consumer).collect::<Vec<_>>().join(", ");
+                let queues = path.iter().chain(std::iter::once(&start)).map(|c| c.queue.as_deref().unwrap_or_default()).collect::<Vec<_>>().join(" → ");
+                return Err(ConfigError::Invalid(format!("the dead letter queues of the consumers {names} form a ring ({queues}): a message that failed its last retry in each of them would be delivered again without end. Name another queue")));
+            }
+            if path.iter().any(|c| c.consumer == next.consumer) || path.len() >= worker.consumers.len() {
+                break; // a ring further on, which the pass that starts inside it reports
+            }
+            path.push(next);
+        }
+    }
+    // The queues the Worker stops receiving from
+    for (i, queue) in worker.detached.iter().enumerate() {
+        if queue.trim().is_empty() {
+            return Err(ConfigError::Invalid("the queue of triggers::queue_detached(…) is empty".to_string()));
+        }
+        if is_placeholder(queue) {
+            return Err(ConfigError::Placeholder(format!("the queue of triggers::queue_detached(\"{queue}\") is still a placeholder (<…>)")));
+        }
+        if queue.trim() != queue {
+            return Err(ConfigError::Invalid(format!("the queue of triggers::queue_detached({queue:?}) starts or ends with whitespace")));
+        }
+        if worker.detached[..i].contains(queue) {
+            return Err(ConfigError::Invalid(format!("triggers::queue_detached({queue:?}) is written twice")));
+        }
+        if let Some(c) = worker.consumers.iter().find(|c| c.queue.as_deref() == Some(queue.as_str())) {
+            return Err(ConfigError::Invalid(format!("the queue {queue} is both received from (the consumer {}) and detached (triggers::queue_detached). Keep one of the two", c.consumer)));
         }
     }
     // The two ways to restrict where an email binding sends are a choice: one address, or a list
@@ -1735,9 +1792,10 @@ impl Resolved {
                 top.push((key, Json::Arr(list)));
             }
         }
-        // Wrangler's `[queues]`, with one key of Hermet's in a consumer: `consumer`, the site's name for it. Left out
-        // when the Worker has neither kind; a deploy then makes the Worker the consumer of no queue
-        if !producers.is_empty() || !self.worker.consumers.is_empty() {
+        // Wrangler's `[queues]`, with two keys of Hermet's: `consumer` in a consumer, the site's name for it, and
+        // `detached`, the queues a deploy removes the Worker from (written only when there are any). Left out when
+        // the Worker has none of the three; a deploy then makes no call about queues
+        if !producers.is_empty() || !self.worker.consumers.is_empty() || !self.worker.detached.is_empty() {
             let consumers = self.worker.consumers.iter().map(|c| {
                 let mut item = vec![("consumer", text(c.consumer)), ("queue", text(c.queue.as_deref().unwrap_or_default()))];
                 for (key, value) in [("max_batch_size", c.max_batch_size), ("max_batch_timeout", c.max_batch_timeout), ("max_retries", c.max_retries)] {
@@ -1750,7 +1808,11 @@ impl Resolved {
                 }
                 obj(item)
             }).collect();
-            top.push(("queues", obj(vec![("producers", Json::Arr(producers)), ("consumers", Json::Arr(consumers))])));
+            let mut queues = vec![("producers", Json::Arr(producers)), ("consumers", Json::Arr(consumers))];
+            if !self.worker.detached.is_empty() {
+                queues.push(("detached", strings(&self.worker.detached)));
+            }
+            top.push(("queues", obj(queues)));
         }
         // Always written, an empty list too: the cron settings are replaced on every deploy
         top.push(("triggers", obj(vec![("crons", strings(&self.worker.crons))])));
@@ -2480,6 +2542,9 @@ mod tests {
             (vec![q().max_batch_size(101)], "max_batch_size of the consumer NOTIFY is 101. Cloudflare takes 1 to 100"),
             (vec![q().max_batch_timeout(61)], "max_batch_timeout of the consumer NOTIFY is 61 seconds. Cloudflare takes 0 to 60"),
             (vec![q().max_retries(101)], "max_retries of the consumer NOTIFY is 101. Cloudflare takes 0 to 100"),
+            (vec![q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("q")], "the dead letter queues of the consumers NOTIFY, DEAD form a ring (q → d → q): a message that failed its last retry in each of them would be delivered again without end. Name another queue"),
+            // A longer ring, entered from a consumer that is not part of it: the ring is named, not the way into it
+            (vec![triggers::queue(Consumer::named("IN")).name("in").dead_letter_queue("q"), q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("e"), triggers::queue(Consumer::named("LAST")).name("e").dead_letter_queue("q")], "the dead letter queues of the consumers NOTIFY, DEAD, LAST form a ring (q → d → e → q): a message that failed its last retry in each of them would be delivered again without end. Name another queue"),
             (vec![q(), triggers::queue(NOTIFY).name("other")], "the consumer name NOTIFY is used twice"),
             (vec![q(), triggers::queue(DEAD).name("q")], "the consumers NOTIFY and DEAD name the same queue (q). A Worker receives from a queue once"),
             (vec![triggers::queue(Consumer::named("my-queue")).name("q")], "the consumer name \"my-queue\" is not usable: a letter or _ first, then letters, digits and _"),
@@ -2489,6 +2554,9 @@ mod tests {
         for (list, want) in cases {
             assert_eq!(why(check(w().triggers(list), "2026-11-13")), want);
         }
+        // A chain that ends is not a ring: the dead letter queue of one consumer is received by another, whose own
+        // dead letter queue has no consumer here
+        assert!(check(w().triggers([q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("e")]), "2026-11-13").is_ok());
         // One name cannot be both: the site's code gets one constant for each
         assert_eq!(
             why(check(w().env(JOBS, bindings::queue().name("q")).triggers([triggers::queue(Consumer::named("JOBS")).name("q")]), "2026-11-13")),
@@ -2497,6 +2565,34 @@ mod tests {
         // A second call replaces the list, the consumers with it
         let json = check(w().triggers([q()]).triggers([triggers::scheduled("0 * * * *")]), "2026-11-13").unwrap().wrangler_json();
         assert!(!json.contains("queues") && json.contains(r#""crons":["0 * * * *"]"#), "{json}");
+    }
+
+    /// A queue the Worker stops receiving from is named: a deploy removes the Worker from that queue and no other
+    #[test]
+    fn queues_to_stop_receiving_from() {
+        const NOTIFY: Consumer = Consumer::named("NOTIFY");
+        let w = || Worker::new("w");
+        // Alone: the Worker receives from no queue any more
+        let json = check(w().triggers([triggers::queue_detached("old-jobs")]), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""queues":{"producers":[],"consumers":[],"detached":["old-jobs"]}"#), "{json}");
+        // Beside a consumer of another queue (the queue was renamed), in the order written
+        let json = check(w().triggers([triggers::queue(NOTIFY).name("jobs"), triggers::queue_detached("old-jobs"), triggers::queue_detached("older-jobs")]), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""consumers":[{"consumer":"NOTIFY","queue":"jobs"}],"detached":["old-jobs","older-jobs"]}"#), "{json}");
+        // Without one the key is not written
+        assert!(!check(w().triggers([triggers::queue(NOTIFY).name("jobs")]), "2026-11-13").unwrap().wrangler_json().contains("detached"));
+
+        let why = |list: Vec<triggers::Trigger>| check(w().triggers(list), "2026-11-13").unwrap_err().to_string();
+        assert_eq!(why(vec![triggers::queue_detached("")]), "the queue of triggers::queue_detached(…) is empty");
+        assert_eq!(why(vec![triggers::queue_detached("<queue>")]), "the queue of triggers::queue_detached(\"<queue>\") is still a placeholder (<…>)");
+        assert_eq!(why(vec![triggers::queue_detached("q ")]), "the queue of triggers::queue_detached(\"q \") starts or ends with whitespace");
+        assert_eq!(why(vec![triggers::queue_detached("q"), triggers::queue_detached("q")]), "triggers::queue_detached(\"q\") is written twice");
+        assert_eq!(
+            why(vec![triggers::queue(NOTIFY).name("q"), triggers::queue_detached("q")]),
+            "the queue q is both received from (the consumer NOTIFY) and detached (triggers::queue_detached). Keep one of the two"
+        );
+        assert_eq!(why(vec![triggers::queue_detached("q").max_retries(3)]), "triggers::queue_detached(\"q\") has .max_retries(…), which is a setting of triggers::queue(…)");
+        // A second call replaces the list, this with it
+        assert!(!check(w().triggers([triggers::queue_detached("q")]).triggers([]), "2026-11-13").unwrap().wrangler_json().contains("queues"));
     }
 
     /// Every mode declares the same consumers, each with a queue of its own choice

@@ -262,7 +262,8 @@ fn a_worker_build_writes_the_wrangler_configuration_of_its_mode() {
 }
 
 /// Queues in the file for Wrangler: the binding that sends and the consumer under Wrangler's keys, without the site's
-/// own name for the consumer (Wrangler has no such key). The build's own view keeps the name.
+/// own name for the consumer and without the queues a deploy removes the Worker from (Wrangler has neither key). The
+/// build's own view keeps both.
 #[test]
 fn the_wrangler_configuration_has_queues_under_wranglers_keys() {
     use hermet_config::{triggers, Consumer, Queue};
@@ -270,7 +271,10 @@ fn the_wrangler_configuration_has_queues_under_wranglers_keys() {
     const NOTIFY: Consumer = Consumer::named("NOTIFY");
     fn queues(_: &Ctx) -> Result<Config, ConfigError> {
         Ok(Config::new().worker(
-            Worker::new("w").compatibility_date("2026-11-13").env(JOBS, bindings::queue().name("w-jobs")).triggers([triggers::queue(NOTIFY).name("w-jobs").max_batch_size(5).max_batch_timeout(30).max_retries(2).dead_letter_queue("w-dead")]),
+            Worker::new("w").compatibility_date("2026-11-13").env(JOBS, bindings::queue().name("w-jobs")).triggers([
+                triggers::queue(NOTIFY).name("w-jobs").max_batch_size(5).max_batch_timeout(30).max_retries(2).dead_letter_queue("w-dead"),
+                triggers::queue_detached("w-old"),
+            ]),
         ))
     }
     let root = new_site("queues");
@@ -278,7 +282,8 @@ fn the_wrangler_configuration_has_queues_under_wranglers_keys() {
     let target = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap();
     let copy = copy_for_people(&root);
     assert!(copy.contains(r#""queues":{"consumers":[{"dead_letter_queue":"w-dead","max_batch_size":5,"max_batch_timeout":30,"max_retries":2,"queue":"w-jobs"}],"producers":[{"binding":"JOBS","queue":"w-jobs"}]}"#), "{copy}");
-    assert!(!copy.contains("NOTIFY"), "{copy}");
+    assert!(!copy.contains("NOTIFY") && !copy.contains("detached") && !copy.contains("w-old"), "{copy}");
+    assert_eq!(target.queue_detached(), ["w-old"]);
     let consumers = target.queue_consumers();
     assert_eq!((consumers.len(), consumers[0].consumer.as_str(), consumers[0].queue.as_str()), (1, "NOTIFY", "w-jobs"));
     assert_eq!(target.queue_producers(), [("JOBS".to_string(), "w-jobs".to_string())]);

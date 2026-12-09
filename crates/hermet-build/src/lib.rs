@@ -137,11 +137,15 @@ pub fn wrangler_config(root: &Path, env: &target::Resolved) -> Result<String, St
     if let Some(toml::Value::String(directory)) = table.get_mut("assets").and_then(|a| a.get_mut("directory")) {
         *directory = format!("{UP}{directory}");
     }
-    // A queue the site receives from carries the site's name for it (`consumer`), which the generated constants and
-    // hermet dev read. Wrangler has no such key in a consumer, so the file for Wrangler leaves it out
-    if let Some(toml::Value::Array(consumers)) = table.get_mut("queues").and_then(|q| q.get_mut("consumers")) {
-        for consumer in consumers.iter_mut().filter_map(|c| c.as_table_mut()) {
-            consumer.remove("consumer");
+    // Two keys under `queues` are Hermet's own, and Wrangler has neither, so the file for Wrangler leaves them out:
+    // the site's name for a queue it receives from (`consumer`, which the generated constants and hermet dev read),
+    // and the queues a deploy removes the Worker from (`detached`)
+    if let Some(queues) = table.get_mut("queues").and_then(|q| q.as_table_mut()) {
+        queues.remove("detached");
+        if let Some(toml::Value::Array(consumers)) = queues.get_mut("consumers") {
+            for consumer in consumers.iter_mut().filter_map(|c| c.as_table_mut()) {
+                consumer.remove("consumer");
+            }
         }
     }
     // What a rebuild depends on: the sources, the public files, and the configuration and build settings themselves

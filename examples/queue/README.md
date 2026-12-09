@@ -86,7 +86,8 @@ hermet deploy
 ```
 
 The deploy attaches the Worker to both queues with the declared settings. If one of the queues is not in the account,
-or already has another Worker as its consumer, it stops before it writes anything.
+or already has another Worker as its consumer, it stops before it writes anything. It removes the Worker from a queue
+only where `cloudflare.rs` names the queue with `triggers::queue_detached(…)`.
 
 Not deployed as a demo, and its deploy has not been run against Cloudflare from this repository: the steps of
 `hermet deploy` for queues are checked against a mock of the API (`crates/hermet-cli/tests/deploy_mock.rs`).

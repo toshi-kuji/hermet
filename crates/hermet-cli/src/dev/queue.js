@@ -164,9 +164,10 @@ export default {
       put(env, queue, format, base64(bytes), delay);
     } else if (pathname === "/batch") {
       const { messages } = await request.json();
+      // Before the sizes: size() reads a body as base64, which says nothing of a message that is refused anyway
+      if (messages.some((m) => (m.contentType ?? "v8") === "v8")) return refuse(400, `queue ${queue}: hermet dev delivers JSON, text and bytes; a message serialized with v8 is not delivered here`);
       const total = messages.reduce((sum, m) => sum + size(m.body), 0);
       const largest = Math.max(0, ...messages.map((m) => size(m.body)));
-      if (messages.some((m) => (m.contentType ?? "v8") === "v8")) return refuse(400, `queue ${queue}: hermet dev delivers JSON, text and bytes; a message serialized with v8 is not delivered here`);
       if (messages.length > MAX_BATCH_MESSAGES) return refuse(413, `queue ${queue}: batch message count of ${messages.length} exceeds limit of ${MAX_BATCH_MESSAGES}`);
       if (largest > MAX_MESSAGE_BYTES) return refuse(413, `queue ${queue}: message in batch of ${largest} bytes exceeds limit of ${MAX_MESSAGE_BYTES}`);
       if (total > MAX_BATCH_BYTES) return refuse(413, `queue ${queue}: batch size of ${total} bytes exceeds limit of ${MAX_BATCH_BYTES}`);
