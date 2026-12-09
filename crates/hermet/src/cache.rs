@@ -250,9 +250,9 @@ pub fn page_path(path: &str) -> String {
 }
 
 /// A path as it arrives in a request: every character a URL parser writes as `%xx` in a path is written so (UTF-8
-/// bytes, uppercase hex): everything outside ASCII, controls, the space, and `"` `<` `>` `` ` `` `{` `}`. The set is the
-/// one of the `url` crate, which gives a request its path here (2.5.8 leaves `^`, which the URL standard added to its own
-/// set later; a test compares the two, so a change of the crate shows).
+/// bytes, uppercase hex): everything outside ASCII, controls, the space, and `"` `<` `>` `^` `` ` `` `{` `}`. The set is the
+/// one of the `url` crate, which gives a request its path here (2.5.9 or later, which Cargo.toml requires: it writes `^`
+/// as `%5E`, as the URL standard does, and 2.5.8 left it; a test compares the two, so a change of the crate shows).
 ///
 /// The Renderer tags a page with the path of its request, which is always in this form. A path a site writes by hand
 /// (`Purge::Page(Url::local("/tags/憲法"))`, a row of the purge queue) may hold the characters themselves; without this the
@@ -261,7 +261,7 @@ pub fn page_path(path: &str) -> String {
 fn as_requested(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {
-        if c.is_ascii() && !c.is_ascii_control() && !matches!(c, ' ' | '"' | '<' | '>' | '`' | '{' | '}') {
+        if c.is_ascii() && !c.is_ascii_control() && !matches!(c, ' ' | '"' | '<' | '>' | '^' | '`' | '{' | '}') {
             out.push(c);
         } else {
             let mut buf = [0u8; 4];
@@ -420,7 +420,7 @@ mod tests {
             assert_eq!(page_path(written), requested, "{written}");
             assert_eq!(path_tag(written), path_tag(requested), "{written}");
         }
-        assert_eq!(page_path("/a b/\"c\"<d>`{e}^"), "/a%20b/%22c%22%3Cd%3E%60%7Be%7D^");
+        assert_eq!(page_path("/a b/\"c\"<d>`{e}^"), "/a%20b/%22c%22%3Cd%3E%60%7Be%7D%5E");
         // Plain paths are as they were
         for same in ["/", "/products/1", "/a-b_c.d~e/f", "/c++", "/x,y;z=1:@", "/a%2Fb"] {
             assert_eq!(page_path(same), same);
