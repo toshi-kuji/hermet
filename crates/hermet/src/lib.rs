@@ -31,6 +31,7 @@ pub use session::{set_target, SetRefused, ended_key, marker_ttl_secs, session_ve
 pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prerender::{render_main, write_prerendered, write_sitemap, PUBLIC_ORIGIN_ENV};
+pub use prerender::PrerenderUrl;
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};

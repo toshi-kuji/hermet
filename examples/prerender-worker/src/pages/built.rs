@@ -20,3 +20,10 @@ pub async fn load() -> Result<Option<Built>> {
     let data = Markup::json_ld(&serde_json::json!({ "@context": "https://schema.org", "@type": "Article", "headline": "Converted at build time" }))?;
     Ok(Some(Built { body, data }))
 }
+
+/// The page's URL with the date its content last changed, for `sitemap.xml` (`<lastmod>`): passed to
+/// `Page::prerender_each_dated` in the manifest. A real site takes the date from the page's source (a post's updated
+/// date, the front matter of a document), never from the day of the build
+pub fn urls() -> Vec<hermet::PrerenderUrl> {
+    vec![hermet::PrerenderUrl::new("/built").modified("2026-12-01")]
+}

@@ -119,6 +119,8 @@ const parseHeaders = (text) => {
   // The page at a path without a {param} (.prerender(), no list): written at that path, served from Static Assets, in the sitemap
   const about = await get("/about");
   check("/about (.prerender(), no list) is 200 from Static Assets and has its body", about.status === 200 && !about.headers["server-timing"] && about.text.includes("HERMET_PRERENDER_WORKER_FIXED"), `${about.status}`);
+  // /built gives the date it last changed (.prerender_each_dated): its <lastmod>. No other URL has one: Hermet writes no date of its own
+  check("/sitemap.xml has the date /built gave as its <lastmod>, and no other <lastmod>", sitemap.text.includes(`<url><loc>${ORIGIN}/built</loc><lastmod>2026-12-01</lastmod></url>`) && sitemap.text.split("<lastmod>").length === 2, sitemap.text.slice(0, 600));
   check("/sitemap.xml lists /about", sitemap.text.includes(`<url><loc>${ORIGIN}/about</loc></url>`), sitemap.text.slice(0, 300));
   // Two pages in one layout (.layout(f) after Page::at(…)): /framed is generated at build time, /on-request is rendered by
   // the Worker. Both have the layout's text; the Worker still has the layout, though the generated page is not in it
