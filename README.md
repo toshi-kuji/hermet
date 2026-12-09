@@ -190,7 +190,7 @@ Where it differs, and why:
 
 - **Storage and the email binding are named by a typed constant** (`DB`, `SESSIONS`, `MAIL: Email`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
-- **The build is in the same file** (`Config::build`); Cloudflare keeps it in `wrangler.config.ts`. **`Config::web_analytics`**, **`Config::public_origin`** (canonical URLs and `sitemap.xml`) and **`Config::service_worker`** ([offline pages](#offline-pages-a-service-worker)) are Hermet's own.
+- **The build is in the same file** (`Config::build`); Cloudflare does not keep it in `cloudflare.config.ts`: a Vite project sets it in its Vite configuration, and for a project built with Wrangler the Cloudflare CLI generates a `wrangler.config.ts`. **`Config::web_analytics`**, **`Config::public_origin`** (canonical URLs and `sitemap.xml`) and **`Config::service_worker`** ([offline pages](#offline-pages-a-service-worker)) are Hermet's own.
 - An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage.
 - Only the settings above exist. Cloudflare's other bindings and triggers (queues, Durable Objects, receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email). Rate Limiting is: see [Limiting requests](#limiting-requests).
 
