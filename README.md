@@ -85,7 +85,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install hermet-cli --version 0.9.0 --locked   # installs hermet
+cargo install hermet-cli --version 0.10.0 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
@@ -2356,9 +2356,11 @@ The following mistakes stop the Worker when the manifest is built. (If, like the
 - An unreachable route or a broken `{param}`: a trailing `/` (other than `/` itself) or `//`, `?` or `#`, non-normalized spellings such as `%41` (the Gate redirects to the normalized path with 308, so the route is never reached), an unclosed `{` or `}`, an empty or duplicate `{param}` name
 - `{param}` in a form or API path
 - A route at the URL of a file in `public/`
-- `.prerender()` or `.prerender_each(…)` on a page with a Server Island, `only_for`, or `redirect_with`
+- `.prerender()`, `.prerender_each(…)` or `.prerender_each_dated(…)` on a page with a Server Island, `only_for`, or `redirect_with`
 - `.prerender()` on a path with a `{param}` (it needs the list of `.prerender_each(paths)`)
 - `.keep_across_deploys(version)` on a page with `only_for`, on a page that is not cached with `Cache::Ttl` (`.until_deploy()`, `Cache::None`), or on one generated at build time
+
+A date given with `.modified(date)` in `.prerender_each_dated(paths)` is checked by the render program, during static generation, and not by the Worker (the Worker does not carry the list or its dates). A date `<lastmod>` does not take (`2026-02-30`, a time without its seconds or its zone) fails the build, with the URL and the value.
 
 The following mistake is caught neither by the build nor by the manifest and fails only at run time:
 
