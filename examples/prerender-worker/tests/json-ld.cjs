@@ -3,6 +3,7 @@
 //    <script> element if it were written as it is
 //  - /built (generated at build time, its load marked #[hermet::build_time], in the layout): one block after the content
 //  - /on-request (rendered by the Worker, in the layout): two blocks
+// In /built and /on-request a paragraph follows the last block, for the check that the page has what follows it
 // For each: the blocks are where the template has them and as many as it has, JSON.parse gives the value the page's
 // load wrote, the page still has the elements after the block, and the browser reports no error (a refusal by the
 // page's Content-Security-Policy is one: the policy is the same with a data block, which is not run).
@@ -18,11 +19,15 @@ if (!base) { console.error("usage: node tests/json-ld.cjs <base URL>"); process.
 let failed = 0;
 const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + JSON.stringify(detail)}`); if (!ok) failed++; };
 
+// An element after the last block, in the same parent: it is not there if a block took the rest of the page with it
+// (the layout's <header> comes before <main>, so it would say nothing)
+const AFTER = 'script[type="application/ld+json"] ~ p[data-after-data]';
+
 const PAGES = [
   { path: "/about", gate: false, where: ["head"], values: [{ "@context": "https://schema.org", "@type": "AboutPage", name: "About </script><!-- & the sample" }], after: "main h1" },
-  { path: "/built", gate: false, where: ["main"], values: [{ "@context": "https://schema.org", "@type": "Article", headline: "Converted at build time" }], after: "header p" },
+  { path: "/built", gate: false, where: ["main"], values: [{ "@context": "https://schema.org", "@type": "Article", headline: "Converted at build time" }], after: AFTER },
   {
-    path: "/on-request", gate: true, where: ["main", "main"], after: "header p",
+    path: "/on-request", gate: true, where: ["main", "main"], after: AFTER,
     // serde_json::json! writes the keys of an object in alphabetical order
     values: [
       { "@context": "https://schema.org", "@type": "Article", headline: "In the layout, on request" },
