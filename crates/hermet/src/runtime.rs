@@ -2670,8 +2670,8 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     /// is listed without `<lastmod>`, as every URL of `.prerender()` and `.prerender_each(paths)` is.
     ///
     /// The date is the site's statement of when the page's content changed. Hermet does not work one out: not from
-    /// the build, the deploy or a file's time. A date that is not a W3C Datetime (`2026-12-01`,
-    /// `2026-12-01T09:30:00+09:00`) stops the build. A page left out of the sitemap (`Page::canonical`,
+    /// the build, the deploy or a file's time. A date that is not a date (`2026-12-01`) or a date and time with its
+    /// seconds and its time zone (`2026-12-01T09:30:00+09:00`) stops the build. A page left out of the sitemap (`Page::canonical`,
     /// `App::own_sitemap()`, no public origin) has no use for its date, and the date is still checked.
     ///
     /// For a page without a `{param}` that has a date, use this method with its one URL.

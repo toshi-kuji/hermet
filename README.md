@@ -2699,11 +2699,11 @@ pub fn urls() -> Vec<PrerenderUrl> {
 ```
 
 - `.prerender_each_dated(paths)` is `.prerender_each(paths)` with a list of `PrerenderUrl`s. `PrerenderUrl::new(path)` is a URL without a date, and `.modified(date)` gives it one. A URL without a date has no `<lastmod>`, as every URL of `.prerender()` and `.prerender_each(paths)`.
-- The date is a date (`2026-12-01`), or a date and time with its time zone (`2026-12-01T09:30:00+09:00`, `2026-12-01T00:30:00Z`): W3C Datetime, as the sitemap protocol asks. Anything else stops the build with the URL and the value (also `2026-02-30`, and a time without its zone). It is checked for every URL, also one the sitemap leaves out.
+- The date is a date (`2026-12-01`), or a date and time with its seconds and its time zone (`2026-12-01T09:30:00+09:00`, `2026-12-01T00:30:00Z`): what the sitemap protocol (W3C Datetime) and the sitemap schema (`xsd:date` or `xsd:dateTime`) both take. Anything else stops the build with the URL and the value (also `2026-02-30`, a time without its seconds or its zone, and an offset over 14:00). It is checked for every URL, also one the sitemap leaves out.
 - Give the date the content changed, not the day of the build and not a file's modification time (a fresh checkout sets it to now). A date that moves at every deploy teaches a search engine to ignore the site's dates.
 - For a page at a path without a `{param}`, list its one URL: `.prerender_each_dated(|| vec![PrerenderUrl::new("/about").modified("2026-12-01")])`.
 - The list is read only by the render program. The Worker does not carry it or the dates, as with `.prerender_each(paths)`.
-- A render package of its own gives the dates to `hermet::write_sitemap`, which takes paths or `PrerenderUrl`s: `hermet::write_sitemap(out, generated, &[PrerenderUrl::new("/guide/a/").modified("2026-12-01")])`.
+- A render package of its own gives the dates to `hermet::write_sitemap_dated`, which is `hermet::write_sitemap` with `PrerenderUrl`s in place of paths: `hermet::write_sitemap_dated(out, generated, &[PrerenderUrl::new("/guide/a/").modified("2026-12-01")])`.
 - This is the sitemap static generation writes. A sitemap the site writes itself (`Download::public("/sitemap.xml", …)`) has whatever the handler writes.
 - `examples/prerender-worker` gives a date for `/built` (`src/pages/built.rs`), and `tests/prerender.cjs` checks that `sitemap.xml` has it and no other.
 

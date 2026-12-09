@@ -30,7 +30,7 @@ pub use http::{names_status_429, allow_header, cookie_value, island_query, origi
 pub use session::{set_target, SetRefused, ended_key, marker_ttl_secs, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_value, session_expired, session_id_from, session_key, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
 pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
-pub use prerender::{render_main, write_prerendered, write_sitemap, PUBLIC_ORIGIN_ENV};
+pub use prerender::{render_main, write_prerendered, write_sitemap, write_sitemap_dated, PUBLIC_ORIGIN_ENV};
 pub use prerender::PrerenderUrl;
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
