@@ -68,7 +68,8 @@ const EMAIL_MESSAGE_JS: &str = include_str!("dev/email_message.js");
 const RATELIMIT_JS: &str = include_str!("dev/ratelimit.js");
 const QUEUE_JS: &str = include_str!("dev/queue.js");
 
-/// The compatibility date of the stand-ins (the pinned workerd's own date)
+/// The compatibility date of the stand-ins (the date their answers were compared with Wrangler's at; the pinned
+/// workerd's own date is later)
 const STAND_IN_DATE: &str = "2026-11-13";
 
 /// Where local secret values are read from, in the site folder

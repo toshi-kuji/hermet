@@ -127,7 +127,7 @@ impl Credentials {
     }
 
     /// Chooses the account and returns a handle for API calls. Same order as the pinned Wrangler (getActiveAccountId and
-    /// selectAccountId in 4.162.0): (1) the account ID in the configuration (`Config::account_id`), (2) the `CLOUDFLARE_ACCOUNT_ID` environment variable,
+    /// selectAccountId in 4.172.1): (1) the account ID in the configuration (`Config::account_id`), (2) the `CLOUDFLARE_ACCOUNT_ID` environment variable,
     /// (3) the account visible to the token, if there is exactly one (those in `/accounts` that are also in `/memberships`; only when the first
     /// error code from `/memberships` is 9106 or 10000 (a token that cannot read it) is `/accounts` used alone; any other failure stops).
     /// With two or more, zero, or a list that cannot be read to the end, it stops without choosing.
@@ -153,7 +153,7 @@ impl Credentials {
         let accounts = self.list("/accounts", &["id"]).map_err(|e| format!("cannot determine the account: neither {in_config} nor CLOUDFLARE_ACCOUNT_ID is set, and the list of accounts visible to the token could not be read ({}). {hint}", e.text()))?;
         let usable: Vec<String> = match self.list("/memberships", &["account", "id"]) {
             Ok(members) => accounts.into_iter().filter(|a| members.contains(a)).collect(),
-            // A token that cannot read /memberships (error code 9106 or 10000): decide from /accounts alone (same as Wrangler 4.162.0.
+            // A token that cannot read /memberships (error code 9106 or 10000): decide from /accounts alone (same as Wrangler 4.172.1.
             // Fixed in review on 2026-11-22. Before, any failure, including a transient 500, skipped the cross-check)
             // Only the first error code counts (errors[0].code, as in Wrangler's throwFetchError. Fixed in review on 2026-11-22.
             // Before, a 9106 or 10000 anywhere in the array was enough to continue, so a response like [9999, 9106] also skipped the cross-check)
@@ -171,7 +171,7 @@ impl Credentials {
     }
 
     /// Reads an account-level list (`/accounts`, `/memberships`) to the end, following pages, and collects the value of `key`
-    /// (nested keys in order) from each item. Whether more pages remain is decided by `page × per_page < total_count`, as in Wrangler 4.162.0's
+    /// (nested keys in order) from each item. Whether more pages remain is decided by `page × per_page < total_count`, as in Wrangler 4.172.1's
     /// hasMorePages (fixed in review on 2026-11-22. Before, it looked only at total_pages, and a response without it was taken as "one" without reading page 2).
     /// If it is not finished by the limit (20 pages), it fails instead of deciding from a partial list.
     fn list(&self, path: &str, key: &[&str]) -> Result<Vec<String>, ListError> {

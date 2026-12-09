@@ -1,4 +1,4 @@
-//! Uploading public files (`[assets]`). Same steps as `syncAssets` in Wrangler 4.162.0 (the pinned version CI/CD uses) (2026-11-22):
+//! Uploading public files (`[assets]`). Same steps as `syncAssets` in Wrangler 4.172.1 (the pinned version CI/CD uses) (2026-11-22):
 //!
 //! 1. Build the list of files in the public directory (manifest): path starting with `/` -> { hash, size }.
 //!    The hash is the first 32 hex digits of the BLAKE3 of the content's base64 joined with the extension (without `.`).

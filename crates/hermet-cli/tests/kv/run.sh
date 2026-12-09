@@ -1,5 +1,5 @@
 #!/bin/bash
-# hermet dev's KV stand-in (src/dev/kv.js) against what Wrangler 4.162.0's local KV gave for the same calls
+# hermet dev's KV stand-in (src/dev/kv.js) against what Wrangler 4.172.1's local KV gave for the same calls
 # (worker.js: put with expiration and metadata, get by type and by list, getWithMetadata, list, delete; odd keys).
 #   bash run.sh            runs worker.js by workerd alone on kv.js and compares with expected.txt; exit 1 on a difference
 #   bash run.sh record     writes expected.txt from wrangler dev (WRANGLER names its executable); only for a new Wrangler
@@ -27,4 +27,4 @@ mkdir "$work/state" && cp worker.js config.capnp "$work/" && cp ../../src/dev/kv
 (cd "$work" && exec "$bin" serve config.capnp >"$work/log" 2>&1) &
 pid=$!
 for i in $(seq 30); do curl -s -m 60 -o "$work/got.txt" -f "http://127.0.0.1:8790/run" && break; sleep 0.5; done
-if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "kv.js: $(wc -l < expected.txt) answers, all as Wrangler 4.162.0's local KV gave them"; else echo "kv.js differs from the recorded answers (< recorded, > kv.js):"; head -60 "$work/diff" | cut -c1-400; tail -5 "$work/log"; exit 1; fi
+if diff expected.txt "$work/got.txt" > "$work/diff"; then echo "kv.js: $(wc -l < expected.txt) answers, all as Wrangler 4.172.1's local KV gave them"; else echo "kv.js differs from the recorded answers (< recorded, > kv.js):"; head -60 "$work/diff" | cut -c1-400; tail -5 "$work/log"; exit 1; fi

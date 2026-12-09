@@ -112,8 +112,9 @@ export class Namespace extends DurableObject {
             throw new Refusal(400, `At least one of the requested keys corresponds to a non-${type} value`);
           }
         }
-        // The JSON value null loses its metadata here, as in Wrangler's local KV
-        found[key] = value !== null && asked.withMetadata ? { value, metadata: row.metadata === null ? null : JSON.parse(row.metadata) } : value;
+        // A key that is there answers with its metadata whatever its value is, the JSON value null too (as Wrangler
+        // 4.172.1's local KV does; 4.162.0's answered a bare null for it). A key that is not there is a bare null
+        found[key] = row && asked.withMetadata ? { value, metadata: row.metadata === null ? null : JSON.parse(row.metadata) } : value;
       }
       if (total > MAX_VALUE_BYTES) throw new Refusal(413, `Total size of request exceeds the limit of ${MAX_VALUE_BYTES / 1024 / 1024}MB`);
       return Response.json(found);

@@ -183,12 +183,12 @@ pub enum ServiceWorker {
 }
 
 impl Resolved {
-    /// Whether to publish on `workers.dev`. If unset, `true` when there are 0 active routes (same as wrangler 4.162.0).
+    /// Whether to publish on `workers.dev`. If unset, `true` when there are 0 active routes (same as wrangler 4.172.1).
     pub fn workers_dev(&self) -> bool {
         self.table.get("workers_dev").and_then(|v| v.as_bool()).unwrap_or(!has_routes(&self.table))
     }
 
-    /// Whether preview URLs are enabled. If unset, the same as the resolved `workers_dev` (same as wrangler 4.162.0).
+    /// Whether preview URLs are enabled. If unset, the same as the resolved `workers_dev` (same as wrangler 4.172.1).
     pub fn preview_urls(&self) -> bool {
         self.table.get("preview_urls").and_then(|v| v.as_bool()).unwrap_or(self.workers_dev())
     }
@@ -539,7 +539,7 @@ impl Resolved {
         format!("{{\"enabled\":{},\"previews_enabled\":{}}}", self.workers_dev(), self.preview_urls())
     }
 
-    /// Upload metadata (multipart `metadata`). The shape matches `createWorkerUploadForm` in wrangler 4.162.0
+    /// Upload metadata (multipart `metadata`). The shape matches `createWorkerUploadForm` in wrangler 4.172.1
     /// (verified in step 0): `cache_options` = `[cache]` as is, `exports` = `[exports]` as is,
     /// `keep_bindings` = keep Secrets. `main_module` is the name of the entry point among the modules sent.
     pub fn upload_metadata(&self, main_module: &str, assets: Option<&AssetsUpload>) -> String {
@@ -587,7 +587,7 @@ impl Resolved {
         for (binding, queue) in self.queue_producers() {
             bindings.push(format!("{{\"name\":{},\"type\":\"queue\",\"queue_name\":{}}}", json_string(&binding), json_string(&queue)));
         }
-        // The Worker's own version (Hermet's binding; the same shape as createWorkerUploadForm in Wrangler 4.162.0)
+        // The Worker's own version (Hermet's binding; the same shape as createWorkerUploadForm in Wrangler 4.172.1)
         if let Some(name) = lookup(&self.table, &["version_metadata", "binding"]).and_then(|v| v.as_str()) {
             bindings.push(format!("{{\"name\":{},\"type\":\"version_metadata\"}}", json_string(name)));
         }
@@ -599,7 +599,7 @@ impl Resolved {
         if let Some(date) = self.table.get("compatibility_date").and_then(|v| v.as_str()) {
             fields.push(format!("\"compatibility_date\":{}", json_string(date)));
         }
-        // observability: put the [observability] table in as is (same as createWorkerUploadForm in Wrangler 4.162.0; since 2026-11-22.
+        // observability: put the [observability] table in as is (same as createWorkerUploadForm in Wrangler 4.172.1; since 2026-11-22.
         // Previously it was "not applied, with a warning", so the deployed Worker's logging settings differed from wrangler.toml)
         for (key, name) in [("compatibility_flags", "compatibility_flags"), ("cache", "cache_options"), ("exports", "exports"), ("observability", "observability")] {
             if let Some(v) = self.table.get(key) {
@@ -608,7 +608,7 @@ impl Resolved {
         }
         fields.push(format!("\"bindings\":[{}]", bindings.join(",")));
         fields.push("\"keep_bindings\":[\"secret_text\",\"secret_key\"]".to_string());
-        // Public files (same shape as createWorkerUploadForm in Wrangler 4.162.0): assets.jwt is the upload completion token,
+        // Public files (same shape as createWorkerUploadForm in Wrangler 4.172.1): assets.jwt is the upload completion token,
         // assets.config is the [assets] settings plus the contents of _redirects and _headers in the public directory (omitted when absent)
         if let Some(a) = assets {
             let mut config = Vec::new();
@@ -872,7 +872,7 @@ id = "kv-alice"
         assert_eq!(me.main(), Some("build/index.js"));
     }
 
-    /// observability goes into the metadata as a table, as in Wrangler 4.162.0
+    /// observability goes into the metadata as a table, as in Wrangler 4.172.1
     #[test]
     fn observability_is_applied() {
         let w = with("[observability]\nenabled = true\nhead_sampling_rate = 0.5\n[observability.logs]\ninvocation_logs = false");
@@ -913,7 +913,7 @@ id = "kv-alice"
         assert_eq!(codes(&w), [] as [&str; 0]);
         let me = resolved(&w);
         assert!(me.has_assets());
-        // Metadata: the assets binding, plus assets.jwt and assets.config ([assets] settings and the contents of _headers). Same shape as Wrangler 4.162.0
+        // Metadata: the assets binding, plus assets.jwt and assets.config ([assets] settings and the contents of _headers). Same shape as Wrangler 4.172.1
         let up = AssetsUpload { jwt: "J".into(), headers: Some("/a\n  X: y\n".into()), redirects: None };
         let meta = me.upload_metadata("index.js", Some(&up));
         assert!(meta.contains(r#"{"name":"ASSETS","type":"assets"}"#), "{meta}");

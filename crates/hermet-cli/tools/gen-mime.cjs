@@ -6,15 +6,19 @@ const fs = require("fs");
 const path = require("path");
 const file = process.argv[2];
 const src = fs.readFileSync(file, "utf8");
-const pick = (marker, from) => {
-  const i = src.indexOf(marker, from);
-  let j = src.indexOf("{", i), d = 0;
+// A table is the first object assigned after the comment that names its file in the mime package (the name of the
+// variable it is assigned to differs from one Wrangler to the next: types and types2 in 4.162.0, types$3 and types$2 in 4.172.1)
+const pick = (file) => {
+  const found = src.match(new RegExp(`mime@[0-9.]+/node_modules/mime/dist/types/${file}\\.js`));
+  if (!found) throw new Error(`cannot find the table of ${file}.js`);
+  let j = src.indexOf("= {", found.index) + 2, d = 0;
+  if (j < 2) throw new Error(`cannot find the table of ${file}.js`);
   const s = j;
   for (; j < src.length; j++) { if (src[j] === "{") d++; else if (src[j] === "}" && !--d) break; }
   return Function(`return ${src.slice(s, j + 1)}`)();
 };
-const other = pick("types = {", src.indexOf("var types, other_default;"));
-const std = pick("types2 = {", src.indexOf("var types2, standard_default;"));
+const other = pick("other");
+const std = pick("standard");
 const map = {};
 for (const t of [std, other]) for (const [type, exts] of Object.entries(t)) for (const e of exts) {
   // Extensions marked "*" are never registered in the extension -> type table (same as mime's Mime.define; they are used only for type -> extension)

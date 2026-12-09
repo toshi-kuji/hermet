@@ -977,7 +977,7 @@ fn a_mode_without_queues_is_checked_too() {
     let _ = fs::remove_dir_all(&base);
 }
 
-/// How the account is chosen (same order as Wrangler 4.162.0): Config::account_id in cloudflare.rs -> the CLOUDFLARE_ACCOUNT_ID environment variable ->
+/// How the account is chosen (same order as Wrangler 4.172.1): Config::account_id in cloudflare.rs -> the CLOUDFLARE_ACCOUNT_ID environment variable ->
 /// the single account visible to the token (those in /accounts that are also in /memberships; /accounts alone if /memberships gives 9106 or 10000;
 /// any other failure, or failing to read to the last page, stops).
 /// Checked with `secret put`, which needs no build, so this runs without worker-build
@@ -1033,7 +1033,7 @@ fn account_is_chosen_like_wrangler() {
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("Account: the only account visible to the token"), "{out}");
     assert_eq!(puts(&mock), ["/accounts/only1/workers/scripts/acc/secrets"]);
-    // A token that cannot read /memberships (error code 9106 or 10000): decide from /accounts alone (same as Wrangler 4.162.0)
+    // A token that cannot read /memberships (error code 9106 or 10000): decide from /accounts alone (same as Wrangler 4.172.1)
     for code in [&[9106][..], &[10000], &[9106, 9999]] {
         let mock = Mock::start_accounts(Accounts { list: &["solo"], members: Err((403, code)), page_size: 50 });
         let (exit, out) = put(&mock, None);

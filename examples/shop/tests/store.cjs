@@ -4,7 +4,7 @@
 //  - Any other URL: production, through Wrangler (--remote), pinned so that npx fetches the same version every time.
 const { execFileSync } = require("child_process");
 
-const WRANGLER = "wrangler@4.162.0";
+const WRANGLER = "wrangler@4.172.1";
 const DATABASE = "hermet-shop-catalog";
 const SESSIONS = "1420c334f0f44c22ab44ba903e30a55a";
 

@@ -454,7 +454,7 @@ jobs:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_dev_serves_the_public_files_of_the_build_it_started_with --nocapture
       # How hermet dev answers public files (crates/hermet-cli/src/dev/front.js: _redirects, a page's index.html under its
-      # folder's URL, _headers), against the answers Wrangler 4.162.0 gave for the same files: 97 URLs, GET, HEAD and POST.
+      # folder's URL, _headers), against the answers Wrangler 4.172.1 gave for the same files: 97 URLs, GET, HEAD and POST.
       # Uses the workerd the step above made hermet dev download; no Wrangler here (its answers are recorded in the folder)
       - name: hermet dev's answers for public files, as Wrangler gave them (crates/hermet-cli/tests/front/run.sh)
         run: bash crates/hermet-cli/tests/front/run.sh
@@ -468,12 +468,12 @@ jobs:
         run: cargo test --locked -p hermet-build --test generate -- --nocapture
       - name: Type of the GET handler entry (GetDeps cannot call sessions() or purge())
         run: node scripts/check-get-deps.cjs
-      # hermet dev's R2 stand-in (crates/hermet-cli/src/dev/r2.js) against what Wrangler 4.162.0's local R2 gave for the same
+      # hermet dev's R2 stand-in (crates/hermet-cli/src/dev/r2.js) against what Wrangler 4.172.1's local R2 gave for the same
       # calls: puts, gets with ranges and conditions, lists, deletes; values of 0 bytes, 1 MiB and 2.5 MiB. No Wrangler here
       - name: hermet dev's R2 stand-in, as Wrangler's local R2 answered (crates/hermet-cli/tests/r2/run.sh)
         run: bash crates/hermet-cli/tests/r2/run.sh
       # The same for the D1 and KV stand-ins (src/dev/d1.js, kv.js): the calls of a Worker on each binding (the value
-      # types, the limits, the refusals and their words) against what Wrangler 4.162.0's local D1 and KV gave. No Wrangler here
+      # types, the limits, the refusals and their words) against what Wrangler 4.172.1's local D1 and KV gave. No Wrangler here
       - name: hermet dev's D1 stand-in, as Wrangler's local D1 answered (crates/hermet-cli/tests/d1/run.sh)
         run: bash crates/hermet-cli/tests/d1/run.sh
       - name: hermet dev's KV stand-in, as Wrangler's local KV answered (crates/hermet-cli/tests/kv/run.sh)
