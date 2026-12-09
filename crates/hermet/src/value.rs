@@ -264,6 +264,52 @@ impl Markup {
         Markup(String::new())
     }
 
+    /// Structured data for search engines (schema.org), as a JSON-LD data block: `<script type="application/ld+json">`
+    /// with `value` serialized inside. Put it in a field of the view and write the field in the template, in `<head>`
+    /// or in the body; a page can have more than one.
+    ///
+    /// ```ignore
+    /// let data = Markup::json_ld(&serde_json::json!({
+    ///     "@context": "https://schema.org",
+    ///     "@type": "Product",
+    ///     "name": product.name,
+    /// }))?;
+    /// ```
+    ///
+    /// `value` is anything that serializes (`serde::Serialize`): a `serde_json::json!` value, or a type of the site
+    /// with `#[derive(Serialize)]`. Hermet has no types for schema.org.
+    ///
+    /// **A value cannot end the element.** `<`, `>` and `&` are written as `\u003c`, `\u003e` and `\u0026`, and the
+    /// line separators U+2028 and U+2029 as `\u2028` and `\u2029`: a name that contains `</script>` or `<!--` stays
+    /// inside the block, and a reader that parses the JSON gets the name back as it was. The browser does not run a
+    /// data block, so the page's Content-Security-Policy is the same with it.
+    ///
+    /// **What is serialized is in the page's HTML, for everyone who gets the page**, also what the page does not
+    /// show. Name the fields to publish (as in the example); do not pass a row of a database or a user's record as
+    /// it is. Put the block in the page's shared HTML (the page's view, its layout, a component), made from the same
+    /// data as the content it describes. In a Server Island it would be added to the page by script, after the HTML
+    /// was read, and a search engine may not see it.
+    ///
+    /// `Err` when `value` does not serialize (a map with a key that is not a string, a `Serialize` of the site that fails).
+    pub fn json_ld<T: serde::Serialize + ?Sized>(value: &T) -> crate::Result<Self> {
+        let json = serde_json::to_string(value).map_err(|e| worker::Error::RustError(format!("Markup::json_ld: the value does not serialize: {e}")))?;
+        let mut out = String::with_capacity(json.len() + 44);
+        out.push_str("<script type=\"application/ld+json\">");
+        // JSON has these characters only inside strings, where a \uXXXX escape means the same character
+        for c in json.chars() {
+            match c {
+                '<' => out.push_str("\\u003c"),
+                '>' => out.push_str("\\u003e"),
+                '&' => out.push_str("\\u0026"),
+                '\u{2028}' => out.push_str("\\u2028"),
+                '\u{2029}' => out.push_str("\\u2029"),
+                c => out.push(c),
+            }
+        }
+        out.push_str("</script>");
+        Ok(Markup(out))
+    }
+
     /// Takes out the rendered HTML. Used only inside Hermet.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(crate) fn into_html(self) -> String {
@@ -501,6 +547,43 @@ impl ExternalUrl {
 
 #[cfg(test)]
 mod tests {
+    /// `Markup::json_ld` (Issue #145): a data block that no value can end, and that parses back to the value.
+    #[test]
+    fn json_ld_is_a_data_block_that_a_value_cannot_end() {
+        use super::{Markup, TextValue};
+        let written = |value: &serde_json::Value| {
+            let mut out = String::new();
+            Markup::json_ld(value).unwrap().write_text(&mut out);
+            out
+        };
+        let inside = |html: &str| html.strip_prefix("<script type=\"application/ld+json\">").and_then(|rest| rest.strip_suffix("</script>")).map(str::to_string).unwrap_or_else(|| panic!("{html}"));
+        assert_eq!(written(&serde_json::json!({ "@type": "Product", "name": "Tea" })), r#"<script type="application/ld+json">{"@type":"Product","name":"Tea"}</script>"#);
+        // What could end the element, start a comment or a character reference, or end a line in older JavaScript
+        let name = "a </script><script>alert(1)</script> <!-- b --> &amp; c \u{2028}d\u{2029} \"e\" \\ 日本語";
+        let value = serde_json::json!({ "@context": "https://schema.org", "name": name, "<key>": ["<", ">", "&"] });
+        let html = written(&value);
+        let json = inside(&html);
+        for c in ['<', '>', '&', '\u{2028}', '\u{2029}'] {
+            assert!(!json.contains(c), "{c:?} in {json}");
+        }
+        assert!(json.contains(r"a \u003c/script\u003e\u003cscript\u003ealert(1)\u003c/script\u003e \u003c!-- b --\u003e \u0026amp; c \u2028d\u2029"), "{json}");
+        // A reader of the JSON gets the value back as it was
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap(), value);
+        // A type of the site, and a value that is not an object
+        #[derive(serde::Serialize)]
+        struct Crumb {
+            name: &'static str,
+            position: u32,
+        }
+        let mut out = String::new();
+        Markup::json_ld(&[Crumb { name: "Home", position: 1 }]).unwrap().write_text(&mut out);
+        assert_eq!(inside(&out), r#"[{"name":"Home","position":1}]"#);
+        // A value that does not serialize is an error, and nothing is written
+        let keys: std::collections::BTreeMap<(u8, u8), u8> = [((1, 2), 3)].into();
+        let why = Markup::json_ld(&keys).err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(why.contains("Markup::json_ld: the value does not serialize"), "{why}");
+    }
+
     #[test]
     fn redirect_targets() {
         use super::{ExternalUrl, LocalUrl};
