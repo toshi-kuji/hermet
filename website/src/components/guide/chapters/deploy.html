@@ -34,9 +34,12 @@ hermet<span class="w"> </span>deploy<span class="w">                  </span><sp
 <li>Runs the same checks as <code>hermet check --deploy</code>. If it finds a problem, it stops before writing anything to Cloudflare</li>
 <li>Builds (a site with static generation also renders its pages here)</li>
 <li>Checks the public files (<code>.hermet/public</code>)</li>
+<li>Reads the account's queues. If the mode names a queue that is not there, or receives from a queue that has another consumer, it stops before writing anything</li>
 <li>Uploads the static files (only those that Cloudflare does not have yet)</li>
+<li>Detaches the Worker from a queue the mode no longer receives from</li>
 <li>Uploads the Worker</li>
 <li>Sets the cron triggers</li>
+<li>Attaches the Worker to the queues the mode receives from (<code>triggers::queue</code>), with the declared settings</li>
 <li>Sets the custom domains, when <code>cloudflare.rs</code> lists any</li>
 <li>Sets up workers.dev and the preview URLs</li>
 </ol><p>The account to deploy to is chosen in this order: the <code>cloudflare.rs</code> setting <code>Config::account_id</code>, the environment variable <code>CLOUDFLARE_ACCOUNT_ID</code>, then the only account that the token can see. If no single account can be found, the deploy stops.</p><p>If it fails partway, look at the printed result to see which steps were applied. Fix the cause, then run the same command again.</p><h2>Separate environments (production and development)</h2><ul>

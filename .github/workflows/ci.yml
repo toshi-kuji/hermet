@@ -273,6 +273,18 @@ jobs:
           hermet build --mode local
           hermet-check-public
           sh ../../scripts/with-hermet-dev.sh 8794 / local python3 tests/local.py
+      # Background jobs with Cloudflare Queues (examples/queue): the form's choices, the build, and the whole flow against
+      # hermet dev (tests/local.py), which keeps the queues in memory and delivers by itself: a form that queues two jobs
+      # and answers at once, one batch in which one message is finished and only the failing one is delivered again
+      # (3 deliveries), its move to the dead letter queue and the second consumer there, and hermet dev queue.
+      # Mode local: local storage and queues; nothing reaches Cloudflare
+      - name: Queue - tests, hermet build, and jobs, retries and the dead letter queue in a running Worker (tests/local.py)
+        working-directory: examples/queue
+        run: |
+          HERMET_MODE=local cargo test --locked -p hermet-queue
+          hermet build --mode local
+          hermet-check-public
+          sh ../../scripts/with-hermet-dev.sh 8796 / local python3 tests/local.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind

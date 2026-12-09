@@ -3,6 +3,7 @@
 //
 //  - Compiles: GetDeps's bindings(), shared(), cookie(), login_url(). Deps's sessions() and purge() (control: they do exist)
 //  - Fails: GetDeps's sessions() and purge() (each separately), and dereferencing to Deps (it has no Deref)
+//  - Queues: queue() compiles on Deps, WebhookDeps, CronDeps and QueueDeps, and fails on GetDeps, Shared and Bindings
 //
 // Usage: node scripts/check-get-deps.cjs (needs the wasm32-unknown-unknown target)
 const { spawnSync } = require("child_process");
@@ -51,6 +52,32 @@ pub async fn f(d: hermet::GetDeps) {
   { name: "purge() cannot be called on GetDeps", ok: false, want: "no method named `purge`", code: `
 pub async fn f(d: hermet::GetDeps) {
     let _ = d.purge(&[]).await;
+}` },
+  { name: "control: queue() can be called on Deps, WebhookDeps, CronDeps and QueueDeps", ok: true, code: `
+pub fn f(d: hermet::Deps, w: hermet::WebhookDeps, c: hermet::CronDeps, q: hermet::QueueDeps) {
+    const JOBS: hermet::Queue = hermet::Queue::binding("JOBS");
+    let _ = (d.queue(JOBS), w.queue(JOBS), c.queue(JOBS), q.queue(JOBS));
+}` },
+  { name: "queue() cannot be called on GetDeps", ok: false, want: "no method named `queue`", code: `
+pub fn f(d: hermet::GetDeps) {
+    let _ = d.queue("JOBS");
+}` },
+  { name: "queue() cannot be called on Shared (what a page's load receives)", ok: false, want: "no method named `queue`", code: `
+pub fn f(s: hermet::Shared) {
+    let _ = s.queue("JOBS");
+}` },
+  { name: "queue() cannot be called on Bindings (GetDeps holds one)", ok: false, want: "private method", code: `
+pub fn f(d: hermet::GetDeps) {
+    let _ = d.bindings().queue("JOBS");
+}` },
+  { name: "a consumer has no session control", ok: false, want: "no method named `sessions`", code: `
+pub fn f(q: hermet::QueueDeps) {
+    let _ = q.sessions();
+}` },
+  { name: "a binding of another kind is not a queue", ok: false, want: "`Email: BindingName<Queue>` is not satisfied", code: `
+pub fn f(d: hermet::Deps) {
+    const MAIL: hermet::Email = hermet::Email::binding("MAIL");
+    let _ = d.queue(MAIL);
 }` },
   { name: "GetDeps has no dereference to Deps", ok: false, want: "cannot be dereferenced", code: `
 pub fn f(d: &hermet::GetDeps) {

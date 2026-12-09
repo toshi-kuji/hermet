@@ -1,0 +1,22 @@
+[package]
+name = "hermet-queue"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A form that puts jobs into a queue (Cloudflare Queues), a consumer that runs them, and a second one for the jobs it gave up on"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+serde = { version = "1", features = ["derive"] }
+
+# Only the Worker build uses worker (the tests of src/jobs.rs run natively)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

@@ -124,3 +124,51 @@ export class HermetDevCron extends WorkerEntrypoint {
     }
   }
 }
+
+// Queues: delivers one batch to the built Gate's queue handler, with the ctx above, as Cloudflare would. Only the
+// queue stand-in (queue.js) is bound to this entrypoint (the public port reaches the default one), so a page cannot
+// start it. POST with the JSON body { queue, messages: [{ id, timestamp, attempts, format, body (base64) }] }.
+// Answers { outcome, calls, all }:
+// - outcome: "ok" (the handler returned, and so did what it handed to ctx.waitUntil), "exception" (it threw; the error
+//   is logged) or "no queue handler"
+// - calls: { "<message id>": "ack" | "retry" }, the first of the two called on each message
+// - all: "ack" | "retry" | null, the first of ackAll() and retryAll() called on the batch
+export class HermetDevQueue extends WorkerEntrypoint {
+  async fetch(request) {
+    const { queue, messages } = await request.json();
+    if (typeof Gate.prototype.queue !== "function") return Response.json({ outcome: "no queue handler" });
+    const calls = {};
+    let all = null;
+    const body = (m) => {
+      const bytes = Uint8Array.from(atob(m.body), (c) => c.charCodeAt(0));
+      if (m.format === "bytes") return bytes;
+      const text = new TextDecoder().decode(bytes);
+      return m.format === "json" ? JSON.parse(text) : text;
+    };
+    const batch = {
+      queue,
+      messages: messages.map((m) => ({
+        id: m.id,
+        timestamp: new Date(m.timestamp),
+        attempts: m.attempts,
+        body: body(m),
+        ack: () => void (calls[m.id] ??= "ack"),
+        retry: () => void (calls[m.id] ??= "retry"),
+      })),
+      ackAll: () => void (all ??= "ack"),
+      retryAll: () => void (all ??= "retry"),
+    };
+    const waits = [];
+    const ctx = local(this.ctx);
+    const waiting = { ...ctx, exports: ctx.exports, props: ctx.props, waitUntil: (promise) => (waits.push(Promise.resolve(promise)), ctx.waitUntil(promise)) };
+    let outcome = "ok";
+    try {
+      await Gate.prototype.queue.call({ env: this.env, ctx: waiting }, batch);
+      for (let i = 0; i < waits.length; i++) await waits[i];
+    } catch (error) {
+      console.error("hermet dev: the queue handler failed:", error);
+      outcome = "exception";
+    }
+    return Response.json({ outcome, calls, all });
+  }
+}

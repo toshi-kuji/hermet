@@ -19,9 +19,9 @@ use crate::{
 /// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
 /// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
-const SUPPORTED: [&str; 22] = [
+const SUPPORTED: [&str; 23] = [
     "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "version_metadata", "vars",
-    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "triggers", "build", "route", "routes", "assets", "observability",
+    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "queues", "triggers", "build", "route", "routes", "assets", "observability",
 ];
 
 /// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
@@ -116,6 +116,41 @@ impl Resolved {
     /// every build; never read back.
     pub fn wrangler_json(&self) -> String {
         to_json(&toml::Value::Table(self.table.clone()))
+    }
+}
+
+/// A queue the Worker receives from: the site's name for it, the queue at Cloudflare, and the consumer's settings
+/// (`None`: Cloudflare's default).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueConsumer {
+    pub consumer: String,
+    pub queue: String,
+    pub max_batch_size: Option<u32>,
+    pub max_batch_timeout: Option<u32>,
+    pub max_retries: Option<u32>,
+    pub dead_letter_queue: Option<String>,
+}
+
+impl QueueConsumer {
+    /// The body the consumers API takes to attach `worker` to the queue or to update its consumer. The API's names
+    /// differ from the configuration's: `batch_size`, and the wait in milliseconds (`max_wait_time_ms`). A setting left
+    /// out of the configuration is left out here, and Cloudflare applies its default.
+    pub fn api_json(&self, worker: &str) -> String {
+        let mut settings = Vec::new();
+        if let Some(n) = self.max_batch_size {
+            settings.push(format!("\"batch_size\":{n}"));
+        }
+        if let Some(n) = self.max_retries {
+            settings.push(format!("\"max_retries\":{n}"));
+        }
+        if let Some(seconds) = self.max_batch_timeout {
+            settings.push(format!("\"max_wait_time_ms\":{}", u64::from(seconds) * 1000));
+        }
+        let dead = match &self.dead_letter_queue {
+            Some(queue) => format!(",\"dead_letter_queue\":{}", json_string(queue)),
+            None => String::new(),
+        };
+        format!("{{\"type\":\"worker\",\"script_name\":{},\"settings\":{{{}}}{dead}}}", json_string(worker), settings.join(","))
     }
 }
 
@@ -325,7 +360,7 @@ fn diagnose(me: &Resolved) -> Vec<Diagnostic> {
             _ => out.push(mine(w("deploy.unsupported_key", key, format!("hermet deploy does not support {key} yet. Ignoring it silently would produce a Worker that differs from {}, so the deploy stops", crate::CONFIG_RS)))),
         }
     }
-    for (table, allowed) in [("triggers", &["crons"][..]), ("build", &["command"][..]), ("assets", &ASSETS_SUPPORTED[..])] {
+    for (table, allowed) in [("triggers", &["crons"][..]), ("queues", &["producers", "consumers"][..]), ("build", &["command"][..]), ("assets", &ASSETS_SUPPORTED[..])] {
         if let Some(t) = me.table.get(table).and_then(|v| v.as_table()) {
             for key in t.keys().filter(|k| !allowed.contains(&k.as_str())) {
                 out.push(mine(w("deploy.unsupported_key", format!("{table}.{key}"), format!("hermet deploy does not support {table}.{key} yet"))));
@@ -455,6 +490,33 @@ impl Resolved {
         Ok(format!("[{}]", self.crons()?.iter().map(|c| format!("{{\"cron\":{}}}", json_string(c))).collect::<Vec<_>>().join(",")))
     }
 
+    /// The queues the Worker receives from (`triggers::queue`), in the order written. Empty if there are none: a deploy
+    /// then makes the Worker the consumer of no queue.
+    pub fn queue_consumers(&self) -> Vec<QueueConsumer> {
+        let list = lookup(&self.table, &["queues", "consumers"]).and_then(|v| v.as_array());
+        let text = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let number = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_integer()).and_then(|n| u32::try_from(n).ok());
+        list.into_iter()
+            .flatten()
+            .filter_map(|item| item.as_table())
+            .map(|t| QueueConsumer {
+                consumer: text(t, "consumer").unwrap_or_default(),
+                queue: text(t, "queue").unwrap_or_default(),
+                max_batch_size: number(t, "max_batch_size"),
+                max_batch_timeout: number(t, "max_batch_timeout"),
+                max_retries: number(t, "max_retries"),
+                dead_letter_queue: text(t, "dead_letter_queue"),
+            })
+            .collect()
+    }
+
+    /// The queues the Worker sends to (`bindings::queue`): the binding's name and the queue's.
+    pub fn queue_producers(&self) -> Vec<(String, String)> {
+        let list = lookup(&self.table, &["queues", "producers"]).and_then(|v| v.as_array());
+        let text = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        list.into_iter().flatten().filter_map(|item| item.as_table()).map(|t| (text(t, "binding"), text(t, "queue"))).collect()
+    }
+
     /// The custom domains (`Worker::domains`). Empty if there are none.
     pub fn domains(&self) -> Vec<String> {
         domains_of(&self.table).unwrap_or_default()
@@ -513,6 +575,10 @@ impl Resolved {
         for b in each("ratelimits") {
             let simple = b.get("simple").map(to_json).unwrap_or_else(|| "{}".to_string());
             bindings.push(format!("{{\"name\":{},\"type\":\"ratelimit\",\"namespace_id\":{},\"simple\":{simple}}}", json_string(&s(b, "name")), json_string(&s(b, "namespace_id"))));
+        }
+        // A queue to send to: the queue by its name
+        for (binding, queue) in self.queue_producers() {
+            bindings.push(format!("{{\"name\":{},\"type\":\"queue\",\"queue_name\":{}}}", json_string(&binding), json_string(&queue)));
         }
         // The Worker's own version (Hermet's binding; the same shape as createWorkerUploadForm in Wrangler 4.162.0)
         if let Some(name) = lookup(&self.table, &["version_metadata", "binding"]).and_then(|v| v.as_str()) {
@@ -718,6 +784,34 @@ id = "kv-alice"
         assert_eq!((r.workers_dev(), r.preview_urls()), (false, false));
         assert_eq!(resolved(&w.replace("routes =", "workers_dev = true\nroutes =")).subdomain_json(), r#"{"enabled":true,"previews_enabled":true}"#);
         assert_eq!((resolved(BASE).domains(), resolved(BASE).domains_json().as_str()), (Vec::new(), "[]"));
+    }
+
+    /// A queue to send to goes into the upload as `type: "queue"`; a queue to receive from is not a binding, and is
+    /// read for the consumers API
+    #[test]
+    fn queues_in_the_upload_and_for_the_consumers_api() {
+        let w = with(concat!(
+            "[[queues.producers]]\nbinding = \"JOBS\"\nqueue = \"my-site-jobs\"\n",
+            "[[queues.consumers]]\nconsumer = \"NOTIFY\"\nqueue = \"my-site-jobs\"\nmax_batch_size = 25\nmax_batch_timeout = 2\nmax_retries = 3\ndead_letter_queue = \"my-site-jobs-dead\"\n",
+            "[[queues.consumers]]\nconsumer = \"DEAD\"\nqueue = \"my-site-jobs-dead\""
+        ));
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let me = resolved(&w);
+        let meta = me.upload_metadata("index.js", None);
+        assert!(meta.contains(r#"{"name":"JOBS","type":"queue","queue_name":"my-site-jobs"}"#), "{meta}");
+        assert!(!meta.contains("NOTIFY") && !meta.contains("my-site-jobs-dead"), "{meta}");
+        let consumers = me.queue_consumers();
+        assert_eq!(consumers.iter().map(|c| (c.consumer.as_str(), c.queue.as_str())).collect::<Vec<_>>(), [("NOTIFY", "my-site-jobs"), ("DEAD", "my-site-jobs-dead")]);
+        assert_eq!(consumers[0].api_json("my-site"), r#"{"type":"worker","script_name":"my-site","settings":{"batch_size":25,"max_retries":3,"max_wait_time_ms":2000},"dead_letter_queue":"my-site-jobs-dead"}"#);
+        // Settings left out are not sent: Cloudflare's defaults apply
+        assert_eq!(consumers[1].api_json("my-site"), r#"{"type":"worker","script_name":"my-site","settings":{}}"#);
+        let code = crate::bindings_code(&me);
+        assert!(code.contains("pub const r#JOBS: ::hermet::Queue = ::hermet::Queue::binding(\"JOBS\");"), "{code}");
+        assert!(code.contains("pub const r#NOTIFY: ::hermet::Consumer = ::hermet::Consumer::of(\"NOTIFY\", \"my-site-jobs\");"), "{code}");
+        assert!(code.contains("pub const r#DEAD: ::hermet::Consumer = ::hermet::Consumer::of(\"DEAD\", \"my-site-jobs-dead\");"), "{code}");
+        // A site without queues: no consumer, and a key of [queues] Hermet does not know stops the deploy
+        assert!(resolved(BASE).queue_consumers().is_empty() && resolved(BASE).queue_producers().is_empty());
+        assert_eq!(codes(&with("[queues]\nother = 1")), ["deploy.unsupported_key"]);
     }
 
     /// A Rate Limiting binding goes into the upload as `type: "ratelimit"`, with its namespace, limit and period

@@ -373,6 +373,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-queue"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "serde",
+ "worker",
+]
+
+[[package]]
 name = "hermet-search"
 version = "0.0.0"
 dependencies = [

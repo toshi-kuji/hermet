@@ -82,6 +82,8 @@ const USAGE: &str = "Usage:
       workerd is the pinned version: downloaded once to the cache folder and checked by SHA-256, or the executable
       named by HERMET_WORKERD_BIN. The pages of static generation are served as public files (with _headers and
       _redirects). Cron triggers are not fired on their schedule: hermet dev cron runs the scheduled job once.
+      Queues are kept in memory: a queue the site receives from is delivered to it without waiting, a retry is
+      delivered again at once, and each delivery is printed. hermet dev queue puts one message in by hand.
       Requests are answered for localhost, 127.0.0.1 and [::1] only; another host name gets 403. --allow-host <name>
       (may be repeated) adds a name the local site is opened under (a name in the hosts file, a tunnel).
       While it runs, a change in the site folder (or under a --watch <path>, which may be given several times) is
@@ -93,8 +95,11 @@ const USAGE: &str = "Usage:
   hermet dev kv <BINDING> get <key> | put <key> <value> [--ttl <seconds>] | put <key> --path <file> [--ttl <seconds>]
       | delete <key> | list [--prefix <p>]  [--mode <name>] [--dir <site folder>]
   hermet dev cron [--cron <expression>] [--mode <name>] [--dir <site folder>]
-      Read or write the local D1, KV or R2 of the hermet dev that is running for that mode (never Cloudflare's), or run
-      its scheduled job once as a cron trigger of that mode would (--cron names which, when the mode has several). d1 prints
+  hermet dev queue <CONSUMER> '<JSON>' [--mode <name>] [--dir <site folder>]
+      Read or write the local D1, KV or R2 of the hermet dev that is running for that mode (never Cloudflare's), run
+      its scheduled job once as a cron trigger of that mode would (--cron names which, when the mode has several), or
+      put one message into the queue of a consumer (a triggers::queue name of that mode) and wait until it is
+      finished: exit status 0 when the consumer finished it, 1 when it was moved to the dead letter queue or dropped. d1 prints
       the result as JSON; d1 --file runs every statement of an SQL file or none; kv get and r2 get print the value as
       stored (no newline added), list prints the keys as JSON. Put -- before SQL or a value that starts with --. An
       empty key is refused (in kv, also . and ..). Fails when no hermet dev of that mode is running. hermet dev leaves

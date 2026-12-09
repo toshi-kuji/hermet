@@ -14,6 +14,10 @@
 //! 4. Static generation (examples/prerender-worker, mode default; rendered natively by the sample's own program): calls the generator and sends the generated pages too. _headers has the rule for that page
 //! 5. In 4, the assemble step adds a <script> not in the CSP: generation (its checks) stops, and the API is never called
 //! 6. The public file upload fails (the mock API returns 500): the Worker is not sent (the new Worker is not published)
+//!
+//! Queues (`queue_consumers_against_a_mock_api`, examples/queue): the account's queues are read before anything is sent; a
+//! missing queue, or one another consumer has, stops the deploy there; a consumer no longer declared is detached before
+//! the Worker is sent, and the declared ones are attached or updated after it.
 #![cfg(unix)]
 
 use std::{
@@ -70,12 +74,16 @@ impl Mock {
         Mock::start_with(fail_uploads, UPLOAD_JWT)
     }
     fn start_with(fail_uploads: bool, session_jwt: &'static str) -> Mock {
-        Mock::start_full(fail_uploads, session_jwt, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 })
+        Mock::start_full(fail_uploads, session_jwt, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 }, "[]")
     }
     fn start_accounts(accounts: Accounts) -> Mock {
-        Mock::start_full(false, UPLOAD_JWT, accounts)
+        Mock::start_full(false, UPLOAD_JWT, accounts, "[]")
     }
-    fn start_full(fail_uploads: bool, session_jwt: &'static str, accounts: Accounts) -> Mock {
+    /// `queues`: the account's queues as GET /queues lists them (the JSON of `result`), or "refused" for a 403
+    fn start_queues(queues: &'static str) -> Mock {
+        Mock::start_full(false, UPLOAD_JWT, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 }, queues)
+    }
+    fn start_full(fail_uploads: bool, session_jwt: &'static str, accounts: Accounts, queues: &'static str) -> Mock {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let log = Arc::new(Mutex::new(Vec::new()));
@@ -156,6 +164,16 @@ impl Mock {
                     // `mine` is the Worker's own with other settings, which the real API refuses in the same words
                     let host = if req.text().contains("mine.example.com") { "mine.example.com" } else { "refused.example.com" };
                     (409, format!("{{\"success\":false,\"errors\":[{{\"code\":100116,\"message\":\"Hostname '{host}' already in use by other custom domain. Either delete it, try a different hostname, or use the option 'override_existing_origin' to override.\"}}],\"result\":null}}"))
+                } else if route.starts_with("GET /queues?") {
+                    if queues == "refused" {
+                        (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"result\":null}".to_string())
+                    } else {
+                        // One page holds them all: a later page is empty
+                        let result = if req.path.contains("page=1&") { queues } else { "[]" };
+                        (200, format!("{{\"success\":true,\"errors\":[],\"result\":{result}}}"))
+                    }
+                } else if route.ends_with("/consumers") && req.text().contains("\"max_retries\":99") {
+                    (400, "{\"success\":false,\"errors\":[{\"code\":11003,\"message\":\"mock refusal of the consumer\"}],\"result\":null}".to_string())
                 } else if route == "GET /workers/subdomain" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
                 } else if route.ends_with("/secrets") {
@@ -365,7 +383,11 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     assert!(ok, "{out}");
     assert!(out.contains("Target: plain (mode default)"), "{out}");
     let routes = mock.routes();
-    assert_eq!(routes[..3], ["PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
+    // The account's queues are read first, also for a mode without queues (a consumer an earlier deploy attached is
+    // looked for); there is none, so no other queue call follows
+    assert_eq!(routes[..4], ["GET /queues?page=1&per_page=100", "PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
+    assert_eq!(routes.iter().filter(|r| r.contains("/queues")).count(), 1, "{routes:?}");
+    assert!(!out.contains("queue consumers"), "nothing is said about queues: {out}");
     assert!(!routes.iter().any(|r| r.contains("assets")), "the public file API is not called: {routes:?}");
     assert!(!routes.iter().any(|r| r.contains("/domains")), "without Worker::domains the domains API is not called: {routes:?}");
     assert!(!metadata(&mock.find("PUT /workers/scripts/plain")[0]).contains("\"assets\""));
@@ -395,7 +417,7 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     // The mock API splits the files into 2 batches if there are 2 or more, 1 batch if there is one
     let files = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().matches("\"hash\":").count();
     assert!(files >= 1, "{routes:?}");
-    assert!(session == 0 && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "session -> upload per batch -> Worker: {routes:?}");
+    assert!(session == 1 && routes[0].starts_with("GET /queues?") && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "session -> upload per batch -> Worker: {routes:?}");
     // Uploads authenticate with the JWT from the session; everything else uses the account token
     for r in mock.log.lock().unwrap().iter() {
         let want = if r.route().starts_with("POST /workers/assets/upload") { UPLOAD_JWT } else { TOKEN };
@@ -735,6 +757,136 @@ fn custom_domains_against_a_mock_api() {
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok && out.contains("the domain \"https://shop.example.com/\" is not a host name"), "{out}");
     assert!(mock.routes().is_empty(), "{:?}", mock.routes());
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// Queues (examples/queue, mode local: a binding that sends to hermet-queue-jobs, a consumer of that queue with
+/// max_retries 2 and the dead letter queue hermet-queue-dead, and a consumer of the dead letter queue).
+#[test]
+fn queue_consumers_against_a_mock_api() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
+        return;
+    }
+    let site = site("queue", "queue", "");
+    let local = Some("local");
+    let name = "hermet-queue-local";
+    let script = format!("/workers/scripts/{name}");
+    let read = "GET /queues?page=1&per_page=100".to_string();
+    // The sample has public files, so each deploy also uploads them. The steps below are the requests without those;
+    // where a queue step stands among the uploads is checked on its own in case 2
+    let steps = |mock: &Mock| mock.routes().into_iter().filter(|r| !r.contains("/assets")).collect::<Vec<_>>();
+
+    // 1. Both queues are there and have no consumer. They are read first; the Worker is sent with the binding that
+    // sends; after the cron triggers, the Worker is attached to each queue with the declared settings under the API's names
+    let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[]},{"queue_id":"q-other","queue_name":"someone-elses","consumers":[{"consumer_id":"c-other","script":"other-worker","type":"worker"}]}]"#);
+    let (ok, out) = deploy(&site, local, &mock);
+    assert!(ok, "{out}");
+    let routes = steps(&mock);
+    assert_eq!(mock.routes()[0], read, "the queues are read before anything is written: {:?}", mock.routes());
+    assert_eq!(
+        routes[..6],
+        [read.clone(), format!("PUT {script}"), format!("PUT {script}/schedules"), "POST /queues/q-jobs/consumers".to_string(), "POST /queues/q-dead/consumers".to_string(), format!("POST {script}/subdomain")],
+        "{routes:?}"
+    );
+    assert!(metadata(&mock.find(&format!("PUT {script}"))[0]).contains(r#"{"name":"JOBS","type":"queue","queue_name":"hermet-queue-jobs"}"#), "{}", metadata(&mock.find(&format!("PUT {script}"))[0]));
+    assert_eq!(mock.find("POST /queues/q-jobs/consumers")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#);
+    assert_eq!(mock.find("POST /queues/q-dead/consumers")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{}}"#);
+    assert!(out.contains("  queue consumers: RUN receives from hermet-queue-jobs, GIVEN_UP receives from hermet-queue-dead\n"), "{out}");
+    assert!(!out.contains("queue consumers removed"), "another Worker's consumer is left alone: {out}");
+    assert!(!routes.iter().any(|r| r.starts_with("DELETE ")), "{routes:?}");
+
+    // 2. The Worker is the consumer of both already, and of a queue the mode does not name (as the list of queues names
+    // it, `script`; and as the consumers API does, `script_name`). The one that is not declared is detached before the
+    // Worker is sent; the declared ones are updated in place
+    let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[{"consumer_id":"c-jobs","script":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[{"consumer_id":"c-dead","script_name":"hermet-queue-local","type":"worker"}]},{"queue_id":"q-old","queue_name":"hermet-queue-old","consumers":[{"consumer_id":"c-old","script":"hermet-queue-local","type":"worker"}]}]"#);
+    let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
+    assert!(ok, "{out}");
+    let all = mock.routes();
+    let at = |what: &str| all.iter().position(|r| r == what).unwrap_or_else(|| panic!("{what} is not in {all:?}"));
+    let uploads = all.iter().rposition(|r| r.contains("/assets")).expect("the sample's public files are uploaded");
+    assert!(uploads < at("DELETE /queues/q-old/consumers/c-old") && at("DELETE /queues/q-old/consumers/c-old") < at(&format!("PUT {script}")), "detached after the public files and before the Worker: {all:?}");
+    let routes = steps(&mock);
+    assert_eq!(
+        routes[..7],
+        [read.clone(), "DELETE /queues/q-old/consumers/c-old".to_string(), format!("PUT {script}"), format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string(), format!("POST {script}/subdomain")],
+        "{routes:?}"
+    );
+    assert_eq!(mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#);
+    assert!(out.contains("  queue consumers removed (not in Worker::triggers): hermet-queue-old\n"), "{out}");
+
+    // 3. A queue the mode names is not in the account (here the dead letter queue): nothing is written
+    let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[]}]"#);
+    let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("Failed: queues (a queue this mode names is not in this account: hermet-queue-dead. hermet deploy uses queues that are there and creates none."), "{out}");
+    assert!(out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), [read.clone()]);
+    // ... and with none of them, both are named
+    let mock = Mock::start_queues("[]");
+    let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
+    assert!(!ok && out.contains("queues this mode names are not in this account: hermet-queue-dead, hermet-queue-jobs."), "{out}");
+    assert_eq!(mock.routes(), [read.clone()]);
+
+    // 4. A queue the mode receives from has another Worker as its consumer: it is not taken over, and nothing is written
+    let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[{"consumer_id":"c-x","script":"other-worker","type":"worker"}]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[{"consumer_id":"c-y","type":"http_pull"}]}]"#);
+    let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("Failed: queues (hermet-queue-jobs has the Worker other-worker as its consumer; hermet-queue-dead has a consumer that is not a Worker. A queue has one consumer, and hermet deploy does not take over another one's."), "{out}");
+    assert_eq!(mock.routes(), [read.clone()]);
+
+    // 5. The queues cannot be read: a mode that names queues stops before anything is written
+    let mock = Mock::start_queues("refused");
+    let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
+    assert!(!ok && out.contains("Failed: queues (HTTP 403: Authentication error") && out.contains("Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes(), [read.clone()]);
+
+    // 6. Cloudflare refuses a consumer (the mock refuses max_retries 99): the deploy stops there and says what was applied
+    let config = fs::read_to_string(site.join("cloudflare.rs")).unwrap();
+    assert_eq!(config.matches(".max_retries(2)").count(), 1);
+    fs::write(site.join("cloudflare.rs"), config.replace(".max_retries(2)", ".max_retries(99)")).unwrap();
+    let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[]}]"#);
+    let (ok, out) = deploy(&site, local, &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("Failed: queue consumers: RUN on hermet-queue-jobs (HTTP 400: mock refusal of the consumer"), "{out}");
+    assert!(out.contains("  steps already applied: public file upload, Worker upload, cron triggers\n"), "{out}");
+    assert!(!mock.routes().iter().any(|r| r.ends_with("/subdomain") || r.contains("q-dead")), "{:?}", mock.routes());
+
+    // (A mode that names no queue at all is the test below.)
+    let _ = fs::remove_dir_all(&site);
+}
+
+/// A site without queues whose Worker an earlier deploy attached to a queue: the consumer is detached before the Worker
+/// is sent. And when the queues cannot be read, such a site is deployed all the same, and that is said.
+#[test]
+fn a_mode_without_queues_detaches_what_was_attached() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("hermet-deploy-mock-noqueue-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "no-queues", "--hermet-path"]).arg(repo()).current_dir(&base).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let site = base.join("no-queues");
+    plain(&site);
+    let script = "/workers/scripts/no-queues";
+
+    let mock = Mock::start_queues(r#"[{"queue_id":"q-1","queue_name":"jobs","consumers":[{"consumer_id":"c-1","script":"no-queues","type":"worker"}]},{"queue_id":"q-2","queue_name":"other","consumers":[{"consumer_id":"c-2","script":"other-worker","type":"worker"}]}]"#);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(ok, "{out}");
+    let routes = mock.routes();
+    assert_eq!(routes[..5], ["GET /queues?page=1&per_page=100", "DELETE /queues/q-1/consumers/c-1", &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
+    assert!(out.contains("  queue consumers removed (not in Worker::triggers): jobs\n"), "{out}");
+    assert!(!routes.iter().any(|r| r.contains("q-2")), "another Worker's consumer is left alone: {routes:?}");
+
+    let mock = Mock::start_queues("refused");
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(ok, "{out}");
+    assert!(out.contains("Queues: the account's queues could not be read (HTTP 403: Authentication error") && out.contains("This mode uses none, so the deploy goes on"), "{out}");
+    let routes = mock.routes();
+    assert_eq!(routes[..4], ["GET /queues?page=1&per_page=100", &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
     let _ = fs::remove_dir_all(&base);
 }
 

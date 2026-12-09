@@ -219,6 +219,13 @@ impl Bindings {
         self.env.send_email(name)
     }
 
+    /// Reached through `Deps::queue`, `WebhookDeps::queue`, `CronDeps::queue` and `QueueDeps::queue` only, for the reason
+    /// `email` is: a page or a Server Island must not send.
+    fn queue(&self, name: &str) -> Result<worker::Queue> {
+        self.check(name)?;
+        self.env.queue(name)
+    }
+
     pub fn var(&self, name: &str) -> Result<String> {
         self.check(name)?;
         Ok(self.env.var(name)?.to_string())
@@ -678,6 +685,21 @@ impl Deps {
         self.bindings.email(name.binding_name())
     }
 
+    /// The binding that sends to a queue (Cloudflare Queues), declared in `cloudflare.rs` with `bindings::queue()`:
+    /// `deps.queue(bindings::JOBS)?.send(&Notify { post_id }).await?`. The response does not wait for the work; the
+    /// consumer (`App::consumer`) does it afterwards, and Cloudflare delivers the message again when it fails.
+    /// `name`: the typed constant (`hermet::bindings!()`) or a plain name. A constant of another kind does not compile.
+    ///
+    /// The queue is the workers-rs type as it is: `send(&message)` takes a value that is `serde::Serialize` and sends
+    /// it as JSON, which is what the consumer's argument is read from; `send_batch` sends several at once.
+    ///
+    /// Here, on `WebhookDeps`, on `CronDeps` and on `QueueDeps` only. `GetDeps` (pages, Server Islands, `Api::get`) has
+    /// no `queue`, for the reason it has no `email`: a cached page is rendered once and served many times, and a GET
+    /// arrives when someone merely follows a link.
+    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
+        self.bindings.queue(name.binding_name())
+    }
+
     /// Counts this call against a Rate Limiting binding under `key`, and refuses with 429 (`Reject::TooManyRequests`)
     /// when the binding says the key is over its limit: `deps.limit(LOGIN, &email).await?`. For a key that is known only
     /// once the body is read, such as the account typed into a login form. A limit at the entrance of a form or an
@@ -1015,6 +1037,11 @@ impl CronDeps {
         self.bindings.email(name.binding_name())
     }
 
+    /// The binding that sends to a queue (same as `Deps::queue`): a scheduled job hands each piece of its work to a consumer.
+    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
+        self.bindings.queue(name.binding_name())
+    }
+
     /// Queues things to purge. After the job, the same scheduled run processes the queue.
     pub async fn purge_later(&self, items: &[Purge]) -> Result<()> {
         let db = self.queue.ok_or_else(|| Error::RustError("App::purge_queue is not declared".into()))?;
@@ -1035,6 +1062,128 @@ pub async fn scheduled(app: App, env: Env, ctx: ScheduleContext) -> Result<()> {
         let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
         let report = drain_queue(&env, db, &renderer).await?;
         console_log!("{report}");
+    }
+    Ok(())
+}
+
+/// What a queue's consumer can use (`App::consumer`). Nobody is signed in where a message is handled, so there is no
+/// session or cookie. It has what `WebhookDeps` has, and `queue` to send on.
+pub struct QueueDeps {
+    inner: Deps,
+}
+
+impl QueueDeps {
+    /// The site's D1, KV, secrets, and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.inner.bindings()
+    }
+
+    /// Reads shared data (read-only).
+    pub fn shared(&self) -> Shared {
+        self.inner.shared()
+    }
+
+    /// Purges the Renderer cache (same as `Deps::purge`).
+    pub async fn purge(&self, items: &[Purge]) -> std::result::Result<PurgeOutcome, Reject> {
+        self.inner.purge(items).await
+    }
+
+    /// The binding that sends email (same as `Deps::email`).
+    pub fn email(&self, name: impl crate::BindingName<crate::Email>) -> Result<SendEmail> {
+        self.inner.email(name)
+    }
+
+    /// The binding that sends to a queue (same as `Deps::queue`): a consumer passes the next step on.
+    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
+        self.inner.queue(name)
+    }
+
+    /// Revokes all of a user's sessions (same as `SessionCtl::revoke_user`).
+    pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
+        self.inner.sessions().revoke_user(user).await
+    }
+}
+
+/// A consumer's answer that a message is not done: Cloudflare delivers it again, up to the queue's `max_retries`, and
+/// then moves it to the dead letter queue when the consumer has one (without one, the message is dropped).
+///
+/// `?` makes one from an error of a binding (`worker::Error`) and from a `Reject`; `Retry::because(…)` makes one with
+/// the site's own reason. The reason goes to the log only.
+#[derive(Debug)]
+pub struct Retry(String);
+
+impl Retry {
+    pub fn because(why: impl std::fmt::Display) -> Self {
+        Retry(why.to_string())
+    }
+}
+
+impl From<Error> for Retry {
+    fn from(e: Error) -> Self {
+        Retry(e.to_string())
+    }
+}
+
+impl From<Reject> for Retry {
+    fn from(reject: Reject) -> Self {
+        Retry(format!("{reject:?}"))
+    }
+}
+
+/// A consumer as the manifest holds it: reads the message (JSON text) as the handler's type and calls the handler.
+type ConsumerFn = std::rc::Rc<dyn Fn(&str, QueueDeps) -> Boxed<std::result::Result<(), Retry>>>;
+
+struct Registered {
+    consumer: crate::Consumer,
+    /// The handler's type: tells the manifest being built again (the same handler) from a second handler for one consumer
+    handler: std::any::TypeId,
+    call: ConsumerFn,
+}
+
+thread_local! {
+    /// The consumers `App::consumer` registered in this Worker. They are kept here and not in the `App`: a field of
+    /// `App` is built and dropped in every Worker, and a site without queues would carry that code (140 bytes of Wasm
+    /// when measured, 2026-12-09). Kept here, a site that never calls `App::consumer` has nothing of it.
+    static CONSUMERS: std::cell::RefCell<Vec<Registered>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The batch the site's `#[event(queue)]` receives and hands to `hermet::queue`.
+pub type QueueBatch = MessageBatch<JsValue>;
+
+/// The queue entry point. Called from the site's `#[event(queue)]`, with the batch Cloudflare delivers.
+///
+/// Calls the consumer registered for the batch's queue (`App::consumer`) once per message, in order, and answers
+/// Cloudflare for each message separately: a message whose handler returned `Ok(())` is acknowledged, one whose
+/// handler returned `Err` is retried, and the other messages of the batch are not affected by it. A message that
+/// cannot be read as the handler's type is retried too (it ends in the dead letter queue), and so is every message of
+/// a queue the manifest has no consumer for. Each retry is logged with the message's id and the reason.
+///
+/// Cloudflare delivers a message at least once: the same message can arrive again after it was handled, so a
+/// consumer must be safe to run twice for one message.
+pub async fn queue(app: App, batch: QueueBatch, env: Env, ctx: Context) -> Result<()> {
+    let name = batch.queue();
+    // `app` was built just before this call (`hermet::queue(manifest::app(), …)`), which registered the consumers
+    let Some((consumer, handle)) = CONSUMERS.with(|all| all.borrow().iter().find(|c| c.consumer.queue() == name).map(|c| (c.consumer, c.call.clone()))) else {
+        console_error!("queue {name}: the manifest has no App::consumer for this queue; every message of the batch is retried");
+        batch.retry_all();
+        return Ok(());
+    };
+    let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
+    for message in batch.raw_iter() {
+        let deps = QueueDeps {
+            inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer: renderer.clone(), sessions: app.session_ctl(&env, None, None), queue: app.purge_queue, ip: None },
+        };
+        let done = match js_sys::JSON::stringify(&message.body()).ok().and_then(|text| text.as_string()) {
+            Some(text) => handle(&text, deps).await,
+            None => Err(Retry("the message is not JSON".into())),
+        };
+        match done {
+            Ok(()) => message.ack(),
+            Err(Retry(why)) => {
+                console_error!("queue {name}, consumer {}: message {} (delivery {}) is retried: {why}", consumer.name(), message.id(), message.attempts());
+                message.retry();
+            }
+        }
     }
     Ok(())
 }
@@ -3159,6 +3308,11 @@ impl WebhookDeps {
         self.inner.email(name)
     }
 
+    /// The binding that sends to a queue (same as `Deps::queue`): answer the sender at once and do the work in a consumer.
+    pub fn queue(&self, name: impl crate::BindingName<crate::Queue>) -> Result<worker::Queue> {
+        self.inner.queue(name)
+    }
+
     /// Revokes all of a user's sessions (cancellation, revoked permissions; same as `SessionCtl::revoke_user`).
     pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
         self.inner.sessions().revoke_user(user).await
@@ -3414,6 +3568,48 @@ impl App {
         Fut: Future<Output = Result<()>> + 'static,
     {
         self.cron = Some(Box::new(move |deps| Box::pin(job(deps))));
+        self
+    }
+
+    /// The consumer of a queue the site receives from (Cloudflare Queues): `app.consumer(bindings::NOTIFY, jobs::notify)`
+    /// with `async fn notify(job: Notify, deps: QueueDeps) -> Result<(), Retry>`.
+    ///
+    /// `consumer` is the constant the build writes for `triggers::queue(NOTIFY)` of `cloudflare.rs`
+    /// (`hermet::bindings!()`). The handler is called once per message, with the message read as its first argument's
+    /// type (`serde::Deserialize`, from the JSON `Queue::send` wrote). `Ok(())` finishes the message; `Err` has
+    /// Cloudflare deliver it again (see `Retry`), and the other messages of the same batch are not affected.
+    ///
+    /// A message can be delivered more than once, also after it was handled: write the handler so that running it
+    /// twice for one message does no harm (record what was done, in the same D1 `batch` as the work).
+    ///
+    /// The site's `#[event(queue)]` hands the batches to `hermet::queue`. Stops at startup if two different handlers
+    /// are registered for one consumer.
+    pub fn consumer<T, F, Fut>(self, consumer: crate::Consumer, handle: F) -> Self
+    where
+        T: serde::de::DeserializeOwned + 'static,
+        F: Fn(T, QueueDeps) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
+    {
+        let handler = std::any::TypeId::of::<F>();
+        let call: ConsumerFn = std::rc::Rc::new(move |text: &str, deps| match serde_json::from_str::<T>(text) {
+            Ok(job) => Box::pin(handle(job, deps)) as Boxed<std::result::Result<(), Retry>>,
+            Err(e) => {
+                // serde's message can quote a value of the message: only where it stopped goes to the log
+                let why = format!("the message does not fit the consumer's type ({:?} at column {} of its JSON)", e.classify(), e.column());
+                Box::pin(async move { Err(Retry(why)) })
+            }
+        });
+        CONSUMERS.with(|all| {
+            let mut all = all.borrow_mut();
+            match all.iter_mut().find(|c| c.consumer.name() == consumer.name()) {
+                // The manifest is built again (a site builds it on every request): the same handler takes its own place
+                Some(known) => {
+                    assert!(known.handler == handler, "App::consumer: two handlers are registered for the consumer {}", consumer.name());
+                    known.call = call;
+                }
+                None => all.push(Registered { consumer, handler, call }),
+            }
+        });
         self
     }
 
