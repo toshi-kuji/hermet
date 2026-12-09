@@ -1641,6 +1641,29 @@ mod tests {
         assert!(add_modules("", "default-src 'none'", &m).unwrap_err().contains("no script-src"));
     }
 
+    /// A JSON-LD data block (`Markup::json_ld` in hermet; Issue #145) in a rendered page: what the Renderer does to a
+    /// page before it returns it leaves the block as it is, in the head and in the body, and what the block says is
+    /// not read as the page's own tags.
+    #[test]
+    fn a_json_ld_data_block_stays_as_written_in_a_rendered_page() {
+        use super::{check_rendered_html, drop_unused_scripts, insert_canonical, module_script, ElementScript};
+        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
+        let head = format!("{}{}", module_script("/assets/always.3.js", "CCC="), chart.head_tag());
+        // As Markup::json_ld writes it: < > & are \uXXXX. The values name a placeholder, an element with a script, a
+        // link and the ends of the head and of the body
+        let block = r#"<script type="application/ld+json">{"name":"\u003cx-chart\u003e \u003c/head\u003e \u003c/body\u003e \u003clink rel=\"canonical\"\u003e data-island=\"cart\""}</script>"#;
+        let page = format!("<!doctype html><html><head><title>t</title>{head}{block}</head><body><p>a</p>{block}<p data-island=\"who\">b</p></body></html>");
+        // Placeholders and the Hermet head are read from the page, not from the block
+        let cut = check_rendered_html(&page, &["who"], &head).unwrap();
+        assert!(cut.ends_with("<p data-island=\"who\">b</p>"), "{cut}");
+        // The page has no <x-chart> (the block's text is not one): its script is taken out, and both blocks stay
+        let trimmed = drop_unused_scripts(cut, &head, &[chart]);
+        assert!(!trimmed.contains("/assets/chart.1.js") && trimmed.matches(block).count() == 2, "{trimmed}");
+        // The canonical link is written at the head's own end, and the link the block names is not the page's
+        let out = insert_canonical(&trimmed, "https://example.com/a").unwrap();
+        assert!(out.contains(&format!("{block}<link rel=\"canonical\" href=\"https://example.com/a\"></head><body>")) && out.matches(block).count() == 2, "{out}");
+    }
+
     /// A page's <head> keeps the scripts of the elements the page has, and loses the others (Issue #53)
     #[test]
     fn scripts_follow_the_elements_of_the_page() {

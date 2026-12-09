@@ -338,6 +338,15 @@ jobs:
         run: |
           hermet build
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8799 / default node tests/footnotes.cjs http://127.0.0.1:8799
+      # Structured data (Markup::json_ld; Issue #145) in three pages of examples/prerender-worker, in Chromium against
+      # hermet dev: a block in the <head> of a generated page, one in a page whose load exists only at build time, and
+      # two in a page the Worker renders. JSON.parse of each gives the value the page wrote (one has "</script>" in a
+      # name), nothing of a block is shown as text, and the browser reports no error under the page's policy
+      - name: Static generation sample - structured data as JSON-LD, generated and rendered by the Worker (tests/json-ld.cjs)
+        working-directory: examples/prerender-worker
+        run: |
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8798 /on-request default node tests/json-ld.cjs http://127.0.0.1:8798
       # The site's Service Worker (examples/offline, Issue #39), in Chromium against hermet dev, which the test starts
       # itself: it makes eight deploys by editing the site's files and puts them back. Generated pages open offline with
       # their font, images and a Client Island loaded later; a version whose files are not all of it is not installed;

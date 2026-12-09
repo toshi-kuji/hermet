@@ -2508,7 +2508,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 
 | Site | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|---|
-| `examples/prerender-worker` | `Page::prerender_each` and `Page::prerender` with the render program in the site's own package: one page with a Client Island (JS and CSP), one page at a path without a `{param}`, two pages in one layout (one generated, one rendered on request), two pages made of an HTML file alone (`hermet::html!`: one in the layout, one a whole document), one page whose `load` exists only at build time (`#[hermet::build_time]`, calling `hermet::built_html`), and 404 for URLs that were not generated | `src/manifest.rs`, `src/pages/note.rs`, `src/pages/about.rs`, `src/pages/framed.rs`, `src/pages/on_request.rs`, `src/pages/built.rs`, `src/pages/plain.html`, `src/pages/terms.html`, `src/bin/render.rs`, `src/components/greet.html` | `tests/prerender.cjs` (`hermet build`, then `hermet dev`); `crates/hermet-build/tests/generate.rs` (the generator called as a function) | CI, manual and PR; local |
+| `examples/prerender-worker` | `Page::prerender_each` and `Page::prerender` with the render program in the site's own package: one page with a Client Island (JS and CSP), one page at a path without a `{param}`, two pages in one layout (one generated, one rendered on request), two pages made of an HTML file alone (`hermet::html!`: one in the layout, one a whole document), one page whose `load` exists only at build time (`#[hermet::build_time]`, calling `hermet::built_html`), structured data in three of them (`Markup::json_ld`), and 404 for URLs that were not generated | `src/manifest.rs`, `src/pages/note.rs`, `src/pages/about.rs`, `src/pages/framed.rs`, `src/pages/on_request.rs`, `src/pages/built.rs`, `src/pages/plain.html`, `src/pages/terms.html`, `src/bin/render.rs`, `src/components/greet.html` | `tests/prerender.cjs` (`hermet build`, then `hermet dev`); `tests/json-ld.cjs` (the JSON-LD blocks, in Chromium); `crates/hermet-build/tests/generate.rs` (the generator called as a function) | CI, manual and PR; local |
 | `examples/prerender-refusals` | Pages the manifest refuses stop the Worker at startup: pages that cannot be prerendered (a Server Island, `only_for`), and a page rendered on request whose `load` is marked `#[hermet::build_time]` | `src/lib.rs`, `src/pages/note.rs` | `tests/prerender.cjs` of `examples/prerender-worker` | CI, manual and PR; local |
 | `examples/client-loading` | A library in `src/modules/` (uPlot) loaded by a Client Island with `import()`; JS loaded on the first hover, keyboard focus or touch (`load="hover"`), when its element comes on screen (`load="visible"`), and when a media query matches (`load="media …"`); JS only on the pages that have its element (`for`: rendered on request, generated at build time, and from a Server Island), under the policy every site has | `src/components/chart.html`, `src/modules/uplot.js`, `src/components/reveal.html`, `src/components/seen.html`, `src/components/narrow.html`, `src/pages/late.rs`, `src/pages/generated.rs` | `tests/loading.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
 | `examples/search` | A render package of its own with JavaScript: a search box that is a Client Island of the render package, and the search index, a module the render program makes from the pages (`hermet::built_modules`); the site declares a Service Worker, so the search works offline | `render/src/components/search.html`, `render/src/main.rs`, `content/` | `tests/search.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
@@ -2699,6 +2699,48 @@ What the site can say per page, with `Page::canonical`:
 - `robots.txt` is the site's file (`public/robots.txt`, or a `Download::bundled` route when code builds its text). A line `Sitemap: https://example.com/sitemap.xml` in it tells crawlers where the sitemap is; Hermet does not write that file.
 - A `public/sitemap.xml` and a public origin together stop static generation: there would be two sources for one list (unless the manifest says `App::own_sitemap()`).
 - A render package of its own (`hermet_build::run_static`, as `examples/guide`) reads no configuration when it is built. Static generation passes it the mode's origin (`HERMET_PUBLIC_ORIGIN`): `hermet::write_prerendered` writes the canonical URL of the page it is given, and the program calls `hermet::write_sitemap(out, generated, &paths)` once for the sitemap.
+
+### Structured data (JSON-LD)
+
+Search engines read structured data (schema.org) to show a page as a rich result: a product with its price, an article with its date, a list of breadcrumbs. It is written as JSON-LD, in a `<script type="application/ld+json">` element. A template does not take a `<script>` of its own, so the element is made in Rust, from the page's data, and placed in the template as a value:
+
+```rust
+// src/pages/product.rs
+pub struct ProductView {
+    name: String,
+    price: String,
+    structured_data: Markup,
+}
+hermet::template!(ProductView, "pages/product.html");
+
+pub async fn load(_shared: Shared, params: RouteParams) -> Result<Option<ProductView>> {
+    let Some(p) = catalog::find(params.require("id")?) else { return Ok(None) };
+    // The fields to publish are named here
+    let structured_data = Markup::json_ld(&serde_json::json!({
+        "@context": "https://schema.org",
+        "@type": "Product",
+        "name": p.name,
+        "offers": { "@type": "Offer", "price": p.price, "priceCurrency": "JPY" },
+    }))?;
+    Ok(Some(ProductView { name: p.name, price: catalog::yen(p.price), structured_data }))
+}
+```
+
+```html
+<!-- src/pages/product.html -->
+<h1>{name}</h1>
+<p>{price}</p>
+{structured_data}
+```
+
+- **`Markup::json_ld(&value)` takes anything that serializes** (`serde::Serialize`): a `serde_json::json!` value, or a type of the site with `#[derive(Serialize)]`. The site adds `serde_json` (or `serde`) to its own `Cargo.toml`. Hermet has no types for schema.org, and does not check the value against it.
+- **A value cannot end the element.** `<`, `>` and `&` are written as `\u003c`, `\u003e` and `\u0026` inside the JSON (and U+2028 and U+2029 as `\u2028` and `\u2029`), so a name that contains `</script>` or `<!--` stays inside the block, and a reader that parses the JSON gets the name back as it was.
+- **The Content-Security-Policy does not change.** A browser does not run a data block, so nothing is added to `script-src`.
+- **Where it goes is the template's choice**: in the body, as above, or in `<head>` (in a layout, or in a page that is a whole document). A page can have more than one block: each `Markup::json_ld` is one. Google reads both places and several blocks.
+- **It works the same in every kind of page**: a page the Worker renders, a page generated at build time, a page whose `load` is marked `#[hermet::build_time]`. The block is a value in the view, rendered with the rest of the template.
+- **What is serialized is in the page's HTML, for everyone who gets the page**, also what the page does not show on screen. Name the fields to publish, as in the example; do not pass a row of a database or a user's record as it is. A field added to that type later would be published without anyone deciding it.
+- **Put it in the page's shared HTML** (the page's view, its layout, a component), made from the same data as the content it describes. The shared HTML is the same for everyone and is cached, and a `load` receives no session, so a block there holds what the page's shared data holds. A Server Island can place one too, and Hermet does not stop it, but it is not the place for it: the Island's content is added to the page by script after the HTML was read, so a search engine may not see it, and what an Island knows belongs to one visitor.
+- `examples/prerender-worker` has three: in the `<head>` of a generated page (`src/pages/about.rs`), after the content of a page whose `load` exists only at build time (`src/pages/built.rs`), and two blocks in a page the Worker renders (`src/pages/on_request.rs`). `tests/json-ld.cjs` opens them in Chromium.
 
 ### Cloudflare Web Analytics
 

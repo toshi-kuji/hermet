@@ -368,6 +368,7 @@ dependencies = [
  "hermet",
  "hermet-build",
  "hermet-config",
+ "serde_json",
  "worker",
 ]
 
