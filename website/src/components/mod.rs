@@ -29,8 +29,8 @@ impl SiteHeader {
     }
 }
 
-/// In the `<head>` of every page: the preload of Geist, so that the text is drawn in it from the start and does not
-/// move when the font arrives.
+/// Preloads Geist from the `<head>` of every page so the browser starts fetching it earlier, reducing layout shift
+/// when the font replaces the fallback.
 pub struct FontPreload {
     geist: Url,
 }
