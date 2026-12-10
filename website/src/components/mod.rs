@@ -13,12 +13,8 @@ pub mod guide;
 
 /// The header of every page: the logo, the theme switch and the links.
 pub struct SiteHeader {
-    logo_dark_1x: Url,
-    logo_dark_2x: Url,
-    logo_dark_3x: Url,
-    logo_light_1x: Url,
-    logo_light_2x: Url,
-    logo_light_3x: Url,
+    logo_dark: Url,
+    logo_light: Url,
     theme_toggle: Markup,
 }
 hermet::template!(SiteHeader, "components/site_header.html");
@@ -26,12 +22,8 @@ hermet::template!(SiteHeader, "components/site_header.html");
 impl SiteHeader {
     pub fn markup() -> Markup {
         Markup::of(&SiteHeader {
-            logo_dark_1x: hermet::static_url!("img/hermet-logo-dark-1x.webp"),
-            logo_dark_2x: hermet::static_url!("img/hermet-logo-dark-2x.webp"),
-            logo_dark_3x: hermet::static_url!("img/hermet-logo-dark-3x.webp"),
-            logo_light_1x: hermet::static_url!("img/hermet-logo-light-1x.webp"),
-            logo_light_2x: hermet::static_url!("img/hermet-logo-light-2x.webp"),
-            logo_light_3x: hermet::static_url!("img/hermet-logo-light-3x.webp"),
+            logo_dark: hermet::static_url!("img/hermet-logo-dark.webp"),
+            logo_light: hermet::static_url!("img/hermet-logo-light.webp"),
             theme_toggle: Markup::of(&ThemeToggle),
         })
     }
