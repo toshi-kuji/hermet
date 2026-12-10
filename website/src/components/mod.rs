@@ -5,7 +5,7 @@
 //! - Client Islands that are a script alone (their element is written where it is used): `stage` (`<x-stage>`: the
 //!   clock every demo plays on, and its play button) and `headline` (`<x-headline>`: which headline shows).
 //! - Client Islands that are a script alone, continued: `code_copy` (`<x-code>`: the Copy button of a code sample).
-//! - Plain components: `site_header` (the header of every page), `play_button`, and the guide's parts (`guide`).
+//! - Plain components: `font_preload` (in the `<head>` of every page), `site_header` (the header of every page), `play_button`, and the guide's parts (`guide`).
 
 use hermet::{Markup, Url};
 
@@ -26,6 +26,19 @@ impl SiteHeader {
             logo_light: hermet::static_url!("img/hermet-logo-light.png"),
             theme_toggle: Markup::of(&ThemeToggle),
         })
+    }
+}
+
+/// Preloads Geist from the `<head>` of every page so the browser starts fetching it earlier, reducing layout shift
+/// when the font replaces the fallback.
+pub struct FontPreload {
+    geist: Url,
+}
+hermet::template!(FontPreload, "components/font_preload.html");
+
+impl FontPreload {
+    pub fn markup() -> Markup {
+        Markup::of(&FontPreload { geist: hermet::static_url!("fonts/geist-latin-wght-normal.woff2") })
     }
 }
 

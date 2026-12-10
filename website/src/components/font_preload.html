@@ -1,0 +1,4 @@
+<!-- In the <head> of every page: starts fetching Geist with the HTML, before the CSS that names it is read. Without it,
+     the text is first drawn in a system font and moves when Geist replaces it (the headline can wrap onto another
+     line). A font is fetched in CORS mode, so the preload has crossorigin, or the browser would fetch it twice. -->
+<link rel="preload" href="{geist}" as="font" type="font/woff2" crossorigin>

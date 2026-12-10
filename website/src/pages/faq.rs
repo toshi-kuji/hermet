@@ -3,13 +3,14 @@
 
 use hermet::{Markup, Result, RouteParams};
 
-use crate::components::SiteHeader;
+use crate::components::{FontPreload, SiteHeader};
 
 pub struct Faq {
+    font_preload: Markup,
     header: Markup,
 }
 hermet::template!(Faq, "pages/faq.html");
 
 pub async fn load(_params: RouteParams) -> Result<Option<Faq>> {
-    Ok(Some(Faq { header: SiteHeader::markup() }))
+    Ok(Some(Faq { font_preload: FontPreload::markup(), header: SiteHeader::markup() }))
 }
