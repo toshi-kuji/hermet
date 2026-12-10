@@ -5,7 +5,7 @@
 use hermet::{Markup, Result, RouteParams, Url};
 
 use crate::components::guide::{self, PagerLink, TocGroup, TocItem};
-use crate::components::SiteHeader;
+use crate::components::{FontPreload, SiteHeader};
 
 /// A chapter: its URL is `/guide/{slug}`. `nav` is its name in the contents, `title` the heading of its page.
 /// `summary` says what the chapter tells, in one line that starts with the main point: it is the chapter's line in
@@ -63,6 +63,7 @@ fn toc(current: Option<&str>) -> Markup {
 
 /// `/guide`: what the guide is, and its contents.
 pub struct Index {
+    font_preload: Markup,
     header: Markup,
     start: Url,
     toc: Markup,
@@ -70,11 +71,12 @@ pub struct Index {
 hermet::template!(Index, "pages/guide/index.html");
 
 pub async fn index(_params: RouteParams) -> Result<Option<Index>> {
-    Ok(Some(Index { header: SiteHeader::markup(), start: url(&CHAPTERS[0]), toc: toc(None) }))
+    Ok(Some(Index { font_preload: FontPreload::markup(), header: SiteHeader::markup(), start: url(&CHAPTERS[0]), toc: toc(None) }))
 }
 
 /// `/guide/{chapter}`: one chapter, with the contents beside it.
 pub struct ChapterPage {
+    font_preload: Markup,
     header: Markup,
     title: &'static str,
     /// The last part of the page's own URL, for `og:url`
@@ -102,6 +104,7 @@ pub async fn chapter(params: RouteParams) -> Result<Option<ChapterPage>> {
         None => Markup::empty(),
     };
     Ok(Some(ChapterPage {
+        font_preload: FontPreload::markup(),
         header: SiteHeader::markup(),
         title: here.title,
         slug: here.slug,

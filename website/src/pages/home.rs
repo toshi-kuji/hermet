@@ -3,9 +3,10 @@
 
 use hermet::{Markup, Result, RouteParams};
 
-use crate::components::{CodeCheck, IslandDemo, PlayButton, SiteHeader, StartCommands, Terminal};
+use crate::components::{CodeCheck, FontPreload, IslandDemo, PlayButton, SiteHeader, StartCommands, Terminal};
 
 pub struct Home {
+    font_preload: Markup,
     header: Markup,
     island_demo: Markup,
     terminal: Markup,
@@ -21,6 +22,7 @@ pub async fn load(_params: RouteParams) -> Result<Option<Home>> {
     // Each demo has its own play button: the same component, rendered once per demo
     let play = || Markup::of(&PlayButton);
     Ok(Some(Home {
+        font_preload: FontPreload::markup(),
         header: SiteHeader::markup(),
         island_demo: Markup::of(&IslandDemo { play: play() }),
         terminal: Markup::of(&Terminal { play: play() }),
