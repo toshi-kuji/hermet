@@ -21,7 +21,7 @@ pub fn full(intro: &str, sections: &[Section]) -> Result<String, String> {
     let mut out = format!("{}\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n", intro.trim_end());
     for section in sections {
         let body = markdown(&section.html, &section.path).map_err(|why| format!("{}: {why}", section.path))?;
-        out.push_str(&format!("\n## {}\n\nSource: {ORIGIN}{}\n\n{body}\n", text(section.title), section.path));
+        out.push_str(&format!("\n## {}\n\nSource: <{ORIGIN}{}>\n\n{body}\n", text(section.title), section.path));
     }
     Ok(out)
 }
@@ -395,9 +395,12 @@ fn inline_node(node: &Node, path: &str, out: &mut String) -> Result<(), String> 
                     _ if href.starts_with("https://") => href.to_string(),
                     _ => return Err(format!("<a href=\"{href}\">: neither a path of this site, a #heading, nor an https:// URL")),
                 };
-                // The URL is written bare and a space follows it: a file read as plain text takes a URL up to the
-                // next space, so nothing may be written right after it
-                out.push_str(&format!("{}: {url} ", inline(children, path)?));
+                // A Markdown link, as in `llms.txt`. The destination ends at `)`, so a URL that holds one of the
+                // characters that would end or change it stops the build instead of being encoded here
+                if url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>')) {
+                    return Err(format!("<a href=\"{href}\">: a URL with whitespace, ( ) or < > cannot be written as a Markdown link"));
+                }
+                out.push_str(&format!("[{}]({url})", inline(children, path)?));
             }
             other => return Err(format!("<{other}> inside a line of text")),
         },
@@ -452,7 +455,10 @@ mod tests {
 
     #[test]
     fn links_are_written_in_full() {
-        assert_eq!(md("<p><a href=\"/guide/deploy#api-token\">Deploying</a>, <a href=\"#rules\">rules</a>, <a href=\"https://example.com/&lt;path&gt;\">there</a></p>"), "Deploying: https://hermet.build/guide/deploy#api-token , rules: https://hermet.build/guide/x#rules , there: https://example.com/<path>");
+        assert_eq!(md("<p><a href=\"/guide/deploy#api-token\">Deploying</a>, <a href=\"#rules\">rules</a>, <a href=\"https://example.com/a?b=1&amp;c=2\">there</a>.</p>"), "[Deploying](https://hermet.build/guide/deploy#api-token), [rules](https://hermet.build/guide/x#rules), [there](https://example.com/a?b=1&c=2).");
+        for href in ["https://example.com/&lt;path&gt;", "https://example.com/a(b)", "https://example.com/a b"] {
+            assert!(markdown(&format!("<p><a href=\"{href}\">a</a></p>"), "/guide/x").is_err(), "{href}");
+        }
         assert!(markdown("<p><a href=\"javascript:x\">a</a></p>", "/guide/x").is_err());
     }
 
@@ -497,7 +503,7 @@ mod tests {
         let sections = [Section { title: "First [one]", path: "/guide/a".to_string(), html: "<p>Text.</p>".to_string() }];
         assert_eq!(
             full(intro, &sections).unwrap(),
-            "# Site\n\n> Summary.\n\nNote.\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n\n## First \\[one\\]\n\nSource: https://hermet.build/guide/a\n\nText.\n"
+            "# Site\n\n> Summary.\n\nNote.\n\nThis file is the whole getting-started guide in one file. Each chapter is also a web page at the URL under its heading.\n\n## First \\[one\\]\n\nSource: <https://hermet.build/guide/a>\n\nText.\n"
         );
         let broken = [Section { title: "B", path: "/guide/b".to_string(), html: "<br>".to_string() }];
         assert!(full(intro, &broken).unwrap_err().starts_with("/guide/b: <br>"));
