@@ -22,8 +22,8 @@ hermet::template!(SiteHeader, "components/site_header.html");
 impl SiteHeader {
     pub fn markup() -> Markup {
         Markup::of(&SiteHeader {
-            logo_dark: hermet::static_url!("img/hermet-logo-dark.png"),
-            logo_light: hermet::static_url!("img/hermet-logo-light.png"),
+            logo_dark: hermet::static_url!("img/hermet-logo-dark.webp"),
+            logo_light: hermet::static_url!("img/hermet-logo-light.webp"),
             theme_toggle: Markup::of(&ThemeToggle),
         })
     }
