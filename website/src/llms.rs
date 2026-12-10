@@ -49,18 +49,21 @@ pub struct Entry {
     pub summary: &'static str,
 }
 
-/// `llms.txt`: the manuscript with the chapters where it says, each group under a `##` heading with one line per chapter.
+/// `llms.txt`: the manuscript with the chapters where it says, each group under a `##` heading with one entry per
+/// chapter. An entry is a Markdown link and what it tells, `- [name](URL): what it tells`: the form the llms.txt
+/// proposal gives for a list of files, and the one a program that reads the file looks for.
 pub fn index(manuscript: &str, groups: &[(&str, Vec<Entry>)]) -> Result<String, String> {
     let (before, after) = around(manuscript)?;
-    let (before, after) = (plain_links(before)?, plain_links(after)?);
-    let mut out = before;
+    entries_only(before)?;
+    entries_only(after)?;
+    let mut out = before.to_string();
     for (name, entries) in groups {
         out.push_str(&format!("## {}\n\n", text(name)));
         for entry in entries {
             if entry.summary.contains('\n') {
                 return Err(format!("{}: the summary is more than one line", entry.path));
             }
-            out.push_str(&format!("- {}: {ORIGIN}{}\n  {}\n", text(entry.name), entry.path, entry.summary));
+            out.push_str(&format!("- [{}]({ORIGIN}{}): {}\n", text(entry.name), entry.path, entry.summary));
         }
         out.push('\n');
     }
@@ -68,25 +71,18 @@ pub fn index(manuscript: &str, groups: &[(&str, Vec<Entry>)]) -> Result<String, 
     Ok(out)
 }
 
-/// The manuscript is Markdown, and its entries are links: `- [name](URL): what it tells`. `llms.txt` is read as plain
-/// text, where a URL ends at the next space, so each entry is written as its name and its URL, with what it tells on
-/// the next line. A link anywhere else stops the build instead of being written as Markdown.
-fn plain_links(manuscript: &str) -> Result<String, String> {
-    let mut out = String::new();
-    for line in manuscript.split_inclusive('\n') {
-        let entry = line.strip_prefix("- [").and_then(|rest| rest.split_once("](")).and_then(|(name, rest)| {
-            let (url, notes) = rest.split_once("): ")?;
-            Some((name, url, notes))
-        });
+/// The links of the manuscript are entries of a list, `- [name](URL): what it tells`, and are written to `llms.txt` as
+/// they are. A link anywhere else, or an entry whose URL holds whitespace, stops the build.
+fn entries_only(manuscript: &str) -> Result<(), String> {
+    for line in manuscript.lines() {
+        let entry = line.strip_prefix("- [").and_then(|rest| rest.split_once("](")).and_then(|(_, rest)| rest.split_once("): "));
         match entry {
-            Some((name, url, notes)) if !url.contains(char::is_whitespace) => {
-                out.push_str(&format!("- {name}: {url}\n  {notes}"));
-            }
+            Some((url, _)) if !url.contains(char::is_whitespace) => {}
             _ if line.contains("](") => return Err(format!("src/llms_index.md: a link that is not an entry of a list: {}", line.trim_end())),
-            _ => out.push_str(line),
+            _ => {}
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// A chapter's HTML as Markdown. `path` is the chapter's own path, for links to a heading of the same chapter (`#id`).
@@ -489,9 +485,9 @@ mod tests {
         let groups = [("First [group]", vec![Entry { name: "A", path: "/guide/a".to_string(), summary: "What `a` is." }]), ("Second", vec![Entry { name: "B", path: "/guide/b".to_string(), summary: "B." }])];
         assert_eq!(
             index(manuscript, &groups).unwrap(),
-            "# Site\n\n> Summary.\n\nNote.\n\n## First \\[group\\]\n\n- A: https://hermet.build/guide/a\n  What `a` is.\n\n## Second\n\n- B: https://hermet.build/guide/b\n  B.\n\n## Reference\n\n- R: https://example.com/r\n  r\n"
+            "# Site\n\n> Summary.\n\nNote.\n\n## First \\[group\\]\n\n- [A](https://hermet.build/guide/a): What `a` is.\n\n## Second\n\n- [B](https://hermet.build/guide/b): B.\n\n## Reference\n\n- [R](https://example.com/r): r\n"
         );
-        // A link in the manuscript that is not an entry is not written as Markdown
+        // A link in the manuscript that is not an entry stops the build
         assert!(index("# Site\n\nSee [x](https://example.com/x).\n\n<!-- chapters -->\n", &groups).is_err());
         // The place of the chapters: once, on a line of its own
         for broken in ["# Site\n", "<!-- chapters -->\na\n<!-- chapters -->\n"] {
