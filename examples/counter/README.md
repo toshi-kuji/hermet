@@ -90,5 +90,7 @@ Once a rename or a deletion is done, the next deploy says that its entry has no 
 `cloudflare.rs`. A class that exists at Cloudflare and is in neither the code nor `cloudflare.rs` stops the deploy
 (Cloudflare refuses the upload, and nothing is changed): the deploy names the class and the two lines to choose from.
 
-This sample is not deployed as a demo. CI checks its deploy against a mock of Cloudflare's API
-(`crates/hermet-cli/tests/deploy_mock.rs`), which answers as Cloudflare answered the same declarations on 2026-12-11.
+This sample is not deployed as a demo. Its deploy and its flow were run against Cloudflare by hand (2026-12-11): the
+first deploy created the class, 20 forms sent at once were all counted, and the number was still there after a second
+deploy of the same declaration. CI checks the deploy against a mock of Cloudflare's API
+(`crates/hermet-cli/tests/deploy_mock.rs`), which answers as Cloudflare answered the same declarations that day.
