@@ -105,3 +105,14 @@ SOFTWARE.
 - License: MIT (`examples/client-loading/licenses/uplot.txt`)
 - Used: the test site `examples/client-loading` draws a chart with it. `examples/client-loading/src/modules/uplot.js`
   is the library's ES module build, v1.6.32.
+
+## Sitemap protocol schema
+
+- [sitemaps.org/schemas/sitemap/0.9/sitemap.xsd](https://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd), by the
+  sponsors of sitemaps.org (Google, Inc., Yahoo, Inc., and Microsoft Corporation)
+- License: Creative Commons Attribution-ShareAlike 2.5
+  ([creativecommons.org/licenses/by-sa/2.5](https://creativecommons.org/licenses/by-sa/2.5/)), as the
+  [terms of sitemaps.org](https://www.sitemaps.org/terms.html) say for the sitemaps protocol specification
+- Used: `.github/schemas/sitemap-0.9/sitemap.xsd` is the schema, unchanged. CI checks the `sitemap.xml` of static
+  generation against it. It is not in any published crate and not in a built site; the note beside it has the date it
+  was fetched and its SHA-256.

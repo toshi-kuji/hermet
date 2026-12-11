@@ -1917,8 +1917,8 @@ mod tests {
     const LASTMOD_ACCEPTED: [&str; 9] = ["2026-12-01", "2024-02-29", "2000-02-29", "0001-01-01", "2026-12-01T09:30:00Z", "2026-12-01T23:59:59.123+09:00", "2026-12-01T00:00:00-05:30", "2026-12-01T00:00:00+14:00", "2026-12-01T12:00:00-14:00"];
 
     /// A sitemap with every accepted form of date is valid against the sitemap schema, and the forms refused for the
-    /// schema's sake are not. Runs when HERMET_SITEMAP_XSD names the schema file (CI downloads
-    /// https://www.sitemaps.org/schemas/sitemap/0.9/sitemap.xsd); needs xmllint.
+    /// schema's sake are not. Runs when HERMET_SITEMAP_XSD names the schema file (CI gives it the copy
+    /// in this repository, .github/schemas/sitemap-0.9/sitemap.xsd); needs xmllint.
     #[test]
     fn a_sitemap_with_dates_is_valid_against_the_sitemap_schema() {
         let Ok(xsd) = std::env::var("HERMET_SITEMAP_XSD") else { return };
