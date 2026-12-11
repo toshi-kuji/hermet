@@ -37,7 +37,7 @@ hermet<span class="w"> </span>deploy<span class="w">                  </span><sp
 <li>Reads the account's queues. If a queue the mode sends to or receives from is not there, a queue it receives from has another consumer, or the Worker is the consumer of a queue the mode does not name, it stops before writing anything</li>
 <li>Uploads the static files (only those that Cloudflare does not have yet)</li>
 <li>Removes the Worker from the queues the mode declares as detached (<code>triggers::queue_detached</code>), and from no other</li>
-<li>Uploads the Worker. With it, Cloudflare creates, renames and deletes the Durable Object classes as <code>cloudflare.rs</code> declares them, and the result says what was done</li>
+<li>Uploads the Worker. With it, Cloudflare creates, renames and deletes the Durable Object classes as <code>cloudflare.rs</code> declares them. The deploy says what was done at once, before the steps that follow: a deletion is not left unsaid when one of them fails</li>
 <li>Sets the cron triggers</li>
 <li>Attaches the Worker to the queues the mode receives from (<code>triggers::queue</code>), with the declared settings</li>
 <li>Sets the custom domains, when <code>cloudflare.rs</code> lists any</li>

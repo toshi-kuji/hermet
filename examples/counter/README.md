@@ -61,11 +61,12 @@ hermet deploy
 ```
 
 ```
+Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):
   Durable Object classes created: Counter
 ```
 
 Later deploys leave the class and its objects as they are. Two changes are written in `cloudflare.rs`, and the deploy
-that carries one out says what was done:
+that carries one out says what was done as soon as the Worker is uploaded, also when a later step of it fails:
 
 - **Renaming the class.** Rename the type in `src/counter.rs`, declare the new name, say where the old one went, and
   name the new class in the binding. The objects and their data become the new class's.

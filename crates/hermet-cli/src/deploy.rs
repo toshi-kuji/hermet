@@ -543,6 +543,16 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         Err(why) => return fail("Worker upload", why, &done),
     };
     done.push("Worker upload");
+    // What Cloudflare did to the Durable Object classes is said here, not with the result at the end: it is done once
+    // the upload is taken, and a later step that fails ends the deploy without a result. A class deleted with its data
+    // must not go unsaid then. Nothing is printed for a Worker without a class, and when nothing was done or noted
+    let class_lines = classes.lines();
+    if !class_lines.is_empty() {
+        println!("Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):");
+        for line in &class_lines {
+            println!("  {line}");
+        }
+    }
 
     // Step 2: cron (replaces the previous settings wholesale; empty clears them)
     if let Err(why) = step(api.call("PUT", &format!("{script}/schedules"), &[], Body::Json(&schedules))) {
@@ -587,7 +597,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         return fail("workers.dev settings", why, &done);
     }
 
-    report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan, &classes);
+    report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -652,7 +662,8 @@ impl ClassChanges {
         }
     }
 
-    /// The lines of the deploy's result, in the order: what was done, what Cloudflare said, what can be taken out.
+    /// The lines the deploy prints right after the upload, in the order: what was done, what Cloudflare said, what can
+    /// be taken out.
     fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if !self.created.is_empty() {
@@ -910,8 +921,7 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
 }
 
 /// Output on success. A failure to fetch anything here does not fail the deploy (the steps are already applied).
-#[allow(clippy::too_many_arguments)]
-fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan, classes: &ClassChanges) {
+fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan) {
     let crons = me.crons().unwrap_or_default();
     println!("Deployed: {name}");
     // Fetch the account's subdomain only when a URL is shown
@@ -946,10 +956,6 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
     }
     if let Some(why) = &queues.unread {
         println!("  queues: the account's queues could not be read ({why}). This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at");
-    }
-    // Shown only when Cloudflare did or said something: a Worker without a class, and a deploy that changed none, say nothing
-    for line in classes.lines() {
-        println!("  {line}");
     }
     let names = api.call("GET", &format!("{script}/secrets"), &[], Body::None).ok().filter(Reply::ok).and_then(|r| r.result().and_then(secret_names));
     match names {

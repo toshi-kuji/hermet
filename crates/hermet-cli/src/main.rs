@@ -114,7 +114,8 @@ const USAGE: &str = "Usage:
       hermet build (or a deploy that built) left: the build record must be there and match the mode, its
       configuration, the Worker's files and the public files, or no API is called.
       Durable Object classes are created, renamed and deleted by Cloudflare from what cloudflare.rs declares
-      (Worker::exports); the deploy prints what was done. A deletion removes the class's objects and their data
+      (Worker::exports); the deploy prints what was done as soon as the Worker is uploaded, also when a later step
+      fails. A deletion removes the class's objects and their data
   hermet secret put <KEY> [--mode <name>] [--dir <site folder>]
       Set one secret on the target Worker (the value is read from standard input; deploy first)
   hermet d1 migrate <BINDING> [--mode <name>] [--from <folder>] [--plan | --check | --mark-applied [--plan]]

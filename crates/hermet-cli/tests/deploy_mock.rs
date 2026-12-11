@@ -25,7 +25,8 @@
 //! Durable Objects (`durable_objects_against_a_mock_api`, examples/counter): the binding and the classes go in the
 //! Worker upload; the mock answers as Cloudflare did on 2026-12-11 (it creates, renames and deletes from the classes
 //! declared, and refuses an upload that leaves an existing class out), and the deploy prints what was done, what can
-//! be taken out of `cloudflare.rs`, and a refusal in the file's own terms. A declared class the built Worker does not
+//! be taken out of `cloudflare.rs`, and a refusal in the file's own terms. What was done is printed as soon as the
+//! upload is taken: a deploy whose next step fails (the cron triggers) has said which class was deleted. A declared class the built Worker does not
 //! export stops the deploy before anything is sent.
 #![cfg(unix)]
 
@@ -76,6 +77,8 @@ struct Accounts {
 struct Mock {
     base: String,
     log: Arc<Mutex<Vec<Req>>>,
+    /// While set, setting the cron triggers gets a 500 (the step after the Worker upload)
+    fail_cron: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Mock {
@@ -101,6 +104,8 @@ impl Mock {
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let log = Arc::new(Mutex::new(Vec::new()));
         let shared = log.clone();
+        let fail_cron = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cron_fails = fail_cron.clone();
         std::thread::spawn(move || {
             let mut uploads_left = 0usize;
             // The Durable Object classes that exist for the Worker (one Worker per mock)
@@ -242,6 +247,8 @@ impl Mock {
                             ),
                         )
                     }
+                } else if req.method == "PUT" && route.ends_with("/schedules") && cron_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                    (500, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"mock failure\"}],\"result\":null}".to_string())
                 } else if route == "GET /workers/subdomain" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
                 } else if route.ends_with("/secrets") {
@@ -253,7 +260,11 @@ impl Mock {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        Mock { base, log }
+        Mock { base, log, fail_cron }
+    }
+    /// From now on, setting the cron triggers fails (`true`) or works (`false`)
+    fn fail_cron(&self, fail: bool) {
+        self.fail_cron.store(fail, std::sync::atomic::Ordering::SeqCst);
     }
     fn routes(&self) -> Vec<String> {
         self.log.lock().unwrap().iter().map(Req::route).collect()
@@ -1131,27 +1142,34 @@ fn durable_objects_against_a_mock_api() {
     assert!(out.contains("  nothing was created, renamed or deleted. Change cloudflare.rs or the code, and deploy again\n") && !out.contains("run the same command again"), "{out}");
     assert!(!mock.routes().iter().any(|r| r.ends_with("/schedules") || r.ends_with("/subdomain")), "{:?}", mock.routes());
 
-    // 2. The deletion is written in cloudflare.rs: the same Worker is taken. The class of the site is created, the old
-    // one is deleted, and the deploy says both; the later steps follow
+    // 2. The deletion is written in cloudflare.rs, and the step after the upload fails (the cron triggers). The Worker
+    // is taken: the class of the site is created and the old one is deleted with its data, whatever comes after. The
+    // deploy says both as soon as the upload is taken, before the failure, so a failed deploy does not leave a
+    // deletion unsaid
     edit("cloudflare.rs", LIVE, r#".exports([exports::durable_object("Counter").storage("sqlite"), exports::durable_object("Old").deleted()])"#);
+    mock.fail_cron(true);
     let (ok, out) = deploy(&site, None, &mock);
-    assert!(ok, "{out}");
+    assert!(!ok, "{out}");
     let sent = metadata(uploads(&mock).last().unwrap());
     assert!(sent.contains(r#""Old":{"state":"deleted","type":"durable-object"}"#), "{sent}");
-    assert!(out.contains("  Durable Object classes created: Counter\n  Durable Object classes deleted, with their objects and their data: Old\n"), "{out}");
-    assert!(!out.contains("can be taken out"), "{out}");
-    let routes = mock.routes();
-    assert!(routes.iter().any(|r| r.ends_with("/schedules")) && routes.iter().any(|r| r.ends_with("/subdomain")), "{routes:?}");
+    const SAID: &str = "Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):\n  Durable Object classes created: Counter\n  Durable Object classes deleted, with their objects and their data: Old\n";
+    const FAILED: &str = "Failed: cron triggers (HTTP 500: mock failure (10000))\n";
+    assert!(out.contains(SAID) && out.contains(FAILED), "{out}");
+    assert!(out.find(SAID) < out.find(FAILED), "the classes are said before the failure: {out}");
+    assert!(out.contains("Worker upload\n  run the same command again to complete all steps\n") && !out.contains("Deployed:") && !out.contains("can be taken out"), "{out}");
+    assert!(!mock.routes().iter().any(|r| r.ends_with("/subdomain")), "{:?}", mock.routes());
 
-    // 3. The same declaration again (the build in place): nothing is created or deleted, and the entry for the deletion
-    // is named as one that can go, with Cloudflare's own note
+    // 3. The same command again, as the failure says, with the cron triggers working: the deploy completes. Nothing is
+    // created or deleted this time (it was done by the upload before), and the entry for the deletion is named as one
+    // that can go, with Cloudflare's own note, before the result
+    mock.fail_cron(false);
     let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
     assert!(ok, "{out}");
     assert!(!out.contains("classes created") && !out.contains("classes deleted"), "{out}");
-    assert!(
-        out.contains("  Durable Objects, from Cloudflare: `deleted` tombstone for class 'Old' has no effect. Safe to remove from `exports`.\n  Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Old\")\n"),
-        "{out}"
-    );
+    const NOTED: &str = "Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):\n  Durable Objects, from Cloudflare: `deleted` tombstone for class 'Old' has no effect. Safe to remove from `exports`.\n  Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Old\")\n";
+    assert!(out.contains(NOTED) && out.find(NOTED) < out.find("Deployed: hermet-counter\n"), "{out}");
+    let routes = mock.routes();
+    assert!(routes.iter().any(|r| r.ends_with("/subdomain")), "{routes:?}");
 
     // 4. The class is renamed, in the code and in cloudflare.rs (the old name stays as an entry that says so, and the
     // binding names the new class): the deploy says the rename, and the binding in the upload names the new class
@@ -1164,6 +1182,7 @@ fn durable_objects_against_a_mock_api() {
     let sent = metadata(uploads(&mock).last().unwrap());
     assert!(sent.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Room"}"#) && sent.contains(r#""Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"}"#), "{sent}");
     assert!(out.contains("  Durable Object classes renamed: Counter to Room (the objects and their data are the new class's)\n") && !out.contains("classes created"), "{out}");
+    assert!(out.find("classes renamed") < out.find("Deployed: hermet-counter\n"), "{out}");
 
     // 5. A class that is declared and that the built Worker does not export (a name with no type behind it): the
     // deploy stops after the build, before anything is sent
