@@ -2947,7 +2947,8 @@ impl Page {
     /// Without it, every deploy starts from an empty cache, and each page is rendered again at its first request in each
     /// data center. With it, an entry made before a deploy is still used after it, when all of these hold:
     /// - **the build is the same in what the HTML depends on**: the files the site serves (`static/`, `public/`, the JS
-    ///   and CSS in `/assets/`), its Content-Security-Policy, its templates, its public origin and the version of Hermet.
+    ///   and CSS in `/assets/`), its Content-Security-Policy, its templates, its public origin and the version of Hermet
+    ///   (its release number, not a commit: two commits of Hermet under one number are the same here).
     ///   Hermet compares them (one value for the site, [`crate::Generated::html_key`]); a deploy that changes any of them
     ///   renders the page again;
     /// - **`version` is the same**. It is the site's to raise, when the older HTML must not be shown any longer although
