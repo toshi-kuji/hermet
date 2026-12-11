@@ -198,6 +198,10 @@ pub fn collect_content_ids(html: &str) -> BTreeSet<String> {
 ///   meant, the order is Static Assets' own (`/page.html` is the page at `/page` before the one at `/page/`;
 ///   `/page/index.html` the other way round). The path is compared as written: not percent-decoded, and one
 ///   with a repeated `/` (`/page//`) is not looked for under another spelling.
+/// - **A page whose ids are not rewritten, at another spelling of a page that is in `ids_by_page`** (the site has
+///   `/page` from a template and `/page/` from converted content): put it in `ids_by_page` too, with an empty set.
+///   The path then names that page, and a link to it (`/page#x`) stays as written. Without the entry the path would
+///   be read as `/page/`, and a link that worked would get the prefix.
 /// - Any other link stays as written: a fragment the page does not have, a page that is not in `ids_by_page`,
 ///   another site, a relative path (resolve those to `/…` first).
 ///
@@ -374,6 +378,26 @@ mod tests {
             hrefs_after(&["/b#flat", "/b#folder", "/b/#folder", "/b/#flat", "/b.html#flat", "/b.html#folder", "/b/index.html#folder", "/b/index.html#flat", "/b/index#folder", "/b#both", "/b/#both"], &ids),
             ["/b#c-flat", "/b#folder", "/b/#c-folder", "/b/#flat", "/b.html#c-flat", "/b.html#folder", "/b/index.html#c-folder", "/b/index.html#flat", "/b/index#c-folder", "/b#c-both", "/b/#c-both"]
         );
+    }
+
+    #[test]
+    fn a_page_whose_ids_are_not_rewritten_is_listed_with_no_ids() {
+        // The site has /b from a template (its ids keep their names: id="x") and /b/ from converted content (its
+        // id="x" becomes c-x). Static Assets answers /b with the template's page, so /b#x must stay as written
+        let converted = "<h2 id=\"x\">X</h2>";
+        let hrefs = ["/b#x", "/b.html#x", "/b/#x", "/b/index.html#x"];
+        // Listed with an empty set, /b is that page: a link to it stays, also in the spelling Static Assets sends
+        // to it (/b.html)
+        let mut ids = pages(&[("/b/", converted)]);
+        ids.insert("/b".to_string(), BTreeSet::new());
+        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#x", "/b.html#x", "/b/#c-x", "/b/index.html#c-x"]);
+        // Not listed, /b is read as the page at /b/, and the link that worked gets the prefix: what the entry is for
+        let ids = pages(&[("/b/", converted)]);
+        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#c-x", "/b.html#c-x", "/b/#c-x", "/b/index.html#c-x"]);
+        // The other way round: /b/ from a template, /b from converted content
+        let mut ids = pages(&[("/b", converted)]);
+        ids.insert("/b/".to_string(), BTreeSet::new());
+        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#c-x", "/b.html#c-x", "/b/#x", "/b/index.html#x"]);
     }
 
     #[test]
