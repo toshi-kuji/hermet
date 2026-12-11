@@ -1656,7 +1656,9 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
 /// - the site's public origin (the page's `rel="canonical"` is written with it),
 /// - every file the site serves, as (URL, hash of the contents): `static/`, `public/`, and the JS and CSS in `/assets/`,
 /// - every template under `src/`, as (path, hash of the file),
-/// - the version of Hermet, whose Gate finishes the HTML the Renderer returned.
+/// - the version of Hermet, whose Gate finishes the HTML the Renderer returned. It is the release number of this crate
+///   (`CARGO_PKG_VERSION`), not a commit: a site that names Hermet by a path, a branch or a commit can build with two
+///   different Hermets under one number, and they give the same value here. The site raises the page's version then.
 ///
 /// A page that chose to be kept across deploys (`Page::keep_across_deploys`) is cached under this value. Two builds with
 /// the same value serve the same files under the same policy from the same templates, so the HTML one of them rendered
