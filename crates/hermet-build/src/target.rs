@@ -19,9 +19,9 @@ use crate::{
 /// it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable). `routes` passes when empty or when it holds custom domains
 /// only (`Worker::domains`); `route` passes only when empty (routes with a path are not sent). `assets` since 2026-11-22. `observability` since 2026-11-22 (as in Wrangler, it goes into the upload
 /// metadata as is).
-const SUPPORTED: [&str; 23] = [
+const SUPPORTED: [&str; 24] = [
     "account_id", "name", "main", "compatibility_date", "compatibility_flags", "workers_dev", "preview_urls", "cache", "exports", "version_metadata", "vars",
-    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "queues", "triggers", "build", "route", "routes", "assets", "observability",
+    "d1_databases", "kv_namespaces", "r2_buckets", "send_email", "ratelimits", "queues", "durable_objects", "triggers", "build", "route", "routes", "assets", "observability",
 ];
 
 /// Keys inside `[assets]` that `hermet deploy` handles. The `directory` value and `run_worker_first` are checked by the same check as the build
@@ -152,6 +152,26 @@ impl QueueConsumer {
         };
         format!("{{\"type\":\"worker\",\"script_name\":{},\"settings\":{{{}}}{dead}}}", json_string(worker), settings.join(","))
     }
+}
+
+/// A Durable Object class in the Worker's exports (`exports::durable_object`): one the Worker exports, or what became
+/// of an earlier one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectClass {
+    /// The name the Worker exports the class under
+    pub name: String,
+    pub state: ObjectClassState,
+}
+
+/// What an entry of [`ObjectClass`] says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectClassState {
+    /// The Worker exports the class; its objects keep their data in this storage (`sqlite`, `legacy-kv`)
+    Live { storage: String },
+    /// The class has this name now, and the Worker no longer exports the old one
+    RenamedTo(String),
+    /// The class is gone: a deploy deletes its objects and their data
+    Deleted,
 }
 
 /// One mode's resolved configuration, in the shape the checks and the upload metadata work on.
@@ -360,7 +380,7 @@ fn diagnose(me: &Resolved) -> Vec<Diagnostic> {
             _ => out.push(mine(w("deploy.unsupported_key", key, format!("hermet deploy does not support {key} yet. Ignoring it silently would produce a Worker that differs from {}, so the deploy stops", crate::CONFIG_RS)))),
         }
     }
-    for (table, allowed) in [("triggers", &["crons"][..]), ("queues", &["producers", "consumers", "detached"][..]), ("build", &["command"][..]), ("assets", &ASSETS_SUPPORTED[..])] {
+    for (table, allowed) in [("triggers", &["crons"][..]), ("queues", &["producers", "consumers", "detached"][..]), ("durable_objects", &["bindings"][..]), ("build", &["command"][..]), ("assets", &ASSETS_SUPPORTED[..])] {
         if let Some(t) = me.table.get(table).and_then(|v| v.as_table()) {
             for key in t.keys().filter(|k| !allowed.contains(&k.as_str())) {
                 out.push(mine(w("deploy.unsupported_key", format!("{table}.{key}"), format!("hermet deploy does not support {table}.{key} yet"))));
@@ -524,6 +544,33 @@ impl Resolved {
         list.into_iter().flatten().filter_map(|item| item.as_table()).map(|t| (text(t, "binding"), text(t, "queue"))).collect()
     }
 
+    /// The Durable Object bindings (`bindings::durable_object`): the binding's name and the class's.
+    pub fn durable_object_bindings(&self) -> Vec<(String, String)> {
+        let list = lookup(&self.table, &["durable_objects", "bindings"]).and_then(|v| v.as_array());
+        let text = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
+        list.into_iter().flatten().filter_map(|item| item.as_table()).map(|t| (text(t, "name"), text(t, "class_name"))).collect()
+    }
+
+    /// The Durable Object classes in the Worker's exports (`Worker::exports`), in name order: the entries of `exports`
+    /// whose type is `durable-object`. The Gate and the Renderer are not among them.
+    pub fn durable_object_classes(&self) -> Vec<ObjectClass> {
+        let Some(exports) = self.table.get("exports").and_then(|v| v.as_table()) else { return Vec::new() };
+        let text = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        exports
+            .iter()
+            .filter_map(|(name, entry)| Some((name, entry.as_table()?)))
+            .filter(|(_, entry)| text(entry, "type").as_deref() == Some("durable-object"))
+            .map(|(name, entry)| {
+                let state = match text(entry, "state").as_deref() {
+                    Some("renamed") => ObjectClassState::RenamedTo(text(entry, "renamed_to").unwrap_or_default()),
+                    Some("deleted") => ObjectClassState::Deleted,
+                    _ => ObjectClassState::Live { storage: text(entry, "storage").unwrap_or_default() },
+                };
+                ObjectClass { name: name.clone(), state }
+            })
+            .collect()
+    }
+
     /// The custom domains (`Worker::domains`). Empty if there are none.
     pub fn domains(&self) -> Vec<String> {
         domains_of(&self.table).unwrap_or_default()
@@ -540,7 +587,8 @@ impl Resolved {
     }
 
     /// Upload metadata (multipart `metadata`). The shape matches `createWorkerUploadForm` in wrangler 4.172.1
-    /// (verified in step 0): `cache_options` = `[cache]` as is, `exports` = `[exports]` as is,
+    /// (verified in step 0): `cache_options` = `[cache]` as is, `exports` = `[exports]` as is (the Gate, the Renderer and
+    /// the Durable Object classes, which Cloudflare creates, renames and deletes from it; checked on Cloudflare 2026-12-11),
     /// `keep_bindings` = keep Secrets. `main_module` is the name of the entry point among the modules sent.
     pub fn upload_metadata(&self, main_module: &str, assets: Option<&AssetsUpload>) -> String {
         let mut bindings = Vec::new();
@@ -587,6 +635,10 @@ impl Resolved {
         for (binding, queue) in self.queue_producers() {
             bindings.push(format!("{{\"name\":{},\"type\":\"queue\",\"queue_name\":{}}}", json_string(&binding), json_string(&queue)));
         }
+        // A Durable Object class of this Worker: the class by its name. The classes themselves are in `exports`
+        for (binding, class) in self.durable_object_bindings() {
+            bindings.push(format!("{{\"name\":{},\"type\":\"durable_object_namespace\",\"class_name\":{}}}", json_string(&binding), json_string(&class)));
+        }
         // The Worker's own version (Hermet's binding; the same shape as createWorkerUploadForm in Wrangler 4.172.1)
         if let Some(name) = lookup(&self.table, &["version_metadata", "binding"]).and_then(|v| v.as_str()) {
             bindings.push(format!("{{\"name\":{},\"type\":\"version_metadata\"}}", json_string(name)));
@@ -626,6 +678,65 @@ impl Resolved {
         }
         format!("{{{}}}", fields.join(","))
     }
+}
+
+/// The names a built Worker's main module exports (`build/index.js`, written by worker-build): `export const Name = …`,
+/// `export class Name`, `export function Name`, and each name of an `export { a, b as Name };` list. The default export
+/// is not a name. Only statements that start a line are read, which is how worker-build writes them.
+pub fn exported_names(main_module: &str) -> std::collections::BTreeSet<String> {
+    let ident = |text: &str| -> Option<String> {
+        let name: String = text.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$').collect();
+        (!name.is_empty()).then_some(name)
+    };
+    let mut names = std::collections::BTreeSet::new();
+    for line in main_module.lines() {
+        let Some(rest) = line.strip_prefix("export ") else { continue };
+        let rest = rest.trim_start();
+        if let Some(list) = rest.strip_prefix('{') {
+            // `a`, `a as b`: the exported name is the last word of each item
+            for item in list.split('}').next().unwrap_or_default().split(',') {
+                names.extend(item.split_whitespace().last().and_then(ident));
+            }
+            continue;
+        }
+        let rest = rest.strip_prefix("async ").unwrap_or(rest);
+        for keyword in ["const ", "let ", "var ", "class ", "function* ", "function "] {
+            if let Some(after) = rest.strip_prefix(keyword) {
+                names.extend(ident(after));
+                break;
+            }
+        }
+    }
+    names
+}
+
+/// What the mode's Durable Object classes and the built Worker disagree on, in words: a class declared with a storage
+/// that the Worker does not export, and a class declared renamed or deleted that it still exports. Cloudflare refuses
+/// the upload for each (checked on Cloudflare 2026-12-11), so the build stops on them first. A class the Worker exports
+/// that the mode does not declare is not one of them: Cloudflare accepts it, and nothing can reach it.
+pub fn durable_object_export_problems(me: &Resolved, main_module: &str) -> Vec<String> {
+    let classes = me.durable_object_classes();
+    if classes.is_empty() {
+        return Vec::new();
+    }
+    let exported = exported_names(main_module);
+    let mut problems = Vec::new();
+    for class in classes {
+        let name = &class.name;
+        match (&class.state, exported.contains(name)) {
+            (ObjectClassState::Live { .. }, false) => problems.push(format!(
+                "the Durable Object class {name} is declared in Worker::exports, and the built Worker does not export it. A class is a type with #[durable_object] whose name is the declared one, in the site's crate (a module of it counts)"
+            )),
+            (ObjectClassState::RenamedTo(to), true) => problems.push(format!(
+                "the Durable Object class {name} is declared renamed to {to}, and the built Worker still exports {name}. Rename the type in the code, or take .renamed_to(…) out"
+            )),
+            (ObjectClassState::Deleted, true) => problems.push(format!(
+                "the Durable Object class {name} is declared deleted, and the built Worker still exports it. Take the type out of the code first: a deploy deletes the class's objects and their data"
+            )),
+            _ => {}
+        }
+    }
+    problems
 }
 
 /// Converts a TOML value to JSON. Datetimes become strings.
@@ -825,6 +936,85 @@ id = "kv-alice"
         // A site without queues: no consumer, and a key of [queues] Hermet does not know stops the deploy
         assert!(resolved(BASE).queue_consumers().is_empty() && resolved(BASE).queue_producers().is_empty() && resolved(BASE).queue_detached().is_empty());
         assert_eq!(codes(&with("[queues]\nother = 1")), ["deploy.unsupported_key"]);
+    }
+
+    /// A Durable Object binding goes into the upload as `type: "durable_object_namespace"`, and the classes go in
+    /// `exports` beside the Gate and the Renderer, as the configuration wrote them
+    #[test]
+    fn durable_objects_in_the_upload() {
+        let w = with(concat!(
+            "[[durable_objects.bindings]]\nname = \"COUNTER\"\nclass_name = \"Room\"\n",
+            "[exports.Room]\ntype = \"durable-object\"\nstorage = \"sqlite\"\n",
+            "[exports.Counter]\ntype = \"durable-object\"\nstate = \"renamed\"\nrenamed_to = \"Room\"\n",
+            "[exports.Unused]\ntype = \"durable-object\"\nstate = \"deleted\""
+        ));
+        assert_eq!(codes(&w), [] as [&str; 0]);
+        let me = resolved(&w);
+        let meta = me.upload_metadata("index.js", None);
+        assert!(meta.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Room"}"#), "{meta}");
+        assert!(
+            meta.contains(concat!(
+                r#""exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"#,
+                r#""Renderer":{"cache":{"enabled":true},"type":"worker"},"#,
+                r#""Room":{"storage":"sqlite","type":"durable-object"},"#,
+                r#""Unused":{"state":"deleted","type":"durable-object"},"#,
+                r#""default":{"cache":{"enabled":false},"type":"worker"}}"#
+            )),
+            "{meta}"
+        );
+        // The ordered history (`migrations`) is never sent: Cloudflare refuses an upload with both
+        assert!(!meta.contains("migrations"), "{meta}");
+        assert_eq!(me.durable_object_bindings(), [("COUNTER".to_string(), "Room".to_string())]);
+        let class = |name: &str, state| ObjectClass { name: name.to_string(), state };
+        assert_eq!(
+            me.durable_object_classes(),
+            [
+                class("Counter", ObjectClassState::RenamedTo("Room".to_string())),
+                class("Room", ObjectClassState::Live { storage: "sqlite".to_string() }),
+                class("Unused", ObjectClassState::Deleted),
+            ]
+        );
+        let code = crate::bindings_code(&me);
+        assert!(code.contains("pub const r#COUNTER: ::hermet::DurableObject = ::hermet::DurableObject::binding(\"COUNTER\");"), "{code}");
+        // A site without a class: no binding, no class, and the exports are the two of Hermet's
+        assert!(resolved(BASE).durable_object_bindings().is_empty() && resolved(BASE).durable_object_classes().is_empty());
+        assert!(!resolved(BASE).upload_metadata("index.js", None).contains("durable"));
+        assert_eq!(codes(&with("[durable_objects]\nother = 1")), ["deploy.unsupported_key"]);
+    }
+
+    /// The classes a mode declares are compared with what the built Worker exports
+    #[test]
+    fn declared_classes_are_compared_with_the_built_worker() {
+        // The export statements of worker-build (the pinned one), with a class of the site's among workers-rs's own
+        let built = concat!(
+            "import { WorkerEntrypoint } from \"cloudflare:workers\";\n",
+            "// export const Commented = 1;\n",
+            "export default new Proxy(Entrypoint, classProxyHooks);\n",
+            "export const ContainerStartupOptions = new Proxy(exports.ContainerStartupOptions, classProxyHooks);\n",
+            "export const Counter = new Proxy(exports.Counter, classProxyHooks);\n",
+            "export const R2Range = new Proxy(exports.R2Range, classProxyHooks);\n",
+            "export { __worker_entrypoint_0 as Renderer };\n",
+            "export class Plain {}\nexport async function run() {}\nexport { a, b as Other };\n",
+        );
+        assert_eq!(exported_names(built).into_iter().collect::<Vec<_>>(), ["ContainerStartupOptions", "Counter", "Other", "Plain", "R2Range", "Renderer", "a", "run"]);
+        let mode = |exports: &str| resolved(&with(exports));
+        let live = |name: &str| format!("[exports.{name}]\ntype = \"durable-object\"\nstorage = \"sqlite\"\n");
+        assert_eq!(durable_object_export_problems(&mode(&live("Counter")), built), [] as [String; 0]);
+        // Declared and not exported: the type is missing, or has another name
+        let problems = durable_object_export_problems(&mode(&live("Room")), built);
+        assert!(problems.len() == 1 && problems[0].starts_with("the Durable Object class Room is declared in Worker::exports, and the built Worker does not export it."), "{problems:?}");
+        // Declared renamed or deleted, and still exported: Cloudflare refuses it, and a deletion would take the data
+        let renamed = format!("{}[exports.Counter]\ntype = \"durable-object\"\nstate = \"renamed\"\nrenamed_to = \"Plain\"\n", live("Plain"));
+        let problems = durable_object_export_problems(&mode(&renamed), built);
+        assert!(problems.len() == 1 && problems[0].starts_with("the Durable Object class Counter is declared renamed to Plain, and the built Worker still exports Counter."), "{problems:?}");
+        let deleted = "[exports.Counter]\ntype = \"durable-object\"\nstate = \"deleted\"\n";
+        let problems = durable_object_export_problems(&mode(deleted), built);
+        assert!(problems.len() == 1 && problems[0].starts_with("the Durable Object class Counter is declared deleted, and the built Worker still exports it."), "{problems:?}");
+        // Gone from the code as declared: nothing to say. A class in the code that is not declared is not compared,
+        // and a mode without a class reads nothing
+        let gone = "[exports.Old]\ntype = \"durable-object\"\nstate = \"deleted\"\n";
+        assert_eq!(durable_object_export_problems(&mode(gone), built), [] as [String; 0]);
+        assert_eq!(durable_object_export_problems(&resolved(BASE), built), [] as [String; 0]);
     }
 
     /// A Rate Limiting binding goes into the upload as `type: "ratelimit"`, with its namespace, limit and period

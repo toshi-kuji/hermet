@@ -6,8 +6,9 @@
 //!
 //! The settings follow Cloudflare's own programmatic configuration (`cloudflare.config.ts`) as far as Rust allows: a
 //! [`Worker`] holds its name and compatibility date, what its code reaches ([`Worker::env`] with [`bindings`]), what
-//! starts it ([`Worker::triggers`] with [`triggers`]) and where it is published ([`Worker::domains`]); the account is
-//! beside it, on [`Config`]. Hermet's own are the modes, the typed binding names ([`D1`], [`Kv`], [`R2`]) and the build.
+//! starts it ([`Worker::triggers`] with [`triggers`]), the Durable Object classes it exports ([`Worker::exports`] with
+//! [`exports`]) and where it is published ([`Worker::domains`]); the account is beside it, on [`Config`]. Hermet's own
+//! are the modes, the typed binding names ([`D1`], [`Kv`], [`R2`]) and the build.
 //!
 //! Hermet evaluates it natively (never in the Worker's Wasm) and writes the result as one environment's configuration in
 //! Wrangler's shape ([`Resolved::wrangler_json`]). `hermet-build` and the CLI take that as "one resolved environment":
@@ -179,6 +180,20 @@ pub struct Queue(&'static str);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Consumer(&'static str);
 
+/// The name of a Durable Object binding: the objects of one class the Worker exports (Cloudflare Durable Objects).
+/// The class is declared with [`Worker::exports`], and the binding names it (`bindings::durable_object().export_name("Counter")`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DurableObject(&'static str);
+
+impl DurableObject {
+    pub const fn binding(name: &'static str) -> Self {
+        DurableObject(name)
+    }
+    pub const fn name(self) -> &'static str {
+        self.0
+    }
+}
+
 impl Queue {
     pub const fn binding(name: &'static str) -> Self {
         Queue(name)
@@ -273,6 +288,12 @@ struct QueueProducer {
     queue: String,
 }
 
+/// The class a Durable Object binding reaches (the resolved form of [`bindings::DurableObjectBinding`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ObjectClass {
+    export_name: String,
+}
+
 /// What a Rate Limiting binding counts with (the resolved form of [`bindings::RateLimitBinding`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RateLimiter {
@@ -324,6 +345,13 @@ pub mod bindings {
     pub struct QueueBinding {
         pub(crate) name: Option<String>,
     }
+    /// A Durable Object binding: the objects of one class this Worker exports. `export_name`, the class's name, is
+    /// required, and the class is declared in [`crate::Worker::exports`] with its storage.
+    /// `bindings.durableObject({ exportName })` at Cloudflare. A class of another Worker is not in Hermet.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct DurableObjectBinding {
+        pub(crate) export_name: Option<String>,
+    }
     /// A string the Worker reads as `env.NAME`.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct TextBinding(pub(crate) String);
@@ -351,6 +379,9 @@ pub mod bindings {
     }
     pub fn queue() -> QueueBinding {
         QueueBinding::default()
+    }
+    pub fn durable_object() -> DurableObjectBinding {
+        DurableObjectBinding::default()
     }
     pub fn text(value: impl Into<String>) -> TextBinding {
         TextBinding(value.into())
@@ -412,6 +443,13 @@ pub mod bindings {
         /// The queue's name at Cloudflare (`my-site-jobs`).
         pub fn name(mut self, name: impl Into<String>) -> Self {
             self.name = Some(name.into());
+            self
+        }
+    }
+    impl DurableObjectBinding {
+        /// The class's name, as the Worker exports it: the name of the Rust type with `#[durable_object]` (`Counter`).
+        pub fn export_name(mut self, class: impl Into<String>) -> Self {
+            self.export_name = Some(class.into());
             self
         }
     }
@@ -515,11 +553,61 @@ pub mod triggers {
     }
 }
 
+/// What a Worker exports beside its entry points: the values given to [`Worker::exports`]. As `exports` in Cloudflare's
+/// `cloudflare.config.ts`; of its kinds, Hermet has the Durable Object class (the Gate and the Renderer are written by
+/// Hermet).
+pub mod exports {
+    /// One entry of a Worker's exports: a Durable Object class, or what became of one.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Export {
+        pub(crate) class: String,
+        pub(crate) storage: Option<String>,
+        pub(crate) renamed_to: Option<String>,
+        pub(crate) deleted: bool,
+    }
+    /// A Durable Object class by the name the Worker exports it under: the name of the Rust type with
+    /// `#[durable_object]`. One of the three settings says what the entry is:
+    ///
+    /// - `.storage("sqlite")`: a class the Worker exports. Cloudflare creates it at the first deploy that declares it.
+    /// - `.renamed_to("Room")`: a class that has the name `Room` now. The next deploy carries the rename out, and the
+    ///   objects and their data are `Room`'s from then on.
+    /// - `.deleted()`: a class that is gone. The next deploy **deletes its objects and their data, and that cannot be
+    ///   undone**.
+    ///
+    /// `exports.durableObject({ storage })`, `{ state: "renamed", renamedTo }` and `{ state: "deleted" }` at Cloudflare.
+    pub fn durable_object(class: impl Into<String>) -> Export {
+        Export { class: class.into(), storage: None, renamed_to: None, deleted: false }
+    }
+    impl Export {
+        /// Of a class the Worker exports: where its objects keep their data, as Cloudflare names it. `"sqlite"` for a
+        /// new class; `"legacy-kv"` is the earlier storage, for a class that exists with it already (the Workers Free
+        /// plan has SQLite only).
+        pub fn storage(mut self, storage: impl Into<String>) -> Self {
+            self.storage = Some(storage.into());
+            self
+        }
+        /// The class has this name now. The new name is declared in the same list with its storage, and the Worker's
+        /// code exports the new name and no longer the old one. Once a deploy says the entry can be taken out, it has
+        /// no effect any more.
+        pub fn renamed_to(mut self, class: impl Into<String>) -> Self {
+            self.renamed_to = Some(class.into());
+            self
+        }
+        /// The class is gone: the next deploy deletes its objects and their data, which cannot be undone. The Worker's
+        /// code no longer exports the class, and no binding names it. Once a deploy says the entry can be taken out,
+        /// it has no effect any more.
+        pub fn deleted(mut self) -> Self {
+            self.deleted = true;
+            self
+        }
+    }
+}
+
 /// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`],
-/// [`Email`], [`RateLimit`], [`Queue`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
+/// [`Email`], [`RateLimit`], [`Queue`], [`DurableObject`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
 #[diagnostic::on_unimplemented(
     message = "this binding cannot be given to `Worker::env` under a name of type `{N}`",
-    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`, a `Queue` constant `bindings::queue()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
+    note = "a `D1` constant takes `bindings::d1()`, a `Kv` constant `bindings::kv()`, an `R2` constant `bindings::r2()`, an `Email` constant `bindings::send_email()`, a `RateLimit` constant `bindings::rate_limit()`, a `Queue` constant `bindings::queue()`, a `DurableObject` constant `bindings::durable_object()`; a plain name (`&str`, `String`) takes `bindings::text(…)`, `bindings::json(…)` or `bindings::assets()`"
 )]
 pub trait BindingFor<N>: Sized {
     #[doc(hidden)]
@@ -567,6 +655,14 @@ impl BindingFor<Queue> for bindings::QueueBinding {
             worker.not_given.push(format!("the queue of {} is not given: add .name(…) to bindings::queue()", name.0));
         }
         worker.storage.push((name.0, Storage::Queue(QueueProducer { queue: self.name.unwrap_or_default() })));
+    }
+}
+impl BindingFor<DurableObject> for bindings::DurableObjectBinding {
+    fn add(self, name: DurableObject, worker: &mut Worker) {
+        if self.export_name.is_none() {
+            worker.not_given.push(format!("the class of {} is not given: add .export_name(…) to bindings::durable_object()", name.0));
+        }
+        worker.storage.push((name.0, Storage::DurableObject(ObjectClass { export_name: self.export_name.unwrap_or_default() })));
     }
 }
 impl BindingFor<RateLimit> for bindings::RateLimitBinding {
@@ -788,6 +884,7 @@ enum Storage {
     Email(EmailSender),
     RateLimit(RateLimiter),
     Queue(QueueProducer),
+    DurableObject(ObjectClass),
 }
 
 /// One Worker: its name, its compatibility date, what its code reaches (`env`), what starts it (`triggers`) and where it
@@ -811,6 +908,8 @@ pub struct Worker {
     detached: Vec<String>,
     /// A queue setting written on a trigger that is not a queue, in words
     trigger_misuse: Vec<String>,
+    /// The Durable Object classes, and what became of earlier ones (`Worker::exports`)
+    classes: Vec<exports::Export>,
     domains: Vec<String>,
     workers_dev: Option<bool>,
     preview_urls: Option<bool>,
@@ -832,6 +931,7 @@ impl Worker {
             consumers: Vec::new(),
             detached: Vec::new(),
             trigger_misuse: Vec::new(),
+            classes: Vec::new(),
             domains: Vec::new(),
             workers_dev: None,
             preview_urls: None,
@@ -853,6 +953,8 @@ impl Worker {
     /// - Sending email, under a typed constant: `.env(MAIL, bindings::send_email())`.
     /// - Rate Limiting, under a typed constant: `.env(BRAKE, bindings::rate_limit().namespace("1001").simple(30, 60))`.
     /// - A queue to send to, under a typed constant: `.env(JOBS, bindings::queue().name("my-site-jobs"))`.
+    /// - A Durable Object class of this Worker, under a typed constant:
+    ///   `.env(COUNTER, bindings::durable_object().export_name("Counter"))`, with the class in [`Worker::exports`].
     /// - A value, under a plain name: `.env("GREETING", bindings::text("hi"))`, `.env("LIMITS", bindings::json(…))`.
     /// - The public files: `.env("ASSETS", bindings::assets())`.
     pub fn env<N, B: BindingFor<N>>(mut self, name: N, binding: B) -> Self {
@@ -883,6 +985,18 @@ impl Worker {
                 }
             }
         }
+        self
+    }
+    /// The Durable Object classes the Worker exports, and what became of earlier ones:
+    /// `.exports([exports::durable_object("Counter").storage("sqlite")])`. The list replaces the one set before.
+    ///
+    /// The list is the state Cloudflare is brought to, not a history: a deploy sends it, and Cloudflare creates a class
+    /// that is new, renames one declared with `.renamed_to(…)` and deletes one declared with `.deleted()`, with its
+    /// objects and their data. A class that exists at Cloudflare and is in the list in no form stops the deploy.
+    /// Every mode declares the same classes with a storage (the code is one); the entries for a rename or a deletion
+    /// may differ per mode.
+    pub fn exports(mut self, exports: impl IntoIterator<Item = exports::Export>) -> Self {
+        self.classes = exports.into_iter().collect();
         self
     }
     /// Observability settings, as a JSON object in the shape of Wrangler's `[observability]`. It goes into the Worker upload as is.
@@ -1275,6 +1389,50 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             return Err(ConfigError::Invalid(format!("the queue {queue} is both received from (the consumer {}) and detached (triggers::queue_detached). Keep one of the two", c.consumer)));
         }
     }
+    // The Durable Object classes. A class's name is the name of a Rust type and a key of the Worker's exports, beside
+    // the Gate (`default`) and the Renderer
+    for (i, class) in worker.classes.iter().enumerate() {
+        let name = class.class.as_str();
+        if is_placeholder(name) {
+            return Err(ConfigError::Placeholder(format!("the class name \"{name}\" in Worker::exports is still a placeholder (<…>)")));
+        }
+        let mut chars = name.chars();
+        let first_ok = chars.next().is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
+        if !first_ok || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+            return Err(ConfigError::Invalid(format!("the class name {name:?} in Worker::exports is not usable: a letter or _ first, then letters, digits and _ (the name of the Rust type with #[durable_object])")));
+        }
+        if name == "default" || name == "Renderer" {
+            return Err(ConfigError::Invalid(format!("the class name {name} in Worker::exports is an entry point of Hermet's (the Gate is the default export, and the Renderer is Renderer). Give the class another name")));
+        }
+        if worker.classes[..i].iter().any(|before| before.class == class.class) {
+            return Err(ConfigError::Invalid(format!("the class {name} is declared twice in Worker::exports")));
+        }
+        match [class.storage.is_some(), class.renamed_to.is_some(), class.deleted].iter().filter(|said| **said).count() {
+            0 => {
+                return Err(ConfigError::Invalid(format!(
+                    "exports::durable_object({name:?}) says neither where the class keeps its data nor what became of it: add .storage(\"sqlite\") for a class the Worker exports, or .renamed_to(…) or .deleted() for one it no longer exports"
+                )))
+            }
+            1 => {}
+            _ => {
+                return Err(ConfigError::Invalid(format!(
+                    "exports::durable_object({name:?}) has more than one of .storage(…), .renamed_to(…) and .deleted(). A class the Worker exports has a storage, and one that was renamed or deleted has that alone"
+                )))
+            }
+        }
+        if let Some(storage) = class.storage.as_deref().filter(|s| !OBJECT_STORAGE.contains(s)) {
+            return Err(ConfigError::Invalid(format!("the storage of the class {name} is \"{storage}\". It must be one of: {}", OBJECT_STORAGE.join(", "))));
+        }
+        if let Some(to) = &class.renamed_to {
+            if to == name {
+                return Err(ConfigError::Invalid(format!("the class {name} is renamed to itself")));
+            }
+            // Cloudflare's rule: the new name is in the same list, as a class the Worker exports
+            if !worker.classes.iter().any(|c| &c.class == to && c.storage.is_some()) {
+                return Err(ConfigError::Invalid(format!("the class {name} is renamed to {to}, which Worker::exports does not declare with a storage: add exports::durable_object({to:?}).storage(…) to the list")));
+            }
+        }
+    }
     // The two ways to restrict where an email binding sends are a choice: one address, or a list
     for (binding, storage) in &worker.storage {
         if let Storage::Email(e) = storage {
@@ -1315,6 +1473,7 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
                 .collect(),
             Storage::RateLimit(r) => vec![("namespace", r.namespace.as_str())],
             Storage::Queue(q) => vec![("queue", q.queue.as_str())],
+            Storage::DurableObject(o) => vec![("class", o.export_name.as_str())],
         };
         for (what, value) in values {
             if value.trim().is_empty() {
@@ -1329,6 +1488,26 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
             // An address restricts where mail goes or comes from: one that is not an address would restrict nothing Cloudflare can match
             if matches!(storage, Storage::Email(_)) && !is_address(value) {
                 return Err(ConfigError::Invalid(format!("the {what} of {binding} ({value:?}) is not an email address (name@example.com, without a display name)")));
+            }
+        }
+    }
+    // A Durable Object binding reaches a class the Worker exports: one declared with a storage in this mode. Cloudflare
+    // refuses the upload otherwise, and a class cannot be deleted while a binding names it
+    for (binding, storage) in &worker.storage {
+        let Storage::DurableObject(o) = storage else { continue };
+        let class = o.export_name.as_str();
+        match worker.classes.iter().find(|c| c.class == class) {
+            Some(c) if c.storage.is_some() => {}
+            Some(c) if c.deleted => {
+                return Err(ConfigError::Invalid(format!("the binding {binding} names the class {class}, which Worker::exports declares deleted. Take the binding out as well: a class is not deleted while a binding names it")))
+            }
+            Some(c) => {
+                return Err(ConfigError::Invalid(format!("the binding {binding} names the class {class}, which is renamed to {}. Name the new class in .export_name(…)", c.renamed_to.as_deref().unwrap_or_default())))
+            }
+            None => {
+                return Err(ConfigError::Invalid(format!(
+                    "the binding {binding} names the class {class}, which Worker::exports does not declare: add .exports([exports::durable_object({class:?}).storage(\"sqlite\")]) to the Worker"
+                )))
             }
         }
     }
@@ -1633,6 +1812,14 @@ fn bindings_difference(all: &[Resolved]) -> Option<(Vec<String>, String)> {
         if let Some((name, kind)) = theirs.iter().find(|(n, _)| !mine.contains_key(*n)) {
             return Some((modes, format!("the binding {name} ({kind}) is in mode {b} and not in mode {a}. Every mode must have the same bindings (the site's code uses one constant for each)")));
         }
+        // The Durable Object classes the Worker exports: the code is one, so each mode declares the same ones. What
+        // became of earlier classes (a rename, a deletion) is not compared: a mode may have carried it out before another
+        let classes = |r: &Resolved| -> std::collections::BTreeSet<String> { r.worker.classes.iter().filter(|c| c.storage.is_some()).map(|c| c.class.clone()).collect() };
+        let (first_k, other_k) = (classes(first), classes(other));
+        if let Some(name) = first_k.symmetric_difference(&other_k).next() {
+            let (has, lacks) = if first_k.contains(name) { (a, b) } else { (b, a) };
+            return Some((modes, format!("the Durable Object class {name} is declared with a storage in mode {has} and not in mode {lacks}. Every mode must declare the same classes (the site's code is one); only the entries for a rename or a deletion may differ")));
+        }
         // The consumers: the manifest registers a function for each by its constant, in every mode
         let consumers = |r: &Resolved| -> std::collections::BTreeSet<&'static str> { r.worker.consumers.iter().map(|c| c.consumer).collect() };
         let (first_c, other_c) = (consumers(first), consumers(other));
@@ -1649,6 +1836,7 @@ fn kind_words(s: &Storage) -> &'static str {
         Storage::Email(_) => "a binding that sends email",
         Storage::RateLimit(_) => "a Rate Limiting binding",
         Storage::Queue(_) => "a queue to send to",
+        Storage::DurableObject(_) => "a Durable Object binding",
         Storage::D1(_) => "a D1 database",
         Storage::Kv(_) => "a KV namespace",
         Storage::R2(_) => "an R2 bucket",
@@ -1740,13 +1928,26 @@ impl Resolved {
         }
         top.push(("build", obj(vec![("command", text(&self.build_command()))])));
         top.push(("cache", shared_cache));
-        top.push(("exports", obj(vec![("default", obj(vec![("type", text("worker")), ("cache", cache(false))])), ("Renderer", obj(vec![("type", text("worker")), ("cache", cache(true))]))])));
+        // The Gate and the Renderer, then the site's Durable Object classes in the shape the Worker upload takes them
+        let mut exports = vec![("default", obj(vec![("type", text("worker")), ("cache", cache(false))])), ("Renderer", obj(vec![("type", text("worker")), ("cache", cache(true))]))];
+        for class in &self.worker.classes {
+            let mut entry = vec![("type", text("durable-object"))];
+            if let Some(storage) = &class.storage {
+                entry.push(("storage", text(storage)));
+            } else if let Some(to) = &class.renamed_to {
+                entry.extend([("state", text("renamed")), ("renamed_to", text(to))]);
+            } else {
+                entry.push(("state", text("deleted")));
+            }
+            exports.push((class.class.as_str(), obj(entry)));
+        }
+        top.push(("exports", obj(exports)));
         top.push(("version_metadata", obj(vec![("binding", text(WORKER_VERSION_BINDING))])));
         if !self.worker.vars.is_empty() {
             let vars = self.worker.vars.iter().map(|(name, var)| (name.clone(), match var { Var::Text(t) => Json::Str(t.clone()), Var::Json(j) => j.clone() })).collect();
             top.push(("vars", Json::Obj(vars)));
         }
-        let (mut d1, mut kv, mut r2, mut email, mut ratelimits, mut producers) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut d1, mut kv, mut r2, mut email, mut ratelimits, mut producers, mut objects) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (binding, storage) in &self.worker.storage {
             match storage {
                 Storage::D1(db) => {
@@ -1786,7 +1987,12 @@ impl Resolved {
                 ])),
                 // Wrangler's `[[queues.producers]]`
                 Storage::Queue(q) => producers.push(obj(vec![("binding", text(binding)), ("queue", text(&q.queue))])),
+                // Wrangler's `[[durable_objects.bindings]]`
+                Storage::DurableObject(o) => objects.push(obj(vec![("name", text(binding)), ("class_name", text(&o.export_name))])),
             }
+        }
+        if !objects.is_empty() {
+            top.push(("durable_objects", obj(vec![("bindings", Json::Arr(objects))])));
         }
         for (key, list) in [("d1_databases", d1), ("kv_namespaces", kv), ("r2_buckets", r2), ("send_email", email), ("ratelimits", ratelimits)] {
             if !list.is_empty() {
@@ -1859,6 +2065,9 @@ impl Resolved {
 /// deploy starts from an empty cache for everything except the pages that chose to be kept across deploys. A site
 /// cannot give a binding of its own this name.
 pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
+
+/// Where the objects of a Durable Object class keep their data, as Cloudflare names it (`exports::durable_object(…).storage(…)`).
+const OBJECT_STORAGE: [&str; 2] = ["sqlite", "legacy-kv"];
 
 /// The name of the environment variable a build script takes the mode from.
 pub const MODE_ENV: &str = "HERMET_MODE";
@@ -2741,6 +2950,107 @@ mod tests {
         assert_eq!(check_same_bindings(&all).unwrap_err().to_string(), "the binding ASSETS (the assets binding) is in mode dev and not in mode default. Every mode must have the same bindings (the site's code uses one constant for each)");
         let same: Vec<Resolved> = ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, [("DEV_DB_ID", "x")]), &site()).unwrap()).collect();
         assert_eq!(check_same_bindings(&same), Ok(()));
+    }
+
+    #[test]
+    fn durable_object_classes_and_their_bindings() {
+        const COUNTER: DurableObject = DurableObject::binding("COUNTER");
+        let w = || Worker::new("w");
+        let counter = || exports::durable_object("Counter").storage("sqlite");
+        // The class goes beside the Gate and the Renderer in the shape the upload takes, and the binding in Wrangler's
+        let json = check(w().env(COUNTER, bindings::durable_object().export_name("Counter")).exports([counter()]), "2026-11-13").unwrap().wrangler_json();
+        assert!(
+            json.contains(concat!(
+                r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}},"#,
+                r#""Counter":{"type":"durable-object","storage":"sqlite"}}"#
+            )),
+            "{json}"
+        );
+        assert!(json.contains(r#""durable_objects":{"bindings":[{"name":"COUNTER","class_name":"Counter"}]}"#), "{json}");
+        // A rename and a deletion, as entries beside the class that is exported. A class needs no binding
+        let later = [exports::durable_object("Room").storage("legacy-kv"), exports::durable_object("Counter").renamed_to("Room"), exports::durable_object("Unused").deleted()];
+        let json = check(w().exports(later), "2026-11-13").unwrap().wrangler_json();
+        assert!(
+            json.contains(concat!(
+                r#""Room":{"type":"durable-object","storage":"legacy-kv"},"#,
+                r#""Counter":{"type":"durable-object","state":"renamed","renamed_to":"Room"},"#,
+                r#""Unused":{"type":"durable-object","state":"deleted"}}"#
+            )),
+            "{json}"
+        );
+        assert!(!json.contains("durable_objects"), "{json}");
+        // A site without a class: the exports are the two of Hermet's, as before
+        let json = check(w(), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""exports":{"default":{"type":"worker","cache":{"enabled":false}},"Renderer":{"type":"worker","cache":{"enabled":true}}},"#) && !json.contains("durable"), "{json}");
+        // The list replaces the one set before
+        let json = check(w().exports([counter()]).exports([exports::durable_object("Room").storage("sqlite")]), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains("\"Room\"") && !json.contains("\"Counter\""), "{json}");
+
+        let bound = |class: &str| w().env(COUNTER, bindings::durable_object().export_name(class));
+        let cases: Vec<(Worker, &str)> = vec![
+            // The binding
+            (w().env(COUNTER, bindings::durable_object()).exports([counter()]), "the class of COUNTER is not given: add .export_name(…) to bindings::durable_object()"),
+            (bound("").exports([counter()]), "the class of COUNTER is empty"),
+            (bound("<class>").exports([counter()]), "the class of COUNTER (\"<class>\") is still a placeholder (<…>)"),
+            (bound("Counter"), "the binding COUNTER names the class Counter, which Worker::exports does not declare: add .exports([exports::durable_object(\"Counter\").storage(\"sqlite\")]) to the Worker"),
+            (bound("Counter").exports([exports::durable_object("Counter").deleted()]), "the binding COUNTER names the class Counter, which Worker::exports declares deleted. Take the binding out as well"),
+            (bound("Counter").exports([exports::durable_object("Room").storage("sqlite"), exports::durable_object("Counter").renamed_to("Room")]), "the binding COUNTER names the class Counter, which is renamed to Room. Name the new class in .export_name(…)"),
+            // The classes
+            (w().exports([exports::durable_object("Counter")]), "exports::durable_object(\"Counter\") says neither where the class keeps its data nor what became of it"),
+            (w().exports([counter().deleted()]), "exports::durable_object(\"Counter\") has more than one of .storage(…), .renamed_to(…) and .deleted()"),
+            (w().exports([exports::durable_object("Counter").renamed_to("Room").deleted(), exports::durable_object("Room").storage("sqlite")]), "has more than one of"),
+            (w().exports([exports::durable_object("Counter").storage("kv")]), "the storage of the class Counter is \"kv\". It must be one of: sqlite, legacy-kv"),
+            (w().exports([counter(), counter()]), "the class Counter is declared twice in Worker::exports"),
+            (w().exports([counter(), exports::durable_object("Counter").deleted()]), "the class Counter is declared twice in Worker::exports"),
+            (w().exports([exports::durable_object("my-class").storage("sqlite")]), "the class name \"my-class\" in Worker::exports is not usable"),
+            (w().exports([exports::durable_object("").storage("sqlite")]), "the class name \"\" in Worker::exports is not usable"),
+            (w().exports([exports::durable_object("<class>").storage("sqlite")]), "the class name \"<class>\" in Worker::exports is still a placeholder (<…>)"),
+            (w().exports([exports::durable_object("Renderer").storage("sqlite")]), "the class name Renderer in Worker::exports is an entry point of Hermet's"),
+            (w().exports([exports::durable_object("default").storage("sqlite")]), "the class name default in Worker::exports is an entry point of Hermet's"),
+            // A rename names a class the Worker exports
+            (w().exports([exports::durable_object("Counter").renamed_to("Room")]), "the class Counter is renamed to Room, which Worker::exports does not declare with a storage: add exports::durable_object(\"Room\").storage(…) to the list"),
+            (w().exports([exports::durable_object("Counter").renamed_to("Room"), exports::durable_object("Room").deleted()]), "the class Counter is renamed to Room, which Worker::exports does not declare with a storage"),
+            (w().exports([exports::durable_object("Counter").renamed_to("Counter")]), "the class Counter is renamed to itself"),
+        ];
+        for (worker, text) in cases {
+            let message = why(check(worker, "2026-11-13"));
+            assert!(message.contains(text), "expected {text:?}: {message}");
+        }
+        // The binding's name is checked as every binding's is, and shares their one set of names
+        assert!(why(check(w().env(DurableObject::binding("my-counter"), bindings::durable_object().export_name("Counter")).exports([counter()]), "2026-11-13")).contains("the binding name \"my-counter\" is not usable"));
+        assert!(why(check(bound("Counter").env("COUNTER", bindings::text("x")).exports([counter()]), "2026-11-13")).contains("the binding name COUNTER is used twice"));
+    }
+
+    #[test]
+    fn modes_must_share_their_durable_object_classes() {
+        const COUNTER: DurableObject = DurableObject::binding("COUNTER");
+        fn with(name: &str, classes: Vec<exports::Export>) -> Result<Config, ConfigError> {
+            Ok(base().worker(Worker::new(name).compatibility_date("2026-11-13").env(DB, bindings::d1().id("id")).env(COUNTER, bindings::durable_object().export_name("Room")).exports(classes)))
+        }
+        fn production(_: &Ctx) -> Result<Config, ConfigError> {
+            // Production still has the objects under the old name and an unused class to delete: its own entries
+            with("w", vec![exports::durable_object("Room").storage("legacy-kv"), exports::durable_object("Counter").renamed_to("Room"), exports::durable_object("Unused").deleted()])
+        }
+        fn dev(_: &Ctx) -> Result<Config, ConfigError> {
+            with("w-dev", vec![exports::durable_object("Room").storage("sqlite")])
+        }
+        fn dev_with_more(_: &Ctx) -> Result<Config, ConfigError> {
+            with("w-dev", vec![exports::durable_object("Room").storage("sqlite"), exports::durable_object("Lobby").storage("sqlite")])
+        }
+        fn dev_with_d1(_: &Ctx) -> Result<Config, ConfigError> {
+            Ok(base().worker(Worker::new("w-dev").compatibility_date("2026-11-13").env(DB, bindings::d1().id("id")).env(D1::binding("COUNTER"), bindings::d1().id("x"))))
+        }
+        let all = |site: &Site| -> Vec<Resolved> { ["default", "dev"].iter().map(|m| evaluate(&Ctx::with_env(m, []), site).unwrap()).collect() };
+        // The same classes with a storage; the storage itself and what became of earlier classes are each mode's
+        assert_eq!(check_same_bindings(&all(&Site::new(production).mode("dev", dev))), Ok(()));
+        let e = check_same_bindings(&all(&Site::new(production).mode("dev", dev_with_more))).unwrap_err();
+        assert_eq!(e.code(), "config.bindings_differ");
+        assert!(e.to_string().starts_with("the Durable Object class Lobby is declared with a storage in mode dev and not in mode default."), "{e}");
+        let e = check_same_bindings(&all(&Site::new(dev_with_more).mode("dev", production))).unwrap_err();
+        assert!(e.to_string().starts_with("the Durable Object class Lobby is declared with a storage in mode default and not in mode dev."), "{e}");
+        // The binding's kind is compared as every binding's is
+        let e = check_same_bindings(&all(&Site::new(production).mode("dev", dev_with_d1))).unwrap_err();
+        assert!(e.to_string().starts_with("the binding COUNTER is a Durable Object binding in mode default and a D1 database in mode dev."), "{e}");
     }
 
     #[test]

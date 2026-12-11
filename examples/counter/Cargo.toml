@@ -1,0 +1,21 @@
+[package]
+name = "hermet-counter"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A counter kept by a Durable Object: a form adds to it, and the page shows the number"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+
+# Only the Worker build uses worker (the test of src/counter.rs runs natively)
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

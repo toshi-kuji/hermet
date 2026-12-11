@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermet counter sample</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+{hermet:head}
+</head>
+<body>
+<header class="top-app-bar"><h1>Hermet counter sample</h1></header>
+<main>
+<h2>A counter in a Durable Object</h2>
+<p class="supporting">The number is kept by one Durable Object (Cloudflare Durable Objects). The button adds one. Two visitors who press it at the same moment are both counted: the object takes its requests in order.</p>
+<div class="card" data-island="count"><p class="count">…</p></div>
+<form method="post" action="/">
+<p class="actions"><button class="button filled" type="submit">Add one</button></p>
+</form>
+<p class="supporting">Nothing you type is stored: the object keeps the number and nothing else.</p>
+</main>
+</body>
+</html>

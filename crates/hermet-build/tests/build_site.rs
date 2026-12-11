@@ -290,6 +290,40 @@ fn the_wrangler_configuration_has_queues_under_wranglers_keys() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Durable Objects in the file for Wrangler: the binding under Wrangler's key, and the classes in `exports` as the
+/// upload takes them, which is how Wrangler reads them too (checked with `wrangler dev` 4.172.1 on examples/counter,
+/// 2026-12-11). The typed constant is written for the site's code.
+#[test]
+fn the_wrangler_configuration_has_durable_objects() {
+    use hermet_config::{exports, DurableObject};
+    const COUNTER: DurableObject = DurableObject::binding("COUNTER");
+    fn objects(_: &Ctx) -> Result<Config, ConfigError> {
+        Ok(Config::new().worker(
+            Worker::new("w")
+                .compatibility_date("2026-11-13")
+                .env(COUNTER, bindings::durable_object().export_name("Room"))
+                .exports([exports::durable_object("Room").storage("sqlite"), exports::durable_object("Counter").renamed_to("Room"), exports::durable_object("Unused").deleted()]),
+        ))
+    }
+    let root = new_site("objects");
+    let resolved = hermet_config::evaluate(&Ctx::with_env("default", []), &Site::new(objects)).unwrap();
+    let target = hermet_build::build_site(&root, &root.join("out"), &resolved, Some("wasm32")).unwrap();
+    let copy = copy_for_people(&root);
+    assert!(copy.contains(r#""durable_objects":{"bindings":[{"class_name":"Room","name":"COUNTER"}]}"#), "{copy}");
+    assert!(
+        copy.contains(concat!(
+            r#""exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"#,
+            r#""Room":{"storage":"sqlite","type":"durable-object"},"Unused":{"state":"deleted","type":"durable-object"},"default":{"cache":{"enabled":false},"type":"worker"}}"#
+        )),
+        "{copy}"
+    );
+    assert!(!copy.contains("migrations"), "{copy}");
+    assert_eq!(target.durable_object_bindings(), [("COUNTER".to_string(), "Room".to_string())]);
+    let constants = fs::read_to_string(root.join("out/hermet_bindings.rs")).unwrap();
+    assert!(constants.contains("pub const r#COUNTER: ::hermet::DurableObject = ::hermet::DurableObject::binding(\"COUNTER\");"), "{constants}");
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A float (observability's head_sampling_rate) goes through to the upload metadata.
 #[test]
 fn a_float_reaches_the_upload_metadata() {

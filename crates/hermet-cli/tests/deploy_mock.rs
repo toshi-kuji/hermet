@@ -21,6 +21,13 @@
 //! the Worker is sent; a queue the Worker receives from that `cloudflare.rs` does not name stops the deploy before
 //! anything is sent, and nothing is removed. A mode that names no queue is checked the same way
 //! (`a_mode_without_queues_is_checked_too`).
+//!
+//! Durable Objects (`durable_objects_against_a_mock_api`, examples/counter): the binding and the classes go in the
+//! Worker upload; the mock answers as Cloudflare did on 2026-12-11 (it creates, renames and deletes from the classes
+//! declared, and refuses an upload that leaves an existing class out), and the deploy prints what was done, what can
+//! be taken out of `cloudflare.rs`, and a refusal in the file's own terms. What was done is printed as soon as the
+//! upload is taken: a deploy whose next step fails (the cron triggers) has said which class was deleted. A declared class the built Worker does not
+//! export stops the deploy before anything is sent.
 #![cfg(unix)]
 
 use std::{
@@ -70,6 +77,8 @@ struct Accounts {
 struct Mock {
     base: String,
     log: Arc<Mutex<Vec<Req>>>,
+    /// While set, setting the cron triggers gets a 500 (the step after the Worker upload)
+    fail_cron: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Mock {
@@ -77,22 +86,30 @@ impl Mock {
         Mock::start_with(fail_uploads, UPLOAD_JWT)
     }
     fn start_with(fail_uploads: bool, session_jwt: &'static str) -> Mock {
-        Mock::start_full(fail_uploads, session_jwt, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 }, "[]")
+        Mock::start_full(fail_uploads, session_jwt, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 }, "[]", &[])
+    }
+    /// `classes`: the Durable Object classes that exist for the Worker before the first upload
+    fn start_classes(classes: &'static [&'static str]) -> Mock {
+        Mock::start_full(false, UPLOAD_JWT, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 }, "[]", classes)
     }
     fn start_accounts(accounts: Accounts) -> Mock {
-        Mock::start_full(false, UPLOAD_JWT, accounts, "[]")
+        Mock::start_full(false, UPLOAD_JWT, accounts, "[]", &[])
     }
     /// `queues`: the account's queues as GET /queues lists them (the JSON of `result`), or "refused" for a 403
     fn start_queues(queues: &'static str) -> Mock {
-        Mock::start_full(false, UPLOAD_JWT, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 }, queues)
+        Mock::start_full(false, UPLOAD_JWT, Accounts { list: &["acct123"], members: Ok(&["acct123"]), page_size: 50 }, queues, &[])
     }
-    fn start_full(fail_uploads: bool, session_jwt: &'static str, accounts: Accounts, queues: &'static str) -> Mock {
+    fn start_full(fail_uploads: bool, session_jwt: &'static str, accounts: Accounts, queues: &'static str, classes: &'static [&'static str]) -> Mock {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let log = Arc::new(Mutex::new(Vec::new()));
         let shared = log.clone();
+        let fail_cron = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cron_fails = fail_cron.clone();
         std::thread::spawn(move || {
             let mut uploads_left = 0usize;
+            // The Durable Object classes that exist for the Worker (one Worker per mock)
+            let mut existing: Vec<String> = classes.iter().map(|c| c.to_string()).collect();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let Some(req) = read_request(&mut stream) else { continue };
@@ -177,6 +194,61 @@ impl Mock {
                     }
                 } else if route.ends_with("/consumers") && req.text().contains("\"max_retries\":99") {
                     (400, "{\"success\":false,\"errors\":[{\"code\":11003,\"message\":\"mock refusal of the consumer\"}],\"result\":null}".to_string())
+                } else if req.method == "PUT" && route.starts_with("PUT /workers/scripts/") && route.matches('/').count() == 3 && metadata(&req).contains("\"durable-object\"") {
+                    // The Worker upload of a mode with Durable Object classes: the answer Cloudflare gave to each of
+                    // these on 2026-12-11. An existing class that is declared in no form refuses the whole upload
+                    // (HTTP 400, code 100402) and nothing changes; otherwise a rename moves the class, a deletion
+                    // removes it, a class that is new is created, and an entry for a rename or a deletion whose class
+                    // does not exist is named as removable, with a note
+                    let declared = declared_classes(&metadata(&req));
+                    let orphans: Vec<&String> = existing.iter().filter(|c| !declared.iter().any(|(name, _)| name == *c)).collect();
+                    if !orphans.is_empty() {
+                        let details: Vec<String> = orphans
+                            .iter()
+                            .map(|c| format!("{{\"class\":\"{c}\",\"scenario\":\"orphaned_provisioned_namespace\",\"message\":\"class '{c}' has a provisioned Durable Object namespace (0123) but is neither in code nor in `exports`. This is an orphan; declare a `deleted` tombstone for the class to retire it.\",\"namespace_id\":\"0123\",\"suggestion\":\"declare a tombstone\"}}"))
+                            .collect();
+                        (400, format!("{{\"success\":false,\"errors\":[{{\"code\":100402,\"message\":\"Durable Object exports reconciliation failed:\\n- [orphaned_provisioned_namespace] …\",\"meta\":{{\"details\":[{}]}}}}],\"result\":null}}", details.join(",")))
+                    } else {
+                        let (mut created, mut renamed, mut deleted, mut info, mut removable) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+                        for (name, entry) in &declared {
+                            match entry {
+                                Declared::RenamedTo(to) if existing.contains(name) => {
+                                    existing.retain(|c| c != name);
+                                    existing.push(to.clone());
+                                    renamed.push(format!("{{\"from\":\"{name}\",\"to\":\"{to}\"}}"));
+                                }
+                                Declared::Deleted if existing.contains(name) => {
+                                    existing.retain(|c| c != name);
+                                    deleted.push(format!("\"{name}\""));
+                                }
+                                Declared::RenamedTo(_) | Declared::Deleted => {
+                                    let kind = if *entry == Declared::Deleted { "deleted" } else { "renamed" };
+                                    info.push(format!("{{\"class\":\"{name}\",\"scenario\":\"stale_tombstone\",\"message\":\"`{kind}` tombstone for class '{name}' has no effect. Safe to remove from `exports`.\"}}"));
+                                    removable.push(format!("\"{name}\""));
+                                }
+                                Declared::Live => {}
+                            }
+                        }
+                        for (name, entry) in &declared {
+                            if *entry == Declared::Live && !existing.contains(name) {
+                                existing.push(name.clone());
+                                created.push(format!("\"{name}\""));
+                            }
+                        }
+                        (
+                            200,
+                            format!(
+                                "{{\"success\":true,\"errors\":[],\"result\":{{\"exports_reconciliation\":{{\"created\":[{}],\"updated\":[],\"deleted\":[{}],\"renamed\":[{}],\"transferred\":[],\"transfer_pending\":[],\"warnings\":[],\"info\":[{}],\"removable_entries\":[{}]}}}}}}",
+                                created.join(","),
+                                deleted.join(","),
+                                renamed.join(","),
+                                info.join(","),
+                                removable.join(",")
+                            ),
+                        )
+                    }
+                } else if req.method == "PUT" && route.ends_with("/schedules") && cron_fails.load(std::sync::atomic::Ordering::SeqCst) {
+                    (500, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"mock failure\"}],\"result\":null}".to_string())
                 } else if route == "GET /workers/subdomain" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
                 } else if route.ends_with("/secrets") {
@@ -188,7 +260,11 @@ impl Mock {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        Mock { base, log }
+        Mock { base, log, fail_cron }
+    }
+    /// From now on, setting the cron triggers fails (`true`) or works (`false`)
+    fn fail_cron(&self, fail: bool) {
+        self.fail_cron.store(fail, std::sync::atomic::Ordering::SeqCst);
     }
     fn routes(&self) -> Vec<String> {
         self.log.lock().unwrap().iter().map(Req::route).collect()
@@ -259,6 +335,51 @@ fn metadata(req: &Req) -> String {
     let start = at + text[at..].find("\r\n\r\n").unwrap() + 4;
     let end = start + text[start..].find("\r\n--").unwrap();
     text[start..end].to_string()
+}
+
+/// What an upload's `exports` says about one Durable Object class
+#[derive(Debug, PartialEq, Eq)]
+enum Declared {
+    Live,
+    RenamedTo(String),
+    Deleted,
+}
+
+/// The Durable Object classes in an upload's metadata: the entries of `exports` whose type is `durable-object`, by name.
+/// The metadata is written by Hermet with no space and no brace inside an entry's own values.
+fn declared_classes(metadata: &str) -> Vec<(String, Declared)> {
+    let Some(at) = metadata.find("\"exports\":{") else { return Vec::new() };
+    let mut rest = &metadata[at + "\"exports\":{".len()..];
+    let mut classes = Vec::new();
+    // One entry at a time: "Name":{ … }, where an entry of a worker holds one more pair of braces ("cache":{…})
+    while let Some(name) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) {
+        let body_at = name.len() + 3; // the name's two quotes and the colon
+        let mut depth = 0usize;
+        let end = rest[body_at..].char_indices().find_map(|(i, c)| {
+            depth = match c {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            };
+            (depth == 0).then_some(body_at + i + 1)
+        });
+        let Some(end) = end else { break };
+        let body = &rest[body_at..end];
+        if body.contains("\"type\":\"durable-object\"") {
+            let renamed = body.split("\"renamed_to\":\"").nth(1).and_then(|r| r.split('"').next());
+            let entry = match renamed {
+                Some(to) => Declared::RenamedTo(to.to_string()),
+                None if body.contains("\"state\":\"deleted\"") => Declared::Deleted,
+                None => Declared::Live,
+            };
+            classes.push((name.to_string(), entry));
+        }
+        rest = match rest[end..].strip_prefix(',') {
+            Some(next) => next,
+            None => break,
+        };
+    }
+    classes
 }
 
 fn repo() -> PathBuf {
@@ -981,6 +1102,101 @@ fn a_mode_without_queues_is_checked_too() {
 /// the single account visible to the token (those in /accounts that are also in /memberships; /accounts alone if /memberships gives 9106 or 10000;
 /// any other failure, or failing to read to the last page, stops).
 /// Checked with `secret put`, which needs no build, so this runs without worker-build
+#[test]
+fn durable_objects_against_a_mock_api() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
+        return;
+    }
+    // The mock reads the classes from the metadata as Hermet writes it
+    assert_eq!(
+        declared_classes(r#"{"main_module":"index.js","exports":{"Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"Room":{"storage":"sqlite","type":"durable-object"},"Unused":{"state":"deleted","type":"durable-object"},"default":{"cache":{"enabled":false},"type":"worker"}},"bindings":[]}"#),
+        [("Counter".to_string(), Declared::RenamedTo("Room".to_string())), ("Room".to_string(), Declared::Live), ("Unused".to_string(), Declared::Deleted)]
+    );
+    let site = site("counter", "counter", "");
+    let script = "/workers/scripts/hermet-counter".to_string();
+    let put = format!("PUT {script}");
+    let edit = |file: &str, from: &str, to: &str| {
+        let text = fs::read_to_string(site.join(file)).unwrap();
+        assert!(text.contains(from), "{file}: {from}");
+        fs::write(site.join(file), text.replace(from, to)).unwrap();
+    };
+    let uploads = |mock: &Mock| mock.find(&put).into_iter().filter(|r| r.route() == put).collect::<Vec<_>>();
+    const LIVE: &str = r#".exports([exports::durable_object("Counter").storage("sqlite")])"#;
+
+    // 1. The Worker already has a class the mode does not declare in any form (`Old`, of an earlier version of the
+    // site). Cloudflare refuses the upload and changes nothing. The deploy says which class, and what to write in
+    // cloudflare.rs for each of the two ways out; it does not say to run the same command again, and no later step is sent
+    let mock = Mock::start_classes(&["Old"]);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let sent = metadata(&uploads(&mock)[0]);
+    assert!(sent.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Counter"}"#), "{sent}");
+    assert!(sent.contains(r#""exports":{"Counter":{"storage":"sqlite","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{sent}");
+    assert!(!sent.contains("migrations"), "{sent}");
+    assert!(out.contains("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published\n"), "{out}");
+    assert!(
+        out.contains("  - the class Old exists at Cloudflare with its objects, and mode default declares it in no form. To keep it, export the class and declare it (exports::durable_object(\"Old\").storage(…)); to delete it with its objects and their data, declare exports::durable_object(\"Old\").deleted(). Cloudflare: class 'Old' has a provisioned Durable Object namespace"),
+        "{out}"
+    );
+    assert!(out.contains("  nothing was created, renamed or deleted. Change cloudflare.rs or the code, and deploy again\n") && !out.contains("run the same command again"), "{out}");
+    assert!(!mock.routes().iter().any(|r| r.ends_with("/schedules") || r.ends_with("/subdomain")), "{:?}", mock.routes());
+
+    // 2. The deletion is written in cloudflare.rs, and the step after the upload fails (the cron triggers). The Worker
+    // is taken: the class of the site is created and the old one is deleted with its data, whatever comes after. The
+    // deploy says both as soon as the upload is taken, before the failure, so a failed deploy does not leave a
+    // deletion unsaid
+    edit("cloudflare.rs", LIVE, r#".exports([exports::durable_object("Counter").storage("sqlite"), exports::durable_object("Old").deleted()])"#);
+    mock.fail_cron(true);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let sent = metadata(uploads(&mock).last().unwrap());
+    assert!(sent.contains(r#""Old":{"state":"deleted","type":"durable-object"}"#), "{sent}");
+    const SAID: &str = "Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):\n  Durable Object classes created: Counter\n  Durable Object classes deleted, with their objects and their data: Old\n";
+    const FAILED: &str = "Failed: cron triggers (HTTP 500: mock failure (10000))\n";
+    assert!(out.contains(SAID) && out.contains(FAILED), "{out}");
+    assert!(out.find(SAID) < out.find(FAILED), "the classes are said before the failure: {out}");
+    assert!(out.contains("Worker upload\n  run the same command again to complete all steps\n") && !out.contains("Deployed:") && !out.contains("can be taken out"), "{out}");
+    assert!(!mock.routes().iter().any(|r| r.ends_with("/subdomain")), "{:?}", mock.routes());
+
+    // 3. The same command again, as the failure says, with the cron triggers working: the deploy completes. Nothing is
+    // created or deleted this time (it was done by the upload before), and the entry for the deletion is named as one
+    // that can go, with Cloudflare's own note, before the result
+    mock.fail_cron(false);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(ok, "{out}");
+    assert!(!out.contains("classes created") && !out.contains("classes deleted"), "{out}");
+    const NOTED: &str = "Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):\n  Durable Objects, from Cloudflare: `deleted` tombstone for class 'Old' has no effect. Safe to remove from `exports`.\n  Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Old\")\n";
+    assert!(out.contains(NOTED) && out.find(NOTED) < out.find("Deployed: hermet-counter\n"), "{out}");
+    let routes = mock.routes();
+    assert!(routes.iter().any(|r| r.ends_with("/subdomain")), "{routes:?}");
+
+    // 4. The class is renamed, in the code and in cloudflare.rs (the old name stays as an entry that says so, and the
+    // binding names the new class): the deploy says the rename, and the binding in the upload names the new class
+    edit("cloudflare.rs", r#"exports::durable_object("Counter").storage("sqlite"), exports::durable_object("Old").deleted()"#, r#"exports::durable_object("Room").storage("sqlite"), exports::durable_object("Counter").renamed_to("Room")"#);
+    edit("cloudflare.rs", r#".export_name("Counter")"#, r#".export_name("Room")"#);
+    edit("src/counter.rs", "pub struct Counter {", "pub struct Room {");
+    edit("src/counter.rs", "impl DurableObject for Counter {", "impl DurableObject for Room {");
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(ok, "{out}");
+    let sent = metadata(uploads(&mock).last().unwrap());
+    assert!(sent.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Room"}"#) && sent.contains(r#""Counter":{"renamed_to":"Room","state":"renamed","type":"durable-object"}"#), "{sent}");
+    assert!(out.contains("  Durable Object classes renamed: Counter to Room (the objects and their data are the new class's)\n") && !out.contains("classes created"), "{out}");
+    assert!(out.find("classes renamed") < out.find("Deployed: hermet-counter\n"), "{out}");
+
+    // 5. A class that is declared and that the built Worker does not export (a name with no type behind it): the
+    // deploy stops after the build, before anything is sent
+    edit("cloudflare.rs", r#"exports::durable_object("Counter").renamed_to("Room")"#, r#"exports::durable_object("Counter").renamed_to("Room"), exports::durable_object("Ghost").storage("sqlite")"#);
+    let before = mock.routes().len();
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("error [build.durable_object_export] cloudflare.rs: the Durable Object class Ghost is declared in Worker::exports, and the built Worker does not export it."), "{out}");
+    assert!(out.contains("Failed: the Durable Object classes of mode default and the built Worker do not agree (1 problems). Nothing was written to Cloudflare"), "{out}");
+    assert_eq!(mock.routes().len(), before, "nothing was sent: {:?}", &mock.routes()[before..]);
+
+    let _ = fs::remove_dir_all(&site);
+}
+
 #[test]
 fn account_is_chosen_like_wrangler() {
     let base = std::env::temp_dir().join(format!("hermet-account-{}", std::process::id()));

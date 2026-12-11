@@ -285,6 +285,19 @@ jobs:
           hermet build --mode local
           hermet-check-public
           sh ../../scripts/with-hermet-dev.sh 8796 / local python3 tests/local.py
+      # A Durable Object that counts (examples/counter): the build (which compares the declared class with what the
+      # built Worker exports), and the flow against hermet dev, which runs the class in the same local Worker: a form
+      # that adds one, 20 forms at once that are all counted, and the number read by a Server Island (tests/local.py);
+      # then the number kept between two runs of hermet dev and emptied by --fresh (tests/kept.py starts hermet dev
+      # itself). Nothing reaches Cloudflare
+      - name: Counter - tests, hermet build, and a Durable Object in a running Worker (tests/local.py, tests/kept.py)
+        working-directory: examples/counter
+        run: |
+          cargo test --locked -p hermet-counter
+          hermet build
+          hermet-check-public
+          sh ../../scripts/with-hermet-dev.sh 8802 / default python3 tests/local.py
+          python3 tests/kept.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind

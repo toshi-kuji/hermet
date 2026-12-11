@@ -84,6 +84,8 @@ const USAGE: &str = "Usage:
       _redirects). Cron triggers are not fired on their schedule: hermet dev cron runs the scheduled job once.
       Queues are kept in memory: a queue the site receives from is delivered to it without waiting, a retry is
       delivered again at once, and each delivery is printed. hermet dev queue puts one message in by hand.
+      Durable Object classes run in the same local Worker, and their objects are kept with the local storage. A class
+      declared as renamed or deleted is not renamed or deleted here: that is done at Cloudflare, by hermet deploy.
       Requests are answered for localhost, 127.0.0.1 and [::1] only; another host name gets 403. --allow-host <name>
       (may be repeated) adds a name the local site is opened under (a name in the hosts file, a tunnel).
       While it runs, a change in the site folder (or under a --watch <path>, which may be given several times) is
@@ -110,7 +112,10 @@ const USAGE: &str = "Usage:
       --no-build skips the build and static generation and deploys the existing artifacts (the folder of
       main and .hermet/public) after the same checks (for separate build and deploy jobs). They must be what
       hermet build (or a deploy that built) left: the build record must be there and match the mode, its
-      configuration, the Worker's files and the public files, or no API is called
+      configuration, the Worker's files and the public files, or no API is called.
+      Durable Object classes are created, renamed and deleted by Cloudflare from what cloudflare.rs declares
+      (Worker::exports); the deploy prints what was done as soon as the Worker is uploaded, also when a later step
+      fails. A deletion removes the class's objects and their data
   hermet secret put <KEY> [--mode <name>] [--dir <site folder>]
       Set one secret on the target Worker (the value is read from standard input; deploy first)
   hermet d1 migrate <BINDING> [--mode <name>] [--from <folder>] [--plan | --check | --mark-applied [--plan]]

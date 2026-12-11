@@ -163,9 +163,11 @@ Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from n
 | | `bindings.sendEmail(…)` | `bindings::send_email()`, restricted with `.destination_address(…)`, `.allowed_destination_addresses([…])`, `.allowed_sender_addresses([…])` (the keys of Wrangler's `[[send_email]]`) |
 | | `bindings.rateLimit({ namespace, simple: { limit, period } })` | `bindings::rate_limit().namespace(…).simple(limit, period)` |
 | | `bindings.queue({ name })` | `bindings::queue().name(…)` |
+| | `bindings.durableObject({ exportName })` | `bindings::durable_object().export_name(…)` |
 | | `bindings.text("…")`, `bindings.json(…)`, `bindings.assets()` | `bindings::text("…")`, `bindings::json(…)`, `bindings::assets()` |
 | What starts it | `triggers: [triggers.scheduled({ schedule: "0 * * * *" })]` | `.triggers([triggers::scheduled("0 * * * *")])` |
 | | `triggers.queue({ name, maxBatchSize, maxBatchTimeout, maxRetries, deadLetterQueue })` | `triggers::queue(NOTIFY).name(…).max_batch_size(…).max_batch_timeout(…).max_retries(…).dead_letter_queue(…)`; `triggers::queue_detached(…)` to stop receiving from a queue |
+| What the Worker exports | `exports: { Counter: exports.durableObject({ storage: "sqlite" }) }` | `.exports([exports::durable_object("Counter").storage("sqlite")])`; `.renamed_to(…)` and `.deleted()` for a class that was renamed or removed |
 | Where it is published | `domains: ["example.com"]`, `workersDev`, `previewUrls` | `.domains(["example.com"])`, `.workers_dev(…)`, `.preview_urls(…)` |
 | Public files | `assets: { htmlHandling, notFoundHandling }` | `.assets(Assets::new().html_handling(…).not_found_handling(…))` |
 | Observability | `observability: { … }` | `.observability(Json::obj([…]))`, in Wrangler's key names |
@@ -190,13 +192,14 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
 
 Where it differs, and why:
 
-- **Storage and the email binding are named by a typed constant** (`DB`, `SESSIONS`, `MAIL: Email`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
+- **Storage, the email binding and a Durable Object binding are named by a typed constant** (`DB`, `SESSIONS`, `MAIL: Email`, `COUNTER: DurableObject`), and the constant's type decides which binding fits: `.env(DB, bindings::kv())` does not compile. Cloudflare generates TypeScript types from the configuration for the same purpose. A value or the assets binding takes a plain name (`"GREETING"`).
 - **A queue the site receives from has a name of the site's own** (`triggers::queue(NOTIFY)`, with `pub const NOTIFY: Consumer = Consumer::named("NOTIFY");`), where Cloudflare's trigger has the queue's name alone. The manifest registers the handler under that constant, which is the same in every mode while the queue's name may differ per mode. See [Queues](#queues-background-jobs-and-retries).
 - **A queue the Worker stops receiving from is named** (`triggers::queue_detached("my-site-jobs")`). `hermet deploy` removes the Worker as a queue's consumer only where `cloudflare.rs` says so: the Worker's name on a consumer does not say who attached it. A queue the Worker receives from that the file names in neither way stops the deploy before anything is sent. See [Queues](#queues-background-jobs-and-retries).
+- **`exports` holds the site's Durable Object classes and nothing else.** Cloudflare's `exports` also has the Worker's entry points; Hermet writes those itself (the Gate and the Renderer, with their cache settings), so the names `default` and `Renderer` are refused there. A class of another Worker (`bindings.durableObject({ worker })`) and a transfer between Workers are not in Hermet. See [Durable Objects](#durable-objects-state-in-one-place).
 - **Modes are registered functions** (`Site::new(default).mode("dev", dev)`), where Cloudflare passes `mode` to one function. A mode that is not registered is refused before any function runs, and choosing `dev` reads none of `default`'s environment variables.
 - **The build is in the same file** (`Config::build`); Cloudflare does not keep it in `cloudflare.config.ts`: a Vite project sets it in its Vite configuration, and for a project that the Cloudflare CLI (`cf`) builds with Wrangler, `cf` generates a `wrangler.config.ts`. **`Config::web_analytics`**, **`Config::public_origin`** (canonical URLs and `sitemap.xml`) and **`Config::service_worker`** ([offline pages](#offline-pages-a-service-worker)) are Hermet's own.
-- An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage, and it does not create queues.
-- Only the settings above exist. Cloudflare's other bindings and triggers (Durable Objects, receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email). Rate Limiting is: see [Limiting requests](#limiting-requests). Queues are: see [Queues](#queues-background-jobs-and-retries).
+- An ID is required where Cloudflare can create the storage for you: `hermet deploy` does not create storage, and it does not create queues. A Durable Object class is the exception: Cloudflare creates it from the declaration, at the deploy.
+- Only the settings above exist. Cloudflare's other bindings and triggers (receiving email and the rest) are not in Hermet. Sending email is: see [Sending email](#sending-email). Rate Limiting is: see [Limiting requests](#limiting-requests). Queues are: see [Queues](#queues-background-jobs-and-retries). Durable Objects are: see [Durable Objects](#durable-objects-state-in-one-place).
 
 `bindings` here is the module of `hermet-config` that `cloudflare.rs` gets from `use hermet_config::*;` (`bindings::d1()` and the others). It is not the `bindings` module of the site's own library, which holds the typed constants that `hermet::bindings!()` generates from this file. A `cloudflare.rs` that declares a `bindings` module of its own writes `hermet_config::bindings::d1()`.
 
@@ -239,7 +242,7 @@ There are three ways to develop: without a local Worker (A), with `hermet dev` (
 | Wrangler (and Node.js) on the developer's machine | Not needed | Not needed | Needed |
 | What you can check locally | `hermet check` (`--deploy`, `--full`), `cargo test`, `hermet build` (static generation included), the public-directory check (`hermet check-public`), and the generated HTML (`.hermet/public`) | Everything in A, plus the Worker's responses (routes, redirects, 404s, middleware, Islands, forms), responses with `_headers` and `_redirects` applied, statically generated pages, D1, KV and R2 with local data, and the site's own caching and purging (which pages are cached, that a write purges them) on local stand-ins | Everything in A, plus the Worker's responses, responses with `_headers` applied, Service Workers, R2, and statically generated pages |
 | Where you verify the Worker's behavior | On Cloudflare, after deploying | In `hermet dev`; what Cloudflare itself does (its cache, the purge rate limit, D1, KV and R2 as services) after deploying; see [Local vs. production](#local-vs-production) | In local `wrangler dev` (Workers Cache and purge only after deploying; see [Local vs. production](#local-vs-production)) |
-| Sites it serves | Any | Sites with D1, KV, R2, queues, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`) | Any |
+| Sites it serves | Any | Sites with D1, KV, R2, queues, Durable Objects, vars and public files, static generation included. Cron triggers are run by hand (`hermet dev cron`) | Any |
 
 No CI build needs Wrangler either:
 
@@ -310,7 +313,7 @@ hermet dev --mode dev        # another mode of cloudflare.rs
   - **KV**: each binding is a namespace kept the same way (a write is read back at once). `get` (one key or a list of up to 100, by type), `getWithMetadata`, `put` (expiration, TTL, metadata), `delete` and `list` (prefix, limit, cursor) answer as Wrangler's local KV does, with the same limits and refusals (a TTL below 60 seconds, a key over 512 bytes, metadata over 1024 bytes, a value over 25 MiB): `crates/hermet-cli/tests/kv/run.sh` compares 136 answers with the ones that Wrangler gave.
   - **R2**: each binding is a bucket kept the same way (values in rows of 1 MiB). It has `head`, `get` (a range, a `Range` header, `onlyIf`), `put` (HTTP and custom metadata, checksums, `onlyIf`), `delete` and `list` (prefix, delimiter, limit, cursor), written after Wrangler's local R2: `crates/hermet-cli/tests/r2/run.sh` compares 92 answers with the ones that Wrangler gave. Multipart uploads are not there (refused).
   - **The Renderer's cache and purge**: kept in memory between the Gate and the Renderer. A cacheable page is a MISS and then a HIT (`x-hermet-renderer-cache`), per member type where the page is, and `deps.purge` removes what it names (`Purge::Page`, `Tag`, `Prefix`, `Everything`). It stores what the Renderer marks `public` with a `max-age`, as production does, a page's 404 included.
-- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2, email, Rate Limiting or queue binding stops the start.
+- Secrets are not in `cloudflare.rs`. Local values go in `.dev.vars` in the site folder, one `NAME=value` per line (do not commit it; `hermet new` lists it in `.gitignore`). A name that is also a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding stops the start.
 - **Only requests for `localhost`, `127.0.0.1` and `[::1]` are answered.** A request for another host name gets 403, before the site or a public file is reached, and the answer names the host. `hermet dev` listens on 127.0.0.1, which limits who can connect and not the name a request is for: a page on another site whose host name is made to resolve to 127.0.0.1 would otherwise reach the local site under its own name, and the browser would treat its requests as same-origin. To open the local site under another name (a name in the hosts file, a tunnel, a proxy for a phone on the same network), allow it: `hermet dev --allow-host dev.example.test` (may be repeated; a host name only, without a port). Run by `crates/hermet-cli/tests/front/run.sh`.
 - Until the migration files are applied, every request is answered 503: no page is rendered from a half-made database (or kept by the cache stand-in). `Ready:` is printed once requests reach the site.
 - What it does not serve stops it before anything is built: public-file options beyond the folder (the assets binding, `html_handling`, `not_found_handling`).
@@ -318,7 +321,8 @@ hermet dev --mode dev        # another mode of cloudflare.rs
 - **A Rate Limiting binding counts exactly, in memory.** With a limit of 30 a minute, 30 calls with one key pass in a minute of the clock and the 31st is refused; the counts are gone when `hermet dev` stops. Cloudflare counts approximately and lets more calls pass (see [Limiting requests](#limiting-requests)). Requests carry no `cf-connecting-ip` here, so every guest is one client for a limit counted per client.
 - **Queues are local, kept in memory.** A binding that sends is workerd's own queue binding, served by a script of the CLI, and each queue the site receives from is delivered to the site's queue handler by itself, a moment after the send. As on Cloudflare, a batch holds up to `max_batch_size` messages, each message is acknowledged or retried on its own, and a message is delivered `max_retries` + 1 times at most, then moved to the consumer's dead letter queue (dropped when it has none); a send over Cloudflare's limits (128 KB a message, 100 messages and 256 KB a batch) is refused. Nothing is waited for: a batch starts at once (`max_batch_timeout` is not waited for), a retry is delivered again at once, and a delay asked for with a send is not waited for. Every delivery is printed with the queue, the consumer, the message's ID and how it ended (`done`, `retried`, moved, dropped); the reason of a retry is the line Hermet's runtime logs before it. A message for a queue the site has no consumer for (a queue another Worker receives from, a dead letter queue nobody reads here) is kept, up to 1000, and said. The messages are gone when `hermet dev` stops, and when it starts the site again after a change. A message serialized with v8 (`QueueContentType::V8`) is refused: JSON, text and bytes are delivered.
   - `hermet dev queue <CONSUMER> '<JSON>'`, from another terminal in the site folder, puts one message into the queue of that consumer and waits until it is finished: `Done` (exit status 0) when the consumer finished it, `Failed` (1) with the number of deliveries when it was moved to the dead letter queue or dropped. A name that is not a consumer of the mode, and a message that is not JSON, are refused.
-- These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV, R2, Email Service or Queues: the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, a path prefix purge matches by plain text prefix, and a queue's waits, the order of its deliveries and a second delivery of a finished message are not there. Verify those after deploying.
+- **Durable Object classes run as they are, in the same local Worker.** They are the site's own code, so nothing stands in for them: workerd runs each class the mode declares with a storage, a binding reaches it, and an alarm a class sets fires. Each class keeps its objects under `.hermet/dev/<mode>/state`, with the other local storage: they are there at the next start, and `--fresh` empties them. A class declared as renamed or deleted is not renamed or deleted locally (that is done at Cloudflare, by `hermet deploy`): objects made locally under the old name stay on the disk, the new class starts without them, and the start-up lines say so. A class named `HermetDevCron` or `HermetDevQueue` stops the start (the local Worker has entry points of those names).
+- These stand-ins check the site's own flow. They are not Cloudflare's cache, D1, KV, R2, Email Service or Queues (a Durable Object class is not a stand-in: it is run by workerd, one instance per name in this one process): the purge rate limit, the time a purge takes to reach every data center, eviction, replication and size limits are not there, a path prefix purge matches by plain text prefix, and a queue's waits, the order of its deliveries and a second delivery of a finished message are not there. Verify those after deploying.
 - **A change in the site folder is built and served.** While `hermet dev` runs it looks at the site folder (every 0.4 seconds; no file-watching library): every file except what a build writes directly under it (`.hermet`, `build`, `target`; a folder of that name deeper down, `src/pages/build` say, is looked at), and at any depth `node_modules`, names that start with a dot other than `.dev.vars`, and the files editors leave while saving. A link to a folder is followed. `--watch <path>` adds a folder or a file outside the site folder (repeatable), for example a crate the site depends on by path; a path that is not there stops the start. When something changed, it says which files and builds as at start:
   - While the build runs, the version from before keeps answering, its public files included: they are served from a copy (`.hermet/dev/<mode>/public`), so a build that rewrites `.hermet/public` does not change what is served. The copy for the new version is made before the one from before is stopped.
   - A build that passes takes its place: the workerd from before is stopped and a new one started on the same port and the same local storage, with the migration files not applied yet applied. For that moment (about a second) requests are refused or get a 503. The Renderer's cache stand-in starts empty; D1, KV and R2 data stay. `--fresh` empties the storage at start only.
@@ -2140,6 +2144,81 @@ async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> 
 - **Locally the queues are in memory, and delivered at once**: see [`hermet dev`](#development-workflow-with-or-without-wrangler). `hermet dev queue NOTIFY '{"post_id":7}'` puts a message in by hand.
 - **`App::purge_queue` is something else**: a table in the site's D1 that holds cache purges for the scheduled job ([Scheduled jobs and the purge queue](#scheduled-jobs-and-the-purge-queue)). It does not use Cloudflare Queues.
 
+### Durable Objects (state in one place)
+
+A Durable Object is an instance of a class the site writes, found by a name, with storage of its own. Cloudflare runs one instance per name and hands it its requests in order, so the class reads and writes its state without a lock or a transaction: a counter that is exact, a room people post to, a document several people change at once. A site declares the class in `cloudflare.rs`, writes it in Rust, and calls it from its handlers. A connection that stays open (a WebSocket passed on to a class) is not in Hermet yet.
+
+```rust
+// cloudflare.rs
+pub const COUNTER: DurableObject = DurableObject::binding("COUNTER");
+
+Worker::new("my-site")
+    .env(COUNTER, bindings::durable_object().export_name("Counter"))
+    .exports([exports::durable_object("Counter").storage("sqlite")])
+```
+
+```rust
+// src/counter.rs: the class, written with workers-rs
+use worker::*;
+
+#[durable_object]
+pub struct Counter {
+    state: State,
+}
+
+impl DurableObject for Counter {
+    fn new(state: State, _env: Env) -> Self {
+        Self { state }
+    }
+
+    async fn fetch(&self, _req: Request) -> Result<Response> {
+        let storage = self.state.storage();
+        let mut count: u32 = storage.get("count").await?.unwrap_or(0);
+        count += 1;
+        storage.put("count", count).await?;
+        Response::ok(count.to_string())
+    }
+}
+```
+
+```rust
+// a handler: the namespace of the class's objects, one object by its name, a request to its fetch
+let counters = deps.bindings().durable_object(bindings::COUNTER)?;
+let mut reply = counters.get_by_name("home")?.fetch_with_str("https://counter/add").await?;
+let count: u32 = reply.text().await?.parse().unwrap_or(0);
+```
+
+- **The class is workers-rs's, as it is.** `#[durable_object]` on a struct and `impl DurableObject` for it (`new`, `fetch`, and `alarm` for a class that wakes itself). Hermet wraps nothing and adds no type of its own. The built Worker exports the class under the struct's name, beside the Gate and the Renderer; `src/lib.rs` needs the module and no entry for it, and the `worker` crate needs no feature. Where the site's crate is also compiled natively (its tests, a render program), put the class under `#[cfg(target_arch = "wasm32")]`, as `examples/counter` does.
+- **One name in three places**: the struct (`Counter`), the declaration (`exports::durable_object("Counter")`) and the binding (`.export_name("Counter")`). The build compares them: see the mistakes it catches below.
+- **`deps.bindings().durable_object(COUNTER)?` returns the workers-rs `ObjectNamespace`.** `get_by_name("home")?` is the object of that name (made when first called), and `fetch_with_str` or `fetch_with_request` sends it a request, which arrives at the class's `fetch`. The request goes to the object and not to the network: of the URL, only what the class reads matters (its path, its query). What the request and the answer carry is the site's to choose (a path and text, JSON). The constant comes from `hermet::bindings!()`, and one of another kind does not compile (`deps.bindings().durable_object(bindings::DB)`).
+- **Where a site can call a class: wherever it reaches D1 and KV by `bindings()`**: forms, `Api::post`, `Api::get`, Server Islands, webhooks, scheduled jobs and consumers. A call can read and can change the object's state. That a GET changes nothing is the site's to keep, as it is with D1.
+- **Not from the `load` of a shared page.** What such a `load` receives (`Shared`) has no Durable Object, so the call does not compile (`scripts/check-get-deps.cjs`): the page's HTML is cached and served to everyone. To show an object's state on such a page, read it in a Server Island, which runs for each request (`examples/counter` shows its number that way).
+- **Storage is named as Cloudflare names it.** `"sqlite"` for a new class. `"legacy-kv"` is for a class that already exists at Cloudflare with that storage; the Workers Free plan has SQLite only. Another value is refused by the build.
+- **Every mode declares the same classes**, because the site's code is one (`config.bindings_differ`). The objects belong to the Worker: two modes that deploy Workers of different names (`my-site`, `my-site-dev`) share none. The entries for a rename or a deletion may differ per mode, since one mode can be deployed before another.
+- **`hermet deploy` sends the declaration, and Cloudflare creates the class.** Nothing is created beforehand. `cloudflare.rs` says which classes exist now, and Cloudflare compares that with what the Worker has: there is no list of numbered migrations to keep (Wrangler's `migrations` is not used). The deploy prints what was done, as soon as the Worker is uploaded:
+
+  ```
+  Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):
+    Durable Object classes created: Counter
+  ```
+
+- **To rename a class, say where the old name went.** Rename the struct, declare the new name with its storage, name it in the binding, and keep the old name as an entry that points to the new one. The deploy moves the objects and their data to the new class and says `Durable Object classes renamed: Counter to Room`.
+
+  ```rust
+  .env(COUNTER, bindings::durable_object().export_name("Room"))
+  .exports([
+      exports::durable_object("Room").storage("sqlite"),
+      exports::durable_object("Counter").renamed_to("Room"),
+  ])
+  ```
+
+- **To delete a class, say so**: take the struct out of the code and the binding out of `cloudflare.rs`, and declare `exports::durable_object("Counter").deleted()`. **The deploy that carries it out deletes every object of the class with its data, and this cannot be undone.** The line in `cloudflare.rs` is the confirmation: the deploy asks nothing more, and says `Durable Object classes deleted, with their objects and their data: Counter`. Cloudflare refuses a deletion while the code still exports the class, and so does the build.
+- **A class that is merely gone from `cloudflare.rs` is not deleted.** When the Worker at Cloudflare has a class that the mode declares in no form, Cloudflare refuses the upload and changes nothing; the deploy stops, names the class, and gives the two lines to choose from (declare it with its storage and keep the code, or declare it deleted).
+- **An entry for a rename or a deletion can be taken out once it is done.** The next deploy says which (`Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object("Counter")`). Leaving it in does no harm.
+- **Locally the classes run in the same Worker, with their storage kept**: see [`hermet dev`](#development-workflow-with-or-without-wrangler).
+- **Two things are called `DurableObject`.** `hermet_config::DurableObject` (in `cloudflare.rs`) and `hermet::DurableObject` are the type of the binding's constant, as `D1` and `Kv` are; `worker::DurableObject` is the trait a class implements. A site's code names the constant (`bindings::COUNTER`) and rarely the type, so the two seldom meet. A file that imports both `hermet::*` and `worker::*` writes the one it means with its path.
+- **Not in Hermet yet**: a WebSocket passed on to a class, a class of another Worker, a transfer of a class between Workers, and Containers.
+
 ### Limiting requests
 
 A public form or API needs a brake: a contact form must not let one client flood the owner's inbox, and a login form must not be tried without end. Hermet has two limiters for it, with different jobs: a brake, counted by Cloudflare's Rate Limiting binding, which slows a flood down, and an exact limit, counted in the site's D1, which holds a number. The brake comes first here; the exact limit is under [A number that holds](#a-number-that-holds-limitexact).
@@ -2422,6 +2501,9 @@ The build fails on mistakes like these:
 - Queues in `cloudflare.rs` (every mode): a binding that sends or a consumer without the name of its queue; a consumer name that cannot be a Rust constant, is used twice, or is also a binding's name; two consumers on one queue; a queue that is both received from and declared as detached (`triggers::queue_detached`), or declared as detached twice; a dead letter queue that is the consumer's own queue, or dead letter queues that lead back to it through the other consumers (a ring); `max_batch_size` outside 1 to 100, `max_batch_timeout` outside 0 to 60, `max_retries` outside 0 to 100; a queue's setting on `triggers::scheduled(…)` or `triggers::queue_detached(…)`; modes that do not declare the same consumers (`config.bindings_differ`)
 - Sending to a queue from a page's `load`, a Server Island or `Api::get` (what they receive has no `queue`: the code does not compile)
 - A consumer that is a closure which captures something (`App::consumer` takes a function, or a closure that captures nothing: the code does not compile)
+- Durable Objects in `cloudflare.rs` (every mode): a binding without its class (`.export_name(…)`), or one that names a class the mode does not declare with a storage (not declared, declared deleted, or renamed); a class name that is not a Rust type's name, is `default` or `Renderer`, or is declared twice; an entry with none or more than one of `.storage(…)`, `.renamed_to(…)` and `.deleted()`; a storage that is not `sqlite` or `legacy-kv`; a class renamed to itself, or to a name that is not declared with a storage; a class declared with a storage in one mode and not in another (`config.bindings_differ`)
+- A Durable Object class that `cloudflare.rs` declares with a storage and the built Worker does not export, and one declared renamed or deleted that the built Worker still exports (`build.durable_object_export`: found by `hermet build`, `hermet dev` and `hermet deploy` after the Worker is built, before anything is sent)
+- Calling a Durable Object from the `load` of a shared page (`Shared` has no `durable_object`: the code does not compile), or with a constant of another kind
 - A binding or var named `HERMET_WORKER_VERSION`: it is the binding Hermet adds to every Worker (the Worker reads its version from it). `hermet secret put` refuses the name too, and so does `hermet dev` for a line of `.dev.vars`
 - With Client Island bundling enabled (`experimental-island-bundle`): a Client Island that does not parse as an ES module, `import`/`export` declarations, `import.meta`, or a leading `#!` line
 
@@ -2444,6 +2526,8 @@ The following mistakes are caught neither by the build nor by the manifest and f
 - **Passing a `u64` or `i64` to D1's `bind`.** A Rust `u64` or `i64` becomes a BigInt when converted to a JS value. D1 does not accept BigInt, so the statement fails when executed (`D1_TYPE_ERROR: Type 'bigint' not supported`) and the handler returns 500 (this happened in the favorites feature of `examples/law`, which passed a timestamp in milliseconds). Convert to `f64`, or to an integer type no wider than `i32`/`u32`, before binding (`(worker::Date::now().as_millis() as f64).into()`). An `f64` represents integers exactly only up to 2^53; pass larger IDs as strings. This is workers-rs and D1 behavior, not Hermet's.
 - **A queue the site receives from, without its handler.** `triggers::queue(NOTIFY)` in `cloudflare.rs` with no `.consumer(bindings::NOTIFY, …)` in the manifest, or a site without `#[event(queue)]` in `src/lib.rs`: no message of that queue is ever finished. Each one is retried and then moved to the dead letter queue, or dropped. The log says which (`the manifest has no App::consumer for this queue`), and `hermet dev` says it at the first delivery.
 - **A queue the Worker receives from that `cloudflare.rs` does not name** (a `triggers::queue(…)` taken out without `triggers::queue_detached(…)`, or a consumer attached in the dashboard). `hermet deploy` stops before it sends anything and names the queue: write `triggers::queue(…)` to go on receiving from it, or `triggers::queue_detached(…)` to have the deploy remove the Worker from it. This is found at the deploy, not at the build, because it is read from the account. Not found: when the token cannot read the account's queues and the mode names none, the deploy goes on and its result says that this was not looked at.
+- **A Durable Object class at Cloudflare that `cloudflare.rs` no longer names** (the struct and its `exports::durable_object(…)` taken out without `.deleted()`). Cloudflare refuses the upload and changes nothing; `hermet deploy` stops, names the class and says what to write. This is found at the deploy, not at the build, because it is read from the account.
+- **A class in the code that `cloudflare.rs` does not declare.** The Worker exports it and nothing reaches it: a binding cannot name it (the build refuses that), and Cloudflare accepts the upload without a note.
 
 ## Testing and deploying
 
@@ -2456,7 +2540,7 @@ These are the tests for Hermet itself (this repository). Run them from the repos
 ```sh
 cargo test    # the parts of the crates that run natively (templates, escaping, Origin checks, fuzzing, and so on)
 node scripts/check-deps.cjs   # dependency allowlist: no new crates end up in the Wasm (also runs in CI)
-node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from GetDeps; a consumer cannot be a closure that captures (compiled for wasm32; also runs in CI)
+node scripts/check-get-deps.cjs   # GET entry-point types: sessions(), purge() and queue() cannot be called from GetDeps; a consumer cannot be a closure that captures; durable_object() is not on Shared and takes a DurableObject constant only (compiled for wasm32; also runs in CI)
 ```
 
 To compare template parsing and escaping against how a browser (Chromium) parses the output:
@@ -2557,6 +2641,19 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | `hermet dev queue`: a message put in by hand is finished (exit status 0), or ends in the dead letter queue (1); a message that does not fit the consumer's type is retried and moved too; a name that is not a consumer and a message that is not JSON are refused | `crates/hermet-cli/src/dev/queue.js` | `tests/local.py` | CI, every push |
 | `hermet deploy` for this sample: the queues are read first, the Worker is attached to both, it is removed from a queue only where `triggers::queue_detached` names it, and a missing queue, another Worker's consumer or a queue the Worker receives from that `cloudflare.rs` does not name stops the deploy before anything is sent; a site without queues is checked the same way | `crates/hermet-cli/src/deploy.rs` | `crates/hermet-cli/tests/deploy_mock.rs` | CI, every push (a mock of the API). Run against Cloudflare by hand on 2026-12-09 |
 
+#### `examples/counter`: a Durable Object that counts
+
+[examples/counter/README.md](examples/counter/README.md). Not deployed as a demo. Its deploy and its flow were run against Cloudflare by hand (2026-12-11); CI checks the deploy against a mock of the API, which answers as Cloudflare answered the same declarations that day.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| The binding and the class with its storage | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
+| The paths the class answers | `src/counter.rs` | `cargo test -p hermet-counter` (1 test) | CI, every push |
+| `Bindings::durable_object` from a form's handler: the form adds one and answers 303; 20 forms at once are all counted; a POST from another site (403) adds none | `src/counter.rs` | `tests/local.py` | CI, every push (`hermet dev`, which runs the class in workerd) |
+| `Bindings::durable_object` from a Server Island: the shared page's HTML holds no number, and the island reads it for each request | `src/pages/home.rs` | `tests/local.py` | CI, every push (`hermet dev`) |
+| The object's storage is kept between two runs of `hermet dev`, and `--fresh` empties it | `crates/hermet-cli/src/dev.rs` | `tests/kept.py` | CI, every push |
+| `hermet deploy` for this sample: the binding and the classes in the Worker upload; the lines for a class created, renamed and deleted, and for an entry that can be taken out, printed right after the upload (also when the next step, the cron triggers, fails); a class at Cloudflare that the file does not name stops the deploy with what to write; a declared class the built Worker does not export stops it before anything is sent | `crates/hermet-cli/src/deploy.rs` | `crates/hermet-cli/tests/deploy_mock.rs` | CI, every push (a mock of the API) |
+
 #### `examples/login`: logging in with a code sent by email
 
 [examples/login/README.md](examples/login/README.md). Not deployed as a demo: sending to any address needs Email Sending on the Workers Paid plan.
@@ -2622,6 +2719,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | D1, KV, R2 | Stand-ins on workerd's SQLite; limits and replication are not there, and R2 has no multipart uploads | Miniflare's simulators | The services |
 | Cron triggers | Not fired on their schedule; `hermet dev cron` runs the scheduled job once | Not fired on their schedule; a local URL runs the job once | Fired on their schedule |
 | Queues | A stand-in in memory: a batch starts at once, a retry is delivered again at once, a delay is not waited for; `hermet dev queue` puts a message in | Miniflare's simulator (not run with a Hermet site) | The service: a batch waits up to `max_batch_timeout`, and a message can be delivered again after it was finished |
+| Durable Objects | The site's classes, run by workerd in the local Worker; storage on the disk, kept until `--fresh`. A rename or a deletion is not carried out | The site's classes, run by Miniflare (the counter sample was run with Wrangler 4.172.1) | The service: a deploy creates, renames and deletes the classes |
 | Compression (gzip, br) | Not compressed | Island fragments are buffered until the end. Use `Accept-Encoding: identity` to see streaming | Streamed chunk by chunk |
 | Several `_headers` rules matching the same URL | Applied in the order written | Applied in the order written | Not necessarily in the order written (with `/x/a/` and `/x/*`, the wildcard's value came first). Do not write rules that depend on order |
 | A `_redirects` source containing `..` (`/g/x/../old/`) | Collapsed (to `/g/old/`) and redirected, as in `wrangler dev` | Collapsed (to `/g/old/`) and redirected | Not redirected |
@@ -2736,7 +2834,7 @@ hermet deploy --mode dev --no-build
 
 - The account is chosen in the same order as the pinned Wrangler (4.172.1): `Config::account_id` in `cloudflare.rs` → the `CLOUDFLARE_ACCOUNT_ID` environment variable → the account visible to the token, if there is exactly one. With two or more, none, or a list that cannot be read to the end, it stops without choosing. It prints which source was used at the start. GitHub Actions Variables (`vars.…`) become environment variables only if you list them under `env:` in the workflow (for example `CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}`).
 - Before writing anything to Cloudflare, both `deploy` and `secret put` run the same checks as `hermet check --deploy` (for that mode) and write nothing if there is a problem. (Only when the account is looked up from the token is a GET that lists accounts sent first; a missing `cloudflare.rs` or a Wrangler configuration file next to it stops even before that.) `secret put` and `deploy --no-build`, which do not build, skip the build-related checks.
-- The steps are: build → (with public files) public-directory check → the account's queues are read → static file upload → the Worker is removed from the queues declared as detached → Worker upload (JS and Wasm as separate modules, not bundled) → cron triggers → the declared queue consumers are attached or updated → custom domains (only when the mode lists any) → `workers.dev` and preview URL settings.
+- The steps are: build → (with public files) public-directory check → the account's queues are read → static file upload → the Worker is removed from the queues declared as detached → Worker upload (JS and Wasm as separate modules, not bundled; with it, Cloudflare creates, renames and deletes the Durable Object classes as declared) → cron triggers → the declared queue consumers are attached or updated → custom domains (only when the mode lists any) → `workers.dev` and preview URL settings.
 - **Queues: a deploy attaches what is declared, and removes only what is declared as detached** (`triggers::queue(…)`, `triggers::queue_detached(…)`; see [Queues](#queues-background-jobs-and-retries)).
   - The account's queues are read first, for every mode (one call for each 100 queues). The deploy stops there, with nothing written, when a queue the mode sends to or receives from or a dead letter queue is not in the account (`hermet deploy` creates none), when a queue it receives from has a consumer that is not this Worker, or when this Worker is the consumer of a queue the mode names neither with `triggers::queue(…)` nor with `triggers::queue_detached(…)`.
   - The last one is the case of a `triggers::queue(…)` that was taken out, and of a consumer attached in the dashboard or by another tool. The deploy does not remove it (it cannot tell who attached it) and does not go on (the new Worker would receive from a queue it may have no consumer for, and `hermet::queue` retries every message of such a queue until it is moved to the dead letter queue or dropped). It names the queue and asks for one of the two lines. A site that handles such a queue in its own `#[event(queue)]` declares it with `triggers::queue(…)`.
@@ -2745,6 +2843,12 @@ hermet deploy --mode dev --no-build
   - The declared consumers are attached after the Worker is sent, so the Worker that receives has the handler. One the Worker has already is replaced by the declared settings: a setting the mode leaves out is left out of what is sent, and Cloudflare sets it back to its default; a dead letter queue the mode no longer names is taken off the consumer (run against Cloudflare on 2026-12-09: after a deploy without `.max_retries(2).dead_letter_queue(…)`, the consumer had `max_retries` 3 and no dead letter queue).
   - Another Worker's consumer is never changed or removed.
   - The token: by the description of Cloudflare's API, a token that may edit Workers scripts (which a deploy needs already) may also read the account's queues and attach and remove a consumer; the account permission "Queues" (Edit) is accepted for the same calls. This was read from the API's description. The deploy was run against Cloudflare with a token whose permissions could not be read from the run, so which permission it used is not confirmed.
+- **Durable Objects: the classes go with the Worker upload, and Cloudflare carries out what they say** (`Worker::exports`; see [Durable Objects](#durable-objects-state-in-one-place)).
+  - After the build and before anything is sent, the declared classes are compared with what the built Worker exports (`build.durable_object_export`). A mismatch stops the deploy: Cloudflare would refuse the upload.
+  - The upload carries the classes in its `exports`, with the Gate and the Renderer, and each binding as a `durable_object_namespace`. No `migrations` are sent.
+  - Cloudflare's answer says what it did, and the deploy prints it as soon as the upload is taken, under `Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):`: the classes created, renamed (the objects and their data are the new class's) and deleted (with their objects and their data), every note Cloudflare gives, and the entries for a rename or a deletion that have no effect any more and can be taken out of `cloudflare.rs`. It is not kept for the result at the end: a step after the upload can fail (the cron triggers, a queue, a domain), and a deploy that ends there has still said which class was deleted with its data. Running the command again completes the steps; the classes are not changed a second time.
+  - When Cloudflare refuses the classes (HTTP 400, code 100402), no new Worker is published and nothing is created, renamed or deleted. The deploy prints `Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published`, one line per class with Cloudflare's reason, and the steps already applied (static files are uploaded before the Worker). For a class that exists at Cloudflare and that the mode declares in no form, the line says the two ways out: declare it with its storage, or declare it deleted.
+  - Run against Cloudflare's API on 2026-12-11 with a Worker made for it (a Free plan account): a class is created by the first upload that declares it, its number is still there after the next upload and after a rename, a deletion removes the data (the class declared again starts at 0), and each of the three mismatches above is refused with nothing changed. `hermet deploy` itself is checked against a mock that gives those answers, and `examples/counter` was deployed with it the same day: the first deploy created the class, 20 forms sent at once were all counted, and the number was still there after a second deploy of the same declaration.
 - **To build and deploy in separate jobs, use `hermet build` and then `hermet deploy --no-build`.** `--no-build` neither builds nor runs static generation. It takes the artifacts `hermet build` left (the folder of `main` (`build/`), `.hermet/public`, and the build record `.hermet/build-record.json`), checks that they are what the record describes for that mode and its configuration, runs the same checks (configuration, public directory, presence of the Worker files), and deploys them. If something is missing or does not match, it stops before calling the API. In the deploy job, none of the site's build code (`build.rs` and so on) runs, and neither worker-build nor Node.js is needed.
   - Hermet cannot know which commit the artifacts were built from. Hand over the `build/`, `.hermet/public` and `.hermet/build-record.json` of one `hermet build` together.
   - By default, GitHub Actions `upload-artifact` excludes folders whose names start with `.` (`.hermet/public`). Set `include-hidden-files: true` or pack both folders into a tar file.
@@ -2972,6 +3076,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
 | `examples/queue` | Background jobs with Cloudflare Queues: a form that queues jobs, a consumer that retries, and a second consumer on the dead letter queue |
+| `examples/counter` | A Durable Object that counts: a form's handler calls the class, and a Server Island shows the number |
 | `examples/login` | Logging in with a one-time code sent by email, with no password stored (`EmailLogin`), and a page for members only |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |
