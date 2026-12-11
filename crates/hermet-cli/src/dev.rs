@@ -209,6 +209,10 @@ pub(crate) struct Plan {
     pub(crate) queues: Vec<(String, String)>,
     /// The queues the site receives from (`hermet dev queue` puts a message into one of them)
     pub(crate) consumers: Vec<target::QueueConsumer>,
+    /// The Durable Object classes the Worker exports: the class's name, and whether its storage is SQLite
+    pub(crate) classes: Vec<(String, bool)>,
+    /// The Durable Object bindings: the binding's name and the class's
+    pub(crate) objects: Vec<(String, String)>,
 }
 
 /// The consumers as the `CONSUMERS` binding of `queue.js`: `{ "<queue>": { consumer, maxBatchSize, maxRetries,
@@ -324,6 +328,16 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
         let props = format!("{{\"queue\":{}}}", json_string(queue));
         site_bindings.push_str(&format!("    (name = {}, queue = (name = \"queues\", props = (json = {}))),\n", q(name), q(&props)));
     }
+    // Durable Objects: the classes are the site's own, exported by its Worker (entry.js passes every export on), so
+    // the Worker itself holds their namespaces. Each class keeps its objects on the state disk under its own name
+    let mut site_classes = String::new();
+    if !plan.classes.is_empty() {
+        let namespaces: Vec<String> = plan.classes.iter().map(|(class, sql)| format!("(className = {}, uniqueKey = {}, enableSql = {sql})", q(class), q(&format!("class-{class}")))).collect();
+        site_classes = format!("  durableObjectNamespaces = [{}],\n  durableObjectStorage = (localDisk = \"state\"),\n", namespaces.join(", "));
+    }
+    for (name, class) in &plan.objects {
+        site_bindings.push_str(&format!("    (name = {}, durableObjectNamespace = {}),\n", q(name), q(class)));
+    }
     let extensions = if extension_modules.is_empty() { String::new() } else { format!("  extensions = [(modules = [\n{extension_modules}  ])],\n") };
     for (name, rules) in &plan.email {
         site_bindings.push_str(&format!(
@@ -357,7 +371,7 @@ using Workerd = import \"/workerd/workerd.capnp\";\n\n\
 const config :Workerd.Config = (\n  services = [\n    (name = \"front\", worker = .front),\n    (name = \"site\", worker = .site),\n    (name = \"admin\", worker = .admin),\n    (name = \"state\", disk = (path = \"state\", writable = true)),\n{services}  ],\n  sockets = [\n    (name = \"http\", address = {http}, http = (), service = \"front\"),\n    (name = \"admin\", address = {admin}, http = (), service = \"admin\"),\n  ],\n{extensions});\n\n\
 const front :Workerd.Worker = (\n  {front},\n  bindings = [\n{front_bindings}  ],\n);\n\n\
 const admin :Workerd.Worker = (\n  {admin_worker},\n  bindings = [\n{admin_bindings}  ],\n);\n\n\
-const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n{site_bindings}  ],\n);\n",
+const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n{site_bindings}  ],\n{site_classes});\n",
         http = q(&format!("127.0.0.1:{}", plan.port)),
         admin = q(&format!("127.0.0.1:{}", plan.admin_port)),
         front = stand_in("front.js"),
@@ -397,6 +411,9 @@ fn ratelimit_bound(me: &target::Resolved) -> Vec<(String, String)> {
     list.map(|a| a.iter().filter_map(|i| Some((i.as_table()?.get("name")?.as_str()?.to_string(), target::to_json(i)))).collect()).unwrap_or_default()
 }
 
+/// The names `entry.js` exports itself, beside everything the site's Worker exports.
+const DEV_EXPORTS: [&str; 2] = ["HermetDevCron", "HermetDevQueue"];
+
 /// What `hermet dev` cannot serve in this configuration (asked before anything is built), if anything.
 /// `local_names`: the names of `.dev.vars`.
 pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str]) -> Result<Option<String>, String> {
@@ -408,10 +425,15 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
             return Ok(Some(format!("mode {mode} sets public-file options ({}) that hermet dev does not follow yet", extra.join(", "))));
         }
     }
-    // A local secret named like a D1, KV, R2, email, Rate Limiting or queue binding would give the Worker two bindings of one name
-    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).chain(me.queue_producers().into_iter().map(|(name, _)| name)).collect();
+    // A local secret named like a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding would give the Worker two bindings of one name
+    let storage: Vec<String> = bound(me, "d1_databases").into_iter().chain(bound(me, "kv_namespaces")).chain(bound(me, "r2_buckets")).chain(email_bound(me).into_iter().map(|(name, _)| name)).chain(ratelimit_bound(me).into_iter().map(|(name, _)| name)).chain(me.queue_producers().into_iter().map(|(name, _)| name)).chain(me.durable_object_bindings().into_iter().map(|(name, _)| name)).collect();
     if let Some(name) = local_names.iter().find(|n| storage.iter().any(|b| b == *n)) {
-        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email, Rate Limiting or queue binding of mode {mode}; give the local value another name")));
+        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding of mode {mode}; give the local value another name")));
+    }
+    // The local Worker's entry module exports two entry points of its own beside the site's exports; a class of the
+    // same name would be hidden behind them
+    if let Some(class) = me.durable_object_classes().into_iter().find(|c| DEV_EXPORTS.contains(&c.name.as_str())) {
+        return Ok(Some(format!("mode {mode} declares the Durable Object class {}, a name hermet dev uses for an entry point of its own ({}); give the class another name", class.name, DEV_EXPORTS.join(", "))));
     }
     // The binding Hermet adds to every Worker (its version): a local value of that name would take its place
     if local_names.contains(&hermet_syntax::WORKER_VERSION_BINDING) {
@@ -1180,6 +1202,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     let email = email_bound(&me);
     let ratelimit = ratelimit_bound(&me);
     let (queues, consumers) = (me.queue_producers(), me.queue_consumers());
+    let (classes, objects) = (me.durable_object_classes(), me.durable_object_bindings());
 
     let bin = match workerd::binary() {
         Ok(bin) => bin,
@@ -1311,6 +1334,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         crons: crons.clone(),
         queues: queues.clone(),
         consumers: consumers.clone(),
+        classes: classes.iter().filter_map(|c| match &c.state { target::ObjectClassState::Live { storage } => Some((c.name.clone(), storage == "sqlite")), _ => None }).collect(),
+        objects: objects.clone(),
     };
     write_private(&folder.join("config.capnp"), &config(&plan)?).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
     // For hermet dev d1, kv, r2 and cron: where this run's admin door is. One left by a run that was killed is
@@ -1396,6 +1421,17 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
             "  Consumer {}: receives from {} here, without waiting (a batch starts at once, a retry is delivered again at once). Put a message in by hand with: hermet dev queue {} '<JSON>'",
             consumer.consumer, consumer.queue, consumer.consumer
         );
+    }
+    for (binding, class) in &objects {
+        println!("  Durable Object {binding}: local (the class {class}); its objects are kept with the storage below");
+    }
+    // A rename or a deletion is Cloudflare's to carry out, at a deploy. Here the objects stay under the name they were made with
+    for class in &classes {
+        match &class.state {
+            target::ObjectClassState::RenamedTo(to) => println!("  Durable Object class {} (renamed to {to}): not carried out here. Objects made here as {} stay under that name, and {to} starts without them", class.name, class.name),
+            target::ObjectClassState::Deleted => println!("  Durable Object class {} (deleted): not carried out here. Objects made here as {} stay on the disk until --fresh", class.name, class.name),
+            target::ObjectClassState::Live { .. } => {}
+        }
     }
     if !local.is_empty() {
         println!("  {VARS_FILE}: {}", local.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "));
@@ -1587,6 +1623,8 @@ mod tests {
                 target::QueueConsumer { consumer: "NOTIFY".to_string(), queue: "my-\"jobs".to_string(), max_batch_size: Some(5), max_batch_timeout: Some(30), max_retries: Some(2), dead_letter_queue: Some("my-dead".to_string()) },
                 target::QueueConsumer { consumer: "GIVEN_UP".to_string(), queue: "my-dead".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None },
             ],
+            classes: vec![("Counter".to_string(), true), ("Legacy".to_string(), false)],
+            objects: vec![("COUNTER".to_string(), "Counter".to_string())],
         }
     }
 
@@ -1639,7 +1677,8 @@ mod tests {
         assert!(text.contains("(name = \"SESSIONS\", kvNamespace = \"kv-SESSIONS\")"));
         assert!(text.contains("compatibilityFlags = [\"nodejs_compat\"]"));
         // The stand-ins keep their data on the state disk; the admin door has the token and the databases
-        assert_eq!(text.matches("durableObjectStorage = (localDisk = \"state\")").count(), 3);
+        // (the three stand-ins, and the site's Worker for its own Durable Object classes)
+        assert_eq!(text.matches("durableObjectStorage = (localDisk = \"state\")").count(), 4);
         assert!(text.contains("(name = \"TOKEN\", text = \"t0\")") && text.contains("(name = \"D1_DB\", service = \"d1-DB\")"));
         // The front holds requests until the CLI's ready signal, which reaches it through the admin door: both know the token
         assert_eq!(text.matches("(name = \"TOKEN\", text = \"t0\")").count(), 2);
@@ -1680,6 +1719,14 @@ mod tests {
         assert!(text.contains("(name = \"CONSUMERS\", json = \"[\\\"NOTIFY\\\",\\\"GIVEN_UP\\\"]\")"), "{text}");
         assert!(text.contains("(name = \"QUEUES\", service = (name = \"queues\", props = (json = \"{\\\"admin\\\":true}\")))"), "{text}");
         assert!(text.contains("(name = \"public\", disk = (path = \"/site/.hermet/public\", writable = false, allowDotfiles = true))"));
+        // Durable Objects: the site's Worker holds the namespaces of its own classes, each on the state disk under
+        // the class's name and with the storage the mode declares; a binding names the class
+        let site = text.split("const site :Workerd.Worker").nth(1).unwrap();
+        assert!(
+            site.contains("  durableObjectNamespaces = [(className = \"Counter\", uniqueKey = \"class-Counter\", enableSql = true), (className = \"Legacy\", uniqueKey = \"class-Legacy\", enableSql = false)],\n  durableObjectStorage = (localDisk = \"state\"),\n);"),
+            "{site}"
+        );
+        assert!(site.contains("    (name = \"COUNTER\", durableObjectNamespace = \"Counter\"),\n"), "{site}");
         // The token and the admin's databases are not among the site's bindings
         let site = text.split("const site :Workerd.Worker").nth(1).unwrap();
         assert!(!site.contains("TOKEN") && !site.contains("D1_DB") && !site.contains("KV_SESSIONS") && !site.contains("FILES"));
@@ -1687,8 +1734,10 @@ mod tests {
 
     #[test]
     fn configuration_without_public_files_or_storage() {
-        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), public: None, queues: Vec::new(), consumers: Vec::new(), ..plan() }).unwrap();
+        let text = config(&Plan { d1: Vec::new(), kv: Vec::new(), r2: Vec::new(), email: Vec::new(), ratelimit: Vec::new(), public: None, queues: Vec::new(), consumers: Vec::new(), classes: Vec::new(), objects: Vec::new(), ..plan() }).unwrap();
         assert!(!text.contains("extensions") && !text.contains("\"mail\""));
+        // No class: the site's Worker is written as it was before Durable Objects
+        assert!(!text.contains("durableObject") && text.ends_with("  bindings = [\n    (name = \"HERMET_WORKER_VERSION\", json = \"{\\\"id\\\":\\\"hermet-dev\\\"}\"),\n    (name = \"GREETING\", text = \"h\\\"i\"),\n    (name = \"LIMITS\", json = \"{\\\"max\\\":3}\"),\n  ],\n);\n"), "{text}");
         // No queue: no Worker for them, and the admin door has no consumer to put a message for
         assert!(!text.contains("queue.js") && !text.contains("QUEUES") && !text.contains("HermetDevQueue") && text.contains("(name = \"CONSUMERS\", json = \"[]\")"), "{text}");
         // A site that only receives has the Worker and no binding; one that only sends has the binding, and its messages are kept
@@ -1725,7 +1774,13 @@ mod tests {
         // A queue binding is served; a local secret named like it stops the start. A consumer's name is not a binding
         let queues = r#","queues":{"producers":[{"binding":"JOBS","queue":"q"}],"consumers":[{"consumer":"NOTIFY","queue":"q"}]}"#;
         assert_eq!(said(resolved(WORKER, queues, ""), &["NOTIFY"]), None);
-        assert!(said(resolved(WORKER, queues, ""), &["JOBS"]).unwrap().contains(".dev.vars sets JOBS, which is the name of a D1, KV, R2, email, Rate Limiting or queue binding"));
+        assert!(said(resolved(WORKER, queues, ""), &["JOBS"]).unwrap().contains(".dev.vars sets JOBS, which is the name of a D1, KV, R2, email, Rate Limiting, queue or Durable Object binding"));
+        // A Durable Object binding likewise; the class's name is not a binding. A class named like an entry point of
+        // the local Worker's own stops the start
+        let objects = |class: &str| format!(r#","durable_objects":{{"bindings":[{{"name":"COUNTER","class_name":"{class}"}}]}},"exports":{{"{class}":{{"type":"durable-object","storage":"sqlite"}}}}"#);
+        assert_eq!(said(resolved(WORKER, &objects("Counter"), ""), &["Counter"]), None);
+        assert!(said(resolved(WORKER, &objects("Counter"), ""), &["COUNTER"]).unwrap().contains(".dev.vars sets COUNTER"));
+        assert!(said(resolved(WORKER, &objects("HermetDevQueue"), ""), &[]).unwrap().contains("declares the Durable Object class HermetDevQueue, a name hermet dev uses for an entry point of its own"));
         // The name of the binding Hermet adds (the Worker's version) is not for a local value either
         assert!(said(resolved(WORKER, "", ""), &["HERMET_WORKER_VERSION"]).unwrap().contains(".dev.vars sets HERMET_WORKER_VERSION, which is the name of Hermet's own binding"));
         // Static generation is served (2026-11-29): its pages are public files

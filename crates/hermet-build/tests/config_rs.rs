@@ -26,6 +26,8 @@ mod sample_contact;
 mod sample_login;
 #[path = "../../../examples/queue/cloudflare.rs"]
 mod sample_queue;
+#[path = "../../../examples/counter/cloudflare.rs"]
+mod sample_counter;
 
 use hermet_build::target::{AssetsUpload, Resolved};
 use hermet_config::{bindings, check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
@@ -131,7 +133,7 @@ fn an_r2_jurisdiction_reaches_the_upload_metadata() {
 /// bindings as the other modes, and has its own Worker name.
 mod samples {
     use super::through_the_config;
-    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact, sample_login as login, sample_queue as queue};
+    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact, sample_login as login, sample_queue as queue, sample_counter as counter};
     use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
 
     fn modes<const N: usize>(sample: &str, site: Site, env: [(&str, &str); N]) {
@@ -215,5 +217,18 @@ mod samples {
             let json = evaluate(&Ctx::with_env(mode, env), &queue::site()).unwrap().wrangler_json();
             assert!(json.contains(r#""queues":{"producers":[{"binding":"JOBS","queue":"hermet-queue-jobs"}],"consumers":[{"consumer":"RUN","queue":"hermet-queue-jobs","max_retries":2,"dead_letter_queue":"hermet-queue-dead"},{"consumer":"GIVEN_UP","queue":"hermet-queue-dead"}]}"#), "{mode}: {json}");
         }
+    }
+
+    #[test]
+    fn counter() {
+        // The class with its storage, beside the Gate and the Renderer, and the binding that names it; both go into
+        // the upload as written
+        modes("counter", counter::site(), []);
+        let ctx = Ctx::with_env("default", []);
+        let json = evaluate(&ctx, &counter::site()).unwrap().wrangler_json();
+        assert!(json.contains(r#""Counter":{"type":"durable-object","storage":"sqlite"}"#) && json.contains(r#""durable_objects":{"bindings":[{"name":"COUNTER","class_name":"Counter"}]}"#), "{json}");
+        let metadata = through_the_config(&counter::site(), &ctx, true).upload_metadata("index.js", None);
+        assert!(metadata.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Counter"}"#), "{metadata}");
+        assert!(metadata.contains(r#""exports":{"Counter":{"storage":"sqlite","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{metadata}");
     }
 }

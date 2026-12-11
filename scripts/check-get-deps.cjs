@@ -5,6 +5,8 @@
 //  - Fails: GetDeps's sessions() and purge() (each separately), and dereferencing to Deps (it has no Deref)
 //  - Queues: queue() compiles on Deps, WebhookDeps, CronDeps and QueueDeps, and fails on GetDeps, Shared and Bindings
 //    A consumer (App::consumer) is a function or a closure that captures nothing; one that captures does not compile
+//  - Durable Objects: Bindings::durable_object() compiles wherever Bindings is reached (GetDeps too: a GET may read),
+//    and fails on Shared (what the load of a shared page receives) and with a constant of another kind
 //
 // Usage: node scripts/check-get-deps.cjs (needs the wasm32-unknown-unknown target)
 const { spawnSync } = require("child_process");
@@ -93,6 +95,20 @@ pub fn f(app: hermet::App, prefix: String) -> hermet::App {
 pub fn f(d: hermet::Deps) {
     const MAIL: hermet::Email = hermet::Email::binding("MAIL");
     let _ = d.queue(MAIL);
+}` },
+  { name: "control: durable_object() can be called wherever Bindings is reached, GetDeps included", ok: true, code: `
+pub fn f(d: hermet::Deps, g: hermet::GetDeps, w: hermet::WebhookDeps, c: hermet::CronDeps, q: hermet::QueueDeps) {
+    const COUNTER: hermet::DurableObject = hermet::DurableObject::binding("COUNTER");
+    let _ = (d.bindings().durable_object(COUNTER), g.bindings().durable_object(COUNTER), w.bindings().durable_object(COUNTER), c.bindings().durable_object(COUNTER), q.bindings().durable_object("COUNTER"));
+}` },
+  { name: "durable_object() cannot be called on Shared (what a shared page's load receives)", ok: false, want: "no method named `durable_object`", code: `
+pub fn f(s: hermet::Shared) {
+    let _ = s.durable_object("COUNTER");
+}` },
+  { name: "a binding of another kind is not a Durable Object", ok: false, want: "`D1: BindingName<DurableObject>` is not satisfied", code: `
+pub fn f(d: hermet::Deps) {
+    const DB: hermet::D1 = hermet::D1::binding("DB");
+    let _ = d.bindings().durable_object(DB);
 }` },
   { name: "GetDeps has no dereference to Deps", ok: false, want: "cannot be dereferenced", code: `
 pub fn f(d: &hermet::GetDeps) {

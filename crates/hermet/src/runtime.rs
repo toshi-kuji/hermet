@@ -207,6 +207,21 @@ impl Bindings {
         self.env.kv(name)
     }
 
+    /// The objects of a Durable Object class the Worker exports, by the binding's name: workers-rs's namespace, from
+    /// which a handler picks one object (`get_by_name("home")`) and calls it (`fetch_with_str`, `fetch_with_request`).
+    /// The class and the binding are declared in `cloudflare.rs` (`Worker::exports`, `bindings::durable_object()`).
+    ///
+    /// A call reaches the class's `fetch`, which can read and can change the object's state. That a GET (a page, a
+    /// Server Island, `Api::get`) changes nothing is the site's to keep, as it is with D1. The `load` of a page whose
+    /// HTML is shared gets `Shared`, which has no Durable Object.
+    ///
+    /// `name`: a typed constant (`hermet::bindings!()`) or a plain name (any string). A constant of another kind does not compile.
+    pub fn durable_object(&self, name: impl crate::BindingName<crate::DurableObject>) -> Result<worker::ObjectNamespace> {
+        let name = name.binding_name();
+        self.check(name)?;
+        self.env.durable_object(name)
+    }
+
     pub fn secret(&self, name: &str) -> Result<String> {
         self.check(name)?;
         Ok(self.env.secret(name)?.to_string())

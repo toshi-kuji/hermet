@@ -262,6 +262,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-counter"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "worker",
+]
+
+[[package]]
 name = "hermet-guide"
 version = "0.0.0"
 dependencies = [

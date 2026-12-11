@@ -28,6 +28,10 @@
 <td data-label="When to read it">Background jobs with Cloudflare Queues. Read it when work should run after the answer, or be tried again when it fails: a form that queues jobs and answers at once, a consumer that finishes one job and asks for another again, and a second consumer on the dead letter queue that marks a job as given up. Its page shows each job's state and how many times it was delivered.</td>
 </tr>
 <tr>
+<td><code>examples/counter</code></td>
+<td data-label="When to read it">A Durable Object that counts. Read it when your site needs state in one place that many requests reach in order: the class written with workers-rs, its declaration and binding in <code>cloudflare.rs</code>, a form's handler that calls it, and a Server Island that shows its number on a cached page.</td>
+</tr>
+<tr>
 <td><code>examples/login</code></td>
 <td data-label="When to read it">Logging in with a one-time code sent by email, with no password stored. Read it when your site has members: the flow declared in the manifest (<code>EmailLogin</code>), the pages of its two forms, the function that makes a member the first time an address logs in, the tables it needs, and a page for members only.</td>
 </tr>

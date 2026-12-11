@@ -11,7 +11,8 @@
 //!
 //! Deploy steps: build -> (with [assets]) public directory check -> the account's queues are read, and a queue the
 //! mode names that is missing, or a queue the Worker receives from that the mode does not name, stops here -> public
-//! file upload -> the Worker is removed from the queues the mode declares as detached -> Worker upload -> cron
+//! file upload -> the Worker is removed from the queues the mode declares as detached -> Worker upload (with it,
+//! Cloudflare creates, renames and deletes the Durable Object classes as the mode declares them) -> cron
 //! settings -> declared queue consumers attached or updated -> custom domains (only when the mode lists any) ->
 //! workers.dev settings.
 //!
@@ -319,6 +320,19 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
         }
     };
     let main_module = main.file_name().and_then(|n| n.to_str()).ok_or("cannot read the name of main")?.to_string();
+    // The Durable Object classes the mode declares against what the built Worker exports: Cloudflare refuses the upload
+    // when they disagree, and a class declared deleted loses its data. Read only when the mode declares a class
+    if !me.durable_object_classes().is_empty() {
+        let text = modules.get(&main_module).map(|m| String::from_utf8_lossy(&m.bytes).into_owned()).unwrap_or_default();
+        let problems = target::durable_object_export_problems(me, &text);
+        if !problems.is_empty() {
+            for problem in &problems {
+                println!("error [build.durable_object_export] {}: {problem}", hermet_build::CONFIG_RS);
+            }
+            println!("Failed: the Durable Object classes of {} and the built Worker do not agree ({} problems). {stopped}", me.label(), problems.len());
+            return Ok(None);
+        }
+    }
     Ok(Some(Artifacts { public, modules, main_module }))
 }
 
@@ -512,9 +526,22 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Step 1: the Worker (JS and Wasm sent as multiple modules, not bundled). With public files, also their completion token, _headers, and _redirects
     let metadata = me.upload_metadata(&main_module, uploaded.as_ref());
     let form: Vec<(String, &[u8], &'static str)> = modules.iter().map(|(n, m)| (n.clone(), m.bytes.as_slice(), m.mime)).collect();
-    if let Err(why) = step(api.call("PUT", &script, &[], Body::Form { metadata: &metadata, modules: &form })) {
-        return fail("Worker upload", why, &done);
+    let sent = api.call("PUT", &script, &[], Body::Form { metadata: &metadata, modules: &form });
+    // Cloudflare compares the declared Durable Object classes with the ones that exist before it takes the Worker. A
+    // refusal is about cloudflare.rs or the code, so running the same command again would not help: said as such
+    if let Some(refused) = sent.as_ref().ok().filter(|reply| !reply.ok()).and_then(|reply| classes_refused(reply.json.as_ref(), &me.label())) {
+        println!("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published");
+        for line in &refused {
+            println!("  - {line}");
+        }
+        println!("  steps already applied: {}", if done.is_empty() { "none".to_string() } else { done.join(", ") });
+        println!("  nothing was created, renamed or deleted. Change {} or the code, and deploy again", hermet_build::CONFIG_RS);
+        return Ok(ExitCode::from(1));
     }
+    let classes = match step(sent) {
+        Ok(reply) => ClassChanges::of(reply.result()),
+        Err(why) => return fail("Worker upload", why, &done),
+    };
     done.push("Worker upload");
 
     // Step 2: cron (replaces the previous settings wholesale; empty clears them)
@@ -560,8 +587,90 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         return fail("workers.dev settings", why, &done);
     }
 
-    report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan);
+    report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan, &classes);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The code of the API error for an upload whose Durable Object classes Cloudflare refuses (seen on Cloudflare 2026-12-11).
+const CLASSES_REFUSED: i64 = 100402;
+
+/// Why Cloudflare refused the Durable Object classes of an upload, one line per class, or `None` when the refusal is
+/// about something else. Each line is Cloudflare's own sentence, which speaks of `exports` as the upload has it; for a
+/// class that exists and is declared in no form, what to write in `cloudflare.rs` comes first.
+fn classes_refused(answer: Option<&Json>, mode: &str) -> Option<Vec<String>> {
+    let errors = answer.and_then(|j| j.get("errors")).map(Json::list).unwrap_or_default();
+    let error = errors.iter().find(|e| e.get("code").and_then(Json::number) == Some(CLASSES_REFUSED as f64))?;
+    let details = error.get("meta").and_then(|m| m.get("details")).map(Json::list).unwrap_or_default();
+    let text = |d: &Json, key: &str| d.get(key).and_then(Json::str).unwrap_or_default().to_string();
+    let lines: Vec<String> = details
+        .iter()
+        .map(|d| {
+            let (class, message) = (text(d, "class"), text(d, "message"));
+            if text(d, "scenario") == "orphaned_provisioned_namespace" && !class.is_empty() {
+                format!(
+                    "the class {class} exists at Cloudflare with its objects, and {mode} declares it in no form. To keep it, export the class and declare it (exports::durable_object({class:?}).storage(…)); to delete it with its objects and their data, declare exports::durable_object({class:?}).deleted(). Cloudflare: {message}"
+                )
+            } else {
+                format!("Cloudflare: {message}")
+            }
+        })
+        .collect();
+    // An answer with the code and no details in the expected form: the message as a whole
+    Some(if lines.is_empty() { vec![format!("Cloudflare: {}", text(error, "message"))] } else { lines })
+}
+
+/// What Cloudflare did to the Durable Object classes when it took the upload (`exports_reconciliation` in the answer).
+/// Empty for a Worker without a class, and when the answer has no such part.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ClassChanges {
+    created: Vec<String>,
+    /// (the old name, the new name)
+    renamed: Vec<(String, String)>,
+    deleted: Vec<String>,
+    /// Cloudflare's own sentences: its warnings, then its notes
+    notes: Vec<String>,
+    /// The entries for a rename or a deletion that have no effect any more
+    removable: Vec<String>,
+}
+
+impl ClassChanges {
+    /// From the `result` of the upload's answer.
+    fn of(result: Option<&Json>) -> ClassChanges {
+        let Some(part) = result.and_then(|r| r.get("exports_reconciliation")) else { return ClassChanges::default() };
+        let names = |key: &str| -> Vec<String> { part.get(key).map(Json::list).unwrap_or_default().iter().filter_map(|n| n.str().map(str::to_string)).collect() };
+        let pair = |r: &Json| Some((r.get("from")?.str()?.to_string(), r.get("to")?.str()?.to_string()));
+        // A warning or a note is an object with a message, or a plain sentence
+        let sentences = |key: &str| -> Vec<String> {
+            part.get(key).map(Json::list).unwrap_or_default().iter().filter_map(|n| n.get("message").and_then(Json::str).or(n.str()).map(str::to_string)).collect()
+        };
+        ClassChanges {
+            created: names("created"),
+            renamed: part.get("renamed").map(Json::list).unwrap_or_default().iter().filter_map(pair).collect(),
+            deleted: names("deleted"),
+            notes: sentences("warnings").into_iter().chain(sentences("info")).collect(),
+            removable: names("removable_entries"),
+        }
+    }
+
+    /// The lines of the deploy's result, in the order: what was done, what Cloudflare said, what can be taken out.
+    fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if !self.created.is_empty() {
+            lines.push(format!("Durable Object classes created: {}", self.created.join(", ")));
+        }
+        if !self.renamed.is_empty() {
+            lines.push(format!("Durable Object classes renamed: {} (the objects and their data are the new class's)", self.renamed.iter().map(|(from, to)| format!("{from} to {to}")).collect::<Vec<_>>().join(", ")));
+        }
+        if !self.deleted.is_empty() {
+            lines.push(format!("Durable Object classes deleted, with their objects and their data: {}", self.deleted.join(", ")));
+        }
+        lines.extend(self.notes.iter().map(|note| format!("Durable Objects, from Cloudflare: {note}")));
+        if !self.removable.is_empty() {
+            let entries = self.removable.iter().map(|class| format!("exports::durable_object({class:?})")).collect::<Vec<_>>().join(", ");
+            lines.push(format!("Durable Object entries that have no effect any more and can be taken out of {}: {entries}", hermet_build::CONFIG_RS));
+        }
+        lines
+    }
 }
 
 /// A consumer the mode declares, with where it goes: the queue's ID, and the ID of the consumer this Worker has on
@@ -801,7 +910,8 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
 }
 
 /// Output on success. A failure to fetch anything here does not fail the deploy (the steps are already applied).
-fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan) {
+#[allow(clippy::too_many_arguments)]
+fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan, classes: &ClassChanges) {
     let crons = me.crons().unwrap_or_default();
     println!("Deployed: {name}");
     // Fetch the account's subdomain only when a URL is shown
@@ -836,6 +946,10 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
     }
     if let Some(why) = &queues.unread {
         println!("  queues: the account's queues could not be read ({why}). This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at");
+    }
+    // Shown only when Cloudflare did or said something: a Worker without a class, and a deploy that changed none, say nothing
+    for line in classes.lines() {
+        println!("  {line}");
     }
     let names = api.call("GET", &format!("{script}/secrets"), &[], Body::None).ok().filter(Reply::ok).and_then(|r| r.result().and_then(secret_names));
     match names {
@@ -1032,6 +1146,46 @@ mod tests {
         );
         let status = build_process(&["sh".to_string(), "-c".to_string(), script], Path::new("."), "default").status().unwrap();
         assert_eq!(status.code(), Some(0), "3: a planted name was visible to the child. 4: other environment variables were lost. 5: RUST_LIB_BACKTRACE in the child is not {backtrace:?}");
+    }
+
+    /// What Cloudflare answered to the uploads of the check on 2026-12-11, and what the deploy says from each
+    #[test]
+    fn the_answer_about_durable_object_classes_is_read() {
+        let changes = |part: &str| ClassChanges::of(Json::parse(&format!("{{\"exports_reconciliation\":{part}}}")).as_ref());
+        let empty = r#""updated":[],"transferred":[],"transfer_pending":[],"warnings":[]"#;
+        let first = changes(&format!(r#"{{"created":["Counter"],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#));
+        assert_eq!(first.lines(), ["Durable Object classes created: Counter"]);
+        // The same declaration again: nothing was done, and nothing is said
+        assert_eq!(changes(&format!(r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#)).lines(), [] as [String; 0]);
+        let renamed = changes(&format!(r#"{{"created":[],"deleted":["Unused"],"renamed":[{{"from":"Counter","to":"Room"}}],{empty},"info":[],"removable_entries":[]}}"#));
+        assert_eq!(renamed.lines(), ["Durable Object classes renamed: Counter to Room (the objects and their data are the new class's)", "Durable Object classes deleted, with their objects and their data: Unused"]);
+        let stale = changes(&format!(
+            r#"{{"created":[],"deleted":[],"renamed":[],"updated":[],"transferred":[],"transfer_pending":[],"warnings":["a plain warning"],"info":[{{"class":"Counter","scenario":"stale_tombstone","message":"`renamed` tombstone for class 'Counter' has no effect."}}],"removable_entries":["Counter","Unused"]}}"#
+        ));
+        assert_eq!(
+            stale.lines(),
+            [
+                "Durable Objects, from Cloudflare: a plain warning",
+                "Durable Objects, from Cloudflare: `renamed` tombstone for class 'Counter' has no effect.",
+                "Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Counter\"), exports::durable_object(\"Unused\")",
+            ]
+        );
+        // A Worker without a class, and an answer without the part
+        assert_eq!(ClassChanges::of(Json::parse("{}").as_ref()), ClassChanges::default());
+        assert_eq!(ClassChanges::of(None), ClassChanges::default());
+
+        let refused = |errors: &str| classes_refused(Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(), "mode default");
+        let orphan = refused(
+            r#"[{"code":100402,"message":"Durable Object exports reconciliation failed:\n- [orphaned_provisioned_namespace] class 'Room': …","meta":{"details":[{"class":"Room","scenario":"orphaned_provisioned_namespace","message":"class 'Room' has a provisioned Durable Object namespace but is neither in code nor in `exports`.","suggestion":"declare …"}]}}]"#,
+        )
+        .unwrap();
+        assert_eq!(orphan.len(), 1);
+        assert!(orphan[0].starts_with("the class Room exists at Cloudflare with its objects, and mode default declares it in no form. To keep it, export the class and declare it (exports::durable_object(\"Room\").storage(…)); to delete it with its objects and their data, declare exports::durable_object(\"Room\").deleted(). Cloudflare: class 'Room' has"), "{orphan:?}");
+        let other = refused(r#"[{"code":100402,"message":"failed","meta":{"details":[{"class":"Room","scenario":"config_export_not_in_code","message":"class 'Room' is declared as a live entry but is not exported."}]}}]"#).unwrap();
+        assert_eq!(other, ["Cloudflare: class 'Room' is declared as a live entry but is not exported."]);
+        // The code without details: the message as a whole. Another code is not this refusal
+        assert_eq!(refused(r#"[{"code":100402,"message":"reconciliation failed"}]"#).unwrap(), ["Cloudflare: reconciliation failed"]);
+        assert_eq!(refused(r#"[{"code":10021,"message":"script will never generate a response"}]"#), None);
     }
 
     #[test]
