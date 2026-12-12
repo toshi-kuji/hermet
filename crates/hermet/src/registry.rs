@@ -1,0 +1,903 @@
+//! The record of one member's WebSocket connections: what the class `HermetWebSocketRegistry` keeps, and what it
+//! decides from it. The rules alone, without the Durable Object: `websocket.rs` stores a [`Record`] in the object of
+//! a user and carries its notices to the rooms.
+//!
+//! Permission to connect is given here, once for each connection. The Gate registers a handshake before it calls
+//! the site's function ([`Record::register`]); the room asks before it accepts the connection, which uses the
+//! registration up ([`Record::use_registration`]). The end of a session ([`Record::end_session`]), the revocation of
+//! a user ([`Record::revoke`]) and the closing of a user's connections in one room ([`Record::disconnect`]) go
+//! through the same record, so each of them is in an order with every registration and with every question of a
+//! room: no clock decides between them.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// How long a registration is good for, from the registration through the site's function to the room opening the
+/// socket: 30 seconds.
+pub const REGISTRATION_MS: u64 = 30_000;
+
+/// How long an operation ID is good for, from the time in it: 24 hours.
+pub const OPERATION_ID_MS: u64 = 24 * 3600 * 1000;
+
+/// How far ahead of the record's clock the time in an operation ID may be: 60 seconds.
+pub const OPERATION_ID_AHEAD_MS: u64 = 60_000;
+
+/// The record's alarm tries a notice again after 5 seconds, then after twice as long each time, up to once an hour.
+pub const RETRY_FIRST_MS: u64 = 5_000;
+pub const RETRY_MAX_MS: u64 = 3_600_000;
+
+/// A room: the ID of its route and its name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RoomRef {
+    pub route: String,
+    pub room: String,
+}
+
+/// The state of the closing of connections: what `end_with_disconnect`, `revoke_user_with_disconnect` and
+/// `disconnect_member` answer with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Closing {
+    /// Every room has confirmed that it closed the connections the operation covers, and that it refuses one that
+    /// is still being accepted. Nothing is sent to them, and none is open.
+    Complete,
+    /// The operation is fixed and saved, and a room's confirmation is still missing. A connection that was given
+    /// permission before can still be sent to until its room confirms. No new permission is given meanwhile.
+    Pending,
+    /// The time until which the record tried has come without a room's confirmation. Nothing is sent to what the
+    /// operation covers, since the sessions have expired; that the sockets are closed was not confirmed. There is
+    /// nothing more to do.
+    ExpiredUnconfirmed,
+}
+
+/// Why a connection is closed by Hermet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reason {
+    /// The session ended: a logout, a login that ended the earlier session, `revoke_user`
+    SessionEnded,
+    /// The site took the member out of the room (`disconnect_member`)
+    Removed,
+}
+
+/// What a room is told: close these connections of the user, refuse one of them that arrives late, then confirm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    /// The number of this closing in the record: what the room's confirmation is reported under
+    pub closing: u64,
+    pub room: RoomRef,
+    /// The sessions it covers; `None` for every session of the user
+    pub sessions: Option<Vec<String>>,
+    /// The connections from a registration up to this number
+    pub number: u64,
+    /// Until when the room refuses a connection it covers that arrives late: the time by which the registrations
+    /// already given must be accepted
+    pub refuse_until_ms: u64,
+    pub reason: Reason,
+}
+
+/// A registration: permission for one connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Registered {
+    pub number: u64,
+    /// The time by which the room must have accepted the connection
+    pub deadline_ms: u64,
+}
+
+/// Why no permission to connect is given, or why a registration does not open a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Refused {
+    /// The session was ended, or the user's sessions from before a time were revoked and this one is from before it
+    SessionEnded,
+    /// The session has expired
+    SessionExpired,
+    /// The record has no registration of this number for this route
+    Unknown,
+    /// The registration has opened a connection already
+    Used,
+    /// The registration was made void: the user was taken out of a room of the route
+    Void,
+    /// The registration's 30 seconds are over
+    Late,
+}
+
+/// Why an operation ID is not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OperationRefused {
+    /// Not a UUIDv7
+    NotAnId,
+    /// The time in the ID is more than 60 seconds ahead
+    Ahead,
+    /// The ID is past its 24 hours: the operation it named is no longer kept, and nothing was closed
+    Expired,
+    /// The ID named another operation of this user before: another room, or a revocation
+    Conflict,
+}
+
+impl std::fmt::Display for OperationRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            OperationRefused::NotAnId => "the operation ID is not a UUIDv7",
+            OperationRefused::Ahead => "the time in the operation ID is more than 60 seconds ahead",
+            OperationRefused::Expired => "the operation ID has expired: it is past its 24 hours",
+            OperationRefused::Conflict => "the operation ID is in conflict: it named another operation of this user before",
+        })
+    }
+}
+
+/// The time in a UUIDv7 (Unix milliseconds), or `None` for text that is not one: 36 characters in the 8-4-4-4-12
+/// form, version 7, variant `10`.
+pub fn uuid_v7_time_ms(id: &str) -> Option<u64> {
+    let b = id.as_bytes();
+    if b.len() != 36 || b[14] != b'7' || !matches!(b[19], b'8' | b'9' | b'a' | b'b' | b'A' | b'B') {
+        return None;
+    }
+    let mut time = 0u64;
+    for (i, &c) in b.iter().enumerate() {
+        match i {
+            8 | 13 | 18 | 23 => {
+                if c != b'-' {
+                    return None;
+                }
+            }
+            _ => {
+                let digit = (c as char).to_digit(16)? as u64;
+                // The first 48 bits: 8 digits, a hyphen, 4 digits
+                if i < 13 {
+                    time = time << 4 | digit;
+                }
+            }
+        }
+    }
+    Some(time)
+}
+
+/// A UUIDv7 of this time, from 10 random bytes.
+pub fn uuid_v7(now_ms: u64, random: &[u8; 10]) -> String {
+    let mut bytes = [0u8; 16];
+    bytes[..6].copy_from_slice(&now_ms.to_be_bytes()[2..]);
+    bytes[6..].copy_from_slice(random);
+    bytes[6] = 0x70 | (bytes[6] & 0x0f);
+    bytes[8] = 0x80 | (bytes[8] & 0x3f);
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..])
+}
+
+/// The time of an operation ID, when the ID is one the record accepts at `now_ms`.
+fn operation_time(id: &str, now_ms: u64) -> Result<u64, OperationRefused> {
+    let time = uuid_v7_time_ms(id).ok_or(OperationRefused::NotAnId)?;
+    if time > now_ms + OPERATION_ID_AHEAD_MS {
+        return Err(OperationRefused::Ahead);
+    }
+    // The time until which an ID is accepted and the time from which the record may drop it are the same one
+    if now_ms >= time + OPERATION_ID_MS {
+        return Err(OperationRefused::Expired);
+    }
+    Ok(time)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SessionRecord {
+    /// Unix milliseconds. 0 for a session the record first heard of at its end
+    created_ms: u64,
+    /// The last time at which the session can be used, Unix milliseconds
+    expires_ms: u64,
+    ended: bool,
+    /// The rooms in which a registration of this session was used: where a connection of it can be
+    rooms: Vec<RoomRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Registration {
+    session: String,
+    route: String,
+    deadline_ms: u64,
+    used: bool,
+    void: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum OperationKind {
+    /// `revoke_user`: the time of the revocation, fixed at the first call
+    Revoke { at_ms: u64 },
+    /// `disconnect_member` in this room
+    Disconnect { room: RoomRef },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Operation {
+    kind: OperationKind,
+    /// The registrations up to this number are what the operation covers: fixed at the first call
+    number: u64,
+    /// The time in the operation ID
+    time_ms: u64,
+}
+
+/// Whose closing a notice belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+enum Origin {
+    /// The end of this session (a logout, a login that ended it)
+    Session(String),
+    /// The operation of this ID (`revoke_user`, `disconnect_member`)
+    Operation(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Open {
+    notice: Notice,
+    origin: Origin,
+    /// The record's alarm tries the notice again (the end of a session). `false`: the site tries again, under the
+    /// same operation ID (`disconnect_member`)
+    by_alarm: bool,
+    /// The alarm tries until then
+    until_ms: u64,
+    attempts: u32,
+    next_try_ms: u64,
+    /// The time came without the room's confirmation: nothing is tried any more
+    expired: bool,
+}
+
+/// The record of one user.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    /// The number of the last registration
+    last: u64,
+    /// The latest time of a revocation (`revoke_user`), Unix milliseconds. It does not go back
+    revoked_at_ms: Option<u64>,
+    sessions: BTreeMap<String, SessionRecord>,
+    registrations: BTreeMap<u64, Registration>,
+    operations: BTreeMap<String, Operation>,
+    /// The closings a room has not confirmed
+    open: Vec<Open>,
+    last_closing: u64,
+}
+
+/// What an operation fixed, and what there is to do for it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixed {
+    /// The notices to carry to rooms now
+    pub notices: Vec<Notice>,
+    /// The state when none of them is confirmed
+    pub state: Closing,
+}
+
+/// What a revocation fixed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revoked {
+    /// The time of this operation's revocation: the one fixed at its first call
+    pub at_ms: u64,
+    /// The user's latest time of revocation: what the session store is to hold. It is never earlier than `at_ms`
+    pub latest_ms: u64,
+    pub fixed: Fixed,
+}
+
+impl Record {
+    /// Registers a handshake of a session, before the site's function runs. The registration is good for one
+    /// connection on this route, for 30 seconds.
+    pub fn register(&mut self, now_ms: u64, session: &str, created_ms: u64, expires_ms: u64, route: &str) -> Result<Registered, Refused> {
+        if self.sessions.get(session).is_some_and(|s| s.ended) || self.revoked_at_ms.is_some_and(|at| created_ms <= at) {
+            return Err(Refused::SessionEnded);
+        }
+        if expires_ms <= now_ms {
+            return Err(Refused::SessionExpired);
+        }
+        self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms, expires_ms, ended: false, rooms: Vec::new() });
+        self.last += 1;
+        let deadline_ms = now_ms + REGISTRATION_MS;
+        self.registrations.insert(self.last, Registration { session: session.to_string(), route: route.to_string(), deadline_ms, used: false, void: false });
+        Ok(Registered { number: self.last, deadline_ms })
+    }
+
+    /// A room's question before it accepts a connection: uses the registration up. From here on the record knows
+    /// that a connection of the session can be in this room.
+    pub fn use_registration(&mut self, now_ms: u64, number: u64, room: &RoomRef) -> Result<(), Refused> {
+        let registration = self.registrations.get_mut(&number).filter(|r| r.route == room.route).ok_or(Refused::Unknown)?;
+        if registration.void {
+            // Made void by the end of its session, or by the closing of the user's connections in a room
+            let ended = self.sessions.get(&registration.session).is_some_and(|session| session.ended);
+            return Err(if ended { Refused::SessionEnded } else { Refused::Void });
+        }
+        if registration.used {
+            return Err(Refused::Used);
+        }
+        if now_ms > registration.deadline_ms {
+            return Err(Refused::Late);
+        }
+        registration.used = true;
+        let session = self.sessions.get_mut(&registration.session).ok_or(Refused::Unknown)?;
+        if !session.rooms.contains(room) {
+            session.rooms.push(room.clone());
+        }
+        Ok(())
+    }
+
+    /// The latest time by which a registration among these must be accepted, or `now_ms` when none is left.
+    fn latest_deadline(&self, now_ms: u64, covered: impl Fn(u64, &Registration) -> bool) -> u64 {
+        self.registrations.iter().filter(|(number, r)| covered(**number, r)).map(|(_, r)| r.deadline_ms).fold(now_ms, u64::max)
+    }
+
+    fn add_closing(&mut self, notice: Notice, origin: Origin, by_alarm: bool, until_ms: u64, now_ms: u64) -> Notice {
+        self.last_closing += 1;
+        let notice = Notice { closing: self.last_closing, ..notice };
+        self.open.push(Open { notice: notice.clone(), origin, by_alarm, until_ms, attempts: 0, next_try_ms: now_ms, expired: false });
+        notice
+    }
+
+    fn fixed(&self, origin: &Origin) -> Fixed {
+        let of_origin = || self.open.iter().filter(|o| &o.origin == origin);
+        let state = if of_origin().any(|o| !o.expired) {
+            Closing::Pending
+        } else if of_origin().next().is_some() {
+            Closing::ExpiredUnconfirmed
+        } else {
+            Closing::Complete
+        };
+        Fixed { notices: of_origin().filter(|o| !o.expired).map(|o| o.notice.clone()).collect(), state }
+    }
+
+    /// The end of a session. No registration is given for it from here on, its registrations that were not used are
+    /// void, and every room in which one was used is to close its connections. Called again for the same session,
+    /// it fixes nothing new and answers with what is still to confirm.
+    ///
+    /// `expires_ms`: the last time at which the session could be used, for a session the record has not seen. The
+    /// record keeps the end until then.
+    pub fn end_session(&mut self, now_ms: u64, session: &str, expires_ms: u64) -> Fixed {
+        let origin = Origin::Session(session.to_string());
+        let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms: 0, expires_ms, ended: false, rooms: Vec::new() });
+        if known.ended {
+            return self.fixed(&origin);
+        }
+        known.ended = true;
+        let (rooms, expires_ms) = (known.rooms.clone(), known.expires_ms);
+        for registration in self.registrations.values_mut().filter(|r| r.session == session && !r.used) {
+            registration.void = true;
+        }
+        let refuse_until_ms = self.latest_deadline(now_ms, |_, r| r.session == session);
+        for room in rooms {
+            let notice = Notice { closing: 0, room, sessions: Some(vec![session.to_string()]), number: self.last, refuse_until_ms, reason: Reason::SessionEnded };
+            self.add_closing(notice, origin.clone(), true, expires_ms.max(refuse_until_ms), now_ms);
+        }
+        self.fixed(&origin)
+    }
+
+    /// Whether the record has seen this session: at a registration, or at its end.
+    pub fn knows(&self, session: &str) -> bool {
+        self.sessions.contains_key(session)
+    }
+
+    /// The state of the closing of an operation (`revoke_user`, `disconnect_member`), read after its notices were
+    /// carried.
+    pub fn operation_closing(&self, operation: &str) -> Closing {
+        self.fixed(&Origin::Operation(operation.to_string())).state
+    }
+
+    /// What is still to confirm of a session's end, for a retry of the confirmation alone. A session the record does
+    /// not know as ended has nothing to confirm here.
+    pub fn session_closing(&self, session: &str) -> Fixed {
+        self.fixed(&Origin::Session(session.to_string()))
+    }
+
+    /// The revocation of the user's sessions, under an operation ID. The first call fixes the time of the revocation
+    /// and the number of the last registration; a call with the same ID goes on with those, and ends nothing that
+    /// came after them.
+    pub fn revoke(&mut self, now_ms: u64, operation: &str, at_ms: u64) -> Result<Revoked, OperationRefused> {
+        let time_ms = operation_time(operation, now_ms)?;
+        let origin = Origin::Operation(operation.to_string());
+        if let Some(known) = self.operations.get(operation) {
+            let OperationKind::Revoke { at_ms } = known.kind else {
+                return Err(OperationRefused::Conflict);
+            };
+            return Ok(Revoked { at_ms, latest_ms: self.revoked_at_ms.unwrap_or(at_ms).max(at_ms), fixed: self.fixed(&origin) });
+        }
+        // The latest time of revocation does not go back
+        let latest_ms = self.revoked_at_ms.map_or(at_ms, |latest| latest.max(at_ms));
+        self.revoked_at_ms = Some(latest_ms);
+        self.operations.insert(operation.to_string(), Operation { kind: OperationKind::Revoke { at_ms }, number: self.last, time_ms });
+        // The sessions from before the time, which have not ended yet
+        let mut by_room: BTreeMap<RoomRef, Vec<String>> = BTreeMap::new();
+        let mut until_ms = now_ms;
+        let mut covered = Vec::new();
+        for (id, session) in self.sessions.iter_mut().filter(|(_, s)| !s.ended && s.created_ms <= at_ms) {
+            session.ended = true;
+            until_ms = until_ms.max(session.expires_ms);
+            covered.push(id.clone());
+            for room in &session.rooms {
+                by_room.entry(room.clone()).or_default().push(id.clone());
+            }
+        }
+        for registration in self.registrations.values_mut().filter(|r| covered.contains(&r.session) && !r.used) {
+            registration.void = true;
+        }
+        let refuse_until_ms = self.latest_deadline(now_ms, |_, r| covered.contains(&r.session));
+        for (room, sessions) in by_room {
+            let notice = Notice { closing: 0, room, sessions: Some(sessions), number: self.last, refuse_until_ms, reason: Reason::SessionEnded };
+            self.add_closing(notice, origin.clone(), true, until_ms.max(refuse_until_ms), now_ms);
+        }
+        Ok(Revoked { at_ms, latest_ms, fixed: self.fixed(&origin) })
+    }
+
+    /// The closing of the user's connections in one room, under an operation ID. The first call fixes the number of
+    /// the last registration, and makes void the registrations of the route up to it that were not used; both are
+    /// part of the record from the same change. A call with the same ID goes on with the number that was fixed.
+    pub fn disconnect(&mut self, now_ms: u64, operation: &str, room: &RoomRef) -> Result<Fixed, OperationRefused> {
+        let time_ms = operation_time(operation, now_ms)?;
+        let origin = Origin::Operation(operation.to_string());
+        if let Some(known) = self.operations.get(operation) {
+            return match &known.kind {
+                OperationKind::Disconnect { room: first } if first == room => Ok(self.fixed(&origin)),
+                _ => Err(OperationRefused::Conflict),
+            };
+        }
+        let number = self.last;
+        self.operations.insert(operation.to_string(), Operation { kind: OperationKind::Disconnect { room: room.clone() }, number, time_ms });
+        // The room is not known at a registration: an attempt of the user's to connect to another room of the
+        // route at this moment is refused once
+        for registration in self.registrations.values_mut().filter(|r| r.route == room.route && !r.used) {
+            registration.void = true;
+        }
+        let refuse_until_ms = self.latest_deadline(now_ms, |_, r| r.route == room.route);
+        let notice = Notice { closing: 0, room: room.clone(), sessions: None, number, refuse_until_ms, reason: Reason::Removed };
+        self.add_closing(notice, origin.clone(), false, time_ms + OPERATION_ID_MS, now_ms);
+        Ok(self.fixed(&origin))
+    }
+
+    /// A room has confirmed a closing: it closed the connections the notice covers, and it refuses one that is still
+    /// being accepted.
+    pub fn confirmed(&mut self, closing: u64) {
+        self.open.retain(|o| o.notice.closing != closing);
+    }
+
+    /// A notice did not reach its room, or the room did not confirm. The record's alarm tries again after 5 seconds,
+    /// then after twice as long each time, up to once an hour; `variation` (0 to 1) moves each interval by up to a
+    /// tenth either way.
+    pub fn not_confirmed(&mut self, closing: u64, now_ms: u64, variation: f64) {
+        if let Some(open) = self.open.iter_mut().find(|o| o.notice.closing == closing) {
+            let interval = RETRY_FIRST_MS.saturating_mul(1u64 << open.attempts.min(20)).min(RETRY_MAX_MS);
+            open.attempts += 1;
+            open.next_try_ms = now_ms + (interval as f64 * (0.9 + 0.2 * variation.clamp(0.0, 1.0))) as u64;
+        }
+    }
+
+    /// The notices the record's alarm is to carry now. A closing whose time has come without a confirmation is not
+    /// tried any more: its state is `ExpiredUnconfirmed`.
+    pub fn due(&mut self, now_ms: u64) -> Vec<Notice> {
+        let mut due = Vec::new();
+        for open in self.open.iter_mut().filter(|o| o.by_alarm && !o.expired) {
+            if now_ms >= open.until_ms {
+                open.expired = true;
+            } else if open.next_try_ms <= now_ms {
+                due.push(open.notice.clone());
+            }
+        }
+        due
+    }
+
+    /// When the record's alarm is to run next, if it has something to try.
+    pub fn next_alarm_ms(&self) -> Option<u64> {
+        self.open.iter().filter(|o| o.by_alarm && !o.expired).map(|o| o.next_try_ms.min(o.until_ms)).min()
+    }
+
+    /// Drops what no later call needs. `marker_ms`: how long the session store keeps a marker of an ended session
+    /// (the longest a session can last).
+    ///
+    /// - A registration, once its 30 seconds are over.
+    /// - An operation ID, once it is past its 24 hours, with a closing that only the site tries again. A closing the
+    ///   alarm tries goes on until its own time.
+    /// - A session, once it can no longer be used, no registration of it is left, and nothing of its end is still
+    ///   tried. A session whose closing was given up without a confirmation stays 24 hours longer, so that a retry
+    ///   by the site is answered `ExpiredUnconfirmed` for as long as one under an operation ID is.
+    /// - The latest time of revocation, once no session from before it can still be shown.
+    pub fn prune(&mut self, now_ms: u64, marker_ms: u64) {
+        self.registrations.retain(|_, r| now_ms <= r.deadline_ms);
+        self.operations.retain(|_, o| now_ms < o.time_ms + OPERATION_ID_MS);
+        let (operations, sessions) = (&self.operations, &self.sessions);
+        self.open.retain(|o| match &o.origin {
+            Origin::Operation(id) => operations.contains_key(id) || (o.by_alarm && !o.expired),
+            Origin::Session(id) => sessions.contains_key(id),
+        });
+        let (registrations, open) = (&self.registrations, &self.open);
+        self.sessions.retain(|id, s| {
+            // A closing that was given up is still answered for as long as an operation ID is: 24 hours from then
+            now_ms <= s.expires_ms || registrations.values().any(|r| &r.session == id) || open.iter().any(|o| o.origin == Origin::Session(id.clone()) && (!o.expired || now_ms < o.until_ms + OPERATION_ID_MS))
+        });
+        self.open.retain(|o| match &o.origin {
+            Origin::Session(id) => self.sessions.contains_key(id),
+            Origin::Operation(_) => true,
+        });
+        if self.revoked_at_ms.is_some_and(|at| now_ms > at + marker_ms) {
+            self.revoked_at_ms = None;
+        }
+    }
+
+    /// The time from which [`Record::prune`] leaves nothing, if no call comes before it.
+    pub fn empty_at_ms(&self, marker_ms: u64) -> u64 {
+        let registrations = self.registrations.values().map(|r| r.deadline_ms);
+        let operations = self.operations.values().map(|o| o.time_ms + OPERATION_ID_MS);
+        let sessions = self.sessions.values().map(|s| s.expires_ms);
+        let open = self.open.iter().map(|o| o.until_ms + OPERATION_ID_MS);
+        let revoked = self.revoked_at_ms.iter().map(|at| at + marker_ms);
+        registrations.chain(operations).chain(sessions).chain(open).chain(revoked).max().unwrap_or(0) + 1
+    }
+
+    /// Whether the record holds nothing any more.
+    pub fn is_empty(&self) -> bool {
+        self.revoked_at_ms.is_none() && self.sessions.is_empty() && self.registrations.is_empty() && self.operations.is_empty() && self.open.is_empty()
+    }
+}
+
+/// What a room keeps of a notice it has confirmed: the connections it does not accept. For a connection whose
+/// registration was already used and whose socket was not open when the notice came.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refusal {
+    /// The user, by the tag the record is named with
+    pub user: String,
+    pub sessions: Option<Vec<String>>,
+    pub number: u64,
+    pub until_ms: u64,
+    pub reason: Reason,
+}
+
+impl Refusal {
+    /// Whether a connection of this user, session and registration number is one the notice covers.
+    pub fn covers(&self, user: &str, session: &str, number: u64) -> bool {
+        self.user == user && number <= self.number && self.sessions.as_ref().is_none_or(|sessions| sessions.iter().any(|s| s == session))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: u64 = 3_600_000;
+    const T0: u64 = 1_800_000_000_000;
+
+    fn room(name: &str) -> RoomRef {
+        RoomRef { route: "chat".to_string(), room: name.to_string() }
+    }
+
+    /// An operation ID of a time, apart by `n`.
+    fn op(time_ms: u64, n: u8) -> String {
+        uuid_v7(time_ms, &[n; 10])
+    }
+
+    /// A session that is connected: registered and used in a room. Returns the registration's number.
+    fn connected(record: &mut Record, now: u64, session: &str, name: &str) -> u64 {
+        let registered = record.register(now, session, T0 - 1000, T0 + 24 * HOUR, "chat").unwrap();
+        record.use_registration(now, registered.number, &room(name)).unwrap();
+        registered.number
+    }
+
+    #[test]
+    fn operation_ids() {
+        let id = uuid_v7(T0, &[0xff; 10]);
+        assert_eq!(id.len(), 36);
+        assert_eq!(uuid_v7_time_ms(&id), Some(T0));
+        assert_eq!(&id[14..15], "7");
+        assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
+        assert_eq!(uuid_v7_time_ms("018f2b6e-7c1a-7000-8000-000000000000"), Some(0x018f_2b6e_7c1a));
+        assert_eq!(uuid_v7_time_ms("018F2B6E-7C1A-7000-B000-000000000000"), Some(0x018f_2b6e_7c1a));
+        // Another version, another variant, another form
+        for bad in ["018f2b6e-7c1a-4000-8000-000000000000", "018f2b6e-7c1a-7000-c000-000000000000", "018f2b6e7c1a70008000000000000000", "018f2b6e-7c1a-7000-8000-00000000000g", "", "018f2b6e-7c1a-7000-8000-0000000000000"] {
+            assert_eq!(uuid_v7_time_ms(bad), None, "{bad}");
+        }
+        // Good for 24 hours from the time in it, which may be up to 60 seconds ahead
+        assert_eq!(operation_time(&id, T0), Ok(T0));
+        assert_eq!(operation_time(&id, T0 - OPERATION_ID_AHEAD_MS), Ok(T0));
+        assert_eq!(operation_time(&id, T0 - OPERATION_ID_AHEAD_MS - 1), Err(OperationRefused::Ahead));
+        assert_eq!(operation_time(&id, T0 + OPERATION_ID_MS - 1), Ok(T0));
+        assert_eq!(operation_time(&id, T0 + OPERATION_ID_MS), Err(OperationRefused::Expired));
+        assert_eq!(operation_time("not an id", T0), Err(OperationRefused::NotAnId));
+    }
+
+    /// A registration is good once, for 30 seconds, on its route.
+    #[test]
+    fn a_registration_is_good_once_and_for_30_seconds() {
+        let mut record = Record::default();
+        let first = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        assert_eq!(first, Registered { number: 1, deadline_ms: T0 + REGISTRATION_MS });
+        assert_eq!(record.use_registration(T0 + 10, 1, &room("a")), Ok(()));
+        // A second connection with the same registration
+        assert_eq!(record.use_registration(T0 + 20, 1, &room("a")), Err(Refused::Used));
+        // After the time
+        let second = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        assert_eq!(second.number, 2);
+        assert_eq!(record.use_registration(T0 + REGISTRATION_MS, 2, &room("a")), Ok(()));
+        let third = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        assert_eq!(record.use_registration(T0 + REGISTRATION_MS + 1, third.number, &room("a")), Err(Refused::Late));
+        // Another route's room, and a number that was never given
+        let fourth = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        assert_eq!(record.use_registration(T0, fourth.number, &RoomRef { route: "other".into(), room: "a".into() }), Err(Refused::Unknown));
+        assert_eq!(record.use_registration(T0, 99, &room("a")), Err(Refused::Unknown));
+        // A session past its time is given none
+        assert_eq!(record.register(T0 + HOUR, "s1", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionExpired));
+    }
+
+    /// A handshake and the end of its session that overlap: each order at the record.
+    #[test]
+    fn a_handshake_and_the_end_of_its_session() {
+        // The end returns before the Gate registers: the registration is refused
+        let mut record = Record::default();
+        assert_eq!(record.end_session(T0, "s1", T0 + HOUR), Fixed { notices: vec![], state: Closing::Complete });
+        assert_eq!(record.register(T0 + 1, "s1", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+
+        // The end returns after the registration and before the room asks: the question is refused, whether or not
+        // a notice reaches the room (there is none to send: no room is known yet)
+        let mut record = Record::default();
+        let registered = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        assert_eq!(record.end_session(T0 + 1, "s1", T0 + HOUR), Fixed { notices: vec![], state: Closing::Complete });
+        assert_eq!(record.use_registration(T0 + 2, registered.number, &room("a")), Err(Refused::SessionEnded));
+
+        // The room asked first: its room is told, and refuses the connection until the registration's time is over
+        let mut record = Record::default();
+        let number = connected(&mut record, T0, "s1", "a");
+        let fixed = record.end_session(T0 + 5, "s1", T0 + HOUR);
+        assert_eq!(fixed.state, Closing::Pending);
+        assert_eq!(
+            fixed.notices,
+            [Notice { closing: 1, room: room("a"), sessions: Some(vec!["s1".into()]), number, refuse_until_ms: T0 + REGISTRATION_MS, reason: Reason::SessionEnded }]
+        );
+        let refusal = Refusal { user: "u".into(), sessions: fixed.notices[0].sessions.clone(), number: fixed.notices[0].number, until_ms: fixed.notices[0].refuse_until_ms, reason: Reason::SessionEnded };
+        assert!(refusal.covers("u", "s1", number));
+        assert!(!refusal.covers("u", "s2", number) && !refusal.covers("other", "s1", number) && !refusal.covers("u", "s1", number + 1));
+        // No new permission meanwhile, and after the confirmation
+        assert_eq!(record.register(T0 + 6, "s1", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+        record.confirmed(1);
+        assert_eq!(record.session_closing("s1"), Fixed { notices: vec![], state: Closing::Complete });
+        assert_eq!(record.register(T0 + 7, "s1", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+    }
+
+    /// The end of a session reaches every room in which it has a connection, once, and the state is `Pending` until
+    /// each has confirmed: a room's confirmation is of the whole notice, not of one socket.
+    #[test]
+    fn the_end_of_a_session_with_connections_in_two_rooms() {
+        let mut record = Record::default();
+        connected(&mut record, T0, "s1", "a");
+        connected(&mut record, T0, "s1", "a");
+        connected(&mut record, T0, "s1", "b");
+        connected(&mut record, T0, "s2", "a");
+        let fixed = record.end_session(T0 + 1, "s1", 0);
+        assert_eq!(fixed.notices.iter().map(|n| (n.room.room.as_str(), n.sessions.clone().unwrap())).collect::<Vec<_>>(), [("a", vec!["s1".to_string()]), ("b", vec!["s1".to_string()])]);
+        // The same end again fixes nothing new
+        assert_eq!(record.end_session(T0 + 2, "s1", 0), fixed);
+        record.confirmed(fixed.notices[0].closing);
+        assert_eq!(record.session_closing("s1").state, Closing::Pending);
+        record.confirmed(fixed.notices[1].closing);
+        assert_eq!(record.session_closing("s1").state, Closing::Complete);
+        // The other session is still good
+        assert!(record.register(T0 + 3, "s2", T0 - 1000, T0 + HOUR, "chat").is_ok());
+    }
+
+    /// A user is taken out of one room: what the operation covers, and what a retry under the same ID covers.
+    #[test]
+    fn a_user_taken_out_of_a_room() {
+        let mut record = Record::default();
+        let in_a = connected(&mut record, T0, "s1", "a");
+        connected(&mut record, T0, "s1", "b");
+        // A registration made before the operation and not used yet
+        let waiting = record.register(T0, "s2", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        let id = op(T0, 1);
+        let fixed = record.disconnect(T0 + 10, &id, &room("a")).unwrap();
+        assert_eq!(fixed.state, Closing::Pending);
+        assert_eq!(fixed.notices, [Notice { closing: 1, room: room("a"), sessions: None, number: waiting.number, refuse_until_ms: T0 + REGISTRATION_MS, reason: Reason::Removed }]);
+        assert!(in_a <= fixed.notices[0].number);
+        // The registration from before is void: the room's question is refused, and no connection opens
+        assert_eq!(record.use_registration(T0 + 11, waiting.number, &room("a")), Err(Refused::Void));
+        // The session is still valid: the site lets the member in again, and the member connects again
+        let again = connected(&mut record, T0 + 20, "s1", "a");
+        assert!(again > fixed.notices[0].number);
+        // The room could not confirm, and the site tries again under the same ID: the number that was fixed, so
+        // the connection made since is not covered
+        let retried = record.disconnect(T0 + 30, &id, &room("a")).unwrap();
+        assert_eq!(retried, fixed);
+        let refusal = Refusal { user: "u".into(), sessions: None, number: retried.notices[0].number, until_ms: retried.notices[0].refuse_until_ms, reason: Reason::Removed };
+        assert!(refusal.covers("u", "s1", in_a) && !refusal.covers("u", "s1", again));
+        record.confirmed(1);
+        assert_eq!(record.disconnect(T0 + 40, &id, &room("a")).unwrap(), Fixed { notices: vec![], state: Closing::Complete });
+
+        // The same ID with another room, and as a revocation: in conflict, and nothing is fixed or closed
+        let before = record.clone();
+        assert_eq!(record.disconnect(T0 + 50, &id, &room("b")), Err(OperationRefused::Conflict));
+        assert_eq!(record.revoke(T0 + 50, &id, T0 + 50).unwrap_err(), OperationRefused::Conflict);
+        assert_eq!(record, before);
+        // An ID dated more than 60 seconds ahead, and one that is no UUIDv7
+        assert_eq!(record.disconnect(T0, &op(T0 + OPERATION_ID_AHEAD_MS + 1, 2), &room("a")), Err(OperationRefused::Ahead));
+        assert_eq!(record.disconnect(T0, "an-id-of-my-own", &room("a")), Err(OperationRefused::NotAnId));
+        assert_eq!(record, before);
+    }
+
+    /// An operation ID past its 24 hours is answered with an error and closes nothing: without it a retry that came
+    /// after the record dropped the ID would be a new closing, of the connections made since.
+    #[test]
+    fn an_operation_id_past_its_time() {
+        let mut record = Record::default();
+        connected(&mut record, T0, "s1", "a");
+        let id = op(T0, 1);
+        record.disconnect(T0, &id, &room("a")).unwrap();
+        let later = T0 + OPERATION_ID_MS;
+        record.prune(later, 400 * 24 * HOUR);
+        let since = record.register(later, "s9", later - 1000, later + HOUR, "chat").unwrap();
+        record.use_registration(later, since.number, &room("a")).unwrap();
+        let before = record.clone();
+        assert_eq!(record.disconnect(later, &id, &room("a")), Err(OperationRefused::Expired));
+        assert_eq!(record, before);
+
+        // An ID dated ahead, within the 60 seconds: 24 hours after the first call was received it is still the
+        // operation of the first call, with the number fixed then
+        let mut record = Record::default();
+        connected(&mut record, T0, "s1", "a");
+        let ahead = op(T0 + 30_000, 2);
+        let first = record.disconnect(T0, &ahead, &room("a")).unwrap();
+        let later = T0 + OPERATION_ID_MS;
+        record.prune(later, 400 * 24 * HOUR);
+        let since = record.register(later, "s9", later - 1000, later + HOUR, "chat").unwrap();
+        let retried = record.disconnect(later, &ahead, &room("a")).unwrap();
+        assert_eq!(retried, first);
+        assert!(since.number > retried.notices[0].number);
+        assert_eq!(record.use_registration(later, since.number, &room("a")), Ok(()));
+        // And once its own time has come, it has expired
+        assert_eq!(record.disconnect(T0 + 30_000 + OPERATION_ID_MS, &ahead, &room("a")), Err(OperationRefused::Expired));
+    }
+
+    /// `revoke_user` under an operation ID: the time of the revocation and the number stay as the first call fixed
+    /// them, so a session made by logging in again is not ended by a retry.
+    #[test]
+    fn a_revocation_and_its_retry() {
+        let mut record = Record::default();
+        let old = connected(&mut record, T0, "s1", "a");
+        let id = op(T0, 1);
+        let first = record.revoke(T0 + 100, &id, T0 + 100).unwrap();
+        assert_eq!((first.at_ms, first.latest_ms, first.fixed.state), (T0 + 100, T0 + 100, Closing::Pending));
+        assert_eq!(first.fixed.notices, [Notice { closing: 1, room: room("a"), sessions: Some(vec!["s1".into()]), number: old, refuse_until_ms: T0 + REGISTRATION_MS, reason: Reason::SessionEnded }]);
+        // The sessions from before the time get no permission, seen by the record before or not
+        assert_eq!(record.register(T0 + 101, "s1", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+        assert_eq!(record.register(T0 + 101, "unseen", T0 + 100, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+        // The member logs in again and connects again
+        let new = record.register(T0 + 200, "s2", T0 + 150, T0 + HOUR, "chat").unwrap();
+        record.use_registration(T0 + 200, new.number, &room("a")).unwrap();
+        // The retry: the same time, the same notice; the new session is not among what it covers
+        let retried = record.revoke(T0 + 300, &id, T0 + 300).unwrap();
+        assert_eq!((retried.at_ms, retried.latest_ms), (T0 + 100, T0 + 100));
+        assert_eq!(retried.fixed, first.fixed);
+        assert!(record.register(T0 + 301, "s2", T0 + 150, T0 + HOUR, "chat").is_ok());
+        record.confirmed(1);
+        assert_eq!(record.revoke(T0 + 400, &id, T0 + 400).unwrap().fixed, Fixed { notices: vec![], state: Closing::Complete });
+    }
+
+    /// A retry under an older operation ID after a later revocation does not undo the later one.
+    #[test]
+    fn a_retry_under_an_older_id_after_a_later_revocation() {
+        let mut record = Record::default();
+        let (one, two) = (op(T0, 1), op(T0, 2));
+        assert_eq!(record.revoke(T0 + 100, &one, T0 + 100).unwrap().latest_ms, T0 + 100);
+        // A session made between the two
+        let between = record.register(T0 + 150, "between", T0 + 150, T0 + HOUR, "chat").unwrap();
+        record.use_registration(T0 + 150, between.number, &room("a")).unwrap();
+        let second = record.revoke(T0 + 200, &two, T0 + 200).unwrap();
+        assert_eq!((second.at_ms, second.latest_ms), (T0 + 200, T0 + 200));
+        assert_eq!(second.fixed.notices.len(), 1);
+        // Again under the first ID: its own time, and the latest time is still the later one
+        let again = record.revoke(T0 + 300, &one, T0 + 300).unwrap();
+        assert_eq!((again.at_ms, again.latest_ms), (T0 + 100, T0 + 200));
+        assert_eq!(record.register(T0 + 301, "between", T0 + 150, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+        // A revocation whose time is earlier than the latest one (clocks apart) does not move it back either
+        assert_eq!(record.revoke(T0 + 400, &op(T0, 3), T0 + 50).unwrap().latest_ms, T0 + 200);
+    }
+
+    /// The record's alarm tries a notice again until the time fixed with the operation, and then stops.
+    #[test]
+    fn the_alarm_tries_again_until_the_time() {
+        let mut record = Record::default();
+        let registered = record.register(T0, "s1", T0 - 1000, T0 + 3 * HOUR, "chat").unwrap();
+        record.use_registration(T0, registered.number, &room("a")).unwrap();
+        let fixed = record.end_session(T0, "s1", 0);
+        let closing = fixed.notices[0].closing;
+        // The first try is now; then 5 seconds, then twice as long each time, up to an hour
+        assert_eq!(record.next_alarm_ms(), Some(T0));
+        let mut now = T0;
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            assert_eq!(record.due(now).len(), 1);
+            record.not_confirmed(closing, now, 0.5);
+            let next = record.next_alarm_ms().unwrap();
+            waits.push(next - now);
+            if next >= T0 + 3 * HOUR {
+                break;
+            }
+            assert_eq!(record.due(next - 1), [], "nothing is due before its time");
+            now = next;
+        }
+        assert_eq!(waits[..11], [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000, 640_000, 1_280_000, 2_560_000, RETRY_MAX_MS]);
+        // The variation: a tenth either way
+        let mut varied = record.clone();
+        varied.not_confirmed(closing, now, 0.0);
+        assert_eq!(varied.next_alarm_ms().unwrap().min(T0 + 3 * HOUR), (now + RETRY_MAX_MS * 9 / 10).min(T0 + 3 * HOUR));
+        // The session's expiry comes without the room's confirmation: nothing is tried any more
+        assert_eq!(record.session_closing("s1").state, Closing::Pending);
+        assert_eq!(record.due(T0 + 3 * HOUR), []);
+        assert_eq!(record.session_closing("s1"), Fixed { notices: vec![], state: Closing::ExpiredUnconfirmed });
+        assert_eq!(record.next_alarm_ms(), None);
+        // Expiry is not a confirmation: the state does not become Complete because the time has passed
+        assert_eq!(record.end_session(T0 + 3 * HOUR + 1, "s1", 0).state, Closing::ExpiredUnconfirmed);
+    }
+
+    /// A closing the site tries again (`disconnect_member`) is not the alarm's.
+    #[test]
+    fn the_alarm_leaves_a_rooms_closing_to_the_site() {
+        let mut record = Record::default();
+        connected(&mut record, T0, "s1", "a");
+        let fixed = record.disconnect(T0, &op(T0, 1), &room("a")).unwrap();
+        assert_eq!(fixed.state, Closing::Pending);
+        assert_eq!(record.next_alarm_ms(), None);
+        assert_eq!(record.due(T0 + HOUR), []);
+    }
+
+    /// What the record drops, and when.
+    #[test]
+    fn what_the_record_keeps() {
+        const MARKER: u64 = 400 * 24 * HOUR;
+        let mut record = Record::default();
+        assert!(record.is_empty());
+        connected(&mut record, T0, "s1", "a");
+        // A registration goes after its 30 seconds; the session stays while it can be used
+        record.prune(T0 + REGISTRATION_MS + 1, MARKER);
+        assert!(record.registrations.is_empty() && record.sessions.contains_key("s1"));
+        // An ended session stays until it could no longer be used, so that no permission is given for it
+        record.end_session(T0 + HOUR, "s1", 0);
+        record.confirmed(1);
+        record.prune(T0 + 24 * HOUR, MARKER);
+        assert_eq!(record.register(T0 + 24 * HOUR, "s1", T0 - 1000, T0 + 24 * HOUR + 1, "chat"), Err(Refused::SessionEnded));
+        record.prune(T0 + 24 * HOUR + 1, MARKER);
+        assert!(record.is_empty(), "{record:?}");
+
+        // A session the record first hears of at its end is kept until the time the caller gave
+        record.end_session(T0, "unseen", T0 + HOUR);
+        record.prune(T0 + HOUR, MARKER);
+        assert_eq!(record.register(T0 + HOUR, "unseen", T0 - 1000, T0 + 2 * HOUR, "chat"), Err(Refused::SessionEnded));
+        record.prune(T0 + HOUR + 1, MARKER);
+        assert!(record.is_empty());
+
+        // The time of a revocation stays for as long as a session from before it can be shown; its operation ID
+        // goes after 24 hours
+        let id = op(T0, 1);
+        record.revoke(T0, &id, T0).unwrap();
+        record.prune(T0 + OPERATION_ID_MS, MARKER);
+        assert!(record.operations.is_empty());
+        assert_eq!(record.register(T0 + MARKER, "old", T0, T0 + MARKER + 1, "chat"), Err(Refused::SessionEnded));
+        record.prune(T0 + MARKER + 1, MARKER);
+        assert!(record.is_empty());
+
+        // A closing the alarm tries goes on past the 24 hours of its operation ID
+        connected(&mut record, T0, "long", "a");
+        record.sessions.get_mut("long").unwrap().expires_ms = T0 + 48 * HOUR;
+        let id = op(T0, 2);
+        let fixed = record.revoke(T0, &id, T0).unwrap().fixed;
+        record.prune(T0 + OPERATION_ID_MS, MARKER);
+        assert_eq!(record.revoke(T0 + OPERATION_ID_MS, &id, T0).unwrap_err(), OperationRefused::Expired);
+        assert_eq!(record.due(T0 + OPERATION_ID_MS), fixed.notices);
+        // The record is stored as JSON and read back as it was
+        let text = serde_json::to_string(&record).unwrap();
+        assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), record);
+
+        // The end of a session whose closing was given up is answered for 24 hours more, then dropped. The time
+        // from which the record holds nothing is the one at which a prune leaves nothing
+        let mut record = Record::default();
+        assert!(!record.knows("s1"));
+        connected(&mut record, T0, "s1", "a");
+        assert!(record.knows("s1"));
+        record.sessions.get_mut("s1").unwrap().expires_ms = T0 + HOUR;
+        record.end_session(T0 + 1, "s1", 0);
+        assert_eq!(record.due(T0 + HOUR), []);
+        assert_eq!(record.session_closing("s1").state, Closing::ExpiredUnconfirmed);
+        let empty_at = record.empty_at_ms(MARKER);
+        assert_eq!(empty_at, T0 + HOUR + OPERATION_ID_MS + 1);
+        record.prune(empty_at - 2, MARKER);
+        assert_eq!(record.session_closing("s1").state, Closing::ExpiredUnconfirmed);
+        record.prune(empty_at, MARKER);
+        assert!(record.is_empty(), "{record:?}");
+        // With a revocation in it, the record stays for as long as the marker of the session store
+        let mut record = Record::default();
+        record.revoke(T0, &op(T0, 3), T0).unwrap();
+        assert_eq!(record.empty_at_ms(MARKER), T0 + MARKER + 1);
+        record.prune(T0 + MARKER + 1, MARKER);
+        assert!(record.is_empty());
+    }
+}

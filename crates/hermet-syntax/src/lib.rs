@@ -1527,6 +1527,23 @@ const K: [u32; 64] = [
 /// binding of that name; a test of `hermet-build` compares the two).
 pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
 
+/// The binding the Gate and the handlers reach the rooms of the WebSocket routes through. `hermet-config` writes it
+/// under the same name for a mode whose routes are on, and for no other; a test of `hermet-build` compares the two.
+pub const WEBSOCKET_ROOM_BINDING: &str = "HERMET_WEBSOCKET_ROOM";
+
+/// The binding the Gate, the rooms and the handlers reach the record of a member's WebSocket connections through.
+/// Written by `hermet-config` as the room's is; a test of `hermet-build` compares the two.
+pub const WEBSOCKET_REGISTRY_BINDING: &str = "HERMET_WEBSOCKET_REGISTRY";
+
+/// What the names of Hermet's bindings to its two classes for WebSocket routes begin with: the site's code is given
+/// neither.
+pub const WEBSOCKET_BINDING_PREFIX: &str = "HERMET_WEBSOCKET_";
+
+/// The custom section of a built Worker's Wasm that holds the IDs of the WebSocket routes the site's code registers:
+/// one entry for each place that registers a route (`hermet::websocket_route!`), the length of the ID in one byte and
+/// then the ID. The runtime's macro writes it under this name, and `hermet build` reads it there.
+pub const WEBSOCKET_ROUTES_SECTION: &str = "hermet_websocket_routes";
+
 /// SHA-256. Used only at build time (not included in the Wasm).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [

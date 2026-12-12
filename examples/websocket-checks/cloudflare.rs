@@ -1,14 +1,21 @@
 // Cloudflare configuration of this test site (Hermet reads it from this file only): one Worker per mode, and each mode
 // says another state of the WebSocket routes. The code is the same in all four; tests/modes.py builds each and looks at
-// what the built Worker exports.
+// what the build says and what the built Worker exports. With the routes in the code, the modes "deleted" and "unsaid"
+// do not build: the test builds them without the routes too.
 use hermet_config::*;
+
+/// The sessions of the members' route (tests/members.py). Only Hermet reads and writes it
+pub const SESSIONS: Kv = Kv::binding("SESSIONS");
+/// The limit of the route /limited/ws: 3 handshakes a minute for the route
+pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");
 
 pub fn site() -> Site {
     Site::new(default).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid)
 }
 
 fn worker(name: &str) -> Worker {
-    Worker::new(name).compatibility_date("2026-11-13")
+    // The storage exists only locally: this site is never deployed
+    Worker::new(name).compatibility_date("2026-11-13").env(SESSIONS, bindings::kv().id("local-sessions")).env(BRAKE, bindings::rate_limit().namespace("1004").simple(3, 60))
 }
 
 /// The routes are on: the Worker exports Hermet's two classes
@@ -16,7 +23,7 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(worker("hermet-websocket-checks").websockets(WebSockets::Enabled)))
 }
 
-/// The routes are stopped and their data stays: the Worker still exports the two classes
+/// The routes are stopped and their data stays: the Worker still exports the two classes, and has no binding to them
 fn stopped(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(worker("hermet-websocket-checks-stopped").websockets(WebSockets::DisabledKeepData)))
 }

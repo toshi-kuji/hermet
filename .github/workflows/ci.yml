@@ -300,11 +300,29 @@ jobs:
           python3 tests/kept.py
       # The state a mode writes for the site's WebSocket routes (Worker::websockets), in the test site
       # examples/websocket-checks: tests/modes.py builds each of its four modes (on, stopped with the data kept, data
-      # deleted, nothing said) and starts hermet dev on it. The first two Workers export Hermet's two Durable Object
-      # classes; the other two export neither and are the same size. Nothing reaches Cloudflare
-      - name: WebSocket routes - what each state of a mode puts into the built Worker (tests/modes.py)
+      # deleted, nothing said) and starts hermet dev on the builds. The first two Workers export Hermet's two Durable
+      # Object classes; the other two stop at the build while the code registers a route, and without the routes they
+      # export neither class and are the same size. An ID registered at two places stops the build. Nothing reaches
+      # Cloudflare
+      - name: WebSocket routes - what each state of a mode puts into the built Worker, and the build's checks of the routes (tests/modes.py)
         working-directory: examples/websocket-checks
         run: python3 tests/modes.py
+      # The routes themselves, in the same test site: tests/rooms.py builds the mode whose routes are on and the mode
+      # whose routes are stopped, starts hermet dev on each, and connects with a WebSocket client of its own on a plain
+      # socket (it chooses each header of a handshake and each frame). The handshakes the Gate lets through and
+      # refuses, the rooms and their storage, the messages that do not fit and their Close codes, a handler's send
+      - name: WebSocket routes - the handshake, the rooms, the messages and a handler's send (tests/rooms.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/rooms.py
+      # Members on a route, in the same test site: tests/members.py logs in through the site's APIs and connects with
+      # the same client. Who a route with only_for lets in, and a limit on handshakes; what a callback reads of the
+      # member; a logout, a login that ends the earlier session, revoke_user and disconnect_member closing the
+      # connections they cover and no others, with the Close code of each; a session's expiry; the answers Complete,
+      # Pending and ExpiredUnconfirmed and the retries, with a room made to lose its notices (the test site turns on
+      # hermet's `test-faults` feature for that); a mode whose routes are stopped
+      - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/members.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind

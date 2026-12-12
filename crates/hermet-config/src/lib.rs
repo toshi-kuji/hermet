@@ -612,8 +612,9 @@ pub enum WebSockets {
     /// The routes are on. The Worker exports the two classes, and Cloudflare creates them at the first deploy.
     Enabled,
     /// The routes are stopped and what the rooms stored stays: the Worker still exports the two classes, and no new
-    /// connection and no message from a handler reaches a room. Back to [`WebSockets::Enabled`], the rooms have
-    /// their data as they left it.
+    /// connection and no message from a handler reaches a room. The Worker has no binding to the classes in this
+    /// state, so nothing in it can call a room. Back to [`WebSockets::Enabled`], the rooms have their data as they
+    /// left it.
     DisabledKeepData,
     /// The routes are gone: the next deploy **deletes the two classes with every room's data, and that cannot be
     /// undone**. The Worker no longer exports the classes. Once a deploy says the setting can be taken out, it has no
@@ -637,6 +638,11 @@ impl WebSockets {
     /// Whether the Worker exports the two classes in this state.
     pub fn exports_classes(self) -> bool {
         !matches!(self, WebSockets::DeleteData)
+    }
+    /// Whether the Worker has the bindings Hermet reaches the two classes through: only where the routes are on.
+    /// The Gate and the rooms of a Worker without them pass nothing on, which is what stops the routes.
+    pub fn binds_classes(self) -> bool {
+        matches!(self, WebSockets::Enabled)
     }
 }
 
@@ -1048,7 +1054,7 @@ impl Worker {
     ///
     /// Each mode says its own state: the manifest is the same in every mode, and a mode may stop the routes, or
     /// delete their data, while another has them on. With `Enabled` or `DisabledKeepData` the Worker exports
-    /// Hermet's two classes, which the site's `lib.rs` writes with `hermet::websocket_classes!()`.
+    /// Hermet's two classes, which the site's `lib.rs` writes with `hermet::websocket_classes!(manifest::app())`.
     pub fn websockets(mut self, state: WebSockets) -> Self {
         self.websockets = Some(state);
         self
@@ -2071,8 +2077,8 @@ impl Resolved {
                 Storage::DurableObject(o) => objects.push(obj(vec![("name", text(binding)), ("class_name", text(&o.export_name))])),
             }
         }
-        // The bindings Hermet reaches its two classes through, after the site's own
-        if self.worker.websockets.is_some_and(WebSockets::exports_classes) {
+        // The bindings Hermet reaches its two classes through, after the site's own: only where the routes are on
+        if self.worker.websockets.is_some_and(WebSockets::binds_classes) {
             objects.extend(WEBSOCKET_OBJECTS.iter().map(|(binding, class)| obj(vec![("name", text(binding)), ("class_name", text(class))])));
         }
         if !objects.is_empty() {
@@ -3124,8 +3130,8 @@ mod tests {
         let w = || Worker::new("w");
         let counter = || exports::durable_object("Counter").storage("sqlite");
         let all = |state: WebSockets| check(w().websockets(state), "2026-11-13").unwrap();
-        // On, and stopped with the data kept: the two classes with SQLite storage beside the Gate and the Renderer,
-        // and the two bindings Hermet reaches them through. The two states differ in the resolved configuration alone
+        // On, and stopped with the data kept: the two classes with SQLite storage beside the Gate and the Renderer.
+        // The two bindings Hermet reaches them through are there only where the routes are on
         for (state, word) in [(WebSockets::Enabled, "enabled"), (WebSockets::DisabledKeepData, "disabled-keep-data")] {
             let (resolved, json) = (all(state), all(state).wrangler_json());
             assert!(
@@ -3135,7 +3141,9 @@ mod tests {
                 )),
                 "{json}"
             );
-            assert!(json.contains(r#""durable_objects":{"bindings":[{"name":"HERMET_WEBSOCKET_ROOM","class_name":"HermetWebSocketRoom"},{"name":"HERMET_WEBSOCKET_REGISTRY","class_name":"HermetWebSocketRegistry"}]}"#), "{json}");
+            let bound = json.contains(r#""durable_objects":{"bindings":[{"name":"HERMET_WEBSOCKET_ROOM","class_name":"HermetWebSocketRoom"},{"name":"HERMET_WEBSOCKET_REGISTRY","class_name":"HermetWebSocketRegistry"}]}"#);
+            assert_eq!(bound, state == WebSockets::Enabled, "{json}");
+            assert_eq!(json.contains("HERMET_WEBSOCKET"), state == WebSockets::Enabled, "{json}");
             assert_eq!(resolved.websockets(), Some(state));
             assert!(resolved.to_json().ends_with(&format!(",\"websockets\":\"{word}\"}}")), "{}", resolved.to_json());
         }

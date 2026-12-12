@@ -333,6 +333,29 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
             return Ok(None);
         }
     }
+    // The WebSocket routes the site's code registers, read from the Worker's Wasm, against the mode's state for them:
+    // a mode that says nothing of them, or deletes their data, is stopped here, and so is an ID registered twice
+    let mut routes = Vec::new();
+    for (name, module) in modules.iter().filter(|(name, _)| name.ends_with(".wasm")) {
+        match target::websocket_routes_in_wasm(&module.bytes) {
+            Ok(found) => routes.extend(found),
+            Err(why) => {
+                println!("Failed: {why} ({name}). {stopped}");
+                return Ok(None);
+            }
+        }
+    }
+    let problems = target::websocket_route_problems(me, &routes);
+    if !problems.is_empty() {
+        for problem in &problems {
+            println!("error [build.websocket_route] {}: {problem}", hermet_build::CONFIG_RS);
+        }
+        println!("Failed: the WebSocket routes of the site's code and {} do not agree ({} problems). {stopped}", me.label(), problems.len());
+        return Ok(None);
+    }
+    if let Some(note) = target::websocket_routes_stopped(me, &routes) {
+        println!("{note}");
+    }
     Ok(Some(Artifacts { public, modules, main_module }))
 }
 
