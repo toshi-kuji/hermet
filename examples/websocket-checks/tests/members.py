@@ -18,7 +18,8 @@
 #  - a session store that cannot be read, at the room's real interval: who is held back in the 10 seconds a room
 #    waits after a failed read, and what waits for a room while a read does not answer (3 seconds)
 #  - a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent
-#    again does
+#    again does; and a logout whose deletion of the stored session fails: it fails for an ID the session KV does
+#    not show, and succeeds for a session it shows
 #  - a logout with an ID the session KV does not show: a handshake of that session that comes after it, or
 #    overlaps it, opens no connection; a session made by logging in again connects; and how many such ends a
 #    user's record keeps (logouts with made-up cookies)
@@ -49,8 +50,8 @@ def login(user, cookie=None, **more):
 def logout(cookie, with_state=True):
     return post("/logout", {"with": with_state}, cookie)[0]
 def logout_with(cookie, marker=None, with_state=True):
-    """A logout in which a marker fails to be written (ended-ref: the one a room reads; ended: the logout marker;
-    None: neither fails). Returns the status, the answer and the cookie the answer sets."""
+    """A logout in which a write fails (ended-ref: the marker a room reads; ended: the logout marker; delete: the
+    deletion of the stored session; None: none fails). Returns the status, the answer and the cookie the answer sets."""
     body = {"with": with_state, **({"marker_fault": marker} if marker else {})}
     head, _, text = curl("-X", "POST", B + "/logout", "-D", "-", "-H", f"Origin: {B}", "-H", "content-type: application/json", "-H", f"Cookie: {cookie}",
                          "--data-binary", json.dumps(body)).partition("\r\n\r\n")
@@ -760,6 +761,28 @@ with Dev("default") as dev:
     ok, got = hears(other, "mark", "after the logout that wrote the marker")
     closed, was = closed_with(kept, 4401)
     check("... and the room's check closes the connection at the next send (4401)", closed and ok, (was, got))
+
+    # ... the key cannot be deleted. No logout marker is written for an ID the session KV does not show, so the
+    # deletion is the one thing that ends such a session where it exists: without it the logout is not answered as done
+    m6 = login("m6")
+    forget(m6)
+    status, out, cleared = logout_with(m6, "delete")
+    check("a logout with an ID the session KV does not show, whose key cannot be deleted, fails (500, the cookie is kept)", status == 500 and cleared is None, (status, out, cleared))
+    check("... and the log says that the logout fails because the key could not be deleted", "its key could not be deleted" in dev.said() and "so the logout fails and the cookie is kept" in dev.said(), dev.said()[-1500:])
+    remember(m6)
+    check("... the session, where the session KV shows it, is still accepted: answering that it had ended would have been wrong", whoami(m6) == '"m6 (paid)"', whoami(m6))
+    status, to, cleared = logout_form(m6, "delete")
+    check("... a session the session KV shows, whose stored session cannot be deleted: the logout succeeds, because the marker ends it (303 to the top page, the cookie deleted, the session no longer accepted)",
+          status == 303 and to == "/" and cleared is not None and "Max-Age=0" in cleared and whoami(m6) == '"guest"', (status, to, cleared, whoami(m6)))
+    m7 = login("m7")
+    forget(m7)
+    status, to, cleared = logout_form(m7, "delete")
+    check("... the site's form answers a logout that fails this way with its own page: 303 to the page that says the logout could not be confirmed, and no cookie is deleted",
+          status == 303 and to == "/logout-failed" and cleared is None, (status, to, cleared))
+    status, out, cleared = logout_with(m7)
+    remember(m7)
+    check("... sent again, with the key deleted this time, the logout succeeds; and the session is not accepted where the session KV still shows it only through the record (a handshake is refused; 401)",
+          status == 200 and cleared is not None and Client("/members/late/ws", headers=[f"Cookie: {m7}"]).status == 401, (status, out, cleared))
 
     # --- A logout with an ID the session KV does not show, and a registration of that session ------------------
     # The session exists, and KV does not show it where the logout arrives (forget). Then KV shows it where a

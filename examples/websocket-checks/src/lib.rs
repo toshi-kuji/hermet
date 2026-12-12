@@ -228,8 +228,8 @@ mod gate {
     pub struct Logout {
         /// With the call that answers the state of the closing; without, the call of before
         with: bool,
-        /// A marker that fails to be written in this request (`hermet`'s feature `test-faults`): `ended-ref`, the
-        /// one a room reads, or `ended`, the logout marker
+        /// A write that fails in this request (`hermet`'s feature `test-faults`): `ended-ref`, the marker a room
+        /// reads; `ended`, the logout marker; `delete`, the deletion of the stored session
         marker_fault: Option<String>,
     }
 
