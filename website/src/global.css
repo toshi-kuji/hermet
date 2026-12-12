@@ -79,7 +79,7 @@ code { font-family: var(--font-mono); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* A demo that is paused: <x-stage> sets data-paused on itself */
-[data-paused], [data-paused] * { animation-play-state: paused !important; }
+[data-paused], [data-paused] *, [data-paused] *::before, [data-paused] *::after { animation-play-state: paused !important; }
 
 /* ---- The Hermet design system ---- */
 
@@ -190,7 +190,7 @@ code { font-family: var(--font-mono); }
 .hm-arrival__bar[data-at="90"] { width: 90%; }
 .hm-arrival--island .hm-arrival__bar { background: var(--accent); }
 
-/* IslandIllustration: shared HTML with three islands landing on it, in a loop */
+/* IslandIllustration: shared HTML with three islands landing on it once */
 .hm-island-illustration { min-width: 0; }
 .hm-island-illustration svg { display: block; width: 100%; height: auto; }
 .hm-island-illustration__sheet { fill: var(--surface); stroke: var(--divider); }
@@ -204,13 +204,13 @@ code { font-family: var(--font-mono); }
 .hm-island-illustration__slot { fill: none; stroke: var(--muted); stroke-dasharray: 5 5; }
 .hm-island-illustration__fill { fill: var(--accent); }
 .hm-island-illustration__ink { fill: var(--on-accent); opacity: .32; }
-.hm-island-illustration__island { transform-box: fill-box; animation: 4.4s infinite both; }
+.hm-island-illustration__island { transform-box: fill-box; animation: 4.4s 1 forwards; }
 .hm-island-illustration__island--first { animation-name: hm-island-land-first; }
 .hm-island-illustration__island--second { animation-name: hm-island-land-second; }
 .hm-island-illustration__island--third { animation-name: hm-island-land-third; }
-@keyframes hm-island-land-first { 0%, 6% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: cubic-bezier(.2, 1.25, .3, 1); } 14%, 90% { opacity: 1; transform: none; } 97%, 100% { opacity: 0; transform: none; } }
-@keyframes hm-island-land-second { 0%, 15% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: cubic-bezier(.2, 1.25, .3, 1); } 23%, 90% { opacity: 1; transform: none; } 97%, 100% { opacity: 0; transform: none; } }
-@keyframes hm-island-land-third { 0%, 24% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: cubic-bezier(.2, 1.25, .3, 1); } 32%, 90% { opacity: 1; transform: none; } 97%, 100% { opacity: 0; transform: none; } }
+@keyframes hm-island-land-first { 0%, 6% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: cubic-bezier(.2, 1.25, .3, 1); } 14%, 100% { opacity: 1; transform: none; } }
+@keyframes hm-island-land-second { 0%, 15% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: cubic-bezier(.2, 1.25, .3, 1); } 23%, 100% { opacity: 1; transform: none; } }
+@keyframes hm-island-land-third { 0%, 24% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: cubic-bezier(.2, 1.25, .3, 1); } 32%, 100% { opacity: 1; transform: none; } }
 
 /* Workflow: data-current marks the step */
 .hm-workflow { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-24); font-family: var(--font-sans); }
