@@ -27,6 +27,24 @@ pub const OPERATION_ID_AHEAD_MS: u64 = 60_000;
 pub const RETRY_FIRST_MS: u64 = 5_000;
 pub const RETRY_MAX_MS: u64 = 3_600_000;
 
+/// How many ends of sessions the session store did not show one record keeps at most ([`Record::end_unseen_session`]).
+///
+/// Such an end comes from a logout with a cookie whose session KV does not show at the Gate's location: a session
+/// created elsewhere a moment ago, a session that has expired, or an ID somebody made up (a logout needs no
+/// sign-in). The record cannot tell them apart, and each is kept for as long as a session can last, so their
+/// number is bounded here: what a record holds of them is 64 entries of about 100 bytes at most, whatever is sent.
+/// A member's own logouts of this kind are few (it takes a logout within the time KV needs to show a login made
+/// elsewhere).
+pub const UNSEEN_ENDS_MAX: usize = 64;
+
+/// Why the end of a session is not recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EndRefused {
+    /// The record holds [`UNSEEN_ENDS_MAX`] ends of sessions the session store did not show already, and this is
+    /// another one. Nothing was written
+    Full,
+}
+
 /// A room: the ID of its route and its name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RoomRef {
@@ -48,6 +66,21 @@ pub enum Closing {
     /// operation covers, since the sessions have expired; that the sockets are closed was not confirmed. There is
     /// nothing more to do.
     ExpiredUnconfirmed,
+    /// The end of the session is not known to have reached the record of the user's connections: the record could
+    /// not be called, or its answer did not arrive, on each of Hermet's tries within the call. **Nothing is
+    /// guaranteed to try again from here**: the record may not have the closing. It may also have it (an answer can
+    /// be lost): then the record goes on by itself, as with `Pending`. The site calls again, with the value the call
+    /// gave (`retry_session_disconnect`), until the answer is another one.
+    ///
+    /// Until the record has it, what ends a connection of the session is its room's own check against the session
+    /// store: before a room sends to a member's connection, or passes on a message from it, it reads the session's
+    /// markers if the session was last confirmed a minute ago or more, and closes the connection of a session that
+    /// has ended. That check has no fixed upper bound in time: a room reads what KV shows at its location, and KV
+    /// names no time by which a write is seen everywhere.
+    ///
+    /// Answered by `end_with_disconnect` and `retry_session_disconnect`. `revoke_user_with_disconnect` and
+    /// `disconnect_member` answer an error in this case, and are called again under the same operation ID.
+    Unrecorded,
 }
 
 /// Why a connection is closed by Hermet.
@@ -184,6 +217,11 @@ struct SessionRecord {
     ended: bool,
     /// The rooms in which a registration of this session was used: where a connection of it can be
     rooms: Vec<RoomRef>,
+    /// The record first heard of this session at an end the session store did not show a session for
+    /// ([`Record::end_unseen_session`]). `expires_ms` is then not the session's own expiry, which nobody knew, but
+    /// the latest a session can last. These are the entries [`UNSEEN_ENDS_MAX`] counts
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unseen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -280,7 +318,7 @@ impl Record {
         if expires_ms <= now_ms {
             return Err(Refused::SessionExpired);
         }
-        self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms, expires_ms, ended: false, rooms: Vec::new() });
+        self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms, expires_ms, ended: false, rooms: Vec::new(), unseen: false });
         self.last += 1;
         let deadline_ms = now_ms + REGISTRATION_MS;
         self.registrations.insert(self.last, Registration { session: session.to_string(), route: route.to_string(), deadline_ms, used: false, void: false });
@@ -318,7 +356,9 @@ impl Record {
     fn add_closing(&mut self, notice: Notice, origin: Origin, by_alarm: bool, until_ms: u64, now_ms: u64) -> Notice {
         self.last_closing += 1;
         let notice = Notice { closing: self.last_closing, ..notice };
-        self.open.push(Open { notice: notice.clone(), origin, by_alarm, until_ms, attempts: 0, next_try_ms: now_ms, expired: false });
+        // The first try is the call's own, right after the record is saved. The alarm comes 5 seconds later: it
+        // carries a notice whose call ended before carrying it, and after a failed try the time is set from there
+        self.open.push(Open { notice: notice.clone(), origin, by_alarm, until_ms, attempts: 0, next_try_ms: now_ms + RETRY_FIRST_MS, expired: false });
         notice
     }
 
@@ -342,7 +382,7 @@ impl Record {
     /// record keeps the end until then.
     pub fn end_session(&mut self, now_ms: u64, session: &str, expires_ms: u64) -> Fixed {
         let origin = Origin::Session(session.to_string());
-        let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms: 0, expires_ms, ended: false, rooms: Vec::new() });
+        let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms: 0, expires_ms, ended: false, rooms: Vec::new(), unseen: false });
         if known.ended {
             return self.fixed(&origin);
         }
@@ -359,9 +399,33 @@ impl Record {
         self.fixed(&origin)
     }
 
-    /// Whether the record has seen this session: at a registration, or at its end.
-    pub fn knows(&self, session: &str) -> bool {
-        self.sessions.contains_key(session)
+    /// The end of a session the session store did not show at the Gate's location (a logout with such a cookie).
+    /// The session may exist all the same: created elsewhere a moment ago, and shown by KV at another location,
+    /// where a handshake of it can still come. So the end is recorded like any other, and a registration that
+    /// comes after it is refused, as one that came before it is made void or closed.
+    ///
+    /// - A session the record has seen (a registration, or an earlier end): [`Record::end_session`], with the
+    ///   expiry the record has.
+    /// - A session it has not seen: a new entry, ended, kept until `until_ms`, and never for less than a session
+    ///   can last from now ([`crate::unseen_end_until_ms`]: the limit of a session's TTL, not the configured one;
+    ///   the session's own expiry is not known, and the configured TTL can change between deploys). The caller
+    ///   gives that time; the record does not rely on it, because a Gate of before 2026-12-12 gives now plus the
+    ///   configured TTL, and such a Gate can run beside this record while a deploy is under way. There is no room
+    ///   to tell: no registration of it was used.
+    /// - [`EndRefused::Full`] when that entry would be one more than [`UNSEEN_ENDS_MAX`]. Nothing is changed: the
+    ///   caller must not answer that the session has ended.
+    pub fn end_unseen_session(&mut self, now_ms: u64, session: &str, until_ms: u64) -> Result<Fixed, EndRefused> {
+        if self.sessions.contains_key(session) {
+            return Ok(self.end_session(now_ms, session, until_ms));
+        }
+        // What a prune would drop does not count (the record is pruned when it is saved, not when it is read)
+        if self.sessions.values().filter(|s| s.unseen && now_ms <= s.expires_ms).count() >= UNSEEN_ENDS_MAX {
+            return Err(EndRefused::Full);
+        }
+        // Not for less than a session can last, whatever the caller gave
+        let until_ms = until_ms.max(crate::unseen_end_until_ms(now_ms));
+        self.sessions.insert(session.to_string(), SessionRecord { created_ms: 0, expires_ms: until_ms, ended: true, rooms: Vec::new(), unseen: true });
+        Ok(self.fixed(&Origin::Session(session.to_string())))
     }
 
     /// The state of the closing of an operation (`revoke_user`, `disconnect_member`), read after its notices were
@@ -446,11 +510,21 @@ impl Record {
         self.open.retain(|o| o.notice.closing != closing);
     }
 
+    /// How often a closing's notice has been tried without a confirmation. `None`: the closing is confirmed, or was
+    /// never there.
+    pub fn attempts(&self, closing: u64) -> Option<u32> {
+        self.open.iter().find(|o| o.notice.closing == closing).map(|o| o.attempts)
+    }
+
     /// A notice did not reach its room, or the room did not confirm. The record's alarm tries again after 5 seconds,
     /// then after twice as long each time, up to once an hour; `variation` (0 to 1) moves each interval by up to a
     /// tenth either way.
-    pub fn not_confirmed(&mut self, closing: u64, now_ms: u64, variation: f64) {
-        if let Some(open) = self.open.iter_mut().find(|o| o.notice.closing == closing) {
+    ///
+    /// `seen`: what [`Record::attempts`] answered when this try began. A try counts once: when two carry the same
+    /// notice side by side (a call of the site's and the alarm) and both fail, the second finds the count moved
+    /// and changes nothing, so the next interval is not doubled twice.
+    pub fn not_confirmed(&mut self, closing: u64, seen: u32, now_ms: u64, variation: f64) {
+        if let Some(open) = self.open.iter_mut().find(|o| o.notice.closing == closing && o.attempts == seen) {
             let interval = RETRY_FIRST_MS.saturating_mul(1u64 << open.attempts.min(20)).min(RETRY_MAX_MS);
             open.attempts += 1;
             open.next_try_ms = now_ms + (interval as f64 * (0.9 + 0.2 * variation.clamp(0.0, 1.0))) as u64;
@@ -790,13 +864,20 @@ mod tests {
         record.use_registration(T0, registered.number, &room("a")).unwrap();
         let fixed = record.end_session(T0, "s1", 0);
         let closing = fixed.notices[0].closing;
-        // The first try is now; then 5 seconds, then twice as long each time, up to an hour
-        assert_eq!(record.next_alarm_ms(), Some(T0));
+        // The first try is the call's own, at once, and not the alarm's: the alarm is set for 5 seconds later, for a
+        // call that ended before it carried the notice
+        assert_eq!(record.next_alarm_ms(), Some(T0 + RETRY_FIRST_MS));
+        assert_eq!(record.due(T0), []);
+        // Then 5 seconds after a failed try, then twice as long each time, up to an hour
         let mut now = T0;
         let mut waits = Vec::new();
-        for _ in 0..12 {
-            assert_eq!(record.due(now).len(), 1);
-            record.not_confirmed(closing, now, 0.5);
+        for tried in 0..12 {
+            assert_eq!(record.due(now).len(), usize::from(tried > 0));
+            assert_eq!(record.attempts(closing), Some(tried));
+            record.not_confirmed(closing, tried, now, 0.5);
+            // The same try failing a second time (two carried the notice side by side) is counted once
+            record.not_confirmed(closing, tried, now + 1, 0.5);
+            assert_eq!(record.attempts(closing), Some(tried + 1));
             let next = record.next_alarm_ms().unwrap();
             waits.push(next - now);
             if next >= T0 + 3 * HOUR {
@@ -808,7 +889,7 @@ mod tests {
         assert_eq!(waits[..11], [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000, 640_000, 1_280_000, 2_560_000, RETRY_MAX_MS]);
         // The variation: a tenth either way
         let mut varied = record.clone();
-        varied.not_confirmed(closing, now, 0.0);
+        varied.not_confirmed(closing, varied.attempts(closing).unwrap(), now, 0.0);
         assert_eq!(varied.next_alarm_ms().unwrap().min(T0 + 3 * HOUR), (now + RETRY_MAX_MS * 9 / 10).min(T0 + 3 * HOUR));
         // The session's expiry comes without the room's confirmation: nothing is tried any more
         assert_eq!(record.session_closing("s1").state, Closing::Pending);
@@ -880,9 +961,7 @@ mod tests {
         // The end of a session whose closing was given up is answered for 24 hours more, then dropped. The time
         // from which the record holds nothing is the one at which a prune leaves nothing
         let mut record = Record::default();
-        assert!(!record.knows("s1"));
         connected(&mut record, T0, "s1", "a");
-        assert!(record.knows("s1"));
         record.sessions.get_mut("s1").unwrap().expires_ms = T0 + HOUR;
         record.end_session(T0 + 1, "s1", 0);
         assert_eq!(record.due(T0 + HOUR), []);
@@ -899,5 +978,100 @@ mod tests {
         assert_eq!(record.empty_at_ms(MARKER), T0 + MARKER + 1);
         record.prune(T0 + MARKER + 1, MARKER);
         assert!(record.is_empty());
+    }
+
+    /// The end of a session the session store did not show: its order with a registration, a session made by
+    /// logging in again, how long it is kept, and how many are kept.
+    #[test]
+    fn the_end_of_a_session_the_store_did_not_show() {
+        // As long as a session can last, which is also how long the session store keeps a marker
+        const LIMIT: u64 = 400 * 24 * HOUR;
+        const MARKER: u64 = LIMIT;
+        let notice_of = |fixed: &Fixed| fixed.notices.iter().map(|n| (n.room.room.clone(), n.sessions.clone())).collect::<Vec<_>>();
+
+        // The end first, the registration after it: refused, for as long as the end is kept
+        let mut record = Record::default();
+        let fixed = record.end_unseen_session(T0, "gone", T0 + LIMIT).unwrap();
+        assert_eq!((fixed.state, fixed.notices.len()), (Closing::Complete, 0));
+        assert_eq!(record.register(T0 + 1, "gone", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+        record.prune(T0 + LIMIT, MARKER);
+        assert_eq!(record.register(T0 + LIMIT, "gone", T0 - 1000, T0 + LIMIT + HOUR, "chat"), Err(Refused::SessionEnded));
+        // ... and a session made by logging in again is another session: it connects
+        let again = record.register(T0 + 2, "new", T0 + 1, T0 + HOUR, "chat").unwrap();
+        assert_eq!(record.use_registration(T0 + 3, again.number, &room("a")), Ok(()));
+        assert_eq!(record.session_closing("new").state, Closing::Complete);
+
+        // The registration first, the end before the room asks: the registration is void, and no later one is given
+        let mut record = Record::default();
+        let registered = record.register(T0, "s", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        assert_eq!(record.end_unseen_session(T0 + 1, "s", T0 + LIMIT).unwrap().state, Closing::Complete);
+        assert_eq!(record.use_registration(T0 + 2, registered.number, &room("a")), Err(Refused::SessionEnded));
+        assert_eq!(record.register(T0 + 3, "s", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+
+        // The registration used, then the end: the room is told, as at the end of a session the store showed. The
+        // record keeps the expiry it had, and the entry is not one of those the cap counts
+        let mut record = Record::default();
+        connected(&mut record, T0, "s", "a");
+        let fixed = record.end_unseen_session(T0 + 1, "s", T0 + LIMIT).unwrap();
+        assert_eq!(fixed.state, Closing::Pending);
+        assert_eq!(notice_of(&fixed), [("a".to_string(), Some(vec!["s".to_string()]))]);
+        assert_eq!((record.sessions["s"].expires_ms, record.sessions["s"].unseen), (T0 + 24 * HOUR, false));
+        // Said again, it fixes nothing new
+        let before = record.clone();
+        assert_eq!(record.end_unseen_session(T0 + 2, "s", T0 + LIMIT).unwrap(), fixed);
+        assert_eq!(record, before);
+
+        // Kept until the time given, then dropped, and the record with it
+        let mut record = Record::default();
+        record.end_unseen_session(T0, "gone", T0 + LIMIT).unwrap();
+        assert_eq!(record.empty_at_ms(MARKER), T0 + LIMIT + 1);
+        record.prune(T0 + LIMIT, MARKER);
+        assert!(!record.is_empty());
+        record.prune(T0 + LIMIT + 1, MARKER);
+        assert!(record.is_empty());
+        // Never for less than a session can last, whatever time is given: a Gate of before 2026-12-12 gives now plus
+        // the configured TTL (a day here), and a session created under a longer TTL would outlast that
+        assert_eq!(crate::unseen_end_until_ms(T0), T0 + LIMIT);
+        record.end_unseen_session(T0, "short", T0 + 24 * HOUR).unwrap();
+        assert_eq!(record.sessions["short"].expires_ms, T0 + LIMIT);
+        record.prune(T0 + LIMIT, MARKER);
+        assert_eq!(record.register(T0 + LIMIT, "short", T0 - 1000, T0 + LIMIT + HOUR, "chat"), Err(Refused::SessionEnded));
+        record.end_unseen_session(T0, "none", 0).unwrap();
+        assert_eq!(record.sessions["none"].expires_ms, T0 + LIMIT);
+        // A later time is kept as given
+        record.end_unseen_session(T0, "long", T0 + LIMIT + HOUR).unwrap();
+        assert_eq!(record.sessions["long"].expires_ms, T0 + LIMIT + HOUR);
+
+        // At most UNSEEN_ENDS_MAX of them. One more is refused and changes nothing
+        let mut record = Record::default();
+        for n in 0..UNSEEN_ENDS_MAX {
+            record.end_unseen_session(T0, &format!("{n:022}"), T0 + LIMIT).unwrap();
+        }
+        let full = record.clone();
+        assert_eq!(record.end_unseen_session(T0, "one-more", T0 + LIMIT), Err(EndRefused::Full));
+        assert_eq!(record, full);
+        // What the record holds then: under 8 KB as stored, and read back as it was
+        let text = serde_json::to_string(&record).unwrap();
+        assert!(text.len() < 8 * 1024, "{}", text.len());
+        assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), record);
+        // One of them said again is answered, and is not a new entry
+        assert_eq!(record.end_unseen_session(T0 + 1, &format!("{:022}", 0), T0 + LIMIT).unwrap().state, Closing::Complete);
+        assert_eq!(record, full);
+        // The cap is on these entries alone. A session the record has seen is ended, through the same call
+        connected(&mut record, T0, "seen", "a");
+        assert_eq!(record.end_unseen_session(T0 + 1, "seen", T0 + LIMIT).unwrap().state, Closing::Pending);
+        // ... the end of a session the store showed is recorded
+        record.end_session(T0 + 1, "shown", T0 + HOUR);
+        assert_eq!(record.register(T0 + 2, "shown", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
+        // ... and the user's other sessions connect
+        let other = record.register(T0 + 2, "other", T0 + 1, T0 + HOUR, "chat").unwrap();
+        assert_eq!(record.use_registration(T0 + 3, other.number, &room("b")), Ok(()));
+        assert_eq!(record.end_unseen_session(T0 + 4, "one-more", T0 + LIMIT), Err(EndRefused::Full));
+        // Once the kept ones are past their time, there is room again
+        assert!(record.end_unseen_session(T0 + LIMIT + 1, "later", T0 + 2 * LIMIT).is_ok());
+
+        // A record stored before an entry said whether it was of this kind is read, as not of this kind
+        let old = r#"{"last":0,"revoked_at_ms":null,"sessions":{"s":{"created_ms":0,"expires_ms":1800000003600000,"ended":true,"rooms":[]}},"registrations":{},"operations":{},"open":[],"last_closing":0}"#;
+        assert!(!serde_json::from_str::<Record>(old).unwrap().sessions["s"].unseen);
     }
 }

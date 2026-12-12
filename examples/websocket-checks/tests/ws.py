@@ -18,11 +18,12 @@ def curl(*args):
 
 class Dev:
     """One run of hermet dev on the build in place: started for a mode, stopped when the block ends."""
-    def __init__(self, mode):
-        self.mode = mode
+    def __init__(self, mode, fresh=True):
+        # fresh=False: on the local storage that is in place for the mode (`.hermet/dev/<mode>/state`)
+        self.mode, self.fresh = mode, fresh
     def __enter__(self):
         self.log = tempfile.NamedTemporaryFile(mode="w+", suffix=".log")
-        self.process = subprocess.Popen([HERMET, "dev", "--no-build", "--no-watch", "--fresh", "--mode", self.mode, "--port", str(PORT)], cwd=SITE, stdout=self.log, stderr=subprocess.STDOUT)
+        self.process = subprocess.Popen([HERMET, "dev", "--no-build", "--no-watch", *(["--fresh"] if self.fresh else []), "--mode", self.mode, "--port", str(PORT)], cwd=SITE, stdout=self.log, stderr=subprocess.STDOUT)
         end = time.time() + 180
         while time.time() < end and self.process.poll() is None:
             if re.search(r"(?m)^Ready", self.said()) and curl("-o", "/dev/null", "-w", "%{http_code}", B + "/classes") == "200":
@@ -47,8 +48,13 @@ class Dev:
             self.process.wait(timeout=60)
         self.log.close()
 
-def build(mode):
-    run = subprocess.run([HERMET, "build", "--mode", mode], cwd=SITE, capture_output=True)
+def build(mode, shape=None):
+    """One hermet build of the mode. `shape`: the code in another shape (WEBSOCKET_CHECKS; src/lib.rs has the words)."""
+    env = dict(os.environ)
+    env.pop("WEBSOCKET_CHECKS", None)
+    if shape:
+        env["WEBSOCKET_CHECKS"] = shape
+    run = subprocess.run([HERMET, "build", "--mode", mode], cwd=SITE, capture_output=True, env=env)
     if run.returncode != 0:
         print(f"hermet build --mode {mode} failed:\n" + (run.stdout + run.stderr).decode("utf-8")[-3000:])
         sys.exit(1)

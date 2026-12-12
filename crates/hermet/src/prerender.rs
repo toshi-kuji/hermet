@@ -132,6 +132,7 @@ pub fn built_modules(generated: &crate::Generated, modules: &[(&str, &str)]) -> 
         page_scripts: generated.page_scripts,
         files: files.leak(),
         html_key: generated.html_key,
+        websocket_classes: generated.websocket_classes,
     })))
 }
 
@@ -424,7 +425,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("hermet-write-prerendered-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
-        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "" };
+        let generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
         write_prerendered(&out, &generated, "/guide/a/", &Doc("<!doctype html><html><head></head><body><p>a</p>\n</body>\n</html>\n")).unwrap();
         write_prerendered(&out, &generated, "/about", &Doc("<!doctype html><html><head></head><body>b</body></html>")).unwrap();
         // Cut everything after the last </body> and append the closing tags the Gate streams (same as rendered in the Worker)
@@ -443,7 +444,7 @@ mod tests {
         // Under static generation (Issue #75): the list of the scripts that are for certain elements goes to the file it
         // named, for the step after the assembly, and the page is written whole
         static SCRIPTS: [crate::ElementScript<'static>; 1] = [crate::ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" }];
-        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS, files: &[], html_key: "" };
+        let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS, files: &[], html_key: "", websocket_classes: None };
         let list = out.join("page-scripts");
         write_html_with(&out, &with_scripts, "/listed", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n");
@@ -460,7 +461,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
         const HEAD: &str = "<script type=\"module\" src=\"/assets/search.0123456789abcdef.js\" integrity=\"sha256-S\"></script>";
-        let generated = crate::Generated { head: HEAD, csp: "default-src 'none'; script-src 'sha256-S'; trusted-types 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[("/assets/search.0123456789abcdef.js", "search()")], html_key: "" };
+        let generated = crate::Generated { head: HEAD, csp: "default-src 'none'; script-src 'sha256-S'; trusted-types 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[("/assets/search.0123456789abcdef.js", "search()")], html_key: "", websocket_classes: None };
         let index = "export const pages = [\"a\"];";
         let with = built_modules(&generated, &[("search-index", index)]).unwrap();
         let (path, integrity) = hermet_syntax::module_asset("search-index", index);
@@ -505,7 +506,7 @@ mod tests {
         }
     }
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "" };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
 
     fn out_dir(name: &str) -> std::path::PathBuf {
         let out = std::env::temp_dir().join(format!("hermet-manifest-prerender-{name}-{}", std::process::id()));
@@ -552,7 +553,7 @@ mod tests {
         }
     }
 
-    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "" };
+    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
 
     /// .prerender_each_dated(paths): a URL with .modified(date) has <lastmod> in sitemap.xml, one without has none, as
     /// the URLs of .prerender() and .prerender_each(paths). A date in another form stops the generation, also where
