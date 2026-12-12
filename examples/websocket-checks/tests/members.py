@@ -273,6 +273,15 @@ with Dev("default") as dev:
     check("a guest on a route for everyone has no user", g.status == 101 and hello.get("user") is None and hello.get("member") is None, hello)
     p, hello = member("a", u1, route="rooms")
     check("a visitor who is signed in connects to a route for everyone as that user", p.status == 101 and hello.get("user") == "u1" and hello.get("member") == "paid", hello)
+    # A room still running the query-only protocol refuses the new upgrade during rollout.
+    rollout = login("rollout")
+    fault("rollout", "query-only-room")
+    old, _ = member("rollout", rollout)
+    check("an older room's internal 400 gives the browser 503 without a query fallback", old.status == 503, old.head)
+    fault("rollout", "")
+    fresh, greeting = member("rollout", rollout)
+    check("a fresh handshake succeeds once the room upgrades", fresh.status == 101 and greeting.get("user") == "rollout", greeting)
+    fresh.close()
     codes = [Client("/limited/ws").status for _ in range(5)]
     check("limit: the handshakes over the route's limit are answered 429", codes[:3] == [101, 101, 101] and codes[3:] == [429, 429], codes)
 

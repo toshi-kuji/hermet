@@ -47,7 +47,8 @@ pub(crate) const ROOM_ORIGIN: &str = "https://room.internal";
 
 // Only the Gate sets this header on the internal upgrade request. Form encoding keeps the JSON
 // ASCII even for a Unicode user ID or route value, without changing what the socket stores.
-const CONNECTION_HEADER: &str = "x-hermet-connection";
+// workerd redacts token headers in Tail Worker traces. Encoding alone offers no privacy.
+const CONNECTION_HEADER: &str = "x-hermet-connection-token";
 
 fn encode_connection(kept: &str) -> String {
     url::form_urlencoded::Serializer::new(String::new()).append_pair("kept", kept).finish()
@@ -1182,6 +1183,12 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
             console_warn!("WebSocket handshake at {path} refused by the room: the connection's permission is no longer good; 403");
             runtime::plain(403, "Forbidden")
         }
+        // Only the Gate builds /connect. A pre-header room rejects this upgrade with 400.
+        // The browser can try a fresh handshake after rollout. Never resend metadata in the URL.
+        _ if status == 400 => {
+            console_warn!("WebSocket handshake at {path}: the room rejected the internal upgrade (400), possibly during a deploy; 503");
+            runtime::plain(503, "Service Unavailable")
+        }
         _ if status == 503 => {
             console_warn!("WebSocket handshake at {path} refused: the room's object does not have the route {:?} on, or could not ask the record of the user's connections; 503", entry.id);
             runtime::plain(503, "Service Unavailable")
@@ -1660,11 +1667,17 @@ impl WebSocketRoomObject {
         };
         match (req.method(), url.path()) {
             (Method::Get, "/connect") => {
-                let Some(kept) = decode_connection(req.headers().get(CONNECTION_HEADER)?.as_deref(), &url) else {
+                #[cfg(feature = "test-faults")]
+                if self.test_fault().await == "query-only-room" && url.query().is_none() {
+                    // The pre-release room understood only the query string.
                     return Response::error("Bad Request", 400);
+                }
+                // Distinguish a malformed payload in this protocol from a pre-header room's 400.
+                let Some(kept) = decode_connection(req.headers().get(CONNECTION_HEADER)?.as_deref(), &url) else {
+                    return Response::error("Invalid connection metadata", 422);
                 };
                 let Ok(read) = serde_json::from_str::<Kept>(&kept) else {
-                    return Response::error("Bad Request", 400);
+                    return Response::error("Invalid connection metadata", 422);
                 };
                 if let Some(member) = &read.member {
                     if let Some(refused) = self.refuse_member(&room, member).await? {
