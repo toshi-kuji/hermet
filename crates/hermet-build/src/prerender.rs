@@ -592,6 +592,8 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
     let mut unfolded: Vec<String> = Vec::new();
     let mut one_version: Option<String> = None;
+    // /sw.js as it is published when the stored pages share one version: written with the publication, below, not into `out`
+    let mut one_version_script: Option<String> = None;
     let over = |staged: &str| parse_headers(&join(&current_headers, staged)).len() > hermet_syntax::prerender::HEADERS_MAX_RULES;
     if fold && over(&staged_headers) {
         let all: Vec<String> = files.iter().chain(public_files.iter()).filter(|r| *r != "_headers" && *r != "_redirects").cloned().collect();
@@ -601,11 +603,12 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
         // two of them are folded. The stored pages get one version between them, and the rules are folded again from
         // there (Issue #280). Only here: under the limit, and where folding the other pages' rules is enough, each
         // stored page keeps its own version, and a browser fetches only the pages that changed
-        let shared = if over(&folded) { crate::service_worker::share_one_version(out, &staged_headers).map_err(|e| vec![Failure::new(Step::Check, e)])? } else { None };
+        let shared = if over(&folded) { crate::service_worker::share_one_version(out, &staged_headers) } else { None };
         match shared {
             Some(shared) => {
                 (staged_headers, unfolded) = hermet_syntax::prerender::fold_page_rules_why(&current_headers, &shared.headers, &all, &redirects);
                 one_version = Some(shared.line());
+                one_version_script = Some(shared.script);
             }
             None => (staged_headers, unfolded) = (folded, why),
         }
@@ -676,7 +679,14 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
         }
         let to = next.join(rel);
         fs::create_dir_all(to.parent().unwrap()).map_err(fail)?;
-        fs::copy(out.join(rel), &to).map_err(fail)?;
+        match one_version_script.as_deref().filter(|_| rel == crate::service_worker::SCRIPT_FILE) {
+            // The checks passed: /sw.js goes out with the one version, beside the _headers that carries it. `out` keeps
+            // the file as service_worker::apply wrote it, so the same output can be published again
+            Some(script) => fs::write(&to, script).map_err(fail)?,
+            None => {
+                fs::copy(out.join(rel), &to).map_err(fail)?;
+            }
+        }
     }
     fs::write(next.join("_headers"), &combined).map_err(fail)?;
     fs::rename(public, &old).map_err(fail)?;
@@ -1696,9 +1706,22 @@ mod tests {
         }
         write(&out.join("_headers"), &rules);
         crate::service_worker::apply(&out, &public, &crate::target::ServiceWorker::Scope("/".to_string())).unwrap();
+        // A publication that stops on a check leaves the output as apply wrote it: /sw.js there still has a version for
+        // each page, as its _headers has, so the same output is published once the cause is gone (written into the output
+        // before the checks, /sw.js had the one version and _headers had not, and the second run folded nothing)
+        let (applied_js, applied_headers) = (fs::read_to_string(out.join("sw.js")).unwrap(), fs::read_to_string(out.join("_headers")).unwrap());
+        write(&public.join("docs/0/index.html"), "in the way");
+        let problems = reflect_with(&out, &public, true).unwrap_err();
+        assert!(problems.iter().any(|f| f.message == "docs/0/index.html already exists in .hermet/public (a file written by hermet-build cannot be overwritten)"), "{problems:?}");
+        assert_eq!((fs::read_to_string(out.join("sw.js")).unwrap(), fs::read_to_string(out.join("_headers")).unwrap()), (applied_js.clone(), applied_headers));
+        assert!(!public.join("sw.js").exists(), "nothing is published");
+        fs::remove_file(public.join("docs/0/index.html")).unwrap();
         assert_eq!(reflect_with(&out, &public, true).unwrap().rule_urls, ["/sw.js", "/docs/:p/"]);
         let (_, pages) = sw_versions(&fs::read_to_string(public.join("sw.js")).unwrap());
         assert_eq!((pages.len(), distinct(&pages)), (120, 1));
+        // Published with the one version; the output itself is still as apply wrote it
+        assert_eq!(fs::read_to_string(out.join("sw.js")).unwrap(), applied_js);
+        assert_eq!(distinct(&sw_versions(&applied_js).1), 120);
         // A /sw.js of the site's own (no Service Worker declared) is not read as Hermet's and not written to
         let d = tmp("sw-own");
         let (out, public) = (d.join("out"), d.join("public"));
