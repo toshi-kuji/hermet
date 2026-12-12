@@ -137,10 +137,18 @@ pub fn login_mac(secret: &str, request_key: &str, kind: &str, answer: &str) -> S
 }
 
 /// The code of one login request, given to the site's function that writes the email.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `{:?}` does not print the digits, so a debug line in a log does not hold a code. [`LoginCode::digits`] gives them.
+#[derive(Clone, PartialEq, Eq)]
 pub struct LoginCode {
     digits: String,
     minutes: u32,
+}
+
+impl std::fmt::Debug for LoginCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginCode").field("digits", &crate::http::NOT_SHOWN).field("minutes", &self.minutes).finish()
+    }
 }
 
 impl LoginCode {
@@ -161,10 +169,19 @@ impl LoginCode {
 
 /// The email that carries a code: its subject and its text (plain text). The sender and the recipient are not the
 /// function's to choose: the sender is the site's, the recipient the address that was typed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `{:?}` prints neither the subject nor the text: the code is in the text, and a site can write it in the subject
+/// as well. The fields are public and hold both.
+#[derive(Clone, PartialEq, Eq)]
 pub struct LoginMessage {
     pub subject: String,
     pub text: String,
+}
+
+impl std::fmt::Debug for LoginMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginMessage").field("subject", &crate::http::NOT_SHOWN).field("text", &crate::http::NOT_SHOWN).finish()
+    }
 }
 
 impl LoginMessage {
@@ -241,6 +258,20 @@ mod tests {
         assert_ne!(mac, login_mac("secret", &key, LOGIN_KIND_CODE, "123457"));
         assert_ne!(mac, login_mac("secret", &login_request_key("BAAAAAAAAAAAAAAAAAAAAA"), LOGIN_KIND_CODE, "123456"));
         assert_ne!(mac, login_mac("secret", &key, "link", "123456"));
+    }
+
+    #[test]
+    fn debug_prints_neither_the_code_nor_the_email() {
+        let code = LoginCode::new("482913".to_string(), 10);
+        let shown = format!("{code:?} {:#?}", code);
+        assert!(!shown.contains("482913"), "{shown}");
+        assert!(shown.contains("minutes: 10"), "{shown}");
+        let message = LoginMessage::new("Your code is 482913", "Your code:\n\n482913\n");
+        let shown = format!("{message:?} {:#?} {:?}", message, Some(&message));
+        assert!(!shown.contains("482913") && !shown.contains("Your code"), "{shown}");
+        // What the site's function and Hermet read is unchanged
+        assert_eq!(code.digits(), "482913");
+        assert_eq!(message.subject, "Your code is 482913");
     }
 
     #[test]
