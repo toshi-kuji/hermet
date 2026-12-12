@@ -1365,7 +1365,28 @@ fn secret_put_failure_does_not_show_the_value() {
     // "Blocking waiting for file lock" comes and goes with the other tests that run at the same moment)
     let said = |stderr: &str| -> String {
         let progress = ["Blocking", "Updating", "Locking", "Adding", "Downloading", "Downloaded", "Compiling", "Finished", "Running"];
-        stderr.lines().filter(|line| !(line.starts_with(' ') && progress.iter().any(|word| line.trim_start().starts_with(word)))).map(|line| format!("{line}\n")).collect()
+        // cargo colours the first word where CARGO_TERM_COLOR says so (CI does): the line is read without the escapes
+        let plain = |line: &str| -> String {
+            let mut out = String::new();
+            let mut chars = line.chars();
+            while let Some(c) = chars.next() {
+                if c == '\u{1b}' {
+                    for d in chars.by_ref() {
+                        if d == 'm' {
+                            break;
+                        }
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        let is_progress = |line: &str| {
+            let line = plain(line);
+            line.starts_with(' ') && progress.iter().any(|word| line.trim_start().starts_with(word))
+        };
+        stderr.lines().filter(|line| !is_progress(line)).map(|line| format!("{line}\n")).collect()
     };
     const NOT_SHOWN: &str = "  the API's message is not shown by this command, because a message can repeat the value that was sent\n";
 
