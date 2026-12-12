@@ -56,8 +56,8 @@ pub struct RoomRef {
 /// `disconnect_member` answer with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Closing {
-    /// Every room has confirmed that it closed the connections the operation covers, and that it refuses one that
-    /// is still being accepted. Nothing is sent to them, and none is open.
+    /// Every room has stopped sending to and accepting messages from the covered connections
+    /// and refuses covered handshakes in progress. A socket may still be awaiting a close reply.
     Complete,
     /// The operation is fixed and saved, and a room's confirmation is still missing. A connection that was given
     /// permission before can still be sent to until its room confirms. No new permission is given meanwhile.
