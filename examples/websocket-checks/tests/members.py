@@ -19,11 +19,14 @@
 #    waits after a failed read, and what waits for a room while a read does not answer (3 seconds)
 #  - a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent
 #    again does
+#  - a logout with an ID the session KV does not show: a handshake of that session that comes after it, or
+#    overlaps it, opens no connection; a session made by logging in again connects; and how many such ends a
+#    user's record keeps (logouts with made-up cookies)
 #  - a mode whose routes are stopped: no connection is accepted, and the end of a session still reaches the record
 #    and the rooms (the stopped mode is started on the storage the default mode left), also on a build whose
 #    manifest registers no route any more
 # The room's faults and the sessions that expire in seconds come from hermet's feature test-faults (Cargo.toml).
-import json, os, re, shutil, threading, time, urllib.parse
+import json, os, random, re, shutil, threading, time, urllib.parse
 from ws import *
 
 def post(path, body, cookie=None):
@@ -59,6 +62,13 @@ def forget(cookie):
     """Deletes the stored session of a cookie and nothing else: the session KV no longer shows it, as it does not
     show a session created elsewhere a moment ago."""
     return post("/forget", {}, cookie)[0]
+def remember(cookie):
+    """Puts back the stored session forget took out, whatever happened to its key since: what a location shows
+    that has not seen a logout's deletion yet."""
+    return post("/remember", {}, cookie)[0]
+def made_up(cookie):
+    """A cookie of the right form under the same user tag, with a session ID nobody was given."""
+    return cookie.rsplit(".", 1)[0] + "." + "".join(random.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") for _ in range(22))
 def retry(value):
     return post("/retry", {"value": value})[0]
 def revoke(user, with_state=True, operation=None):
@@ -740,6 +750,72 @@ with Dev("default") as dev:
     ok, got = hears(other, "mark", "after the logout that wrote the marker")
     closed, was = closed_with(kept, 4401)
     check("... and the room's check closes the connection at the next send (4401)", closed and ok, (was, got))
+
+    # --- A logout with an ID the session KV does not show, and a registration of that session ------------------
+    # The session exists, and KV does not show it where the logout arrives (forget). Then KV shows it where a
+    # handshake arrives (remember): a location that has not seen the logout's deletion yet
+    n1 = login("n1")
+    forget(n1)
+    status, out, cleared = logout_with(n1)
+    check("a logout with an ID the session KV does not show, of a session that never connected: it succeeds (Complete), and the record has the end",
+          status == 200 and isinstance(out, dict) and out.get("closing") == "complete" and cleared is not None, (status, out, cleared))
+    remember(n1)
+    c = Client("/members/late/ws", headers=[f"Cookie: {n1}"])
+    check("... a handshake of that session that comes after the logout, where KV still shows the session, opens no connection: the Gate accepts the session, and the record refuses the registration; 401",
+          whoami(n1) == '"n1 (paid)"' and c.status == 401, (whoami(n1), c.status, c.head))
+    again, hello = member("late", login("n1"))
+    ok, got = hears(again, "late", "after logging in again")
+    check("... and a session the member makes by logging in again connects and receives", again.status == 101 and ok, (again.status, hello, got))
+
+    # ... the handshake and the logout overlap: the registration is made, and the logout comes before the room asks
+    n2 = login("n2")
+    c = Later("slow-2500-n", n2)
+    time.sleep(1.0)
+    forget(n2)
+    status, out, cleared = logout_with(n2)
+    remember(n2)
+    check("overlap, a logout with an ID the session KV does not show between the registration and the room's question: Complete, and the room's question is refused (no connection opens; 401)",
+          status == 200 and isinstance(out, dict) and out.get("closing") == "complete" and c.status() == 401, (status, out, c.client and c.client.head))
+    # ... and while the room is accepting
+    fault("slow-room", "slow-accept:2500")
+    n2 = login("n2")
+    c = Later("slow-room", n2)
+    time.sleep(1.2)
+    forget(n2)
+    status, out, cleared = logout_with(n2)
+    remember(n2)
+    check("overlap, the same while the room is accepting: Complete, and the connection is not accepted; 401",
+          status == 200 and isinstance(out, dict) and out.get("closing") == "complete" and c.status() == 401, (status, out, c.client and c.client.head))
+    fault("slow-room", "")
+    c = Client("/members/late/ws", headers=[f"Cookie: {n2}"])
+    check("... and no later handshake of that session opens a connection either; 401", c.status == 401, (c.status, c.head))
+
+    # Anyone can send a logout with a cookie of the right form: a user's record keeps 64 such ends, and no more
+    n3 = login("n3")
+    keeps, _ = member("late", n3)
+    lines_for(again, 1.0)
+    answers = [logout_with(made_up(n3))[0] for _ in range(64)]
+    check("64 logouts with made-up session IDs under a user's tag are answered 200", answers == [200] * 64, answers)
+    status, out, cleared = logout_with(made_up(n3))
+    check("the 65th is answered 429: the record keeps no more, and nothing was written for it", status == 429 and cleared is None, (status, out, cleared))
+    check("... the log says why, as a warning", "keeps no more" in dev.said(), dev.said()[-1500:])
+    ok, got = hears(keeps, "late", "the record is full of made-up ends")
+    fresh, hello = member("late", n3)
+    check("... the user's own session is untouched: its connection receives, and a new handshake of it is accepted", ok and fresh.status == 101 and whoami(n3) == '"n3 (paid)"', (got, fresh.status, whoami(n3)))
+    n3b = login("n3")
+    forget(n3b)
+    status, out, cleared = logout_with(n3b)
+    check("... a logout of the user's with an ID the session KV does not show is answered 429 then, and the cookie is kept (the end is not recorded, so it is not answered as ended)",
+          status == 429 and cleared is None, (status, out, cleared))
+    remember(n3b)
+    status, out, cleared = logout_with(n3b)
+    check("... sent again once the session KV shows the session, the logout succeeds: the end of a session KV shows is always recorded",
+          status == 200 and cleared is not None and whoami(n3b) == '"guest"', (status, out, cleared, whoami(n3b)))
+    lines_for(keeps, 1.0)
+    status, out, cleared = logout_with(n3)
+    closed, was = closed_with(keeps, 4401)
+    closed2, was2 = closed_with(fresh, 4401)
+    check("... and the logout of the connected session closes its connections as ever (Complete)", status == 200 and isinstance(out, dict) and out.get("closing") == "complete" and closed and closed2, (status, out, was, was2))
 
     slow.join()
     slow2.join()

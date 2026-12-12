@@ -245,11 +245,18 @@ mod gate {
         Ok(Json::new(Closed { closing: state(ended.closing), retry: ended.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(ended.cookie))
     }
 
-    /// `POST /forget` → deletes the stored session of the request's cookie and nothing else (`hermet`'s feature
-    /// `test-faults`): the next request comes with an ID the session KV does not show.
+    /// `POST /forget` → takes the stored session of the request's cookie out of the session KV and changes nothing
+    /// else (`hermet`'s feature `test-faults`): the next request comes with an ID the session KV does not show.
     pub async fn forget(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
         deps.sessions().test_forget_session().await?;
         Ok(Json::new("forgotten"))
+    }
+
+    /// `POST /remember` → puts the stored session back that `/forget` took out, whatever happened to its key since:
+    /// what a location shows that has not seen a logout's deletion yet.
+    pub async fn remember(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        deps.sessions().test_remember_session().await?;
+        Ok(Json::new("remembered"))
     }
 
     #[derive(Deserialize)]
@@ -438,6 +445,7 @@ mod manifest {
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))
             .api(Api::post("/forget", gate::forget))
+            .api(Api::post("/remember", gate::remember))
             .api(Api::post("/retry", gate::retry))
             .api(Api::post("/revoke", gate::revoke))
             .api(Api::post("/disconnect", gate::disconnect))

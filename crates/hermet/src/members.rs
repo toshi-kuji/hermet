@@ -14,7 +14,7 @@ pub use hermet_syntax::WEBSOCKET_REGISTRY_BINDING;
 
 pub use crate::registry::{Closing, OperationRefused};
 use crate::{
-    registry::{uuid_v7, uuid_v7_time_ms, Notice, Record, Refused, Registered, RoomRef},
+    registry::{uuid_v7, uuid_v7_time_ms, EndRefused, Notice, Record, Refused, Registered, RoomRef},
     runtime,
     websocket::{namespace, ROOM_ORIGIN},
     WEBSOCKET_ROOM_BINDING,
@@ -52,9 +52,11 @@ pub const WEBSOCKET_CLOSE_REMOVED: u16 = 4403;
 enum Ask {
     Register { session: String, created_ms: u64, expires_ms: u64, route: String },
     Use { number: u64, room: RoomRef },
-    /// `only_known`: end the session only if the record has seen it (for a cookie whose session the session store did
-    /// not show: anyone can send one, and a record is not written for each)
-    End { session: String, expires_ms: u64, only_known: bool },
+    /// `unseen`: the session store did not show a session for the cookie at the Gate's location. The end is
+    /// recorded all the same, so that a registration that comes after it is refused (the session may exist, shown
+    /// at another location); the record keeps a bounded number of these (`Record::end_unseen_session`), because
+    /// anyone can send such a cookie
+    End { session: String, expires_ms: u64, unseen: bool },
     Revoke { operation: String, at_ms: u64 },
     Disconnect { operation: String, room: RoomRef },
     /// For Hermet's own tests: makes the record fail its next calls that tell of a closing. `fail:<n>`: the next n
@@ -194,21 +196,26 @@ type Hooked<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// The end of a session, told to the record of its user: the state of the closing of its connections, and the value
 /// that goes on with it. `id` is the session ID; the record is given the name made from it ([`crate::session_ref`]).
-pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, only_known: bool) -> Hooked<'a, (Closing, String)> {
+///
+/// `unseen`: the session store did not show a session for the cookie. `Err`: the record holds as many ends of such
+/// sessions as it keeps, and did not record this one.
+pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
     Box::pin(async move {
         let session = crate::session_ref(id);
-        let value = format!("v1.{tag}.{session}.{expires_ms}");
-        (end(env, tag, session, expires_ms, only_known).await, value)
+        // The fifth part says that the session store did not show the session: a retry is then counted as such too
+        let value = format!("v1.{tag}.{session}.{expires_ms}{}", if unseen { ".u" } else { "" });
+        (end(env, tag, session, expires_ms, unseen).await, value)
     })
 }
 
-async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, only_known: bool) -> Closing {
-    match tell_closing::<Closing, ()>(env, tag, &Ask::End { session, expires_ms, only_known }, "the end of a session").await {
+async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: bool) -> std::result::Result<Closing, EndRefused> {
+    Ok(match tell_closing::<Closing, EndRefused>(env, tag, &Ask::End { session, expires_ms, unseen }, "the end of a session").await {
         Told::Done(closing) => closing,
+        Told::Refused(refused) => return Err(refused),
         // A Worker without the binding reaches no record: a room can hold a connection all the same (the classes
         // stay where a deploy does not delete them). What ends it is then the room's own check, where a version
         // with the routes runs the room
-        Told::Unbound | Told::Refused(()) => {
+        Told::Unbound => {
             console_error!("session: this Worker has no binding to the record of the user's WebSocket connections, so the end of the session is not recorded: a connection of it stays until its room checks the session store itself, or the session's expiry");
             Closing::Unrecorded
         }
@@ -218,7 +225,7 @@ async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, only_known:
             );
             Closing::Unrecorded
         }
-    }
+    })
 }
 
 /// Goes on with the closing of an ended session's connections, from the value [`session_ended`] gave. `None`: not
@@ -226,14 +233,21 @@ async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, only_known:
 pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Option<Closing>> {
     Box::pin(async move {
         let mut parts = value.split('.');
-        let (Some("v1"), Some(tag), Some(session), Some(expires_ms), None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else {
+        let (Some("v1"), Some(tag), Some(session), Some(expires_ms), unseen, None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else {
             return None;
         };
-        if !crate::valid_session_id(tag) || !crate::valid_session_id(session) {
+        if !crate::valid_session_id(tag) || !crate::valid_session_id(session) || !matches!(unseen, None | Some("u")) {
             return None;
         }
         let expires_ms: u64 = expires_ms.parse().ok()?;
-        Some(end(env, tag, session.to_string(), expires_ms, false).await)
+        Some(match end(env, tag, session.to_string(), expires_ms, unseen.is_some()).await {
+            Ok(closing) => closing,
+            // The record has not got the end and has no room for it now: the answer of before stands
+            Err(EndRefused::Full) => {
+                console_warn!("session: the record of the user's WebSocket connections keeps no further end of a session the session store did not show ({} are kept): the end is still not recorded", crate::registry::UNSEEN_ENDS_MAX);
+                Closing::Unrecorded
+            }
+        })
     })
 }
 
@@ -493,15 +507,20 @@ impl WebSocketRegistryObject {
                 self.save(&mut record, now).await?;
                 answer(of(used))
             }
-            Ask::End { session, expires_ms, only_known } => {
-                if only_known && !record.knows(&session) {
-                    return answer(Answer::<Closing, ()>::Done(Closing::Complete));
-                }
-                let fixed = record.end_session(now, &session, expires_ms);
+            Ask::End { session, expires_ms, unseen } => {
+                let fixed = if unseen {
+                    match record.end_unseen_session(now, &session, expires_ms) {
+                        Ok(fixed) => fixed,
+                        // Nothing was changed, and nothing is written
+                        Err(refused) => return answer(Answer::<Closing, _>::Refused(refused)),
+                    }
+                } else {
+                    record.end_session(now, &session, expires_ms)
+                };
                 // Saved before a room hears of it: an object's write is durable before anything leaves the object
                 self.save(&mut record, now).await?;
                 self.carry(tag, fixed.notices).await?;
-                answer(Answer::<Closing, ()>::Done(self.load().await?.session_closing(&session).state))
+                answer(Answer::<Closing, EndRefused>::Done(self.load().await?.session_closing(&session).state))
             }
             Ask::Revoke { operation, at_ms } => match record.revoke(now, &operation, at_ms) {
                 Err(refused) => answer(Answer::<RevokedAt, _>::Refused(refused)),

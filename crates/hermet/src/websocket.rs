@@ -930,10 +930,11 @@ pub(crate) struct WebSocketHooks {
     /// Stops the manifest (a panic, as the other checks of its routes) when a route of it (`own`) has the shape of
     /// `pattern`, the path of something that answers GET and is registered after the route.
     pub(crate) refuse_same_shape: fn(u64, &str, &Pattern),
-    /// The end of a session (its tag, its ID, its expiry, and whether to end it only where the record has seen it):
-    /// told to the user's record, which closes the session's connections. Answers the state of the closing and the
-    /// value that goes on with it.
-    pub(crate) session_ended: for<'a> fn(&'a Env, &'a str, &'a str, u64, bool) -> Pin<Box<dyn Future<Output = (Closing, String)> + 'a>>,
+    /// The end of a session (its tag, its ID, its expiry, and whether the session store did not show it): told to
+    /// the user's record, which closes the session's connections and gives no later permission for it. Answers the
+    /// state of the closing, or that the record did not record the end, and the value that goes on with it.
+    #[allow(clippy::type_complexity)]
+    pub(crate) session_ended: for<'a> fn(&'a Env, &'a str, &'a str, u64, bool) -> Pin<Box<dyn Future<Output = (std::result::Result<Closing, crate::registry::EndRefused>, String)> + 'a>>,
     /// Goes on with the closing of an ended session's connections, from that value. `None`: not such a value.
     pub(crate) session_retry: for<'a> fn(&'a Env, &'a str) -> Pin<Box<dyn Future<Output = Option<Closing>> + 'a>>,
     /// A revocation of a user's sessions (the user ID, the operation ID if the caller has one, the time): answers

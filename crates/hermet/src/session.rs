@@ -62,6 +62,17 @@ pub fn marker_ttl_secs() -> u64 {
     SESSION_TTL_MAX_DAYS as u64 * 24 * 3600
 }
 
+/// Until when the end of a session is kept where the session store did not show the session (Unix milliseconds):
+/// the record of the user's WebSocket connections refuses a registration of it until then.
+///
+/// The session's own expiry is not known there. What is known: it was created before now, and no session lasts
+/// longer than the limit of the TTL. So this is now plus the limit, not now plus the configured TTL: a session
+/// created under a longer TTL than the one configured at its logout would otherwise outlast the end, and be given
+/// permission again if a later deploy configured the longer TTL again (the same reasoning as [`marker_ttl_secs`]).
+pub fn unseen_end_until_ms(now_ms: u64) -> u64 {
+    now_ms.saturating_add(marker_ttl_secs() * 1000)
+}
+
 /// Whether a session has expired (plan 7.3, D37).
 ///
 /// It expires at the earlier of the stored expiry (`expires`, Unix seconds, set by the TTL at creation) and "creation time + currently configured TTL".
@@ -192,6 +203,21 @@ mod tests {
     }
 
     use super::*;
+
+    /// The end of a session KV did not show is kept for the limit of a session's TTL, whatever TTL is configured:
+    /// longer than any session created before it can last.
+    #[test]
+    fn how_long_the_end_of_an_unseen_session_is_kept() {
+        let now_ms = 1_800_000_000_000;
+        let until_ms = unseen_end_until_ms(now_ms);
+        assert_eq!(until_ms, now_ms + 400 * 24 * 3600 * 1000);
+        // A session created just before, under the longest TTL there is, has expired by then: at any configured TTL
+        let (created_ms, expires_secs) = (now_ms - 1, (now_ms - 1) / 1000 + SESSION_TTL_MAX_DAYS as u64 * 24 * 3600);
+        for ttl_days in [1, 30, SESSION_TTL_MAX_DAYS as u64] {
+            assert!(session_expired(expires_secs, created_ms, ttl_days * 24 * 3600, until_ms / 1000), "{ttl_days}");
+        }
+        assert_eq!(unseen_end_until_ms(u64::MAX), u64::MAX);
+    }
 
     #[test]
     fn the_marker_a_room_reads() {

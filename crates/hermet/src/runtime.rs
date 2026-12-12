@@ -506,15 +506,31 @@ impl SessionCtl {
         });
     }
 
-    /// For Hermet's own tests: deletes the stored session of the request's cookie and nothing else, so that the
-    /// next request comes with an ID KV does not show, as that of a session created elsewhere a moment ago does.
+    /// For Hermet's own tests: takes the stored session of the request's cookie out of KV and changes nothing
+    /// else, so that the next request comes with an ID KV does not show, as that of a session created elsewhere a
+    /// moment ago does. The session is put aside under another key, for `test_remember_session`.
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_forget_session(&self) -> std::result::Result<(), Reject> {
-        match self.cookie.as_deref() {
-            Some(cookie) => self.kv()?.delete(&crate::session_key(&cookie.id)).await.map_err(kv_err),
-            None => Ok(()),
+        let Some(cookie) = self.cookie.as_deref() else { return Ok(()) };
+        let kv = self.kv()?;
+        if let Some(text) = kv.get(&crate::session_key(&cookie.id)).text().await.map_err(kv_err)? {
+            kv.put(&format!("hermet-test:forgotten:{}", cookie.id), text).map_err(kv_err)?.expiration_ttl(3600).execute().await.map_err(kv_err)?;
         }
+        kv.delete(&crate::session_key(&cookie.id)).await.map_err(kv_err)
+    }
+
+    /// For Hermet's own tests: puts back the stored session `test_forget_session` took out, whatever happened to
+    /// its key since: what a location shows that has not seen a logout's deletion yet.
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_remember_session(&self) -> std::result::Result<(), Reject> {
+        let Some(cookie) = self.cookie.as_deref() else { return Ok(()) };
+        let kv = self.kv()?;
+        let Some(text) = kv.get(&format!("hermet-test:forgotten:{}", cookie.id)).text().await.map_err(kv_err)? else {
+            return Err(Reject::Internal(Error::RustError("test: no session was put aside for this cookie".into())));
+        };
+        kv.put(&crate::session_key(&cookie.id), text).map_err(kv_err)?.expiration_ttl(3600).execute().await.map_err(kv_err)
     }
 
     /// For Hermet's own tests: a session that expires in `seconds`.
@@ -573,7 +589,7 @@ impl SessionCtl {
         if let Some(cookie) = self.cookie.as_deref().filter(|cookie| cookie.stored && !self.cookie_retired.get()) {
             self.retire(&cookie.id, true).await?;
             self.cookie_retired.set(true);
-            return Ok(Some(self.closing_of(cookie, false).await));
+            return Ok(Some(self.closing_of(cookie).await?));
         }
         Ok(None)
     }
@@ -584,16 +600,29 @@ impl SessionCtl {
     /// again by itself. A site without a WebSocket route, in a mode that keeps neither class, has no such connection:
     /// `Complete`, and nothing is called.
     ///
-    /// `only_known`: for an ID KV did not show. The record ends it if a handshake registered it, and writes
-    /// nothing otherwise (anyone can send a cookie of the right form).
-    async fn closing_of(&self, cookie: &CookieId, only_known: bool) -> (crate::Closing, Option<crate::SessionDisconnect>) {
+    /// An ID KV did not show (`!cookie.stored`) is told as well (2026-12-12; before, the record ended it only if a
+    /// handshake had registered it, and wrote nothing otherwise). The session may exist: created elsewhere a
+    /// moment ago, and shown by KV at another location, where a handshake with the same cookie can come after this
+    /// logout, or overlap it. With the end in the record, that registration is refused. The record keeps the end
+    /// for as long as a session can last (`unseen_end_until_ms`), and keeps a bounded number of such ends for one
+    /// user (`UNSEEN_ENDS_MAX`), since anyone can send a cookie of the right form. `Err` (429) when the record has
+    /// that many: the end was not recorded, and the caller must not answer that the session has ended.
+    async fn closing_of(&self, cookie: &CookieId) -> std::result::Result<(crate::Closing, Option<crate::SessionDisconnect>), Reject> {
         let Some(hooks) = self.websockets else {
-            return (crate::Closing::Complete, None);
+            return Ok((crate::Closing::Complete, None));
         };
-        // The last moment at which the session could be used; for one KV did not show, the longest it can last
-        let expires_ms = cookie.times.map_or_else(|| now_ms() + self.cfg.as_ref().map_or(0, |cfg| cfg.ttl_secs() * 1000), |(_, expires_ms)| expires_ms);
-        let (closing, value) = (hooks.session_ended)(&self.env, &cookie.tag, &cookie.id, expires_ms, only_known).await;
-        (closing, matches!(closing, crate::Closing::Pending | crate::Closing::Unrecorded).then_some(crate::SessionDisconnect(value)))
+        // The last moment at which the session could be used; for one KV did not show, the latest a session can last
+        let expires_ms = cookie.times.map_or_else(|| crate::unseen_end_until_ms(now_ms()), |(_, expires_ms)| expires_ms);
+        let (closing, value) = (hooks.session_ended)(&self.env, &cookie.tag, &cookie.id, expires_ms, !cookie.stored).await;
+        let Ok(closing) = closing else {
+            // The ID is not logged: it may be a credential
+            console_warn!(
+                "session: logout with an ID KV does not show here: the record of this user's WebSocket connections already keeps {} ends of sessions KV did not show, and keeps no more. The end is not recorded, so the logout fails and the cookie is kept: it can be sent again (once KV shows the session here, its logout is not one of these). Many of these lines are logouts with made-up cookies",
+                crate::registry::UNSEEN_ENDS_MAX
+            );
+            return Err(Reject::TooManyRequests);
+        };
+        Ok((closing, matches!(closing, crate::Closing::Pending | crate::Closing::Unrecorded).then_some(crate::SessionDisconnect(value))))
     }
 
     /// Writes the marker a room reads for a session that has ended (`ended_ref_key`): what a room's own check of the
@@ -646,6 +675,10 @@ impl SessionCtl {
     ///   allowance a login uses), and a logout needs no sign-in: where a site's login asks for a password, this is the
     ///   KV operation anyone can cause. Such requests can use the allowance up: so a deletion that fails does not fail
     ///   the logout. It is logged, the cookie is still deleted, and the unseen session, if there was one, is not ended.
+    ///   On a site with Hermet's two WebSocket classes, the record of the user's WebSocket connections is told of
+    ///   the end first (2026-12-12; see `closing_of`): a handshake of that session that comes after the logout, at
+    ///   a location where KV still shows the session, is then refused. The record keeps the end for the limit of a
+    ///   session's TTL, and 64 such ends for one user.
     ///
     /// History: until 2026-11-28 every ID was retired, then for a day only a seen one, which left a session created
     /// elsewhere a moment ago valid until it expired. Checked on production (2026-11-29): a session put into KV through
@@ -662,9 +695,11 @@ impl SessionCtl {
     ///   Without the logout marker the session is still accepted, and answering as if it had ended would be wrong.
     ///   With only the first written, the session is still accepted and its rooms close its connections (a new
     ///   connection of it is closed at its room's next check too) until the logout is sent again and writes both.
-    /// - For an ID KV does not show: the record of the user's WebSocket connections did not answer **and** the
-    ///   marker for the rooms, written in that one case, could not be written either. The end would then be written
-    ///   nowhere that closes a connection of the session.
+    /// - For an ID KV does not show, on a site with the two classes: the end could not be recorded. Either the
+    ///   record of the user's WebSocket connections did not answer **and** the marker for the rooms, written in
+    ///   that one case, could not be written either; or the record already keeps as many ends of sessions KV did
+    ///   not show as it keeps for one user (429). The end would then be written nowhere that closes or refuses a
+    ///   connection of the session. Nothing was changed in KV: the key is deleted after the record has the end.
     ///
     /// What does not fail it: a deletion of the stored session that fails (above), and a record that does not
     /// answer while the marker for the rooms is written (`Unrecorded`, below).
@@ -716,24 +751,25 @@ impl SessionCtl {
             Some(cookie) if cookie.stored => match self.retire_cookie_id().await? {
                 Some(told) => told,
                 // `start` retired the ID earlier in this request: the record is asked for the state as it is now
-                None => self.closing_of(cookie, false).await,
+                None => self.closing_of(cookie).await?,
             },
             Some(cookie) => {
-                if let Err(e) = self.kv()?.delete(&crate::session_key(&cookie.id)).await {
-                    console_warn!("session: logout with an ID KV does not show here: its key could not be deleted ({e}); a session created elsewhere a moment ago would not be ended");
-                }
-                let told = self.closing_of(cookie, true).await;
+                // An ID KV does not show. The record is told first, and the stored key is deleted last: a logout
+                // that fails has then changed nothing in KV, and can be sent again
+                let told = self.closing_of(cookie).await?;
                 // No marker for an ID KV does not show (anyone can send one). The one case with a marker for the
-                // rooms: the record, which would know whether the ID has connections, did not answer. That is
-                // not decided by what a request carries, and without the marker no room would learn of the end.
-                // If the marker cannot be written either, the end is written nowhere a room or the record reads:
-                // the logout fails (2026-12-12; before, it was logged and the logout succeeded). The cookie stays
-                // and the logout can be sent again
+                // rooms: the record did not answer. That is not decided by what a request carries, and without the
+                // marker no room would learn of the end. If the marker cannot be written either, the end is
+                // written nowhere a room or the record reads: the logout fails (2026-12-12; before, it was logged
+                // and the logout succeeded). The cookie stays and the logout can be sent again
                 if told.0 == crate::Closing::Unrecorded {
                     if let Err(e) = self.mark_for_rooms(&cookie.id).await {
                         console_error!("session: logout with an ID KV does not show here: the record of the user's WebSocket connections did not answer, and the marker for the rooms could not be written either. The end of the session is written nowhere that closes a connection of it, so the logout fails and the cookie is kept: send the logout again");
                         return Err(e);
                     }
+                }
+                if let Err(e) = self.kv()?.delete(&crate::session_key(&cookie.id)).await {
+                    console_warn!("session: logout with an ID KV does not show here: its key could not be deleted ({e}); a session created elsewhere a moment ago would not be ended");
                 }
                 told
             }
