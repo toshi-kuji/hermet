@@ -362,6 +362,9 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
         };
         cookie.stored = true;
         let Ok(stored) = serde_json::from_str::<StoredSession>(&text) else { break 'session None };
+        // Even a session refused below may have to be retired on logout or login. Route its closing to
+        // the owner KV identified, while still rejecting a mismatch with the original cookie.
+        let owner_matches = cookie.bind_owner(&stored.user);
         // The session's own times: when it was created, and the last moment at which it can be used (the expiry below)
         cookie.times = Some((stored.created, stored.expires.min(stored.created / 1000 + cfg.ttl_secs()).saturating_mul(1000)));
         // Sessions created under an earlier protection version are not accepted (markers of the earlier version left in KV do not get the new protection. Plan 7.3)
@@ -374,7 +377,7 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
             break 'session None;
         }
         // Whether the user tag in the cookie matches the person in the session (prevents switching to someone else's tag to dodge a revocation marker)
-        if crate::user_tag(&stored.user) != tag {
+        if !owner_matches {
             break 'session None;
         }
         // The marker that revoked the user's sessions (revoke_user). Sessions created before the marker are invalid (plan 7.3, D37).
@@ -404,11 +407,20 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
 pub(crate) struct CookieId {
     pub(crate) id: String,
     stored: bool,
-    /// The user tag of the cookie
+    /// The stored owner's tag when known, otherwise the tag supplied by the cookie
     pub(crate) tag: String,
     /// Of a session KV showed and that could be read: when it was created (Unix milliseconds), and the last moment
     /// at which it can be used (Unix milliseconds)
     pub(crate) times: Option<(u64, u64)>,
+}
+
+impl CookieId {
+    /// Returns whether the cookie named the same owner. The revocation read used the original tag,
+    /// so a mismatch must never authenticate the request.
+    fn bind_owner(&mut self, user: &str) -> bool {
+        let supplied = std::mem::replace(&mut self.tag, crate::user_tag(user));
+        supplied == self.tag
+    }
 }
 
 /// Starts and ends sessions and changes settings. Used from `Deps::sessions`.
@@ -6317,6 +6329,18 @@ mod tests {
     use super::*;
 
     static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+
+    #[test]
+    fn closing_uses_the_stored_owner_even_when_the_cookie_is_refused() {
+        let mut cookie = CookieId { id: "session".into(), stored: true, tag: crate::user_tag("other"), times: None };
+        assert!(!cookie.bind_owner("owner"));
+        assert_eq!(cookie.tag, crate::user_tag("owner"));
+        assert_eq!(cookie.id, "session");
+
+        let mut matching = CookieId { id: "another".into(), stored: true, tag: crate::user_tag("owner"), times: None };
+        assert!(matching.bind_owner("owner"));
+        assert_eq!(matching.tag, crate::user_tag("owner"));
+    }
 
     /// A build for a mode whose Worker has Hermet's two classes tells the record of a member's connections that a
     /// session ended, with no route in the manifest as well: a room can hold the connections of a route that was
