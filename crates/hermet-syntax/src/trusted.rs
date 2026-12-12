@@ -91,9 +91,11 @@ fn allowed_attr(tag: &str, attr: &str) -> bool {
 /// `#c-…` is `#` and an `id` this check allows ([`id_ok`]), so a link on the page can name every `id` on it: its characters
 /// are the `id`'s, not the ones above (2026-12-06, Issue #128; what an `id` may hold: Issue #217).
 ///
-/// Only `&amp;` is decoded back to `&` before checking (we check the value the browser sees after decoding). Other character references (`&#47;` etc.)
-/// and a bare `&` not written as `&amp;` are rejected. Since only `&` is decoded, a `/` or `:` cannot appear from a character reference
-/// and change the leading form (`/`, `https://`, `#c-`) or the scheme. A decoded `&` is not allowed in the host name or in `#c-…`.
+/// Checks the original bytes without allocating a decoded copy, which gives the same result as decoding `&amp;` to `&`
+/// first: every `&` must begin `&amp;` (bare `&` and other character references such as `&#47;` are rejected), the
+/// spelling `&amp;` contains only characters already in the allowed URL set and introduces no URL delimiters (`/`, `:`,
+/// `?`, `#`) that could change the leading form (`/`, `https://`, `#c-`) or the `https://` host boundary, and both the
+/// host name check and `id_ok` (for `#c-…`) still reject `&`.
 pub fn trusted_href_ok(v: &str) -> bool {
     // `&` may only be written as `&amp;`
     if v.match_indices('&').any(|(i, _)| !v[i..].starts_with("&amp;")) {

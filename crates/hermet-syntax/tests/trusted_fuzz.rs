@@ -2,7 +2,7 @@
 //! Checks that it never panics or hangs, and writes the accepted inputs to `HERMET_TRUSTED_OUT`.
 //! `tests/trusted_browser.cjs` loads them in Chromium and compares the structure the check expects with the browser's.
 
-use hermet_syntax::check_trusted_html;
+use hermet_syntax::{check_trusted_html, validate_trusted_html};
 
 struct Rng(u64);
 impl Rng {
@@ -247,6 +247,14 @@ fn fuzz_trusted_html() {
         let t = std::time::Instant::now();
         let result = check_trusted_html(&html);
         assert!(t.elapsed().as_millis() < 100, "check took too long: {html:?}");
+        let t_val = std::time::Instant::now();
+        let validated = validate_trusted_html(&html);
+        assert!(t_val.elapsed().as_millis() < 100, "validate took too long: {html:?}");
+        assert_eq!(
+            validated.as_ref(),
+            result.as_ref().map(|_| &()),
+            "validate_trusted_html disagreed with check_trusted_html on case {case}: {html:?}"
+        );
         if let Ok(skeleton) = result {
             accepted += 1;
             let sk: Vec<String> = skeleton.iter().map(|s| json_str(s)).collect();
