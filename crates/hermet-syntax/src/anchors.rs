@@ -144,6 +144,36 @@ fn fragment_encoded(id: &str) -> String {
     out
 }
 
+/// The pages a path names when no page is at the path itself, in the order Static Assets looks for them under the
+/// default `html_handling` (`auto-trailing-slash`, the one static generation takes): a page at `/b/` is the file
+/// `b/index.html`, a page at `/b` is the file `b.html`, and Static Assets answers the other spellings of the address
+/// with a 307 to the page (`crates/hermet-cli/tests/front/expected.txt` has the answers of Wrangler's asset worker).
+/// The path is read as written: not percent-decoded, and one with a repeated `/` names no page here. A last segment
+/// that is `.html` alone (`/b/.html`, `/.html`) is not another spelling of the folder's page.
+fn other_spellings(path: &str) -> Vec<String> {
+    let mut pages = Vec::new();
+    if path.contains("//") {
+        return pages;
+    }
+    if let Some(page) = path.strip_suffix('/') {
+        // /b/ for a page at /b
+        pages.push(page.to_string());
+    } else {
+        if let Some(folder) = path.strip_suffix("index.html").or_else(|| path.strip_suffix("index")).filter(|folder| folder.ends_with('/')) {
+            // /b/index.html and /b/index for a page at /b/, or else at /b
+            pages.extend([folder.to_string(), folder[..folder.len() - 1].to_string()]);
+        } else if let Some(page) = path.strip_suffix(".html").filter(|page| !page.ends_with('/')) {
+            // /b.html for a page at /b, or else at /b/. Not /b/.html, whose last segment is `.html` alone: that is the
+            // file b/.html, which Static Assets does not send to /b/
+            pages.extend([page.to_string(), format!("{page}/")]);
+        }
+        // /b for a page at /b/
+        pages.push(format!("{path}/"));
+    }
+    pages.retain(|page| !page.is_empty());
+    pages
+}
+
 /// The `id`s of a page's content, as the converter wrote them (the values of `id="…"`, without the `c-` prefix
 /// [`rewrite_content_anchors`] adds). Call it for every page first: a link from one page to a heading of another is
 /// rewritten only when that page has the `id`.
@@ -160,16 +190,27 @@ pub fn collect_content_ids(html: &str) -> BTreeSet<String> {
 ///   link), the link becomes `#` and the `id` as it is written on the element (`#c-x`, not percent-encoded: that is
 ///   the form trusted HTML takes for such a link).
 /// - **A link to another page** (`href="/page/#x"`, a path that starts with `/`): when `ids_by_page` has the page
-///   under that path and the page has the `id`, the fragment becomes the `id` with its prefix, percent-encoded where
-///   it is not ASCII (a link with a path is ASCII in trusted HTML). The path and a query before the `#` stay as
-///   written, and the query is not part of the page's name.
+///   and the page has the `id`, the fragment becomes the `id` with its prefix, percent-encoded where it is not ASCII
+///   (a link with a path is ASCII in trusted HTML). The path and a query before the `#` stay as written, and the
+///   query is not part of the page's name.
+/// - **Which page a path names**: the page whose key in `ids_by_page` is the path, character for character. When
+///   there is none, the page Static Assets sends that address to (with a 307, under the default `html_handling`):
+///   for a page at `/page/`, the paths `/page`, `/page/index.html`, `/page/index` and `/page.html`; for a page at
+///   `/page`, the paths `/page/`, `/page.html`, `/page/index.html` and `/page/index`. Where two pages could be
+///   meant, the order is Static Assets' own (`/page.html` is the page at `/page` before the one at `/page/`;
+///   `/page/index.html` the other way round). The path is compared as written: not percent-decoded, and one
+///   with a repeated `/` (`/page//`) is not looked for under another spelling.
+/// - **A page whose ids are not rewritten, at another spelling of a page that is in `ids_by_page`** (the site has
+///   `/page` from a template and `/page/` from converted content): put it in `ids_by_page` too, with an empty set.
+///   The path then names that page, and a link to it (`/page#x`) stays as written. Without the entry the path would
+///   be read as `/page/`, and a link that worked would get the prefix.
 /// - Any other link stays as written: a fragment the page does not have, a page that is not in `ids_by_page`,
 ///   another site, a relative path (resolve those to `/…` first).
 ///
 /// `page_path` is this page's key in `ids_by_page`, the form its links to other pages are written in (`/guide/a/`).
 /// `ids_by_page` holds what [`collect_content_ids`] returned for each page. The links of this page to itself, written
-/// without a path (`#x`) or with this page's (`/guide/a/#x`), are read against `html` itself, so a site of one page
-/// can pass an empty map.
+/// without a path (`#x`) or with this page's (`/guide/a/#x`, or another spelling of it as above), are read against
+/// `html` itself, so a site of one page can pass an empty map.
 pub fn rewrite_content_anchors(html: &str, page_path: &str, ids_by_page: &BTreeMap<String, BTreeSet<String>>) -> Result<String, String> {
     let found = values(html);
     let mut own: BTreeMap<String, &str> = BTreeMap::new();
@@ -201,12 +242,15 @@ pub fn rewrite_content_anchors(html: &str, page_path: &str, ids_by_page: &BTreeM
             target(&|name| own_ids.contains(name), fragment).map(|id| format!("#{id}"))
         } else if written.starts_with('/') && !written.starts_with("//") {
             written.find('#').and_then(|hash| {
-                let page = written[..hash].split('?').next().unwrap_or("");
+                let path = written[..hash].split('?').next().unwrap_or("");
+                // The page the path names: the one at the path itself, or else the one Static Assets sends it to
+                let known = |page: &str| page == page_path || ids_by_page.contains_key(page);
+                let page = if known(path) { path.to_string() } else { other_spellings(path).into_iter().find(|page| known(page))? };
                 // This page under its own path: its ids are the ones of `html`, as for a link without a path
                 let id = if page == page_path {
                     target(&|name| own_ids.contains(name), &written[hash + 1..])
                 } else {
-                    let ids = ids_by_page.get(page)?;
+                    let ids = ids_by_page.get(&page)?;
                     target(&|name| ids.contains(name), &written[hash + 1..])
                 };
                 id.map(|id| format!("{}#{}", &written[..hash], fragment_encoded(&id)))
@@ -288,6 +332,103 @@ mod tests {
         // The page's own HTML decides, also when the map holds something else for it
         let stale: BTreeMap<String, BTreeSet<String>> = [("/a/".to_string(), ["other".to_string()].into())].into();
         assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"/a/#x\">x</a> <a href=\"/a/#other\">o</a>", "/a/", &stale).unwrap(), "<h2 id=\"c-x\">X</h2><a href=\"/a/#c-x\">x</a> <a href=\"/a/#other\">o</a>");
+    }
+
+    /// The links of `hrefs` on a page at `/from/`, each rewritten or left: the hrefs as they come out
+    fn hrefs_after(hrefs: &[&str], ids: &BTreeMap<String, BTreeSet<String>>) -> Vec<String> {
+        hrefs
+            .iter()
+            .map(|href| {
+                let out = rewrite_content_anchors(&format!("<a href=\"{href}\">l</a>"), "/from/", ids).unwrap();
+                out.strip_prefix("<a href=\"").and_then(|rest| rest.strip_suffix("\">l</a>")).unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn another_spelling_of_a_page_s_address_is_that_page() {
+        // A page at /b/ (the file b/index.html): Static Assets sends these four addresses to it
+        let ids = pages(&[("/b/", "<h2 id=\"x\">X</h2>")]);
+        assert_eq!(
+            hrefs_after(&["/b/#x", "/b#x", "/b/index.html#x", "/b/index#x", "/b.html#x", "/b?v=1#x", "/b#gone"], &ids),
+            ["/b/#c-x", "/b#c-x", "/b/index.html#c-x", "/b/index#c-x", "/b.html#c-x", "/b?v=1#c-x", "/b#gone"]
+        );
+        // A page at /b (the file b.html)
+        let ids = pages(&[("/b", "<h2 id=\"x\">X</h2>")]);
+        assert_eq!(
+            hrefs_after(&["/b#x", "/b/#x", "/b.html#x", "/b/index.html#x", "/b/index#x", "/b/?v=1#x", "/b/#gone"], &ids),
+            ["/b#c-x", "/b/#c-x", "/b.html#c-x", "/b/index.html#c-x", "/b/index#c-x", "/b/?v=1#c-x", "/b/#gone"]
+        );
+        // The home page
+        let ids = pages(&[("/", "<h2 id=\"x\">X</h2>")]);
+        assert_eq!(hrefs_after(&["/#x", "/index.html#x", "/index#x"], &ids), ["/#c-x", "/index.html#c-x", "/index#c-x"]);
+        // What Static Assets does not send to the page stays as written: another page, a longer path, a repeated /,
+        // another spelling with %, and the path of a page that is not in the map
+        let ids = pages(&[("/b/", "<h2 id=\"x\">X</h2>"), ("/deep/index/", "<h2 id=\"y\">Y</h2>")]);
+        let left = ["/c#x", "/b/c#x", "/b//#x", "//b#x", "/%62/#x", "/b/index.htm#x", "/b.htm#x", "/bindex.html#x", "/about#x", "/#x", "/index.html#x"];
+        assert_eq!(hrefs_after(&left, &ids), left);
+        // /deep/index is not a page here and /deep/ is not either: it is the folder /deep/index/
+        assert_eq!(hrefs_after(&["/deep/index#y", "/deep/index/index.html#y", "/deep/index.html#y"], &ids), ["/deep/index#c-y", "/deep/index/index.html#c-y", "/deep/index.html#y"]);
+    }
+
+    #[test]
+    fn a_path_that_ends_in_a_segment_of_html_alone_is_not_the_folder_s_page() {
+        // /b/.html is the file b/.html. Static Assets does not send it to /b/ (b/index.html), nor /.html to the home
+        // page, so those links stay as written; /b.html is still the page at /b/
+        let ids = pages(&[("/", "<h2 id=\"x\">X</h2>"), ("/b/", "<h2 id=\"x\">X</h2>")]);
+        assert_eq!(hrefs_after(&["/b/.html#x", "/.html#x", "/b.html#x"], &ids), ["/b/.html#x", "/.html#x", "/b.html#c-x"]);
+        // The same for a link to the page itself
+        assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"/b/.html#x\">1</a>", "/b/", &BTreeMap::new()).unwrap(), "<h2 id=\"c-x\">X</h2><a href=\"/b/.html#x\">1</a>");
+        // A folder that is named .html is a page like any other: /b/.html is sent to /b/.html/ (b/.html/index.html)
+        let ids = pages(&[("/b/.html/", "<h2 id=\"x\">X</h2>")]);
+        assert_eq!(hrefs_after(&["/b/.html#x", "/b/.html/#x", "/b/.html/index.html#x"], &ids), ["/b/.html#c-x", "/b/.html/#c-x", "/b/.html/index.html#c-x"]);
+    }
+
+    #[test]
+    fn two_pages_at_b_and_b_slash_are_kept_apart() {
+        // b.html and b/index.html in one site: each path is its own page, and the other spellings go where Static
+        // Assets sends them (/b.html to /b, /b/index.html to /b/)
+        let ids = pages(&[("/b", "<h2 id=\"flat\">F</h2><h2 id=\"both\">B</h2>"), ("/b/", "<h2 id=\"folder\">D</h2><h2 id=\"both\">B</h2>")]);
+        assert_eq!(
+            hrefs_after(&["/b#flat", "/b#folder", "/b/#folder", "/b/#flat", "/b.html#flat", "/b.html#folder", "/b/index.html#folder", "/b/index.html#flat", "/b/index#folder", "/b#both", "/b/#both"], &ids),
+            ["/b#c-flat", "/b#folder", "/b/#c-folder", "/b/#flat", "/b.html#c-flat", "/b.html#folder", "/b/index.html#c-folder", "/b/index.html#flat", "/b/index#c-folder", "/b#c-both", "/b/#c-both"]
+        );
+    }
+
+    #[test]
+    fn a_page_whose_ids_are_not_rewritten_is_listed_with_no_ids() {
+        // The site has /b from a template (its ids keep their names: id="x") and /b/ from converted content (its
+        // id="x" becomes c-x). Static Assets answers /b with the template's page, so /b#x must stay as written
+        let converted = "<h2 id=\"x\">X</h2>";
+        let hrefs = ["/b#x", "/b.html#x", "/b/#x", "/b/index.html#x"];
+        // Listed with an empty set, /b is that page: a link to it stays, also in the spelling Static Assets sends
+        // to it (/b.html)
+        let mut ids = pages(&[("/b/", converted)]);
+        ids.insert("/b".to_string(), BTreeSet::new());
+        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#x", "/b.html#x", "/b/#c-x", "/b/index.html#c-x"]);
+        // Not listed, /b is read as the page at /b/, and the link that worked gets the prefix: what the entry is for
+        let ids = pages(&[("/b/", converted)]);
+        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#c-x", "/b.html#c-x", "/b/#c-x", "/b/index.html#c-x"]);
+        // The other way round: /b/ from a template, /b from converted content
+        let mut ids = pages(&[("/b", converted)]);
+        ids.insert("/b/".to_string(), BTreeSet::new());
+        assert_eq!(hrefs_after(&hrefs, &ids), ["/b#c-x", "/b.html#c-x", "/b/#x", "/b/index.html#x"]);
+    }
+
+    #[test]
+    fn a_link_to_the_page_itself_in_another_spelling_is_read_against_the_page() {
+        // No map is needed, as for the page's own path
+        let html = "<h2 id=\"x\">X</h2><a href=\"/a#x\">1</a> <a href=\"/a/index.html#x\">2</a> <a href=\"/a#gone\">3</a> <a href=\"/b#x\">4</a>";
+        assert_eq!(
+            rewrite_content_anchors(html, "/a/", &BTreeMap::new()).unwrap(),
+            "<h2 id=\"c-x\">X</h2><a href=\"/a#c-x\">1</a> <a href=\"/a/index.html#c-x\">2</a> <a href=\"/a#gone\">3</a> <a href=\"/b#x\">4</a>"
+        );
+        // Another page at the path as written comes first: /a is that page, not this one at /a/
+        let ids = pages(&[("/a", "<h2 id=\"y\">Y</h2>")]);
+        assert_eq!(
+            rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"/a#x\">1</a> <a href=\"/a#y\">2</a> <a href=\"/a/#x\">3</a>", "/a/", &ids).unwrap(),
+            "<h2 id=\"c-x\">X</h2><a href=\"/a#x\">1</a> <a href=\"/a#c-y\">2</a> <a href=\"/a/#c-x\">3</a>"
+        );
     }
 
     #[test]
