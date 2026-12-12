@@ -108,6 +108,9 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
   console.log(`${engine} ${browser.version()}\n`);
   try {
     const context = await browser.newContext();
+    // With a profile folder, keep one about:blank page open so closing all pages of the site does not close the last
+    // window of a persistent context (WebKitGTK aborts on the next newPage() once 0 pages remain)
+    const blank = profile ? (context.pages()[0] || (await context.newPage())) : null;
     const errors = [];
     const open = async (p) => {
       const page = await context.newPage();
@@ -117,7 +120,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
       try { response = await page.goto(base + p); } catch (e) { error = String(e).split("\n")[0]; }
       return { page, response, error, csp: response ? response.headers()["content-security-policy"] || "" : "" };
     };
-    const closeAll = async () => { for (const page of context.pages()) await page.close(); await wait(1000); };
+    const closeAll = async () => { for (const page of context.pages()) if (page !== blank) await page.close(); await wait(1000); };
     // What the browser holds for this origin: asked from a page of the site
     const held = (page) => page.evaluate(async () => {
       const regs = await navigator.serviceWorker.getRegistrations();
