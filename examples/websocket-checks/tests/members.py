@@ -9,8 +9,9 @@
 #    earlier session. Nothing arrives after it, and the connection is closed
 #  - a handshake and the end of its session that overlap
 #  - a user taken out of one room (disconnect_member), its operation IDs and its retries
-#  - a room that does not confirm: Pending, the retry by the site, the retry by the record's alarm, and the time at
-#    which the record gives up
+#  - a room that does not confirm: Pending, the retry by the site, the retry by the record's alarm (and when it
+#    comes), and the time at which the record gives up
+#  - a record that does not answer: the tries within the call, Unrecorded and the errors, an answer that is lost
 #  - a mode whose routes are stopped: no connection is accepted, and the end of a session still reaches the record
 #    and the rooms (the stopped mode is started on the storage the default mode left), also on a build whose
 #    manifest registers no route any more
@@ -43,6 +44,13 @@ def disconnect(room, user, operation):
     return post("/disconnect", {"room": room, "user": user, "operation": operation})[0]
 def fault(room, what):
     return post("/fault", {"room": room, "fault": what})[0]
+def lost(room):
+    """When the room lost each notice under the fault lose-notices (Unix milliseconds)."""
+    return post("/lost", {"room": room})[0]
+def record_fault(user, what):
+    """Makes the record of a user's connections fail its next calls that tell of a closing: fail:<n> (nothing is
+    done), lose-answer:<n> (done, and the answer is lost)."""
+    return post("/record-fault", {"user": user, "fault": what})[0]
 def whoami(cookie):
     return curl(B + "/whoami", "-H", f"Cookie: {cookie}")
 def operation(at_ms=None):
@@ -354,6 +362,109 @@ with Dev("default") as dev:
         fault("deaf4", "")
         ok, got = closed_with(old, 4401, wait=20)
         check(f"{how} (the call of before): the record's alarm tries again, and the connection is closed once the room answers", ok, got)
+
+    # When the record tries again: the call carries the notice once, and the alarm follows 5 seconds later (a tenth
+    # either way), then 10 seconds after that. A call is one try: it is not counted twice
+    for i, how in enumerate(("end", "revoke_user", "end_with_disconnect")):
+        # A room and a user of its own each time: a notice of the round before, tried again later, is not counted
+        room, user = f"deaf5{i}", f"u12{i}"
+        fault(room, "lose-notices")
+        u12 = login(user)
+        member(room, u12)
+        if how == "revoke_user":
+            revoke(user, with_state=False)
+        else:
+            logout(u12, with_state=how != "end")
+        time.sleep(18)
+        times = lost(room)
+        waits = [round((b - a) / 1000, 1) for a, b in zip(times, times[1:])]
+        check(f"{how}: the room is told once by the call, then by the alarm after 5 and after 10 more seconds", len(waits) == 2 and 4.4 <= waits[0] <= 6.5 and 8.9 <= waits[1] <= 12, (times, waits))
+        fault(room, "")
+
+    # --- A record that does not answer -------------------------------------------------------------------------
+    # Two failures: the call tries three times, and the third is answered
+    v1 = login("v1")
+    old, _ = member("rec", v1)
+    record_fault("v1", "fail:2")
+    ended = logout(v1)
+    ok, got = closed_with(old, 4401)
+    check("the record fails twice: the third try within the call is answered (Complete), and the connection is closed", ended.get("closing") == "complete" and not ended.get("retry") and ok, (ended, got))
+    said = dev.said()
+    check("... and the log names the tries", "the end of a session was not answered" in said and "try 2 of 3 follows" in said and "try 3 of 3 follows" in said, said[-1500:])
+
+    # Three failures: the session is ended, and the answer says that the record is not known to have it
+    v2 = login("v2")
+    old, _ = member("rec", v2)
+    record_fault("v2", "fail:6")
+    ended = logout(v2)
+    check("the record fails three times: the session is ended, and the answer is Unrecorded with the value for a retry", ended.get("closing") == "unrecorded" and ended.get("retry") and whoami(v2) == '"guest"', (ended, whoami(v2)))
+    ok, got = hears(old, "rec", "nobody told the record")
+    check("... the connection is still open: nothing closes it by itself", ok, got)
+    again = retry(ended.get("retry") or "")
+    check("retry_session_disconnect while the record still fails: Unrecorded again", again.get("closing") == "unrecorded", again)
+    again = retry(ended.get("retry") or "")
+    ok, got = closed_with(old, 4401)
+    check("retry_session_disconnect once the record answers: Complete, and the connection is closed", again.get("closing") == "complete" and ok, (again, got))
+
+    # The call of before: the same, said in the log
+    v3 = login("v3")
+    old, _ = member("rec", v3)
+    record_fault("v3", "fail:3")
+    logout(v3, with_state=False)
+    ok, got = hears(old, "rec", "end() could not tell the record")
+    check("end (the call of before), the record fails three times: the session is ended and the connection stays open", ok and whoami(v3) == '"guest"', (got, whoami(v3)))
+    check("... and the log says that nothing tries again by itself", "did not answer to the end of a session in 3 tries" in dev.said(), dev.said()[-1500:])
+
+    # An answer that is lost: the record has the end and has told the room; the next try finds that
+    v4 = login("v4")
+    old, _ = member("rec", v4)
+    record_fault("v4", "lose-answer:1")
+    ended = logout(v4)
+    ok, got = closed_with(old, 4401)
+    check("the record's answer is lost once: the next try within the call answers what the first did (Complete)", ended.get("closing") == "complete" and ok, (ended, got))
+    v5 = login("v5")
+    old, _ = member("rec", v5)
+    record_fault("v5", "lose-answer:3")
+    ended = logout(v5)
+    ok, got = closed_with(old, 4401)
+    check("every answer is lost: Unrecorded does not say that nothing was saved (the connection is closed)", ended.get("closing") == "unrecorded" and ok, (ended, got))
+    again = retry(ended.get("retry") or "")
+    check("... and the retry finds the closing Complete", again.get("closing") == "complete", again)
+
+    # revoke_user_with_disconnect: an error, and the call under the same ID goes on from what was fixed
+    v6 = login("v6")
+    old, _ = member("rec", v6)
+    op = operation()
+    record_fault("v6", "fail:3")
+    out = revoke("v6", operation=op)
+    check("revoke_user_with_disconnect, the record fails three times: an error, and nothing is revoked", isinstance(out, str) and " 500 " in out and whoami(v6) == '"v6 (paid)"', (out, whoami(v6)))
+    out = revoke("v6", operation=op)
+    ok, got = closed_with(old, 4401)
+    check("... the call under the same ID revokes and closes (Complete)", out.get("closing") == "complete" and whoami(v6) == '"guest"' and ok, (out, got))
+    v7 = login("v7")
+    old, _ = member("rec", v7)
+    op = operation()
+    record_fault("v7", "lose-answer:3")
+    out = revoke("v7", operation=op)
+    ok, got = closed_with(old, 4401)
+    check("revoke_user_with_disconnect, every answer lost: an error, while the record has fixed the revocation and closed the connection", isinstance(out, str) and " 500 " in out and ok, (out, got))
+    v7b = login("v7")
+    new, _ = member("rec", v7b)
+    out = revoke("v7", operation=op)
+    ok, got = hears(new, "rec", "made after the revocation")
+    check("... the call under the same ID keeps the time fixed first: a session made since is valid, and its connection stays open",
+          out.get("closing") == "complete" and whoami(v7) == '"guest"' and whoami(v7b) == '"v7 (paid)"' and ok, (out, whoami(v7), whoami(v7b), got))
+
+    # disconnect_member: an error, and the call under the same ID closes
+    v8 = login("v8")
+    old, _ = member("rec", v8)
+    op = operation()
+    record_fault("v8", "fail:3")
+    out = disconnect("rec", "v8", op)
+    check("disconnect_member, the record fails three times: the error that says the record could not be called", "could not be called" in (out.get("error") or ""), out)
+    out = disconnect("rec", "v8", op)
+    ok, got = closed_with(old, 4403)
+    check("... the call under the same ID closes (Complete)", out.get("closing") == "complete" and ok, (out, got))
 
     slow.join()
     said = dev.said()

@@ -1214,6 +1214,17 @@ impl<H> RoomCall<H> {
         rooms.get_by_name(&name)?.fetch_with_request(Request::new_with_init(&format!("{ROOM_ORIGIN}/test-fault"), &init)?).await?;
         Ok(())
     }
+
+    /// For Hermet's own tests: the times (Unix milliseconds) at which this room lost a notice under the fault
+    /// `lose-notices`, in the order they came. Setting a fault empties the list.
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_lost_notices(&self) -> Result<Vec<u64>> {
+        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-lost"), Method::Get)?).await?;
+        serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
+    }
 }
 
 /// What the class `HermetWebSocketRoom` does: one object is one room of one route.
@@ -1336,6 +1347,10 @@ impl WebSocketRoomObject {
         }
         #[cfg(feature = "test-faults")]
         if self.test_fault().await == "lose-notices" {
+            let storage = self.state.storage();
+            let mut lost: Vec<u64> = storage.get::<String>("hermet:test-lost").await.ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+            lost.push(runtime::now_ms());
+            storage.put("hermet:test-lost", serde_json::to_string(&lost).unwrap_or_default()).await?;
             return Response::error("test fault: the notice is lost", 500);
         }
         let now = runtime::now_ms();
@@ -1434,7 +1449,12 @@ impl WebSocketRoomObject {
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Post, "/test-fault") {
             self.state.storage().put("hermet:test-fault", req.text().await?).await?;
+            self.state.storage().delete("hermet:test-lost").await?;
             return Ok(Response::empty()?.with_status(204));
+        }
+        #[cfg(feature = "test-faults")]
+        if (req.method(), url.path()) == (Method::Get, "/test-lost") {
+            return Response::ok(self.state.storage().get::<String>("hermet:test-lost").await.ok().flatten().unwrap_or_else(|| "[]".to_string()));
         }
         let Some((room, route)) = self.room() else {
             return Response::error("Service Unavailable", 503);

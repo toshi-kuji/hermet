@@ -48,6 +48,16 @@ pub enum Closing {
     /// operation covers, since the sessions have expired; that the sockets are closed was not confirmed. There is
     /// nothing more to do.
     ExpiredUnconfirmed,
+    /// The end of the session is not known to have reached the record of the user's connections: the record could
+    /// not be called, or its answer did not arrive, on each of Hermet's tries within the call. **Nothing tries again
+    /// by itself from here**, because the record may not have it. It may also have it (an answer can be lost): then
+    /// the record goes on as with `Pending`. The site calls again, with the value the call gave
+    /// (`retry_session_disconnect`), until the answer is another one; a connection of the session can be sent to
+    /// until then, or until the session's expiry.
+    ///
+    /// Answered by `end_with_disconnect` and `retry_session_disconnect`. `revoke_user_with_disconnect` and
+    /// `disconnect_member` answer an error in this case, and are called again under the same operation ID.
+    Unrecorded,
 }
 
 /// Why a connection is closed by Hermet.
@@ -318,7 +328,9 @@ impl Record {
     fn add_closing(&mut self, notice: Notice, origin: Origin, by_alarm: bool, until_ms: u64, now_ms: u64) -> Notice {
         self.last_closing += 1;
         let notice = Notice { closing: self.last_closing, ..notice };
-        self.open.push(Open { notice: notice.clone(), origin, by_alarm, until_ms, attempts: 0, next_try_ms: now_ms, expired: false });
+        // The first try is the call's own, right after the record is saved. The alarm comes 5 seconds later: it
+        // carries a notice whose call ended before carrying it, and after a failed try the time is set from there
+        self.open.push(Open { notice: notice.clone(), origin, by_alarm, until_ms, attempts: 0, next_try_ms: now_ms + RETRY_FIRST_MS, expired: false });
         notice
     }
 
@@ -446,11 +458,21 @@ impl Record {
         self.open.retain(|o| o.notice.closing != closing);
     }
 
+    /// How often a closing's notice has been tried without a confirmation. `None`: the closing is confirmed, or was
+    /// never there.
+    pub fn attempts(&self, closing: u64) -> Option<u32> {
+        self.open.iter().find(|o| o.notice.closing == closing).map(|o| o.attempts)
+    }
+
     /// A notice did not reach its room, or the room did not confirm. The record's alarm tries again after 5 seconds,
     /// then after twice as long each time, up to once an hour; `variation` (0 to 1) moves each interval by up to a
     /// tenth either way.
-    pub fn not_confirmed(&mut self, closing: u64, now_ms: u64, variation: f64) {
-        if let Some(open) = self.open.iter_mut().find(|o| o.notice.closing == closing) {
+    ///
+    /// `seen`: what [`Record::attempts`] answered when this try began. A try counts once: when two carry the same
+    /// notice side by side (a call of the site's and the alarm) and both fail, the second finds the count moved
+    /// and changes nothing, so the next interval is not doubled twice.
+    pub fn not_confirmed(&mut self, closing: u64, seen: u32, now_ms: u64, variation: f64) {
+        if let Some(open) = self.open.iter_mut().find(|o| o.notice.closing == closing && o.attempts == seen) {
             let interval = RETRY_FIRST_MS.saturating_mul(1u64 << open.attempts.min(20)).min(RETRY_MAX_MS);
             open.attempts += 1;
             open.next_try_ms = now_ms + (interval as f64 * (0.9 + 0.2 * variation.clamp(0.0, 1.0))) as u64;
@@ -790,13 +812,20 @@ mod tests {
         record.use_registration(T0, registered.number, &room("a")).unwrap();
         let fixed = record.end_session(T0, "s1", 0);
         let closing = fixed.notices[0].closing;
-        // The first try is now; then 5 seconds, then twice as long each time, up to an hour
-        assert_eq!(record.next_alarm_ms(), Some(T0));
+        // The first try is the call's own, at once, and not the alarm's: the alarm is set for 5 seconds later, for a
+        // call that ended before it carried the notice
+        assert_eq!(record.next_alarm_ms(), Some(T0 + RETRY_FIRST_MS));
+        assert_eq!(record.due(T0), []);
+        // Then 5 seconds after a failed try, then twice as long each time, up to an hour
         let mut now = T0;
         let mut waits = Vec::new();
-        for _ in 0..12 {
-            assert_eq!(record.due(now).len(), 1);
-            record.not_confirmed(closing, now, 0.5);
+        for tried in 0..12 {
+            assert_eq!(record.due(now).len(), usize::from(tried > 0));
+            assert_eq!(record.attempts(closing), Some(tried));
+            record.not_confirmed(closing, tried, now, 0.5);
+            // The same try failing a second time (two carried the notice side by side) is counted once
+            record.not_confirmed(closing, tried, now + 1, 0.5);
+            assert_eq!(record.attempts(closing), Some(tried + 1));
             let next = record.next_alarm_ms().unwrap();
             waits.push(next - now);
             if next >= T0 + 3 * HOUR {
@@ -808,7 +837,7 @@ mod tests {
         assert_eq!(waits[..11], [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000, 640_000, 1_280_000, 2_560_000, RETRY_MAX_MS]);
         // The variation: a tenth either way
         let mut varied = record.clone();
-        varied.not_confirmed(closing, now, 0.0);
+        varied.not_confirmed(closing, varied.attempts(closing).unwrap(), now, 0.0);
         assert_eq!(varied.next_alarm_ms().unwrap().min(T0 + 3 * HOUR), (now + RETRY_MAX_MS * 9 / 10).min(T0 + 3 * HOUR));
         // The session's expiry comes without the room's confirmation: nothing is tried any more
         assert_eq!(record.session_closing("s1").state, Closing::Pending);

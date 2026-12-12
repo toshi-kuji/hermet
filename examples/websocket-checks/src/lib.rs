@@ -218,6 +218,7 @@ mod gate {
             Closing::Complete => "complete",
             Closing::Pending => "pending",
             Closing::ExpiredUnconfirmed => "expired unconfirmed",
+            Closing::Unrecorded => "unrecorded",
         })
     }
 
@@ -316,6 +317,32 @@ mod gate {
         Ok(Json::new("set"))
     }
 
+    #[derive(Deserialize)]
+    pub struct RecordFault {
+        user: String,
+        fault: String,
+    }
+
+    /// `POST /record-fault` → makes the record of a user's connections fail its next calls that tell of a closing
+    /// (`hermet`'s feature `test-faults`): `fail:<n>` or `lose-answer:<n>`.
+    pub async fn record_fault(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        let ask: RecordFault = body.json()?;
+        deps.sessions().test_record_fault(&User { id: ask.user }, &ask.fault).await?;
+        Ok(Json::new("set"))
+    }
+
+    #[derive(Deserialize)]
+    pub struct Lost {
+        room: String,
+    }
+
+    /// `POST /lost` → when a room of the members' route lost each notice under the fault `lose-notices` (Unix
+    /// milliseconds).
+    pub async fn lost(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Vec<u64>>, Reject> {
+        let ask: Lost = body.json()?;
+        Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_lost_notices().await?))
+    }
+
     /// `GET /classes` → whether this build has Hermet's two classes in the site's code.
     pub async fn classes(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<&'static str, Reject> {
         Ok(if cfg!(hermet_websocket_classes) { "exported" } else { "none" })
@@ -393,6 +420,8 @@ mod manifest {
             .api(Api::post("/revoke", gate::revoke))
             .api(Api::post("/disconnect", gate::disconnect))
             .api(Api::post("/fault", gate::fault))
+            .api(Api::post("/lost", gate::lost))
+            .api(Api::post("/record-fault", gate::record_fault))
             .api(Api::get("/classes", gate::classes))
             .api(Api::get("/bindings", gate::bindings))
             .api(Api::post("/notify", gate::notify))

@@ -481,6 +481,15 @@ impl SessionCtl {
         self.start_for(user, member, values, ttl_secs).await
     }
 
+    /// For Hermet's own tests: makes the record of a user's WebSocket connections fail its next calls that tell of
+    /// a closing. `fail:<n>`: the next n are not carried out; `lose-answer:<n>`: the next n are carried out and
+    /// their answer is lost.
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_record_fault(&self, user: &crate::User, fault: &str) -> std::result::Result<(), Reject> {
+        crate::members::test_fault(&self.env, &user.id, fault).await.map_err(Reject::Internal)
+    }
+
     /// For Hermet's own tests: a session that expires in `seconds`.
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
@@ -530,13 +539,16 @@ impl SessionCtl {
     /// cookie; KV deletes have an allowance of their own, which requests anyone can send use up (see `end`).
     /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`), and hands the
     /// session's WebSocket connections to the closing.
-    async fn retire_cookie_id(&self) -> std::result::Result<(), Reject> {
+    ///
+    /// `Some`: the ID was retired by this call, and this is what the record answered about the closing. The record
+    /// is told once for it: a second call right after would carry the same notices to the rooms a second time.
+    async fn retire_cookie_id(&self) -> std::result::Result<Option<(crate::Closing, Option<crate::SessionDisconnect>)>, Reject> {
         if let Some(cookie) = self.cookie.as_deref().filter(|cookie| cookie.stored && !self.cookie_retired.get()) {
             self.retire(&cookie.id).await?;
             self.cookie_retired.set(true);
-            self.closing_of(cookie, false).await;
+            return Ok(Some(self.closing_of(cookie, false).await));
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Tells the record of the user's WebSocket connections that the cookie's session has ended, and answers the
@@ -554,7 +566,7 @@ impl SessionCtl {
         // The last moment at which the session could be used; for one KV did not show, the longest it can last
         let expires_ms = cookie.times.map_or_else(|| now_ms() + self.cfg.as_ref().map_or(0, |cfg| cfg.ttl_secs() * 1000), |(_, expires_ms)| expires_ms);
         let (closing, value) = (hooks.session_ended)(&self.env, &cookie.tag, &cookie.id, expires_ms, only_known).await;
-        (closing, (closing == crate::Closing::Pending).then_some(crate::SessionDisconnect(value)))
+        (closing, matches!(closing, crate::Closing::Pending | crate::Closing::Unrecorded).then_some(crate::SessionDisconnect(value)))
     }
 
     async fn retire(&self, id: &str) -> std::result::Result<(), Reject> {
@@ -596,7 +608,10 @@ impl SessionCtl {
     ///
     /// On a site with a WebSocket route, the session's connections are closed as well: the end is told to the record
     /// of the user's connections, which gives no new permission for the session and tells the rooms. This call
-    /// answers nothing about that closing; [`SessionCtl::end_with_disconnect`] does.
+    /// answers nothing about that closing; [`SessionCtl::end_with_disconnect`] does. When the record does not answer
+    /// (it is tried three times), the session is ended all the same, the log says so as an error, and nothing closes
+    /// the session's connections before its expiry: a site that must know calls `end_with_disconnect`, which
+    /// answers `Unrecorded` then, with the value to call again with.
     pub async fn end(&self) -> std::result::Result<Cookie, Reject> {
         Ok(self.end_with_disconnect().await?.cookie)
     }
@@ -612,6 +627,11 @@ impl SessionCtl {
     ///   before can still be sent to until its room confirms or the session's expiry comes; no new one is
     ///   permitted. Hermet tries again by itself; `retry` is the value for trying from the site as well
     ///   ([`SessionCtl::retry_session_disconnect`]), in the same handler or from a queue's consumer.
+    /// - `Unrecorded`: the session has ended, and the record of the user's connections is not known to have been
+    ///   told: it could not be called, or did not answer, on each of Hermet's three tries within this call.
+    ///   **Nothing tries again by itself**: call [`SessionCtl::retry_session_disconnect`] with `retry` until the
+    ///   answer is another one (from a queue's consumer, for example). Until then a connection of the session can
+    ///   still be sent to, up to the session's expiry.
     ///
     /// On a site without a WebSocket route the answer is always `Complete`, unless the mode still keeps Hermet's two
     /// classes (`Worker::websockets`): a room can hold the connections of a route taken out of the manifest, so
@@ -624,11 +644,11 @@ impl SessionCtl {
             self.started.borrow_mut().take();
         }
         let (closing, retry) = match self.cookie.as_deref() {
-            Some(cookie) if cookie.stored => {
-                self.retire_cookie_id().await?;
-                // Asked again where `start` retired the ID earlier in this request: the record answers the state
-                self.closing_of(cookie, false).await
-            }
+            Some(cookie) if cookie.stored => match self.retire_cookie_id().await? {
+                Some(told) => told,
+                // `start` retired the ID earlier in this request: the record is asked for the state as it is now
+                None => self.closing_of(cookie, false).await,
+            },
             Some(cookie) => {
                 if let Err(e) = self.kv()?.delete(&crate::session_key(&cookie.id)).await {
                     console_warn!("session: logout with an ID KV does not show here: its key could not be deleted ({e}); a session created elsewhere a moment ago would not be ended");
@@ -641,12 +661,13 @@ impl SessionCtl {
     }
 
     /// Goes on with the closing of the WebSocket connections of a session that `end_with_disconnect` ended, from
-    /// the value it gave with `Pending`. It ends no session and closes no other session's connections: a session
+    /// the value it gave with `Pending` or `Unrecorded`. It ends no session and closes no other session's connections: a session
     /// the member has made by logging in again is not touched.
     ///
     /// Answers the state now: `Complete`, `Pending` (try again later), or `ExpiredUnconfirmed`: the session's
     /// expiry has passed without a room's confirmation, so nothing is sent to its connections any more, and there
-    /// is nothing left to do. `Reject::BadRequest` for text that is not such a value.
+    /// is nothing left to do. `Unrecorded`: the record did not answer this time either (three tries), so call
+    /// again later. `Reject::BadRequest` for text that is not such a value.
     pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
         let Some(hooks) = self.websockets else {
             return Ok(crate::Closing::Complete);
@@ -712,7 +733,10 @@ impl SessionCtl {
                 crate::members::Told::Done((latest_ms, _)) => at = latest_ms,
                 crate::members::Told::Unbound => console_warn!("session: revoke_user: this Worker has no binding to the record of the user's WebSocket connections; the sessions are revoked, and open connections stay until their expiry"),
                 crate::members::Told::Refused(refused) => console_warn!("session: revoke_user: the record of the user's WebSocket connections refused the operation ({refused}); the sessions are revoked, and open connections stay until their expiry"),
-                crate::members::Told::Unreachable(e) => console_warn!("session: revoke_user: the record of the user's WebSocket connections was not told ({e}); the sessions are revoked, and open connections stay until their expiry"),
+                crate::members::Told::Unreachable(e) => console_error!(
+                    "session: revoke_user: the record of the user's WebSocket connections did not answer in {} tries ({e}). The sessions are revoked. Whether the record has the revocation is not known, and nothing tries again by itself: open connections can stay until their sessions' expiry (revoke_user_with_disconnect answers this as an error, to call again under the same operation ID)",
+                    crate::members::TELL_TRIES
+                ),
             }
         }
         self.mark_revoked(user, at, false).await
@@ -748,7 +772,11 @@ impl SessionCtl {
     /// mode whose routes are stopped
     /// (`WebSockets::DisabledKeepData`) the record is reached as where they are on, and the answer means the same.
     /// Only a Worker that has no binding to the record reaches none (its configuration says nothing of the routes):
-    /// there the sessions are revoked as of now on each call, whatever the ID, and the answer is `Pending`.
+    /// there the sessions are revoked as of now on each call, whatever the ID, and the answer is `Unrecorded`.
+    ///
+    /// The record is tried up to three times within the call, each time with the same ID and the same time, so a
+    /// try does not move the revocation. When none is answered the call answers the error, also where the record
+    /// saved the revocation and only its answer was lost: the call under the same ID then finds it.
     pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
         let operation = match operation {
             Some(operation) => operation.clone(),
@@ -759,10 +787,10 @@ impl SessionCtl {
             None => (at, crate::Closing::Complete),
             Some(hooks) => match (hooks.user_revoked)(&self.env, &user.id, Some(operation.as_str()), at).await {
                 crate::members::Told::Done((latest_ms, closing)) => (latest_ms, closing),
-                crate::members::Told::Unbound => (at, crate::Closing::Pending),
+                crate::members::Told::Unbound => (at, crate::Closing::Unrecorded),
                 crate::members::Told::Refused(refused) => return Err(RevokeError::Operation(refused)),
                 crate::members::Told::Unreachable(e) => {
-                    return Err(RevokeError::Failed(Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: the record of the user's WebSocket connections could not be called ({e}); nothing was revoked by this call")))))
+                    return Err(RevokeError::Failed(Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: the record of the user's WebSocket connections did not answer in {} tries ({e}). This call revoked no session; the record may have fixed the revocation if only its answer was lost. Call again under the same operation ID", crate::members::TELL_TRIES)))))
                 }
             },
         };
@@ -779,7 +807,8 @@ pub struct Ended {
     pub cookie: Cookie,
     /// The state of the closing of the session's WebSocket connections
     pub closing: crate::Closing,
-    /// With `Pending`: the value that goes on with the closing (`retry_session_disconnect`)
+    /// With `Pending` and with `Unrecorded`: the value that goes on with the closing (`retry_session_disconnect`).
+    /// With `Unrecorded` the site has to use it: nothing else will
     pub retry: Option<crate::SessionDisconnect>,
 }
 

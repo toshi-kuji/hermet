@@ -8,7 +8,7 @@
 use std::{future::Future, pin::Pin, task::Poll, time::Duration};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use worker::{console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State};
+use worker::{console_error, console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State};
 
 pub use hermet_syntax::WEBSOCKET_REGISTRY_BINDING;
 
@@ -29,6 +29,16 @@ const RECORD_KEY: &str = "record";
 /// How long the record waits for a room to answer a notice, before it counts the notice as not confirmed.
 const NOTICE_TIMEOUT_MS: u64 = 10_000;
 
+/// How often a call tells the record of a closing (the end of a session, a revocation, the closing of a user's
+/// connections in a room), the first time included, when the record cannot be called or does not answer as one.
+pub(crate) const TELL_TRIES: u32 = 3;
+
+/// The waits before the second and before the third try.
+const TELL_WAITS_MS: [u64; 2] = [150, 600];
+
+/// No further try begins once this long has passed since the first began: what the tries add to a call is bounded.
+const TELL_WITHIN_MS: u64 = 3_000;
+
 /// The Close code of a connection whose session has expired or was ended (a logout, a login that ended the earlier
 /// session, `revoke_user`).
 pub const WEBSOCKET_CLOSE_SESSION_ENDED: u16 = 4401;
@@ -46,6 +56,10 @@ enum Ask {
     End { session: String, expires_ms: u64, only_known: bool },
     Revoke { operation: String, at_ms: u64 },
     Disconnect { operation: String, room: RoomRef },
+    /// For Hermet's own tests: makes the record fail its next calls that tell of a closing. `fail:<n>`: the next n
+    /// are answered 500 with nothing done; `lose-answer:<n>`: the next n are carried out and then answered 500
+    #[cfg(feature = "test-faults")]
+    TestFault { fault: String },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -110,6 +124,41 @@ async fn tell<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, as
     }
 }
 
+/// A closing told to the record: [`tell`], tried again within the call when the record could not be called or did
+/// not answer as one, up to [`TELL_TRIES`] times in all. Every try sends the same request (the same session, the
+/// same operation ID, the same time of revocation), and the record fixes an operation once, at the first request
+/// that reaches it: a later try goes on with what was fixed and covers nothing more. So a try whose answer was lost
+/// and a try that never arrived are answered alike by the next one. `Unreachable` after the last try says that it is
+/// not known whether the record has the operation.
+async fn tell_closing<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask, what: &str) -> Told<T, R> {
+    let began = runtime::now_ms();
+    let mut tried = 0;
+    loop {
+        let told = tell(env, tag, ask).await;
+        tried += 1;
+        let Told::Unreachable(e) = &told else {
+            return told;
+        };
+        let wait = match TELL_WAITS_MS.get(tried as usize - 1) {
+            Some(wait) if tried < TELL_TRIES && runtime::now_ms().saturating_sub(began) < TELL_WITHIN_MS => *wait,
+            _ => return told,
+        };
+        console_warn!("WebSocket record: {what} was not answered ({e}); try {} of {TELL_TRIES} follows", tried + 1);
+        worker::Delay::from(Duration::from_millis(wait)).await;
+    }
+}
+
+/// For Hermet's own tests: makes the record of a user fail its next calls that tell of a closing (`Ask::TestFault`).
+#[cfg(feature = "test-faults")]
+pub(crate) async fn test_fault(env: &Env, user_id: &str, fault: &str) -> Result<()> {
+    match tell::<(), ()>(env, &crate::user_tag(user_id), &Ask::TestFault { fault: fault.to_string() }).await {
+        Told::Done(()) => Ok(()),
+        Told::Unbound => Err(Error::RustError("this Worker has no binding to the record".into())),
+        Told::Refused(()) => Err(Error::RustError("the record refused the fault".into())),
+        Told::Unreachable(e) => Err(Error::RustError(e)),
+    }
+}
+
 /// The Gate's registration of a handshake, before the site's function runs.
 pub(crate) async fn register(env: &Env, tag: &str, session: &str, created_ms: u64, expires_ms: u64, route: &str) -> Told<Registered, Refused> {
     tell(env, tag, &Ask::Register { session: session.to_string(), created_ms, expires_ms, route: route.to_string() }).await
@@ -122,7 +171,7 @@ pub(crate) async fn use_registration(env: &Env, tag: &str, number: u64, room: Ro
 
 /// The closing of a user's connections in one room (`RoomCall::disconnect_member`).
 pub(crate) async fn disconnect(env: &Env, user_id: &str, operation: &str, room: RoomRef) -> Told<Closing, OperationRefused> {
-    tell(env, &crate::user_tag(user_id), &Ask::Disconnect { operation: operation.to_string(), room }).await
+    tell_closing(env, &crate::user_tag(user_id), &Ask::Disconnect { operation: operation.to_string(), room }, "the closing of a user's connections in a room").await
 }
 
 type Hooked<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
@@ -138,14 +187,19 @@ pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires
 }
 
 async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, only_known: bool) -> Closing {
-    match tell::<Closing, ()>(env, tag, &Ask::End { session, expires_ms, only_known }).await {
+    match tell_closing::<Closing, ()>(env, tag, &Ask::End { session, expires_ms, only_known }, "the end of a session").await {
         Told::Done(closing) => closing,
         // A Worker without the binding reaches no record: a room can hold a connection all the same (the classes
-        // stay where a deploy does not delete them), so the closing is not known to be complete
-        Told::Unbound | Told::Refused(()) => Closing::Pending,
+        // stay where a deploy does not delete them), and nothing will close it before the session's expiry
+        Told::Unbound | Told::Refused(()) => {
+            console_error!("session: this Worker has no binding to the record of the user's WebSocket connections, so the end of the session is not recorded: a connection of it stays until the session's expiry");
+            Closing::Unrecorded
+        }
         Told::Unreachable(e) => {
-            console_warn!("session: the record of the user's WebSocket connections was not told of the session's end ({e}); the closing is pending");
-            Closing::Pending
+            console_error!(
+                "session: the record of the user's WebSocket connections did not answer to the end of a session in {TELL_TRIES} tries ({e}). The session is ended. Whether the record has it is not known, and nothing tries again by itself: a connection of the session can stay until the session's expiry, unless the site calls retry_session_disconnect with the value of end_with_disconnect"
+            );
+            Closing::Unrecorded
         }
     }
 }
@@ -177,7 +231,7 @@ pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option
                 Err(e) => return Told::Unreachable(e.to_string()),
             },
         };
-        match tell::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms }).await {
+        match tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms }, "a revocation").await {
             Told::Done(revoked) => Told::Done((revoked.latest_ms, revoked.closing)),
             Told::Unbound => Told::Unbound,
             Told::Refused(refused) => Told::Refused(refused),
@@ -268,11 +322,19 @@ async fn all<'a, T>(mut futures: Vec<Hooked<'a, T>>) -> Vec<T> {
 pub struct WebSocketRegistryObject {
     state: State,
     env: Env,
+    /// For Hermet's own tests: the kind of fault and how many more calls it holds for (`Ask::TestFault`)
+    #[cfg(feature = "test-faults")]
+    fault: std::cell::RefCell<(String, u32)>,
 }
 
 impl WebSocketRegistryObject {
     pub fn new(state: State, env: Env) -> Self {
-        WebSocketRegistryObject { state, env }
+        WebSocketRegistryObject {
+            state,
+            env,
+            #[cfg(feature = "test-faults")]
+            fault: Default::default(),
+        }
     }
 
     /// The user tag this record is named with.
@@ -335,15 +397,19 @@ impl WebSocketRegistryObject {
         if notices.is_empty() {
             return Ok(());
         }
+        // How often each was tried when this try begins: a try that fails counts once, also when another carries
+        // the same notice at the same time (a call of the site's and the alarm)
+        let before = self.load().await?;
+        let seen: Vec<u32> = notices.iter().map(|notice| before.attempts(notice.closing).unwrap_or(0)).collect();
         let confirmed = all(notices.iter().map(|notice| Box::pin(self.notify(tag, notice)) as Hooked<'_, bool>).collect()).await;
         let now = runtime::now_ms();
         let variation = runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0);
         let mut record = self.load().await?;
-        for (notice, confirmed) in notices.iter().zip(confirmed) {
+        for ((notice, confirmed), seen) in notices.iter().zip(confirmed).zip(seen) {
             if confirmed {
                 record.confirmed(notice.closing);
             } else {
-                record.not_confirmed(notice.closing, now, variation);
+                record.not_confirmed(notice.closing, seen, now, variation);
             }
         }
         self.save(&mut record, now).await
@@ -359,6 +425,35 @@ impl WebSocketRegistryObject {
         let Ok(ask) = serde_json::from_str::<Ask>(&req.text().await?) else {
             return Response::error("Bad Request", 400);
         };
+        #[cfg(feature = "test-faults")]
+        let lose_answer = {
+            if let Ask::TestFault { fault } = &ask {
+                let (kind, times) = fault.split_once(':').unwrap_or((fault.as_str(), "0"));
+                *self.fault.borrow_mut() = (kind.to_string(), times.parse().unwrap_or(0));
+                return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
+            }
+            let mut fault = self.fault.borrow_mut();
+            if fault.1 > 0 && matches!(ask, Ask::End { .. } | Ask::Revoke { .. } | Ask::Disconnect { .. }) {
+                fault.1 -= 1;
+                if fault.0 == "fail" {
+                    return Response::error("test fault: the record does not answer", 500);
+                }
+                fault.0 == "lose-answer"
+            } else {
+                false
+            }
+        };
+        let answer = self.answer(&tag, ask).await;
+        #[cfg(feature = "test-faults")]
+        if lose_answer {
+            answer?;
+            return Response::error("test fault: the record's answer is lost", 500);
+        }
+        answer
+    }
+
+    /// Carries out one call and answers it.
+    async fn answer(&self, tag: &str, ask: Ask) -> Result<Response> {
         let now = runtime::now_ms();
         let mut record = self.load().await?;
         fn answer<T: Serialize, R: Serialize>(answer: Answer<T, R>) -> Result<Response> {
@@ -388,14 +483,14 @@ impl WebSocketRegistryObject {
                 let fixed = record.end_session(now, &session, expires_ms);
                 // Saved before a room hears of it: an object's write is durable before anything leaves the object
                 self.save(&mut record, now).await?;
-                self.carry(&tag, fixed.notices).await?;
+                self.carry(tag, fixed.notices).await?;
                 answer(Answer::<Closing, ()>::Done(self.load().await?.session_closing(&session).state))
             }
             Ask::Revoke { operation, at_ms } => match record.revoke(now, &operation, at_ms) {
                 Err(refused) => answer(Answer::<RevokedAt, _>::Refused(refused)),
                 Ok(revoked) => {
                     self.save(&mut record, now).await?;
-                    self.carry(&tag, revoked.fixed.notices).await?;
+                    self.carry(tag, revoked.fixed.notices).await?;
                     let closing = self.load().await?.operation_closing(&operation);
                     answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing }))
                 }
@@ -404,10 +499,12 @@ impl WebSocketRegistryObject {
                 Err(refused) => answer(Answer::<Closing, _>::Refused(refused)),
                 Ok(fixed) => {
                     self.save(&mut record, now).await?;
-                    self.carry(&tag, fixed.notices).await?;
+                    self.carry(tag, fixed.notices).await?;
                     answer(Answer::<_, OperationRefused>::Done(self.load().await?.operation_closing(&operation)))
                 }
             },
+            #[cfg(feature = "test-faults")]
+            Ask::TestFault { .. } => Response::error("Bad Request", 400),
         }
     }
 
