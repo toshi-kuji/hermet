@@ -1916,15 +1916,17 @@ fn custom_element_name_ok(name: &str) -> bool {
 /// - `load="media …"`: when the page has one of the named elements and the media query matches: at once, or when it
 ///   starts to match (`matchMedia`).
 ///
-/// For the last two the loader has to find the elements: it waits for `DOMContentLoaded` while the document is
-/// loading (or runs at once if already parsed), scans the document once including open shadow roots it meets, and
-/// attaches a `MutationObserver` only when the page can add elements later (a Server Island's `[data-island]`, a
-/// `script[type="module"]`, or a `load="hover"` element). A shadow root that a script attaches after that, to an
-/// element that is already in the page, adds nothing to the document that an observer is told of, so the loader does
-/// not find what is put in it (the README says so: such a Client Island is written without `load`). The loader
-/// replaces no function of the page. It creates `IntersectionObserver` lazily, unobserves elements and removes
-/// `matchMedia` listeners as each file loads, disconnects `IntersectionObserver` once every visible file has loaded,
-/// and disconnects `MutationObserver` when there is nothing left to load.
+/// For the last two the loader has to find the elements: while the document is loading it schedules an early
+/// `requestAnimationFrame` scan (so above-the-fold islands do not wait for a slow streamed Server Island) and a
+/// `DOMContentLoaded` scan (cancelling the pending frame if parsing finishes first), or runs at once if already parsed.
+/// It scans the document including open shadow roots it meets, and attaches a `MutationObserver` only when the page can
+/// add elements later (a Server Island's `[data-island]`, a `script[type="module"]`, a `load="hover"` element, or right
+/// before a lazy import starts while other `visible`/`media` assets remain unresolved). A shadow root that a script
+/// attaches after that, to an element that is already in the page, adds nothing to the document that an observer is told
+/// of, so the loader does not find what is put in it (the README says so: such a Client Island is written without
+/// `load`). The loader replaces no function of the page. It creates `IntersectionObserver` lazily, unobserves elements
+/// and removes `matchMedia` listeners as each file loads, disconnects `IntersectionObserver` once every visible file has
+/// loaded, and disconnects `MutationObserver` when there is nothing left to load.
 ///
 /// `media` loads for an element that is in the page when the query matches: one that was there and has been removed
 /// does not count.
@@ -1938,12 +1940,12 @@ fn loader(later: &[Later]) -> String {
         format!("new Map([{}])", entries.join(","))
     };
     let mut out = String::from(
-        "(()=>{let p=0,S=0,D=()=>{};const L=(m,k,a,b)=>{const u=m.get(k);if(u){const s=[...m.keys()].filter(x=>m.get(x)===u);for(const x of s)m.delete(x);p++;a&&a();import(u).then(()=>{p--;b&&b(s,1);D()},()=>{p--;b&&b(s,0);for(const x of s)m.set(x,u)})}};",
+        "(()=>{let p=0,S=0,D=()=>{},E=()=>{};const L=(m,k,a,b)=>{const u=m.get(k);if(u){const s=[...m.keys()].filter(x=>m.get(x)===u);for(const x of s)m.delete(x);p++;a&&a();import(u).then(()=>{p--;b&&b(s,1);D()},()=>{p--;b&&b(s,0);for(const x of s)m.set(x,u)})}};",
     );
     let has_hover = later.iter().any(|l| l.when == When::Hover);
     if has_hover {
         out.push_str(&format!(
-            "const h={},go=e=>{{if(!h.size)return;for(const n of e.composedPath())L(h,n.localName)}};addEventListener(\"pointerover\",go,{{capture:true,passive:true}});addEventListener(\"focusin\",go,true);",
+            "const h={},go=e=>{{if(!h.size)return;for(const n of e.composedPath())L(h,n.localName,E)}};addEventListener(\"pointerover\",go,{{capture:true,passive:true}});addEventListener(\"focusin\",go,true);",
             map(|w| *w == When::Hover)
         ));
     }
@@ -1964,7 +1966,7 @@ fn loader(later: &[Later]) -> String {
             "'[data-island],script[type=\"module\"]'"
         };
         out.push_str(&format!(
-            "let io,pv=0,pm=0,O=0;const v={},q={},Q={{{}}},V=new Map,W=new Map,Z=new WeakSet,M={},uv=s=>{{for(const x of s){{const e=V.get(x);if(e){{for(const n of e)io.unobserve(n);V.delete(x)}}}}}},um=s=>{{for(const x of s){{const w=W.get(x);if(w){{w.x.removeEventListener(\"change\",w.f);W.delete(x)}}}}}},see=n=>{{if(n&&n.nodeType===1){{const k=n.localName;if(v.has(k)){{if(!io)io=new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting)L(v,e.target.localName,()=>pv++,(s,ok)=>{{pv--;if(ok&&io)uv(s)}})}},{{rootMargin:\"{VISIBLE_MARGIN}\"}});let e=V.get(k);if(!e)V.set(k,e=new Set);if(!e.has(n)){{e.add(n);io.observe(n)}}}}if(q.has(k)){{let w=W.get(k);if(!w){{const x=matchMedia(Q[k]),s=new Set;w={{x,s,f:()=>{{for(const e of s)e.isConnected||s.delete(e);if(s.size&&x.matches)L(q,k,()=>pm++,(s,ok)=>{{pm--;if(ok)um(s)}})}}}};x.addEventListener(\"change\",w.f);W.set(k,w)}}w.s.add(n);w.f()}}if(n.shadowRoot)R(n.shadowRoot);for(const c of n.children)see(c)}}}},mo=new MutationObserver(rs=>{{if(S||(!v.size&&!q.size))return;for(const r of rs)for(const n of r.addedNodes)see(n)}}),R=r=>{{if(!S&&!Z.has(r)){{Z.add(r);if(O)mo.observe(r,{{childList:true,subtree:true}});for(const c of r.children)see(c)}}}},I=()=>{{if(S)return;O=!document.querySelector||!!document.querySelector(M);see(document.documentElement);if(!S&&O&&!Z.has(document)){{Z.add(document);mo.observe(document,{{childList:true,subtree:true}})}}}};D=()=>{{if(io&&!v.size&&!pv){{io.disconnect();io=null}}if(!S&&!v.size&&!q.size&&!pv&&!pm){{S=1;mo.disconnect()}}}};document.readyState===\"loading\"?addEventListener(\"DOMContentLoaded\",I,{{once:true}}):I();",
+            "let io,pv=0,pm=0,O=0,F=0;const v={},q={},Q={{{}}},V=new Map,W=new Map,Z=new WeakSet,U=[],M={},uv=s=>{{for(const x of s){{const e=V.get(x);if(e){{for(const n of e)io.unobserve(n);V.delete(x)}}}}}},um=s=>{{for(const x of s){{const w=W.get(x);if(w){{w.x.removeEventListener(\"change\",w.f);W.delete(x)}}}}}},see=n=>{{if(n&&n.nodeType===1){{const k=n.localName;if(v.has(k)){{if(!io)io=new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting)L(v,e.target.localName,()=>{{pv++;E()}},(s,ok)=>{{pv--;if(ok&&io)uv(s)}})}},{{rootMargin:\"{VISIBLE_MARGIN}\"}});let e=V.get(k);if(!e)V.set(k,e=new Set);if(!e.has(n)){{e.add(n);io.observe(n)}}}}if(q.has(k)){{let w=W.get(k);if(!w){{const x=matchMedia(Q[k]),s=new Set;w={{x,s,f:()=>{{for(const e of s)e.isConnected||s.delete(e);if(s.size&&x.matches)L(q,k,()=>{{pm++;E()}},(s,ok)=>{{pm--;if(ok)um(s)}})}}}};x.addEventListener(\"change\",w.f);W.set(k,w)}}w.s.add(n);w.f()}}if(n.shadowRoot)R(n.shadowRoot);for(const c of n.children)see(c)}}}},mo=new MutationObserver(rs=>{{if(S||(!v.size&&!q.size))return;for(const r of rs)for(const n of r.addedNodes)see(n)}}),R=r=>{{if(!S&&!Z.has(r)){{Z.add(r);if(O)mo.observe(r,{{childList:true,subtree:true}});else U.push(r);for(const c of r.children)see(c)}}}},I=()=>{{if(S)return;if(!O&&(!document.querySelector||document.querySelector(M)))E();see(document.documentElement)}},P=()=>{{F=0;if(S||document.readyState!==\"loading\")return;if(!document.body){{F=requestAnimationFrame(P);return}}I()}};E=()=>{{if(S||O||(!v.size&&!q.size))return;O=1;if(!Z.has(document)){{Z.add(document);mo.observe(document,{{childList:true,subtree:true}})}}for(const r of U)mo.observe(r,{{childList:true,subtree:true}});U.length=0}};D=()=>{{if(io&&!v.size&&!pv){{io.disconnect();io=null}}if(!S&&!v.size&&!q.size&&!pv&&!pm){{S=1;mo.disconnect();U.length=0}}}};if(document.readyState===\"loading\"){{if(typeof requestAnimationFrame==\"function\")F=requestAnimationFrame(P);addEventListener(\"DOMContentLoaded\",()=>{{if(F&&typeof cancelAnimationFrame==\"function\")cancelAnimationFrame(F);F=0;I()}},{{once:true}})}}else I();",
             map(|w| *w == When::Visible),
             map(|w| matches!(w, When::Media(_))),
             queries.join(","),
@@ -3582,6 +3584,8 @@ binding = "HERMET_WORKER_VERSION"
             format!("const v=new Map([[\"x-seen\",\"{seen_url}\"]]),q=new Map([[\"x-narrow\",\"{narrow_url}\"],[\"x-narrow-item\",\"{narrow_url}\"]]),Q={{\"x-narrow\":\"(width \\x3c= 600px)\",\"x-narrow-item\":\"(width \\x3c= 600px)\"}}"),
             "rootMargin:\"200px\"".to_string(),
             "document.readyState===\"loading\"".to_string(),
+            "requestAnimationFrame".to_string(),
+            "cancelAnimationFrame".to_string(),
             "new WeakSet".to_string(),
             "io.unobserve(n)".to_string(),
             "removeEventListener(\"change\"".to_string(),

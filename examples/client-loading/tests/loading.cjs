@@ -18,6 +18,7 @@
 //     Island returns the chart gets the JS ahead of the Island's fragment, and the chart is drawn
 const { chromium } = require("playwright");
 const crypto = require("crypto");
+const http = require("http");
 const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
 (async () => {
   const browser = await chromium.launch();
@@ -135,7 +136,7 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
     t.Element = function () {};
     t.attachShadow = t.Element.prototype.attachShadow = function () { return (this.shadowRoot = { children: [] }); };
     new Function("addEventListener", "imp", "IntersectionObserver", "MutationObserver", "matchMedia", "document", "Element", code)(
-      (type, fn) => { t.handlers[type] = fn; }, (u) => { t.calls.push(u); return t.fail ? Promise.reject(new Error("offline")) : Promise.resolve({}); }, IO, MO, matchMedia, docObj, t.Element);
+      (type, fn) => { t.handlers[type] = fn; }, (u) => { t.calls.push(u); if (opts.onImport) opts.onImport(u, t); return t.fail ? Promise.reject(new Error("offline")) : Promise.resolve({}); }, IO, MO, matchMedia, docObj, t.Element);
     t.over = (type, ...names) => t.handlers[type]({ composedPath: () => [...names.map((localName) => ({ localName })), {}, {}] });
     return t;
   };
@@ -235,6 +236,53 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   const staticRun = start(staticDoc, { readyState: "loading", querySelector: () => null });
   staticRun.handlers.DOMContentLoaded();
   check("a static page attaches zero MutationObservers and creates zero IntersectionObservers", staticRun.roots.length === 0 && staticRun.ioCount === 0 && staticRun.selectors.length === 1 && staticRun.selectors[0].includes("[data-island]") && staticRun.selectors[0].includes('script[type="module"]') && staticRun.selectors[0].includes("x-a"), `roots=${staticRun.roots.length} io=${staticRun.ioCount} sel=${staticRun.selectors[0]}`);
+  // Nested lazy islands: only a visible parent on the initial page (no [data-island], no module script, no hover);
+  // loading parent.js inserts a lazy child into the light DOM, so mo must start observing before parent.js executes
+  const nestedStub = stubbed
+    .replace('const v=new Map([["x-v","/v.js"],["x-w","/v.js"]]),q=new Map([["x-m","/m.js"]]),Q={"x-m":"(max-width: 1px)"}', 'const v=new Map([["x-parent","/parent.js"],["x-child","/child.js"]]),q=new Map([]),Q={}');
+  const xParent = el("x-parent"), xChild = el("x-child");
+  let moActiveAtParentImport = false;
+  const nested = start(el("html", [el("body", [xParent])]), {
+    stubbed: nestedStub,
+    readyState: "loading",
+    querySelector: () => null,
+    onImport(u, t) {
+      if (u === "/parent.js") {
+        moActiveAtParentImport = t.roots.length === 1;
+        // Simulate parent.js cloning x-child from a template into the light DOM
+        t.mo([{ addedNodes: [xChild] }]);
+      }
+    },
+  });
+  nested.handlers.DOMContentLoaded();
+  const rootsBeforeParentIntersect = nested.roots.length;
+  nested.io([{ isIntersecting: true, target: xParent }]);
+  await settled();
+  const childObservedAfterParent = nested.observed.has(xChild);
+  nested.io([{ isIntersecting: true, target: xChild }]);
+  await settled();
+  check("nested lazy island: a visible parent on a page with no other scripts/islands attaches mo before importing and loads a dynamically inserted lazy child",
+    rootsBeforeParentIntersect === 0 && moActiveAtParentImport && childObservedAfterParent && nested.calls.join(" ") === "/parent.js /child.js" && nested.stopped.sort().join(" ") === "io mo",
+    `before=${rootsBeforeParentIntersect} moAtImp=${moActiveAtParentImport} childObs=${childObservedAfterParent} calls=${nested.calls.join(" ")} stopped=${nested.stopped}`);
+  // Nested lazy island inside an open shadow root present at initial scan
+  const nestedShadowParent = el("x-parent"), nestedShadowChild = el("x-child");
+  const nestedShadowRoot = { children: [nestedShadowParent] };
+  const nestedShadow = start(el("html", [el("body", [el("div", [], nestedShadowRoot)])]), {
+    stubbed: nestedStub,
+    readyState: "loading",
+    querySelector: () => null,
+    onImport(u, t) {
+      if (u === "/parent.js") t.mo([{ addedNodes: [nestedShadowChild] }]);
+    },
+  });
+  nestedShadow.handlers.DOMContentLoaded();
+  nestedShadow.io([{ isIntersecting: true, target: nestedShadowParent }]);
+  await settled();
+  nestedShadow.io([{ isIntersecting: true, target: nestedShadowChild }]);
+  await settled();
+  check("nested lazy island inside an existing shadow root: mo observes both document and shadow root when the parent imports",
+    nestedShadow.roots.includes(nestedShadowRoot) && nestedShadow.calls.join(" ") === "/parent.js /child.js" && nestedShadow.stopped.sort().join(" ") === "io mo",
+    `roots=${nestedShadow.roots.length} calls=${nestedShadow.calls.join(" ")} stopped=${nestedShadow.stopped}`);
   // Per-asset io.unobserve() keeps io connected while another visible asset remains, and disconnects io once all visible assets resolve
   const twoVisStub = stubbed.replace('const v=new Map([["x-v","/v.js"],["x-w","/v.js"]])', 'const v=new Map([["x-v","/v.js"],["x-w","/w.js"]])');
   const xv1 = el("x-v"), xv2 = el("x-w");
@@ -398,6 +446,43 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   check("/generated/plain/ (static page): zero MutationObserver.observe calls and zero IntersectionObserver instances", plainObs.moObserve === 0 && plainObs.ioConstruct === 0, JSON.stringify(plainObs));
   const chartObs = await measureObservers("/chart");
   check("/chart (module script, no visible islands): zero IntersectionObserver instances on load and one MutationObserver.observe call", chartObs.ioConstruct === 0 && chartObs.moObserve === 1, JSON.stringify(chartObs));
+
+  // 7. Streamed Server Island timing: an above-the-fold load="visible" island starts loading before a slow streamed fragment finishes
+  let releaseStream, streamClosed = false, seenRequestedBeforeClose = false;
+  const streamHeld = new Promise((resolve) => { releaseStream = resolve; });
+  const streamServer = http.createServer(async (req, res) => {
+    if (req.url === "/stream") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": home.csp });
+      res.write(headOf(home.html) + '</head><body><main><h1>Streamed</h1><x-seen class="seen"><p>Above the fold</p></x-seen><div data-island="slow"><p>Loading…</p></div></main>');
+      await Promise.race([streamHeld, new Promise((r) => setTimeout(r, 5000))]);
+      res.end("<p>Slow fragment finished</p></body></html>");
+      streamClosed = true;
+    } else if (req.url.startsWith("/assets/")) {
+      if (req.url.startsWith("/assets/seen.") && !streamClosed) seenRequestedBeforeClose = true;
+      const upstream = await fetch(B + req.url);
+      res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") || "application/javascript" });
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => streamServer.listen(0, "127.0.0.1", resolve));
+  const streamPort = streamServer.address().port;
+  const streamCtx = await browser.newContext();
+  const streamPage = await streamCtx.newPage();
+  const streamErrors = [];
+  streamPage.on("console", (m) => { if (m.type() === "error") streamErrors.push(m.text()); });
+  streamPage.on("pageerror", (e) => streamErrors.push(String(e)));
+  await streamPage.goto(`http://127.0.0.1:${streamPort}/stream`, { waitUntil: "commit" });
+  const readyBeforeClose = await streamPage.waitForSelector('x-seen[data-state="ready"]', { timeout: 3000 }).then(() => !streamClosed, () => false);
+  releaseStream();
+  await streamPage.waitForLoadState("load").catch(() => {});
+  await streamCtx.close();
+  await new Promise((resolve) => streamServer.close(resolve));
+  check("streamed page: an above-the-fold load=\"visible\" island starts loading before a held-open Server Island response finishes",
+    seenRequestedBeforeClose && readyBeforeClose && streamErrors.length === 0,
+    `requestedBeforeClose=${seenRequestedBeforeClose} readyBeforeClose=${readyBeforeClose} errors=${streamErrors.join(" / ")}`);
 
   await browser.close();
   console.log(ng === 0 ? "All checks passed" : `${ng} check(s) failed`);
