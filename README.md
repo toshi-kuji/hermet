@@ -85,7 +85,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install hermet-cli --version 0.10.0 --locked   # installs hermet
+cargo install hermet-cli --version 0.11.0 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
