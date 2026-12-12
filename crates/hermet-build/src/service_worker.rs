@@ -21,7 +21,7 @@ use std::{
 
 use hermet_syntax::{
     base64, hex,
-    prerender::{resolve, rule_matches, rule_url, scan, served_url},
+    prerender::{resolve, rule_matches, rule_url, scan, served_pathname, served_url},
     sha256,
 };
 
@@ -273,8 +273,8 @@ pub(crate) fn names_its_contents(rel: &str, sum: &str) -> bool {
 /// What the Service Worker of one build stores.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Stored {
-    /// The generated pages under the scope: their URLs
-    pub pages: Vec<String>,
+    /// The generated pages under the scope: URL and per-page version (16-char SHA-256 hex)
+    pub pages: Vec<(String, String)>,
     /// Files whose URL carries a hash of their contents: URL and SHA-256 (hex)
     pub hashed: Vec<(String, String)>,
     /// Files at a fixed URL: URL and SHA-256 (hex)
@@ -327,7 +327,7 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     let mut headers = fs::read_to_string(&headers_file).unwrap_or_default();
     let current_headers = fs::read_to_string(public.join("_headers")).unwrap_or_default();
     let ServiceWorker::Scope(scope) = declared else {
-        fs::write(out.join(SCRIPT_FILE), worker_js("removed", None, &Stored::default())).map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
+        fs::write(out.join(SCRIPT_FILE), worker_js("removed", "removed", None, &Stored::default())).map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
         push_rule(&mut headers, &script_rule());
         fs::write(&headers_file, headers).map_err(|e| format!("cannot write _headers: {e}"))?;
         return Ok(Applied::Removes);
@@ -366,9 +366,14 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     let mut hash_input = String::new();
     let mut bytes = 0u64;
     for (url, html) in pages.iter().filter(|(url, _)| url.starts_with(scope.as_str())) {
-        stored.pages.push(url.clone());
+        let html_sum = hex(&sha256(html.as_bytes()));
+        let page_version = hex(&sha256(
+            format!("page\n{url}\n{html_sum}\n{}\n{}", matching_rules(&current_headers, url), matching_rules(&headers, url)).as_bytes(),
+        ))[..16]
+            .to_string();
+        stored.pages.push((url.clone(), page_version));
         bytes += html.len() as u64;
-        hash_input.push_str(&format!("page {url} {}\n", hex(&sha256(html.as_bytes()))));
+        hash_input.push_str(&format!("page {url} {html_sum}\n"));
         let mut wanted = page_files(url, html);
         while let Some(rel) = wanted.pop() {
             // A page is stored as a page (or not at all, outside the scope), never as a file of another page
@@ -403,10 +408,10 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     // The version: the scope, the Service Worker's code, every stored page and file, and the headers they are served
     // with (the pages' policy among them), before the version header is written into them
     let version = hex(&sha256(format!("{WORKER_JS}\n{scope}\n{hash_input}\n{current_headers}\n{headers}").as_bytes()))[..16].to_string();
-    fs::write(out.join(SCRIPT_FILE), worker_js(&version, Some(scope), &stored)).map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
+    let headers_version = hex(&sha256(format!("{current_headers}\n{}", non_page_rules(&headers, &pages)).as_bytes()))[..16].to_string();
+    fs::write(out.join(SCRIPT_FILE), worker_js(&version, &headers_version, Some(scope), &stored)).map_err(|e| format!("cannot write {SCRIPT_FILE}: {e}"))?;
 
-    let listed: Vec<&str> = stored.pages.iter().map(String::as_str).collect();
-    headers = with_version_header(&headers, &listed, &version);
+    headers = with_version_header(&headers, &stored.pages);
     push_rule(&mut headers, &script_rule());
     fs::write(&headers_file, headers).map_err(|e| format!("cannot write _headers: {e}"))?;
     Ok(Applied::Stores { scope: scope.clone(), version, pages: stored.pages.len(), files: stored.hashed.len() + stored.fixed.len(), bytes })
@@ -426,13 +431,13 @@ fn push_rule(headers: &mut String, rule: &str) {
 }
 
 /// The Service Worker's code for one build. `scope` is `None` for the one that removes itself.
-fn worker_js(version: &str, scope: Option<&str>, stored: &Stored) -> String {
-    let list = |items: &[String]| format!("[{}]", items.iter().map(|i| json_string(i)).collect::<Vec<_>>().join(","));
+fn worker_js(version: &str, headers_version: &str, scope: Option<&str>, stored: &Stored) -> String {
     let pairs = |items: &[(String, String)]| format!("[{}]", items.iter().map(|(url, sum)| format!("[{},{}]", json_string(url), json_string(sum))).collect::<Vec<_>>().join(","));
     let filled = [
         ("\"__HERMET_SW_VERSION__\"", json_string(version)),
+        ("\"__HERMET_SW_HEADERS_VERSION__\"", json_string(headers_version)),
         ("__HERMET_SW_SCOPE__", scope.map(json_string).unwrap_or_else(|| "null".to_string())),
-        ("__HERMET_SW_PAGES__", list(&stored.pages)),
+        ("__HERMET_SW_PAGES__", pairs(&stored.pages)),
         ("__HERMET_SW_HASHED__", pairs(&stored.hashed)),
         ("__HERMET_SW_FIXED__", pairs(&stored.fixed)),
     ];
@@ -442,6 +447,47 @@ fn worker_js(version: &str, scope: Option<&str>, stored: &Stored) -> String {
         js = js.replace(mark, &value);
     }
     js
+}
+
+/// The path part of a `_headers` rule URL (stripping `https://host` if present).
+fn rule_path(url: &str) -> &str {
+    url.strip_prefix("https://").map_or(url, |rest| rest.find('/').map_or("/", |i| &rest[i..]))
+}
+
+/// The rules in `headers` that match `page_url` (exact, wildcard/`:param`, or host-qualified).
+fn matching_rules(headers: &str, page_url: &str) -> String {
+    let encoded = served_pathname(page_url);
+    let mut applies = false;
+    let mut out = String::new();
+    for line in headers.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        if let Some(url) = rule_url(body) {
+            let path = rule_path(url);
+            applies = path == page_url || rule_matches(path, page_url) || rule_matches(path, &encoded);
+        }
+        if applies {
+            out.push_str(body);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The rules in `headers` that are not exact rules for a generated page in `pages` (asset rules and wildcard rules).
+fn non_page_rules(headers: &str, pages: &BTreeMap<String, String>) -> String {
+    let mut keep = false;
+    let mut out = String::new();
+    for line in headers.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        if let Some(url) = rule_url(body) {
+            keep = !pages.contains_key(url);
+        }
+        if keep {
+            out.push_str(body);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// `headers` with the header lines of the rules that apply to one of `pages` rewritten: `change(name, value)` gives the
@@ -467,36 +513,36 @@ fn map_page_rules(headers: &str, pages: &[&str], change: &dyn Fn(&str, &str) -> 
     out
 }
 
-/// `headers` with the version header in the rule of each of `pages`: at the end of the rule written for exactly that
-/// URL, or in a new rule when the page has none of its own (its headers come from a pattern).
-fn with_version_header(headers: &str, pages: &[&str], version: &str) -> String {
-    let header = format!("  {VERSION_HEADER}: {version}\n");
+/// `headers` with each page's version header in the rule of each of `pages`: at the end of the rule written for
+/// exactly that URL, or in a new rule when the page has none of its own (its headers come from a pattern).
+fn with_version_header(headers: &str, pages: &[(String, String)]) -> String {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut out = String::new();
     // The rule being read is one of the pages' own, and the header has not been written into it yet
-    let mut open = false;
-    let close = |out: &mut String, open: &mut bool| {
-        if *open {
+    let mut open: Option<&str> = None;
+    let close = |out: &mut String, open: &mut Option<&str>| {
+        if let Some(version) = open.take() {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
-            out.push_str(&header);
-            *open = false;
+            out.push_str(&format!("  {VERSION_HEADER}: {version}\n"));
         }
     };
     for line in headers.split_inclusive('\n') {
         if let Some(url) = rule_url(line) {
             close(&mut out, &mut open);
-            if let Some(page) = pages.iter().find(|page| **page == url) {
+            if let Some((page, version)) = pages.iter().find(|(page, _)| page == url) {
                 // Two rules for one URL: the header goes into the first
-                open = seen.insert(*page);
+                if seen.insert(page.as_str()) {
+                    open = Some(version.as_str());
+                }
             }
         }
         out.push_str(line);
     }
     close(&mut out, &mut open);
-    for page in pages.iter().filter(|page| !seen.contains(**page)) {
-        push_rule(&mut out, &format!("{page}\n{header}"));
+    for (page, version) in pages.iter().filter(|(page, _)| !seen.contains(page.as_str())) {
+        push_rule(&mut out, &format!("{page}\n  {VERSION_HEADER}: {version}\n"));
     }
     out
 }
@@ -609,18 +655,19 @@ mod tests {
             with,
             "/assets/*\n  Cache-Control: immutable\n/a/\n  content-security-policy: default-src 'none'; script-src 'sha256-X'; worker-src 'self'\n  x-content-type-options: nosniff\n/blog/*\n  Content-Security-Policy: default-src 'none'; script-src 'sha256-X'; worker-src 'self'\n/*.svg\n  Content-Security-Policy: default-src 'none'; sandbox\n"
         );
-        // The version goes to the end of the page's own rule; a page without one gets a rule
-        let versioned = with_version_header("/a/\n  x: 1\n/b/\n  x: 2", &["/a/", "/b/", "/c/"], "v1");
-        assert_eq!(versioned, "/a/\n  x: 1\n  hermet-sw-version: v1\n/b/\n  x: 2\n  hermet-sw-version: v1\n/c/\n  hermet-sw-version: v1\n");
-        assert_eq!(with_version_header("/a/\n  x: 1\n/a/\n  y: 1\n", &["/a/"], "v1"), "/a/\n  x: 1\n  hermet-sw-version: v1\n/a/\n  y: 1\n");
+        // Each page's version goes to the end of its own rule; a page without one gets a rule
+        let pair = |u: &str, v: &str| (u.to_string(), v.to_string());
+        let versioned = with_version_header("/a/\n  x: 1\n/b/\n  x: 2", &[pair("/a/", "va"), pair("/b/", "vb"), pair("/c/", "vc")]);
+        assert_eq!(versioned, "/a/\n  x: 1\n  hermet-sw-version: va\n/b/\n  x: 2\n  hermet-sw-version: vb\n/c/\n  hermet-sw-version: vc\n");
+        assert_eq!(with_version_header("/a/\n  x: 1\n/a/\n  y: 1\n", &[pair("/a/", "va")]), "/a/\n  x: 1\n  hermet-sw-version: va\n/a/\n  y: 1\n");
         // A policy with an HTTPS source is a header of its rule, not the start of another: the policy is changed, and
         // the version goes after the rule's last header (review of 4a6e755)
         let insights = "/a/\n  Content-Security-Policy: default-src 'none'; script-src https://static.cloudflareinsights.com\n  x: 1\n";
         let with = map_page_rules(insights, &["/a/"], &change);
         assert_eq!(with, "/a/\n  Content-Security-Policy: default-src 'none'; script-src https://static.cloudflareinsights.com 'sha256-X'; worker-src 'self'\n  x: 1\n");
-        assert_eq!(with_version_header(&with, &["/a/"], "v1"), format!("{with}  hermet-sw-version: v1\n"));
+        assert_eq!(with_version_header(&with, &[pair("/a/", "va")]), format!("{with}  hermet-sw-version: va\n"));
         // A rule with a host is a rule of its own, as Wrangler reads it: the page's rule ends before it
-        assert_eq!(with_version_header("/a/\n  x: 1\nhttps://example.com/a/\n  y: 1\n", &["/a/"], "v1"), "/a/\n  x: 1\n  hermet-sw-version: v1\nhttps://example.com/a/\n  y: 1\n");
+        assert_eq!(with_version_header("/a/\n  x: 1\nhttps://example.com/a/\n  y: 1\n", &[pair("/a/", "va")]), "/a/\n  x: 1\n  hermet-sw-version: va\nhttps://example.com/a/\n  y: 1\n");
     }
 
     /// A finished output and a public directory: two pages under /docs/, one outside, a rule for each (as
@@ -661,9 +708,30 @@ mod tests {
         assert_eq!(*bytes, total);
         assert!(applied.line().contains("scope /docs/") && applied.line().ends_with(&format!("stores 2 generated pages and 4 files they need: {total} bytes ({:.1} kB) before compression, downloaded at a first visit", total as f64 / 1e3)), "{}", applied.line());
         assert_eq!([0, 999, 1_000, 15_071, 999_999, 1_000_000, 19_600_000].map(size_text), ["0 bytes", "999 bytes", "1000 bytes (1.0 kB)", "15071 bytes (15.1 kB)", "999999 bytes (1000.0 kB)", "1000000 bytes (1.0 MB)", "19600000 bytes (19.6 MB)"]);
-        // /sw.js: the pages under the scope, the files they need (the font through the CSS file), by kind; not the page outside, not the missing file
+        // /sw.js: the pages under the scope (with per-page versions), HEADERS_VERSION, and the files they need
         let js = fs::read_to_string(out.join("sw.js")).unwrap();
-        assert!(js.contains(&format!("const VERSION = \"{version}\";")) && js.contains("const SCOPE = \"/docs/\";") && js.contains(r#"const PAGES = new Set(["/docs/a/","/docs/b/"]);"#), "{js}");
+        let headers_version = js
+            .lines()
+            .find_map(|l| l.strip_prefix("const HEADERS_VERSION = \"")?.strip_suffix("\";"))
+            .unwrap()
+            .to_string();
+        assert_eq!(headers_version.len(), 16, "{headers_version}");
+        let pages_line = js.lines().find(|l| l.starts_with("const PAGES = new Map(")).unwrap();
+        let page_ver = |js_text: &str, url: &str| -> String {
+            let needle = format!("[\"{url}\",\"");
+            let rest = js_text.split_once(&needle).unwrap().1;
+            rest.split_once("\"]").unwrap().0.to_string()
+        };
+        let ver_a = page_ver(&js, "/docs/a/");
+        let ver_b = page_ver(&js, "/docs/b/");
+        assert_eq!((ver_a.len(), ver_b.len()), (16, 16));
+        assert_ne!(ver_a, ver_b);
+        assert!(
+            js.contains(&format!("const VERSION = \"{version}\";"))
+                && js.contains("const SCOPE = \"/docs/\";")
+                && pages_line == format!("const PAGES = new Map([[\"/docs/a/\",\"{ver_a}\"],[\"/docs/b/\",\"{ver_b}\"]]);"),
+            "{js}"
+        );
         let hashed = js.lines().find(|l| l.starts_with("const HASHED")).unwrap();
         assert!(["/static/fonts.0123456789abcdef.css", "/static/fonts/x.0123456789abcdef.woff2", "/static/img/a.0123456789abcdef.png"].iter().all(|f| hashed.contains(f)) && !hashed.contains("logo"), "{hashed}");
         let fixed = js.lines().find(|l| l.starts_with("const FIXED")).unwrap();
@@ -692,10 +760,39 @@ mod tests {
         let headers = fs::read_to_string(out.join("_headers")).unwrap();
         let policy = format!("content-security-policy: default-src 'none'; script-src {}; require-trusted-types-for 'script'; trusted-types hermet-sw; worker-src 'self'", registration_hash("/docs/"));
         assert_eq!(headers.matches(&policy).count(), 3, "{headers}");
-        // The version header: in the rules of the stored pages only. /sw.js has its rule
-        let stored_rule = |url: &str| format!("{url}\n  {policy}\n  x-content-type-options: nosniff\n  hermet-sw-version: {version}\n");
-        assert!(headers.contains(&stored_rule("/docs/a/")) && headers.contains(&stored_rule("/docs/b/")) && headers.matches("hermet-sw-version").count() == 2, "{headers}");
+        // Per-page version headers: in the rules of the stored pages only. /sw.js has its rule
+        let stored_rule = |url: &str, v: &str| format!("{url}\n  {policy}\n  x-content-type-options: nosniff\n  hermet-sw-version: {v}\n");
+        assert!(headers.contains(&stored_rule("/docs/a/", &ver_a)) && headers.contains(&stored_rule("/docs/b/", &ver_b)) && headers.matches("hermet-sw-version").count() == 2, "{headers}");
         assert!(headers.ends_with(&script_rule()) && script_rule().starts_with("/sw.js\n  Cache-Control: no-cache\n"), "{headers}");
+
+        // Changing one page's HTML changes only that page's version; the other page's version and HEADERS_VERSION stay identical
+        let (out_edit, public_edit) = site("page-edit", CSP);
+        let a_html = fs::read_to_string(out_edit.join("docs/a/index.html")).unwrap().replace("<title>a</title>", "<title>a2</title>");
+        fs::write(out_edit.join("docs/a/index.html"), a_html).unwrap();
+        apply(&out_edit, &public_edit, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let js_edit = fs::read_to_string(out_edit.join("sw.js")).unwrap();
+        assert_ne!(page_ver(&js_edit, "/docs/a/"), ver_a);
+        assert_eq!(page_ver(&js_edit, "/docs/b/"), ver_b);
+        assert!(js_edit.contains(&format!("const HEADERS_VERSION = \"{headers_version}\";")), "{js_edit}");
+
+        // Changing a non-page header rule changes HEADERS_VERSION without changing unaffected page versions
+        let (out_hdr, public_hdr) = site("hdr-edit", CSP);
+        fs::write(public_hdr.join("_headers"), "/static/*\n  Cache-Control: public, max-age=60\n").unwrap();
+        apply(&out_hdr, &public_hdr, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let js_hdr = fs::read_to_string(out_hdr.join("sw.js")).unwrap();
+        assert!(!js_hdr.contains(&format!("const HEADERS_VERSION = \"{headers_version}\";")), "{js_hdr}");
+        assert_eq!(page_ver(&js_hdr, "/docs/a/"), ver_a);
+        assert_eq!(page_ver(&js_hdr, "/docs/b/"), ver_b);
+
+        // Changing an exact page rule changes only that page's version, not HEADERS_VERSION or other pages
+        let (out_pg_hdr, public_pg_hdr) = site("page-hdr-edit", CSP);
+        let h_text = fs::read_to_string(out_pg_hdr.join("_headers")).unwrap().replace("/docs/a/\n", "/docs/a/\n  x-custom: 1\n");
+        fs::write(out_pg_hdr.join("_headers"), h_text).unwrap();
+        apply(&out_pg_hdr, &public_pg_hdr, &ServiceWorker::Scope("/docs/".to_string())).unwrap();
+        let js_pg_hdr = fs::read_to_string(out_pg_hdr.join("sw.js")).unwrap();
+        assert_ne!(page_ver(&js_pg_hdr, "/docs/a/"), ver_a);
+        assert_eq!(page_ver(&js_pg_hdr, "/docs/b/"), ver_b);
+        assert!(js_pg_hdr.contains(&format!("const HEADERS_VERSION = \"{headers_version}\";")), "{js_pg_hdr}");
 
         // The same site again is the same version; another policy, another image at the same URL or another scope is another
         let again = |name: &str, csp: &str, scope: &str, change: &dyn Fn(&Path)| {
@@ -752,7 +849,7 @@ mod tests {
         assert_eq!(apply(&out, &public, &ServiceWorker::Removed), Ok(Applied::Removes));
         // /sw.js stores nothing and has no scope; the pages and their rules are as they were
         let js = fs::read_to_string(out.join("sw.js")).unwrap();
-        assert!(js.contains("const SCOPE = null;") && js.contains("const PAGES = new Set([]);"), "{js}");
+        assert!(js.contains("const SCOPE = null;") && js.contains("const PAGES = new Map([]);"), "{js}");
         assert_eq!(fs::read_to_string(out.join("docs/a/index.html")).unwrap(), pages);
         assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), format!("{headers}{}", script_rule()));
         // A /sw.js of the site's own stops the build, wherever it is
@@ -772,10 +869,14 @@ mod tests {
 
     #[test]
     fn the_worker_s_code() {
-        let stored = Stored { pages: vec!["/".into(), "/a \"b\"/".into()], hashed: vec![("/assets/x.0123456789abcdef.js".into(), "aa".into())], fixed: vec![("/logo.png".into(), "bb".into())] };
-        let js = worker_js("0123456789abcdef", Some("/"), &stored);
-        assert!(js.contains("const VERSION = \"0123456789abcdef\";") && js.contains("const SCOPE = \"/\";"), "{js}");
-        assert!(js.contains(r#"const PAGES = new Set(["/","/a \"b\"/"]);"#), "{js}");
+        let stored = Stored {
+            pages: vec![("/".into(), "p1".into()), ("/a \"b\"/".into(), "p2".into())],
+            hashed: vec![("/assets/x.0123456789abcdef.js".into(), "aa".into())],
+            fixed: vec![("/logo.png".into(), "bb".into())],
+        };
+        let js = worker_js("0123456789abcdef", "fedcba9876543210", Some("/"), &stored);
+        assert!(js.contains("const VERSION = \"0123456789abcdef\";") && js.contains("const HEADERS_VERSION = \"fedcba9876543210\";") && js.contains("const SCOPE = \"/\";"), "{js}");
+        assert!(js.contains(r#"const PAGES = new Map([["/","p1"],["/a \"b\"/","p2"]]);"#), "{js}");
         assert!(js.contains(r#"const HASHED = new Map([["/assets/x.0123456789abcdef.js","aa"]]);"#) && js.contains(r#"const FIXED = new Map([["/logo.png","bb"]]);"#), "{js}");
         assert!(!js.contains("__HERMET_SW_") && !js.contains("self.skipWaiting") && !js.contains("clients.claim"), "{js}");
         // A complete cache of the version is left as it is; the mark is written after every page and file
@@ -783,7 +884,7 @@ mod tests {
         // A mark that cannot be written deletes the cache as a file that cannot be stored does (review of f7a6b80)
         let (mark, cleanup) = (js.find("cache.put(COMPLETE").unwrap(), js.rfind("await caches.delete(CACHE);\n    throw failure;").unwrap());
         assert!(mark < cleanup && js[mark..cleanup].contains("failure = error;"), "{js}");
-        let removal = worker_js("removed", None, &Stored::default());
-        assert!(removal.contains("const SCOPE = null;") && removal.contains("new Set([])"), "{removal}");
+        let removal = worker_js("removed", "removed", None, &Stored::default());
+        assert!(removal.contains("const SCOPE = null;") && removal.contains("new Map([])"), "{removal}");
     }
 }
