@@ -1,0 +1,374 @@
+#!/usr/bin/env python3
+# The WebSocket route for members of this test site, on hermet dev (no Node.js, no Wrangler; nothing reaches
+# Cloudflare):
+#   python3 tests/members.py
+# It builds the default mode and the stopped mode with hermet build and starts hermet dev on each, on port 8805
+# (HERMET names the hermet executable; default: hermet on PATH). The client is in tests/ws.py:
+#  - who may connect (only_for, limit), and what a callback reads of who connected
+#  - a member who is connected and loses access: the session expires, a logout, revoke_user, a login that ends the
+#    earlier session. Nothing arrives after it, and the connection is closed
+#  - a handshake and the end of its session that overlap
+#  - a user taken out of one room (disconnect_member), its operation IDs and its retries
+#  - a room that does not confirm: Pending, the retry by the site, the retry by the record's alarm, and the time at
+#    which the record gives up
+#  - a mode whose routes are stopped
+# The room's faults and the sessions that expire in seconds come from hermet's feature test-faults (Cargo.toml).
+import json, os, re, threading, time, urllib.parse
+from ws import *
+
+def post(path, body, cookie=None):
+    """A POST of JSON from a page of the site. Returns the answer's JSON (or its text) and the cookie it sets."""
+    args = ["-X", "POST", B + path, "-D", "-", "-H", f"Origin: {B}", "-H", "content-type: application/json", "--data-binary", json.dumps(body)]
+    if cookie:
+        args += ["-H", f"Cookie: {cookie}"]
+    head, _, text = curl(*args).partition("\r\n\r\n")
+    found = re.search(r"(?im)^set-cookie:\s*([^;\r\n]*)", head)
+    try:
+        return json.loads(text), (found.group(1) if found else None)
+    except ValueError:
+        return head.split("\r\n")[0] + " " + text, None
+
+def login(user, cookie=None, **more):
+    """Signs a user in (with `cookie`: from a browser that has that session). Returns the new session's cookie."""
+    return post("/login", {"user": user, **more}, cookie)[1]
+def logout(cookie, with_state=True):
+    return post("/logout", {"with": with_state}, cookie)[0]
+def retry(value):
+    return post("/retry", {"value": value})[0]
+def revoke(user, with_state=True, operation=None):
+    return post("/revoke", {"user": user, "with": with_state, **({"operation": operation} if operation else {})})[0]
+def disconnect(room, user, operation):
+    return post("/disconnect", {"room": room, "user": user, "operation": operation})[0]
+def fault(room, what):
+    return post("/fault", {"room": room, "fault": what})[0]
+def whoami(cookie):
+    return curl(B + "/whoami", "-H", f"Cookie: {cookie}")
+def operation(at_ms=None):
+    """A new operation ID: Hermet's own, or a UUIDv7 of a chosen time."""
+    if at_ms is None:
+        return json.loads(curl(B + "/operation"))
+    h = "%012x" % at_ms + "7" + os.urandom(2).hex()[:3] + "8" + os.urandom(8).hex()[:15]
+    return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+def member(room, cookie, route="members"):
+    """Connects to a room with a session's cookie and reads the greeting."""
+    client = Client(f"/{route}/{urllib.parse.quote(room)}/ws", headers=[f"Cookie: {cookie}"])
+    return client, (client.line() if client.status == 101 else None)
+def closed_with(client, code, wait=10.0):
+    """Whether the next thing the client receives is a Close of this code."""
+    got = client.read(wait)
+    return got[:2] == ("close", code), got
+def hears(client, room, text, wait=5.0):
+    """Sends a notice to a room from a handler; whether this client receives it (after what the room said of
+    connections that closed)."""
+    sent = notify("members", room, text=text)
+    got = client.line(wait)
+    while isinstance(got, dict) and got.get("kind") == "left":
+        got = client.line(wait)
+    return isinstance(got, dict) and got.get("kind") == "notice" and got.get("text") == text, (sent, got)
+class Later(threading.Thread):
+    """A handshake that is answered later, run beside the test."""
+    def __init__(self, room, cookie):
+        super().__init__()
+        self.room, self.cookie, self.client = room, cookie, None
+        self.start()
+    def run(self):
+        self.client = Client(f"/members/{urllib.parse.quote(self.room)}/ws", headers=[f"Cookie: {self.cookie}"], timeout=60)
+    def status(self):
+        self.join(60)
+        return self.client.status if self.client else None
+
+def slow_checks():
+    """What takes the 30 seconds of a registration, or the time until the record gives up. Run beside the rest."""
+    # A registration is good for 30 seconds: the site's function takes longer
+    late = login("late")
+    c = Later("slow-31000-late", late)
+    # ... and one that was used in time, whose socket would open after the time
+    fault("late-accept", "slow-accept:31000")
+    c2 = Later("late-accept", login("late2"))
+    # A room that never confirms, and a session that expires in 8 seconds: the record's alarm gives up once the
+    # session has expired and the registration's time is over
+    fault("never", "lose-notices")
+    short = login("never", seconds=8)
+    n, _ = member("never", short)
+    ended = logout(short)
+    check("never confirmed: the logout answers Pending", ended.get("closing") == "pending" and ended.get("retry"), ended)
+    ok, got = closed_with(n, 4401, wait=20)
+    check("never confirmed: the room's alarm closes the connection at the session's expiry", ok, got)
+    again = retry(ended["retry"])
+    check("never confirmed: the expiry is not a confirmation (the state is still Pending while the record tries)", again.get("closing") == "pending", again)
+    check("a registration past its 30 seconds does not open a connection (the function took 31 seconds); 403", c.status() == 403, c.client and c.client.head)
+    check("a registration used in time does not open a connection after its 30 seconds (the room took 31 seconds); 403", c2.status() == 403, c2.client and c2.client.head)
+    time.sleep(3)
+    again = retry(ended["retry"])
+    check("never confirmed: after the time fixed with the end, the answer is ExpiredUnconfirmed", again.get("closing") == "expired unconfirmed", again)
+
+build("default")
+with Dev("default") as dev:
+    slow = threading.Thread(target=slow_checks)
+    slow.start()
+
+    # --- Who may connect -----------------------------------------------------------------------------------------
+    c = Client("/members/a/ws")
+    check("only_for: a guest is answered 401", c.status == 401, c.head)
+    free = login("f1", member="free")
+    c = Client("/members/a/ws", headers=[f"Cookie: {free}"])
+    check("only_for: a member of another type is answered 403", c.status == 403, c.head)
+    u1 = login("u1")
+    c = Client("/members/a/ws", headers=[f"Cookie: {u1}"], origin="https://evil.example")
+    check("only_for: a member's handshake from another site is answered 403", c.status == 403, c.head)
+    a1, hello = member("a", u1)
+    check("only_for: a member of the type connects, and the callback reads the user and the member type the Gate confirmed",
+          a1.status == 101 and hello.get("user") == "u1" and hello.get("member") == "paid" and hello.get("route") == "members", (a1.head, hello))
+    g, hello = enter("a")
+    check("a guest on a route for everyone has no user", g.status == 101 and hello.get("user") is None and hello.get("member") is None, hello)
+    p, hello = member("a", u1, route="rooms")
+    check("a visitor who is signed in connects to a route for everyone as that user", p.status == 101 and hello.get("user") == "u1" and hello.get("member") == "paid", hello)
+    codes = [Client("/limited/ws").status for _ in range(5)]
+    check("limit: the handshakes over the route's limit are answered 429", codes[:3] == [101, 101, 101] and codes[3:] == [429, 429], codes)
+
+    # --- A member who only listens, and loses access -------------------------------------------------------------
+    u2 = login("u2")
+    a2, _ = member("a", u2)
+    b1, _ = member("b", u1)
+    ok, got = hears(a1, "a", "to a")
+    got2 = a2.line()
+    check("members: a handler's message reaches the members connected to the room", ok and got2 == got[1], (got, got2))
+    check("members: ... and no connection in another room", b1.read(0.5) == ("none",))
+    ended = logout(u1)
+    check("logout: end_with_disconnect answers Complete, with no value for a retry", ended == {"closing": "complete", "retry": None, "operation": None, "error": None}, ended)
+    ok_a, got_a = closed_with(a1, 4401)
+    ok_b, got_b = closed_with(b1, 4401)
+    ok_p, got_p = closed_with(p, 4401)
+    check("logout: the session's connections are closed with 4401, in every room and on a route for everyone", ok_a and ok_b and ok_p, (got_a, got_b, got_p))
+    ok, got = hears(a2, "a", "after the logout")
+    check("logout: another member's connection in the room stays, and receives", ok, got)
+    check("logout: the session is no session any more", whoami(u1) == '"guest"', whoami(u1))
+    c = Client("/members/a/ws", headers=[f"Cookie: {u1}"])
+    check("logout: a handshake with the ended session is answered 401", c.status == 401, c.head)
+
+    u3 = login("u3")
+    u3b = login("u3")
+    a3, _ = member("a", u3)
+    b3, _ = member("b", u3b)
+    done = revoke("u3")
+    check("revoke_user_with_disconnect answers Complete, with the operation ID Hermet made", done.get("closing") == "complete" and re.fullmatch(r"[0-9a-f-]{36}", done.get("operation") or ""), done)
+    ok_a, got_a = closed_with(a3, 4401)
+    ok_b, got_b = closed_with(b3, 4401)
+    check("revoke_user: the connections of every session of the user are closed with 4401", ok_a and ok_b, (got_a, got_b))
+    check("revoke_user: ... and the sessions are no sessions any more", whoami(u3) == '"guest"' and whoami(u3b) == '"guest"')
+
+    # Expiry: the time is read at each send, and the room's alarm closes the connection
+    short = login("u4", seconds=3)
+    e, _ = member("expiry", short)
+    ok, got = hears(e, "expiry", "before the expiry")
+    check("expiry: before the time, the connection receives", ok, got)
+    ok, got = closed_with(e, 4401)
+    check("expiry: at the time, the room's alarm closes the connection with 4401", ok and "expired" in got[2], got)
+    # ... with the alarm held back: nothing is sent after the time, also while the connection is still open
+    fault("expiry2", "skip-alarm")
+    short = login("u4", seconds=3)
+    e, _ = member("expiry2", short)
+    other, _ = member("expiry2", u2)
+    time.sleep(3.5)
+    ok, got = hears(other, "expiry2", "after the expiry")
+    still = e.read(1.0)
+    check("expiry: a message sent after the time and before the connection is closed reaches the others, and not that connection", ok and still == ("none",), (got, still))
+    e.say({"text": "from an expired session"})
+    ok, got = closed_with(e, 4401)
+    heard = other.read(1.0)
+    check("expiry: a message from that connection reaches no callback, and closes it with 4401",
+          ok and not (heard[0] == "text" and "from an expired session" in heard[1]), (got, heard))
+    other.close()
+
+    # --- The calls of before: end, a login that ends the earlier session, revoke_user ------------------------------
+    u5 = login("u5")
+    c5, _ = member("a", u5)
+    check("end (the call of before) answers as before", logout(u5, with_state=False) == {"closing": None, "retry": None, "operation": None, "error": None})
+    ok, got = closed_with(c5, 4401)
+    check("end (the call of before) closes the session's connections", ok, got)
+    u5 = login("u5")
+    c5, _ = member("a", u5)
+    u5b = login("u5", cookie=u5)
+    ok, got = closed_with(c5, 4401)
+    check("a login that ends the earlier session closes that session's connections", ok and whoami(u5) == '"guest"' and whoami(u5b) == '"u5 (paid)"', got)
+    c5, _ = member("a", u5b)
+    revoke("u5", with_state=False)
+    ok, got = closed_with(c5, 4401)
+    check("revoke_user (the call of before) closes the connections of the user's sessions", ok, got)
+
+    # --- A handshake and the end of its session that overlap ------------------------------------------------------
+    for how in ("logout", "revoke_user"):
+        end = (lambda cookie, user: logout(cookie)) if how == "logout" else (lambda cookie, user: revoke(user))
+        # The end returns after the registration and before the room asks
+        u6 = login("u6")
+        c = Later("slow-2500-x", u6)
+        time.sleep(1.0)
+        ended = end(u6, "u6")
+        check(f"overlap, {how}: the end between the registration and the room's question answers Complete (no room has a connection)", ended.get("closing") == "complete", ended)
+        check(f"overlap, {how}: ... and the room's question is refused: no connection opens; 401", c.status() == 401, c.client and c.client.head)
+        # The room has asked and has not finished accepting when the notice arrives
+        fault("slow-room", "slow-accept:2500")
+        u6 = login("u6")
+        c = Later("slow-room", u6)
+        time.sleep(1.2)
+        ended = end(u6, "u6")
+        check(f"overlap, {how}: the end while the room is accepting answers Complete", ended.get("closing") == "complete", ended)
+        check(f"overlap, {how}: ... and the connection is not accepted; 401", c.status() == 401, c.client and c.client.head)
+        fault("slow-room", "")
+
+    # --- A user taken out of one room -----------------------------------------------------------------------------
+    u7, u7b, u8 = login("u7"), login("u7"), login("u8")
+    a7, _ = member("a", u7)
+    a7b, _ = member("a", u7b)
+    b7, _ = member("b", u7)
+    a8, _ = member("a", u8)
+    op = operation()
+    out = disconnect("a", "u7", op)
+    check("disconnect_member answers Complete", out.get("closing") == "complete", out)
+    ok, got = closed_with(a7, 4403)
+    ok2, got2 = closed_with(a7b, 4403)
+    check("disconnect_member: the user's connections in the room are closed with 4403, for every session of theirs", ok and ok2, (got, got2))
+    okb, gotb = hears(b7, "b", "to b")
+    ok8, got8 = hears(a8, "a", "to a")
+    check("disconnect_member: the user's connection in another room stays open, and another user's in the room", okb and ok8, (gotb, got8))
+    check("disconnect_member: the session is still valid", whoami(u7) == '"u7 (paid)"', whoami(u7))
+    a7, hello = member("a", u7)
+    check("disconnect_member: a later handshake is the function's to decide (here it lets the user in)", a7.status == 101, a7.head)
+    out = disconnect("a", "u7", op)
+    ok, got = hears(a7, "a", "after the second call")
+    check("disconnect_member: a call under the same operation ID closes nothing permitted since", out.get("closing") == "complete" and ok, (out, got))
+    out = disconnect("b", "u7", op)
+    ok, got = hears(b7, "b", "after the conflict")
+    check("disconnect_member: the same operation ID with another room is answered as a conflict, and nothing is closed there", "conflict" in (out.get("error") or "") and ok, (out, got))
+    now = int(time.time() * 1000)
+    out = disconnect("b", "u7", operation(now + 120_000))
+    check("disconnect_member: an operation ID dated more than 60 seconds ahead is answered with an error", "ahead" in (out.get("error") or ""), out)
+    out = disconnect("b", "u7", operation(now - 25 * 3600 * 1000))
+    check("disconnect_member: an operation ID past its 24 hours is answered with the error that says it has expired", "expired" in (out.get("error") or ""), out)
+    out = disconnect("b", "u7", "not-an-id")
+    ok, got = hears(b7, "b", "after the errors")
+    check("disconnect_member: ... and none of them closes a connection", out.get("error") and ok, (out, got))
+    out = disconnect("b", "u7", operation(now + 30_000))
+    ok, got = closed_with(b7, 4403)
+    check("disconnect_member: an operation ID dated ahead within the 60 seconds is accepted", out.get("closing") == "complete" and ok, (out, got))
+
+    # A handshake and the closing in one room that overlap
+    c = Later("slow-2500-y", u7)
+    time.sleep(1.0)
+    out = disconnect("slow-2500-y", "u7", operation())
+    check("overlap, disconnect_member: a registration made before the operation and not used yet is refused at the room's question; 403",
+          out.get("closing") == "complete" and c.status() == 403, (out, c.client and c.client.head))
+    fault("slow-room", "slow-accept:2500")
+    c = Later("slow-room", u7)
+    time.sleep(1.2)
+    out = disconnect("slow-room", "u7", operation())
+    check("overlap, disconnect_member: a registration used before the operation, whose connection reaches the accepting after Complete, is not accepted; 403",
+          out.get("closing") == "complete" and c.status() == 403, (out, c.client and c.client.head))
+    fault("slow-room", "")
+
+    # The room does not confirm: Pending, and the retry under the same operation ID
+    fault("deaf", "lose-notices")
+    old, _ = member("deaf", u7)
+    op = operation()
+    out = disconnect("deaf", "u7", op)
+    check("disconnect_member: a room that does not confirm leaves the answer Pending", out.get("closing") == "pending", out)
+    new, _ = member("deaf", u7)
+    check("disconnect_member: after Pending, the user who is let in again connects", new.status == 101, new.head)
+    fault("deaf", "")
+    out = disconnect("deaf", "u7", op)
+    ok, got = closed_with(old, 4403)
+    ok2, got2 = hears(new, "deaf", "after the retry")
+    check("disconnect_member: the retry under the same ID closes the connections from before, and the one made since stays open", out.get("closing") == "complete" and ok and ok2, (out, got, got2))
+    # The caller never received the first answer
+    old, _ = member("lost", u7)
+    op = operation()
+    disconnect("lost", "u7", op)
+    new, _ = member("lost", u7)
+    out = disconnect("lost", "u7", op)
+    ok, got = closed_with(old, 4403)
+    ok2, got2 = hears(new, "lost", "after the lost answer")
+    check("disconnect_member: a caller that never received the first answer calls again under the same ID: the number saved then is used", out.get("closing") == "complete" and ok and ok2, (out, got, got2))
+
+    # --- The end of a session whose room does not confirm ---------------------------------------------------------
+    fault("deaf2", "lose-notices")
+    u9 = login("u9")
+    old, _ = member("deaf2", u9)
+    old2, _ = member("deaf2", u9)
+    ended = logout(u9)
+    check("end_with_disconnect: a room that does not confirm leaves the answer Pending, with the value for the retry", ended.get("closing") == "pending" and ended.get("retry"), ended)
+    value = ended.get("retry") or ""
+    check("end_with_disconnect: the session has ended all the same", whoami(u9) == '"guest"', whoami(u9))
+    c = Client("/members/deaf2/ws", headers=[f"Cookie: {u9}"])
+    check("end_with_disconnect: no new connection of that session is permitted meanwhile", c.status == 401, c.head)
+    name = u9.split("=")[0]
+    check("the value for the retry is no session's cookie", whoami(f"{name}={value}") == '"guest"' and u9.split("=")[1] not in value, value)
+    u9b = login("u9")
+    new, _ = member("deaf2", u9b)
+    old2.close()
+    again = retry(value)
+    check("retry_session_disconnect: one of the session's two connections has closed, and the state stays Pending until the room confirms", again.get("closing") == "pending", again)
+    fault("deaf2", "")
+    again = retry(value)
+    old.read(1.0)  # what the room said of the connection that closed
+    ok, got = closed_with(old, 4401)
+    ok2, got2 = hears(new, "deaf2", "after the retry")
+    check("retry_session_disconnect: once the room answers, the closing is Complete and the old session's connection is closed", again.get("closing") == "complete" and ok, (again, got))
+    check("retry_session_disconnect: the session made by logging in again is valid, and its connection stays open", ok2 and whoami(u9b) == '"u9 (paid)"', got2)
+    check("retry_session_disconnect: text that is not such a value is refused", retry("v1.x").get("error") == "not a value" and retry(u9.split("=")[1]).get("error") == "not a value")
+
+    fault("deaf3", "lose-notices")
+    u10 = login("u10")
+    old, _ = member("deaf3", u10)
+    done = revoke("u10")
+    check("revoke_user_with_disconnect: a room that does not confirm leaves the answer Pending; the sessions are revoked", done.get("closing") == "pending" and whoami(u10) == '"guest"', done)
+    time.sleep(0.01)
+    u10b = login("u10")
+    new, _ = member("deaf3", u10b)
+    fault("deaf3", "")
+    again = revoke("u10", operation=done.get("operation"))
+    ok, got = closed_with(old, 4401)
+    ok2, got2 = hears(new, "deaf3", "after the retry")
+    check("revoke_user_with_disconnect: the retry under the same ID completes the closing", again.get("closing") == "complete" and again.get("operation") == done.get("operation") and ok, (again, got))
+    check("revoke_user_with_disconnect: ... the time of the revocation has not moved: the session made since is valid, and its connection stays open", ok2 and whoami(u10b) == '"u10 (paid)"', (got2, whoami(u10b)))
+    # A retry under an older ID after a later revocation
+    first = done.get("operation")
+    second = revoke("u10")
+    u10c = login("u10")
+    again = revoke("u10", operation=first)
+    check("revoke_user_with_disconnect: a retry under an older ID does not undo a later revocation, and ends nothing made since",
+          second.get("closing") == "complete" and again.get("closing") == "complete" and whoami(u10b) == '"guest"' and whoami(u10c) == '"u10 (paid)"', (second, again, whoami(u10b), whoami(u10c)))
+
+    # Without a retry by the site: the record's alarm tries the notice again
+    for how in ("end", "revoke_user"):
+        fault("deaf4", "lose-notices")
+        u11 = login("u11")
+        old, _ = member("deaf4", u11)
+        if how == "end":
+            logout(u11, with_state=False)
+        else:
+            revoke("u11", with_state=False)
+        ok, got = hears(old, "deaf4", "the notice was lost")
+        check(f"{how} (the call of before), the notice lost: the connection is still open", ok, got)
+        fault("deaf4", "")
+        ok, got = closed_with(old, 4401, wait=20)
+        check(f"{how} (the call of before): the record's alarm tries again, and the connection is closed once the room answers", ok, got)
+
+    slow.join()
+    said = dev.said()
+    check("the Gate and the rooms say in the log why a connection was refused", "the record refuses it" in said and "the session can no longer be used" in said, said[-1500:])
+
+build("stopped")
+with Dev("stopped") as dev:
+    s1 = login("s1")
+    check("stopped: a session is started as before", whoami(s1) == '"s1 (paid)"', whoami(s1))
+    c = Client("/members/a/ws", headers=[f"Cookie: {s1}"])
+    check("stopped: a member's handshake is refused with 503", c.status == 503, c.head)
+    out = disconnect("a", "s1", operation())
+    check("stopped: disconnect_member answers the error that says the routes are stopped", out.get("error") == "stopped", out)
+    done = revoke("s1")
+    check("stopped: revoke_user_with_disconnect revokes the sessions and answers Pending", done.get("closing") == "pending" and whoami(s1) == '"guest"', done)
+    s1 = login("s1")
+    ended = logout(s1)
+    check("stopped: end_with_disconnect ends the session and answers Pending, with the value for a retry", ended.get("closing") == "pending" and ended.get("retry") and whoami(s1) == '"guest"', ended)
+
+finish()
