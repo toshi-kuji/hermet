@@ -235,17 +235,18 @@ impl Pattern {
     /// The values of the `{param}` segments are decoded (`decode_segment`); fixed segments are compared as written.
     pub fn matches(&self, path: &str) -> Option<RouteParams> {
         let rest = path.strip_prefix('/')?;
-        let segments: Vec<&str> = rest.split('/').collect();
-        if segments.len() != self.0.len() {
-            return None;
-        }
+        let mut segments = rest.split('/');
         let mut params = Vec::new();
-        for (segment, value) in self.0.iter().zip(segments) {
+        for segment in &self.0 {
+            let value = segments.next()?;
             match segment {
                 Segment::Fixed(fixed) if fixed == value => {}
                 Segment::Param(name) if !value.is_empty() => params.push((name.clone(), decode_segment(value)?)),
                 _ => return None,
             }
+        }
+        if segments.next().is_some() {
+            return None;
         }
         Some(RouteParams(params))
     }
@@ -258,10 +259,16 @@ impl Pattern {
 pub fn best_match<'a, T>(routes: impl IntoIterator<Item = (&'a Pattern, T)>, path: &str) -> Option<(T, RouteParams)> {
     let mut best: Option<(&Pattern, T, RouteParams)> = None;
     for (pattern, route) in routes {
-        if let Some(params) = pattern.matches(path) {
-            if best.as_ref().map_or(true, |(b, _, _)| pattern.beats(b)) {
-                best = Some((pattern, route, params));
+        if let Some((b, _, _)) = &best {
+            if pattern.0.len() != b.0.len() || !pattern.beats(b) {
+                continue;
             }
+        }
+        if let Some(params) = pattern.matches(path) {
+            if !pattern.has_params() {
+                return Some((route, params));
+            }
+            best = Some((pattern, route, params));
         }
     }
     best.map(|(_, route, params)| (route, params))
@@ -427,6 +434,138 @@ mod tests {
         }
         for ok in ["/", "/asset/x", "/products/assets", "/assets-guide"] {
             assert!(!Pattern::parse(ok).reserved(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn matches_edge_cases_for_root_slashes_extra_segments_and_decoding() {
+        // Root path matches only "/"
+        let root = Pattern::parse("/");
+        assert_eq!(root.matches("/"), Some(RouteParams::default()));
+        for miss in ["", "//", "/a", "/a/"] {
+            assert_eq!(root.matches(miss), None, "{miss}");
+        }
+
+        // Fixed multi-segment route rejects trailing slashes and extra/missing segments
+        let fixed = Pattern::parse("/docs/getting-started");
+        assert_eq!(fixed.matches("/docs/getting-started"), Some(RouteParams::default()));
+        for miss in ["/docs", "/docs/", "/docs/getting-started/", "/docs/getting-started/extra", "docs/getting-started"] {
+            assert_eq!(fixed.matches(miss), None, "{miss}");
+        }
+
+        // Multi-param route decodes segments and rejects empty params, trailing slashes, and extra segments
+        let multi = Pattern::parse("/org/{org}/items/{slug}");
+        let params = multi.matches("/org/acme%20co/items/%E6%86%B2%E6%B3%95").unwrap();
+        assert_eq!(params.get("org"), Some("acme co"));
+        assert_eq!(params.get("slug"), Some("憲法"));
+        for miss in [
+            "/org//items/a",
+            "/org/acme/items/",
+            "/org/acme/items/a/",
+            "/org/acme/items/a/extra",
+            "/org/acme/items",
+            "/org/acme/items/a%2Fb",
+        ] {
+            assert_eq!(multi.matches(miss), None, "{miss}");
+        }
+    }
+
+    #[test]
+    fn best_match_precedence_and_early_exit() {
+        let routes = [
+            Pattern::parse("/{a}/{b}/{c}"),
+            Pattern::parse("/docs/{section}/{slug}"),
+            Pattern::parse("/docs/guide/{slug}"),
+            Pattern::parse("/docs/guide/intro"),
+            Pattern::parse("/docs/{section}/intro"),
+            Pattern::parse("/short/{id}"),
+            Pattern::parse("/"),
+        ];
+        let run = |order: &[usize], path: &str| {
+            best_match(order.iter().map(|&i| (&routes[i], i)), path).map(|(i, params)| (routes[i].source(), params))
+        };
+
+        for order in [[0, 1, 2, 3, 4, 5, 6], [6, 5, 4, 3, 2, 1, 0], [3, 2, 4, 1, 0, 5, 6]] {
+            // All-fixed route beats every parameterized route regardless of order
+            assert_eq!(run(&order, "/docs/guide/intro").map(|(s, _)| s), Some("/docs/guide/intro".into()), "{order:?}");
+            // Fixed segment earlier beats fixed segment later
+            let (src, params) = run(&order, "/docs/guide/setup").unwrap();
+            assert_eq!(src, "/docs/guide/{slug}", "{order:?}");
+            assert_eq!(params.get("slug"), Some("setup"));
+            let (src, params) = run(&order, "/docs/ref/intro").unwrap();
+            assert_eq!(src, "/docs/{section}/intro", "{order:?}");
+            assert_eq!(params.get("section"), Some("ref"));
+            let (src, params) = run(&order, "/docs/ref/api").unwrap();
+            assert_eq!(src, "/docs/{section}/{slug}", "{order:?}");
+            assert_eq!(params.get("section"), Some("ref"));
+            assert_eq!(params.get("slug"), Some("api"));
+            // Root and shorter paths do not collide with longer patterns
+            assert_eq!(run(&order, "/").map(|(s, _)| s), Some("/".into()), "{order:?}");
+            assert_eq!(run(&order, "/short/42").map(|(s, p)| (s, p.get("id").map(str::to_string))), Some(("/short/{id}".into(), Some("42".into()))), "{order:?}");
+            // Trailing slash and extra segments do not match
+            assert_eq!(run(&order, "/docs/guide/intro/"), None, "{order:?}");
+            assert_eq!(run(&order, "/docs/guide/intro/extra"), None, "{order:?}");
+        }
+
+        // Duplicate shapes preserve the first registered route
+        let dup_fixed = [Pattern::parse("/same"), Pattern::parse("/same")];
+        assert_eq!(best_match(dup_fixed.iter().enumerate().map(|(i, p)| (p, i)), "/same").map(|(i, _)| i), Some(0));
+        let dup_param = [Pattern::parse("/items/{a}"), Pattern::parse("/items/{b}")];
+        assert_eq!(best_match(dup_param.iter().enumerate().map(|(i, p)| (p, i)), "/items/x").map(|(i, _)| i), Some(0));
+    }
+
+    #[test]
+    fn get_route_lookup_timing_over_50_to_200_routes() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for route_count in [50usize, 200usize] {
+            let mut routes: Vec<(Pattern, usize)> = Vec::with_capacity(route_count);
+            for i in 0..route_count {
+                let spec = match i % 5 {
+                    0 => format!("/section-{i}/index"),
+                    1 => format!("/section-{i}/{{slug}}"),
+                    2 => format!("/docs/topic-{i}/{{slug}}"),
+                    3 => format!("/files/group-{i}/{{name}}/download"),
+                    _ => format!("/catalog/cat-{i}/item"),
+                };
+                routes.push((Pattern::parse(&spec), i));
+            }
+
+            let queries = [
+                "/section-0/index",
+                &format!("/section-{}/index", route_count - 5),
+                &format!("/docs/topic-{}/getting-started", route_count - 3),
+                &format!("/files/group-{}/report%20v1.pdf/download", route_count - 2),
+                "/does/not/exist",
+            ];
+
+            // Verify expected matches before timing
+            assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[0]).map(|(id, _)| id), Some(0));
+            assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[1]).map(|(id, _)| id), Some(route_count - 5));
+            let (doc_id, doc_params) = best_match(routes.iter().map(|(p, id)| (p, *id)), queries[2]).unwrap();
+            assert_eq!(doc_id, route_count - 3);
+            assert_eq!(doc_params.get("slug"), Some("getting-started"));
+            let (file_id, file_params) = best_match(routes.iter().map(|(p, id)| (p, *id)), queries[3]).unwrap();
+            assert_eq!(file_id, route_count - 2);
+            assert_eq!(file_params.get("name"), Some("report v1.pdf"));
+            assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[4]), None);
+
+            let iterations = 2_000usize;
+            let start = Instant::now();
+            let mut matched = 0usize;
+            for _ in 0..iterations {
+                for &q in &queries {
+                    if let Some((id, _)) = best_match(routes.iter().map(|(p, id)| (p, *id)), black_box(q)) {
+                        matched += id + 1;
+                    }
+                }
+            }
+            let elapsed = start.elapsed();
+            black_box(matched);
+            let total_lookups = (iterations * queries.len()) as u128;
+            let ns_per_lookup = elapsed.as_nanos() / total_lookups;
+            eprintln!("best_match ({route_count} routes, {total_lookups} lookups): {elapsed:?} (~{ns_per_lookup} ns/lookup)");
         }
     }
 }
