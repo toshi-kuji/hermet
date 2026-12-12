@@ -2,9 +2,9 @@
   <button class="theme" type="button" aria-label="Switch theme"><svg class="half" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10 2.75a7.25 7.25 0 0 1 0 14.5z" fill="currentColor"/></svg></button>
 </x-theme-toggle>
 <style>
-.theme { display: inline-flex; align-items: center; justify-content: center; width: var(--control-height); height: var(--control-height); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text); cursor: pointer; }
+.theme { display: inline-flex; align-items: center; justify-content: center; width: var(--control-default); height: var(--control-default); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text); cursor: pointer; }
 .theme:hover { background: var(--surface); }
-.theme:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.theme:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 .half { width: 20px; height: 20px; }
 </style>
 <script type="module">

@@ -7,22 +7,22 @@
 </thead>
 <tbody>
 <tr>
-<td>Content that is the same for everyone (product names and prices, the text of an article, and so on)</td>
+<td data-label="What">Content that is the same for everyone (product names and prices, the text of an article, and so on)</td>
 <td data-label="Where it lives">Shared data (D1, KV, R2)</td>
 <td data-label="How the browser gets it">The Renderer renders it into shared HTML, and Workers Cache shares it</td>
 </tr>
 <tr>
-<td>Content per user (cart, favorites, the signed-in name)</td>
+<td data-label="What">Content per user (cart, favorites, the signed-in name)</td>
 <td data-label="Where it lives">Sessions and user data (in the shop sample, the cart is a separate table in the same D1 as the products)</td>
 <td data-label="How the browser gets it">The Gate reads the session, and a Server Island renders the HTML and sends it later in the same response. The browser receives HTML fragments to insert into the page</td>
 </tr>
 <tr>
-<td>The result of a form</td>
+<td data-label="What">The result of a form</td>
 <td data-label="Where it lives">The server. The handler checks the input and changes the data. If the change affects shared HTML, the handler purges that HTML from the cache</td>
 <td data-label="How the browser gets it">A 303 sends the browser to the next page. When the browser opens that page, it gets the page as it is after the change. When the input is not accepted (nothing was changed), the handler can return the same page with the input and the reasons (422)</td>
 </tr>
 <tr>
-<td>What is happening on screen now (editing, reviewing, sending; a menu open or closed)</td>
+<td data-label="What">What is happening on screen now (editing, reviewing, sending; a menu open or closed)</td>
 <td data-label="Where it lives">Variables inside the Client Island, and attributes of elements (<code>hidden</code>, <code>disabled</code> and so on). Typed values stay in the form's own fields</td>
 <td data-label="How the browser gets it">It is used only on that page. It is never sent to the server or carried to another page</td>
 </tr>

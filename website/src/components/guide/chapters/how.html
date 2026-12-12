@@ -25,22 +25,22 @@ to the browser in the same response</code></pre></x-code><div class="doc-note"><
 </thead>
 <tbody>
 <tr>
-<td>Builder (<code>hermet build</code>)</td>
+<td data-label="Role">Builder (<code>hermet build</code>)</td>
 <td data-label="Where and when it runs">At build time, before you deploy (locally or in CI)</td>
 <td data-label="What it does">Checks the HTML, CSS, JavaScript and configuration, collects the CSS, extracts the Client Island JavaScript, and builds the CSP. Static generation also happens here.</td>
 </tr>
 <tr>
-<td>Gate</td>
+<td data-label="Role">Gate</td>
 <td data-label="Where and when it runs">In the Worker, on every request (cache off)</td>
 <td data-label="What it does">Checks login and who may view the page; handles redirects, forms, APIs and webhooks; calls the Renderer; renders and sends Server Islands.</td>
 </tr>
 <tr>
-<td>Renderer</td>
+<td data-label="Role">Renderer</td>
 <td data-label="Where and when it runs">In the Worker, behind Workers Cache. Does not run on a cache hit</td>
 <td data-label="What it does">Renders the shared HTML. Also checks that the Server Island placeholders match the registrations and that <code>&#123;hermet:head}</code> is present. If not, it returns 500 and stores nothing. Purges the cache when the Gate asks.</td>
 </tr>
 <tr>
-<td>Patcher (<code>hermet-patch</code>)</td>
+<td data-label="Role">Patcher (<code>hermet-patch</code>)</td>
 <td data-label="Where and when it runs">In the user's browser</td>
 <td data-label="What it does">Puts the Server Island HTML that arrives later into its placeholder on the page (<code>data-island</code>).</td>
 </tr>
@@ -53,17 +53,17 @@ to the browser in the same response</code></pre></x-code><div class="doc-note"><
 </thead>
 <tbody>
 <tr>
-<td>How it is called</td>
+<td data-label="Aspect">How it is called</td>
 <td data-label="Gate">Receives requests from browsers (except files that Static Assets returns directly)</td>
 <td data-label="Renderer">Called only by the Gate. No public URL reaches it directly.</td>
 </tr>
 <tr>
-<td>Cache</td>
+<td data-label="Aspect">Cache</td>
 <td data-label="Gate">Not used (runs every time)</td>
 <td data-label="Renderer">Used (on a cache hit, its code does not run)</td>
 </tr>
 <tr>
-<td>What it receives</td>
+<td data-label="Aspect">What it receives</td>
 <td data-label="Gate">Cookies, the session, the URL query string, form and API input, and so on</td>
 <td data-label="Renderer">Only the URL path. When a page has separate HTML for each member type, it also receives the name of that member type.</td>
 </tr>

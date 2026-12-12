@@ -53,17 +53,17 @@
 .shop-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-16); padding-bottom: var(--space-16); border-bottom: 1px solid var(--window-edge); }
 .shop-name { font-weight: 600; }
 .shop-main { display: grid; gap: var(--space-8); }
-.shop-title { font: 600 20px/1.35 var(--font-sans); }
+.shop-title { font: var(--text-subhead); }
 .shop-text { color: var(--muted); }
-.tag { font: 500 12px/1.4 var(--font-mono); letter-spacing: .06em; color: var(--muted); }
+.tag { font: var(--text-caption-mono); letter-spacing: .06em; color: var(--muted); }
 .slot { display: grid; gap: var(--space-4); min-width: 0; }
 .slot-body { display: grid; align-content: center; gap: 2px; min-height: 28px; padding: var(--space-8) var(--space-16); border: 1px solid var(--window-edge); border-radius: var(--radius-control); }
-.slot-body a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: var(--space-4); }
+.slot-body a { color: var(--link-color); text-decoration: underline; text-underline-offset: var(--space-4); }
 .slot[data-state="loading"] .slot-body { border-style: dashed; color: var(--muted); }
-.slot[data-new] .slot-body { animation: island-arrive 1.4s ease-out; }
-@keyframes island-arrive { 0%, 35% { border-color: var(--accent-ink); box-shadow: 0 0 0 2px var(--accent-ink); } 100% { border-color: var(--window-edge); box-shadow: 0 0 0 2px transparent; } }
+.slot[data-new] .slot-body { animation: island-arrive var(--motion-arrive) var(--ease-arrive); }
+@keyframes island-arrive { from { border-color: var(--island-live-ink); transform: translateY(-8px); } to { border-color: var(--window-edge); transform: none; } }
 .timeline { display: grid; gap: var(--space-24); align-content: center; min-width: 0; padding: var(--space-24); border: 1px solid var(--divider); border-radius: var(--radius-control); }
-.axis { display: flex; justify-content: space-between; font: 400 12px var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.axis { display: flex; justify-content: space-between; font: var(--text-caption-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) {
   .demo-grid { grid-template-columns: minmax(0, 1fr); }
 }

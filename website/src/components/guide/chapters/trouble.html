@@ -8,95 +8,95 @@
 </thead>
 <tbody>
 <tr>
-<td>A page returns 500, and the log says <code>placeholder data-island="…" has no registered Island</code></td>
+<td data-label="Symptom">A page returns 500, and the log says <code>placeholder data-island="…" has no registered Island</code></td>
 <td data-label="What to check and how to fix it">Check that the placeholder is in the template of the page or the layout, and that its name is in that template's <code>islands { … }</code>. If you compose two documents one after the other with <code>.map</code>, keep the placeholder in only one of them.</td>
 </tr>
 <tr>
-<td><code>hermet check --deploy</code> warns about <code>worker-build</code></td>
+<td data-label="Symptom"><code>hermet check --deploy</code> warns about <code>worker-build</code></td>
 <td data-label="What to check and how to fix it">Hermet installs <code>worker-build</code> itself the first time you run <code>hermet build</code>, <code>hermet dev</code> or <code>hermet deploy</code> (1–2 minutes, once). <code>hermet check --deploy</code> installs nothing, so it warns before the first build. Run <code>hermet build</code> first. The crates.io version that <code>cargo install worker-build</code> installs is not used.</td>
 </tr>
 <tr>
-<td><code>wrangler dev</code> cannot find the configuration file</td>
+<td data-label="Symptom"><code>wrangler dev</code> cannot find the configuration file</td>
 <td data-label="What to check and how to fix it">Run <code>hermet build</code> in the site folder. Then add <code>--config .hermet/wrangler/default.json</code> to the command. If you built another mode, give the JSON file with that mode's name.</td>
 </tr>
 <tr>
-<td><code>config.env_missing</code> appears</td>
+<td data-label="Symptom"><code>config.env_missing</code> appears</td>
 <td data-label="What to check and how to fix it">Set a value for each variable that <code>cloudflare.rs</code> asks for with <code>require_env</code>. The diagnostic names the first variable that is missing. Set it and run the command again until none is left.</td>
 </tr>
 <tr>
-<td><code>deploy --no-build</code> stops with an error about the build record</td>
+<td data-label="Symptom"><code>deploy --no-build</code> stops with an error about the build record</td>
 <td data-label="What to check and how to fix it">Check that the build and the deploy use the same mode and the same configuration values. If needed, build again, and hand over the artifacts and the build record together.</td>
 </tr>
 <tr>
-<td>A page returns 500 and is not cached</td>
+<td data-label="Symptom">A page returns 500 and is not cached</td>
 <td data-label="What to check and how to fix it">Look at the Worker's log. If the error is about a Server Island placeholder, match the <code>data-island</code> names in the HTML one to one with the names in the template's <code>islands { … }</code>. If the log says that an Island with the same name was registered twice, rename the placeholder in one of the two documents you composed one after the other with <code>.map</code>.</td>
 </tr>
 <tr>
-<td>"Could not load." is shown where a component should be</td>
+<td data-label="Symptom">"Could not load." is shown where a component should be</td>
 <td data-label="What to check and how to fix it">In the Worker's log, look for <code>island &lt;name&gt;: …</code>. Check whether it was an error or a timeout.</td>
 </tr>
 <tr>
-<td>The page does not change when you change <code>?q=</code></td>
+<td data-label="Symptom">The page does not change when you change <code>?q=</code></td>
 <td data-label="What to check and how to fix it">A page's Load does not receive the query string. Put the value in the URL path, call <code>Api::get</code> from a Client Island, or declare the name for a Server Island with <code>with query(…)</code> so that it receives the value (only the content of that Island changes).</td>
 </tr>
 <tr>
-<td>You cannot check caching or purge locally</td>
+<td data-label="Symptom">You cannot check caching or purge locally</td>
 <td data-label="What to check and how to fix it">They do not work in <code>wrangler dev</code>. When you start the site with <code>hermet dev</code>, the response header <code>x-hermet-renderer-cache</code> (<code>MISS</code> or <code>HIT</code>) shows whether the response came from the cache, and purge works too. To check how Cloudflare's own cache behaves (rate limits, the time until a purge takes effect), deploy to a development Worker.</td>
 </tr>
 <tr>
-<td>A warning <code>site.hermet_version</code> appears</td>
+<td data-label="Symptom">A warning <code>site.hermet_version</code> appears</td>
 <td data-label="What to check and how to fix it">The site builds with another version of Hermet than the <code>hermet</code> command you run. Use one version for both: run <code>hermet update</code> to move the site to the version of the command (see <a href="/guide/changes">What will change</a>), or install the <code>hermet</code> of the site's version. <code>hermet --version</code> shows the one installed. It is a warning: the command still runs.</td>
 </tr>
 <tr>
-<td>The local site answers 403: "hermet dev answers requests for localhost, 127.0.0.1 and [::1] only"</td>
+<td data-label="Symptom">The local site answers 403: "hermet dev answers requests for localhost, 127.0.0.1 and [::1] only"</td>
 <td data-label="What to check and how to fix it">You opened the local site under another host name (a name in the hosts file, a tunnel, a phone through a proxy). <code>hermet dev</code> answers only this machine's own names, so that a page on another site cannot reach your local site under a name of its own. Start it with the name allowed: <code>hermet dev --allow-host dev.example.test</code>. The option takes a host name only, without a port, and may be repeated.</td>
 </tr>
 <tr>
-<td><code>hermet dev</code> stops with "port 8787 … is in use"</td>
+<td data-label="Symptom"><code>hermet dev</code> stops with "port 8787 … is in use"</td>
 <td data-label="What to check and how to fix it">Another <code>hermet dev</code> or another program is using that port. Stop it, or choose another port number with <code>--port</code>.</td>
 </tr>
 <tr>
-<td><code>hermet dev</code> stops on a migration SQL file whose content changed after it was applied</td>
+<td data-label="Symptom"><code>hermet dev</code> stops on a migration SQL file whose content changed after it was applied</td>
 <td data-label="What to check and how to fix it">Do not rewrite SQL that is already applied. Write the change in a new numbered file. If it is fine to recreate your local storage, start from an empty state with <code>hermet dev --fresh</code>.</td>
 </tr>
 <tr>
-<td>Right after a deploy, buttons on a page that was already open do not work</td>
+<td data-label="Symptom">Right after a deploy, buttons on a page that was already open do not work</td>
 <td data-label="What to check and how to fix it">The old JavaScript URL may return 404. Reload the page to get the new HTML and JavaScript.</td>
 </tr>
 <tr>
-<td>D1 fails with <code>Type 'bigint' not supported</code></td>
+<td data-label="Symptom">D1 fails with <code>Type 'bigint' not supported</code></td>
 <td data-label="What to check and how to fix it">Check the <code>u64</code> and <code>i64</code> values you pass to <code>bind</code>. Pass integers that fit as <code>i32</code> or <code>u32</code>. Pass large IDs as strings.</td>
 </tr>
 <tr>
-<td><code>hermet deploy</code> cannot choose an account</td>
+<td data-label="Symptom"><code>hermet deploy</code> cannot choose an account</td>
 <td data-label="What to check and how to fix it">Set the target account ID in <code>CLOUDFLARE_ACCOUNT_ID</code>, or set <code>Config::account_id</code> in the mode's configuration.</td>
 </tr>
 <tr>
-<td>In CI, <code>--no-build</code> reports that files or the build record are missing</td>
+<td data-label="Symptom">In CI, <code>--no-build</code> reports that files or the build record are missing</td>
 <td data-label="What to check and how to fix it">Check that the artifacts include what is under <code>.hermet/</code>. For <code>upload-artifact</code> in GitHub Actions, set <code>include-hidden-files: true</code>.</td>
 </tr>
 <tr>
-<td>A login form answers 500, and the log says <code>sessions().set(…) was called after sessions().start(…) in the same request</code></td>
+<td data-label="Symptom">A login form answers 500, and the log says <code>sessions().set(…) was called after sessions().start(…) in the same request</code></td>
 <td data-label="What to check and how to fix it">Give the values to <code>start</code>, as its third argument: <code>start(user, member, &amp;[("key", "value")])</code>. KV accepts one write per second to the same key, and <code>start</code> has just written the session, so a <code>set</code> right after it is refused.</td>
 </tr>
 <tr>
-<td>The login page answers 500, and the log says it is the login page and has <code>only_for</code></td>
+<td data-label="Symptom">The login page answers 500, and the log says it is the login page and has <code>only_for</code></td>
 <td data-label="What to check and how to fix it">Take <code>only_for</code> off the page at the path you gave to <code>App::guest_redirect</code>. A guest is sent to that page to sign in, so it must be open to guests.</td>
 </tr>
 <tr>
-<td>After a purge, a page whose path has characters outside ASCII (such as Japanese) still showed the old content</td>
+<td data-label="Symptom">After a purge, a page whose path has characters outside ASCII (such as Japanese) still showed the old content</td>
 <td data-label="What to check and how to fix it">Update Hermet to 0.2.1 or later. Before that, <code>Purge::Page</code> for such a path reported success and purged nothing. Until you update, purge by tag (<code>Purge::Tag</code>).</td>
 </tr>
 <tr>
-<td>After updating to 0.3.0, <code>cloudflare.rs</code> does not compile. The compiler says <code>no method named …</code> for a setting of 0.2.1: <code>compatibility_date</code>, <code>compatibility_flags</code>, <code>observability</code> or <code>assets</code> on <code>Config</code>; <code>d1</code>, <code>kv</code>, <code>r2</code>, <code>var</code>, <code>var_json</code> or <code>crons</code> on <code>Worker</code>; <code>binding</code> on <code>Assets</code>. Or it does not find <code>D1Db</code>, <code>KvNs</code> or <code>R2Bucket</code></td>
+<td data-label="Symptom">After updating to 0.3.0, <code>cloudflare.rs</code> does not compile. The compiler says <code>no method named …</code> for a setting of 0.2.1: <code>compatibility_date</code>, <code>compatibility_flags</code>, <code>observability</code> or <code>assets</code> on <code>Config</code>; <code>d1</code>, <code>kv</code>, <code>r2</code>, <code>var</code>, <code>var_json</code> or <code>crons</code> on <code>Worker</code>; <code>binding</code> on <code>Assets</code>. Or it does not find <code>D1Db</code>, <code>KvNs</code> or <code>R2Bucket</code></td>
 <td data-label="What to check and how to fix it">The settings were renamed in 0.3.0 to follow Cloudflare's own configuration file. The four of <code>Config</code> are now on the Worker (<code>Worker::new("my-site").compatibility_date("…")</code>). Storage and values are <code>.env(DB, bindings::d1().id("…"))</code> and <code>.env("NAME", bindings::text("…"))</code>, the assets binding is <code>.env("ASSETS", bindings::assets())</code>, and cron is <code>.triggers([triggers::scheduled("…")])</code>. The README has the full table under "The settings, and how they follow Cloudflare's <code>cloudflare.config.ts</code>". What is sent to Cloudflare does not change.</td>
 </tr>
 <tr>
-<td>On your own domain, the browser console says <code>Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/…' violates the following Content Security Policy directive</code></td>
+<td data-label="Symptom">On your own domain, the browser console says <code>Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/…' violates the following Content Security Policy directive</code></td>
 <td data-label="What to check and how to fix it">Cloudflare Web Analytics adds this script on a domain that Cloudflare proxies, and the page's policy refuses it. The site works; only the measurement is missing. To use Web Analytics, add <code>.web_analytics()</code> to the mode in <code>cloudflare.rs</code> and deploy (see <a href="/guide/deploy">Deploying</a>). If you do not want it, turn Web Analytics off for the domain in the Cloudflare dashboard.</td>
 </tr>
 <tr>
-<td>The pages are shown, but the browser does not read the web app manifest: it does not offer to install the site, or the name and the icons of the manifest are not used when the site is added to the home screen. The console may say that the manifest violates <code>manifest-src 'self'</code></td>
+<td data-label="Symptom">The pages are shown, but the browser does not read the web app manifest: it does not offer to install the site, or the name and the icons of the manifest are not used when the site is added to the home screen. The console may say that the manifest violates <code>manifest-src 'self'</code></td>
 <td data-label="What to check and how to fix it">Check whether the manifest's URL needs a login, as on a site behind Cloudflare Access. In the browser's developer tools, open Network and look at the request for the manifest. If its response is the login page, or a redirect to it, the request was not signed in. Then look at the cookies the request carried: a browser asks for a manifest without cookies, on the same origin too, so a signed-in page that is shown does not tell you. If the login's cookie is not among them, write <code>crossorigin="use-credentials"</code> on the link (if it is there, the session has ended or was refused: sign in again): <code>&lt;link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"&gt;</code>.</td>
 </tr>
 </tbody>

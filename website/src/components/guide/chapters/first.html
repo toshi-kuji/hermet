@@ -1,5 +1,5 @@
 <!-- Getting started: Your first site (/guide/first). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>You create a small site, build it, view it in a browser, and change one sentence. The site has two pages (one rendered when it is requested, one when the site is built), and one small part of each kind that a site is made of, so that you can see where each goes and replace it with your own. It has no login and no database. You read the contents of the files after the site runs.</p><h2>1. Create the site</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Run this where you want the my-site folder to be created</span>
+<p>You create a small site, build it, view it in a browser, and change one sentence. The site has two pages (one rendered when it is requested, one when the site is built), and one small part of each kind that a site is made of, so that you can see where each goes and replace it with your own. It has no login and no database. You read the contents of the files after the site runs.</p><h2 id="1-create-the-site">1. Create the site</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Run this where you want the my-site folder to be created</span>
 hermet<span class="w"> </span>new<span class="w"> </span>my-site
 <span class="nb">cd</span><span class="w"> </span>my-site
 hermet<span class="w"> </span>check</code></pre></x-code><ul>
@@ -7,21 +7,21 @@ hermet<span class="w"> </span>check</code></pre></x-code><ul>
 <li>If there are no problems, the output includes <code>No problems</code>. If it shows a diagnostic, fix the file it names and run it again.</li>
 <li>The site's name (here, <code>my-site</code>) becomes the name of the Worker (one program that runs on Cloudflare Workers). The name must start with a lowercase letter and use only lowercase letters, digits and <code>-</code>. It must be 63 characters or fewer and must not end with <code>-</code>. It is also the name of the site's Rust crate, so it cannot be a word of the Rust language (such as <code>match</code> or <code>type</code>) or the name of a crate the site uses (<code>hermet</code>, <code>worker</code>, <code>std</code>).</li>
 <li><code>hermet new</code> sets up the new site so that it gets Hermet from GitHub, at the same version as the <code>hermet</code> you use, and builds with it. It writes these settings in <code>Cargo.toml</code>. If you work in a clone of the repository, pass its location to <code>--hermet-path</code>. The site then uses the Hermet in that clone.</li>
-</ul><h2>2. Build the site</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet<span class="w"> </span>build</code></pre></x-code><p><code>hermet build</code> compiles the site's Rust code and creates the set of files that is sent to Cloudflare. It does not use a Cloudflare token. The first time, installing worker-build takes 1–2 minutes (only once), and compiling, including the libraries the site depends on, takes about 30 seconds.</p><ul>
+</ul><h2 id="2-build-the-site">2. Build the site</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet<span class="w"> </span>build</code></pre></x-code><p><code>hermet build</code> compiles the site's Rust code and creates the set of files that is sent to Cloudflare. It does not use a Cloudflare token. The first time, installing worker-build takes 1–2 minutes (only once), and compiling, including the libraries the site depends on, takes about 30 seconds.</p><ul>
 <li>The main outputs are the Worker itself in <code>build/</code>, the configuration that <code>wrangler dev</code> reads in <code>.hermet/wrangler/default.json</code> (<code>hermet dev</code> does not use it), and the build record in <code>.hermet/build-record.json</code>. If the site has images, JavaScript to serve, or files at a fixed URL (files you put in <code>public/</code>, such as <code>favicon.ico</code>), files are also written to <code>.hermet/public/</code>.</li>
 <li>If the build stops with an error: a Rust compile error is shown with the file name and the line number. If a Hermet check stops the build, the error is shown in the same form as in <code>hermet check</code>. Fix the problem, then run <code>hermet build</code> again.</li>
-</ul><h2>3. View it in a browser</h2><p>If you have a Cloudflare account and an API token, and you want to deploy the site to try it, go to "Deploy to Cloudflare and view it" (you do not need Node.js). If you want to try it only on your machine, without an account, go to "Start the Worker locally and view it" (you do not need Node.js for this either).</p><p>Either way, the step succeeds when the page you open shows the heading "my-site" and the sentence "Running on Hermet."</p><h3>Deploy to Cloudflare and view it</h3><p>Prepare a Cloudflare account and an API token that is allowed to deploy Workers. Set the token in the environment variable <code>CLOUDFLARE_API_TOKEN</code> in the terminal where you run the commands. To keep the value out of shared files and the command history, see <a href="/guide/deploy#api-token">Handling the API token</a>. When you run these steps, a Worker is deployed on Cloudflare.</p><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Set CLOUDFLARE_API_TOKEN to the value of your token, then run these</span>
+</ul><h2 id="3-view-it-in-a-browser">3. View it in a browser</h2><p>If you have a Cloudflare account and an API token, and you want to deploy the site to try it, go to "Deploy to Cloudflare and view it" (you do not need Node.js). If you want to try it only on your machine, without an account, go to "Start the Worker locally and view it" (you do not need Node.js for this either).</p><p>Either way, the step succeeds when the page you open shows the heading "my-site" and the sentence "Running on Hermet."</p><h3 id="deploy-to-cloudflare-and-view-it">Deploy to Cloudflare and view it</h3><p>Prepare a Cloudflare account and an API token that is allowed to deploy Workers. Set the token in the environment variable <code>CLOUDFLARE_API_TOKEN</code> in the terminal where you run the commands. To keep the value out of shared files and the command history, see <a href="/guide/deploy#api-token">Handling the API token</a>. When you run these steps, a Worker is deployed on Cloudflare.</p><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># Set CLOUDFLARE_API_TOKEN to the value of your token, then run these</span>
 hermet<span class="w"> </span>check<span class="w"> </span>--deploy
 hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 <li>When the deploy succeeds, open the <code>workers.dev</code> URL that is printed. Anyone who knows the public URL can open the page in this example.</li>
 <li>The Worker name is <code>my-site</code>. <a href="/guide/deploy">Deploying</a> explains how to use separate Workers for production and for development.</li>
-</ul><h3>Start the Worker locally and view it</h3><p>To open this site on your machine, run <code>hermet dev</code>. It uses neither Node.js nor Wrangler. Nothing is deployed to Cloudflare.</p><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet<span class="w"> </span>dev</code></pre></x-code><ul>
+</ul><h3 id="start-the-worker-locally-and-view-it">Start the Worker locally and view it</h3><p>To open this site on your machine, run <code>hermet dev</code>. It uses neither Node.js nor Wrangler. Nothing is deployed to Cloudflare.</p><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet<span class="w"> </span>dev</code></pre></x-code><ul>
 <li>It runs the same build as <code>hermet build</code>, then prints <code>Ready: http://127.0.0.1:8787</code>. Open that URL. To stop it, press Ctrl-C.</li>
 <li>The first time only, it downloads workerd, the runtime Cloudflare runs Workers on. It is about 45 MB. Before it uses the download, it checks that the file is not damaged. From the second time, it starts at once.</li>
 <li>D1, KV and R2 use storage that exists only on your machine (<code>.hermet/dev/</code> in the site folder). At start, it applies the SQL files in <code>db/migrations/&lt;binding name&gt;/</code> that are not applied yet. With <code>--fresh</code>, it starts from empty storage.</li>
 <li>The page cache and Purge also work, with local stand-ins. If you open the same page twice, the second response comes from the cache. But this is not Cloudflare's cache itself. To check the Purge rate limit and the time a purge takes to reach every data center, deploy to a development Worker.</li>
 <li>Sites that use R2 and sites that use static generation also run on <code>hermet dev</code>. If a site uses a setting that <code>hermet dev</code> does not support (such as extra settings for public files), it says so and stops. In that case, install Node.js and use <code>npx wrangler@4.172.1 dev --config .hermet/wrangler/default.json</code>.</li>
-</ul><h2>4. Change one sentence</h2><p>Open <code>src/pages/home.rs</code> and change <code>Running on Hermet.</code> to <code>Hello from my site!</code>.</p><x-code class="doc-code" data-file="src/pages/home.rs (excerpt)"><span class="doc-file">src/pages/home.rs (excerpt)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">HomeView</span><span class="w"> </span><span class="p">{</span>
+</ul><h2 id="4-change-one-sentence">4. Change one sentence</h2><p>Open <code>src/pages/home.rs</code> and change <code>Running on Hermet.</code> to <code>Hello from my site!</code>.</p><x-code class="doc-code" data-file="src/pages/home.rs (excerpt)"><span class="doc-file">src/pages/home.rs (excerpt)</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">HomeView</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="n">message</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="nb">static</span><span class="w"> </span><span class="kt">str</span><span class="p">,</span>
 <span class="w">    </span><span class="n">steps</span><span class="p">:</span><span class="w"> </span><span class="nc">Markup</span><span class="p">,</span>
 <span class="w">    </span><span class="n">counter</span><span class="p">:</span><span class="w"> </span><span class="nc">Markup</span><span class="p">,</span>
@@ -43,7 +43,7 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 <span class="p">&lt;</span><span class="nt">p</span><span class="p">&gt;</span>&#123;message}<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;</span>
 <span class="p">&lt;</span><span class="nt">ol</span><span class="p">&gt;</span>&#123;steps}<span class="p">&lt;/</span><span class="nt">ol</span><span class="p">&gt;</span>
 &#123;counter}
-<span class="p">&lt;</span><span class="nt">div</span> <span class="na">data-island</span><span class="o">=</span><span class="s">"visit"</span><span class="p">&gt;&lt;</span><span class="nt">p</span><span class="p">&gt;</span>Loading…<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;&lt;/</span><span class="nt">div</span><span class="p">&gt;</span></code></pre></x-code><p><code>&#123;message}</code> is a placeholder. The Rust type <code>HomeView</code> puts its <code>message</code> here. This file has only the content of the page. The document around it (<code>&lt;head&gt;</code>, <code>&lt;body&gt;</code>) is the shared layout, <code>src/components/layout.html</code>, which every page goes into. In the layout, <code>&#123;hermet:head}</code> is where Hermet puts the tags that load CSS and JavaScript (JS), among other things. It is there once, inside <code>&lt;head&gt;</code>.</p><div class="doc-note" data-kind="example"><b>Try it</b><p>Add one more <code>&lt;p&gt;&#123;message}&lt;/p&gt;</code> to the HTML. Next, misspell it on purpose, as in <code>&#123;mesage}</code>, and run <code>hermet build</code>. You see that a field that does not exist stops the build at compile time. <code>hermet check --full</code> also finds the same mistake. When you are done, change it back to <code>&#123;message}</code> and build again.</p></div><p>Next, click <strong>About</strong> in the footer. It opens <code>/about</code>, the second page of the site. Both pages go into the same layout. The difference is when their HTML is rendered: <code>/</code> on request, <code>/about</code> at build time. Step 5 shows the two lines of <code>src/manifest.rs</code> that say so.</p><h2>5. Look at the generated files</h2><p>Start with these three files.</p><ul>
+<span class="p">&lt;</span><span class="nt">div</span> <span class="na">data-island</span><span class="o">=</span><span class="s">"visit"</span><span class="p">&gt;&lt;</span><span class="nt">p</span><span class="p">&gt;</span>Loading…<span class="p">&lt;/</span><span class="nt">p</span><span class="p">&gt;&lt;/</span><span class="nt">div</span><span class="p">&gt;</span></code></pre></x-code><p><code>&#123;message}</code> is a placeholder. The Rust type <code>HomeView</code> puts its <code>message</code> here. This file has only the content of the page. The document around it (<code>&lt;head&gt;</code>, <code>&lt;body&gt;</code>) is the shared layout, <code>src/components/layout.html</code>, which every page goes into. In the layout, <code>&#123;hermet:head}</code> is where Hermet puts the tags that load CSS and JavaScript (JS), among other things. It is there once, inside <code>&lt;head&gt;</code>.</p><div class="doc-note" data-kind="example"><b>Try it</b><p>Add one more <code>&lt;p&gt;&#123;message}&lt;/p&gt;</code> to the HTML. Next, misspell it on purpose, as in <code>&#123;mesage}</code>, and run <code>hermet build</code>. You see that a field that does not exist stops the build at compile time. <code>hermet check --full</code> also finds the same mistake. When you are done, change it back to <code>&#123;message}</code> and build again.</p></div><p>Next, click <strong>About</strong> in the footer. It opens <code>/about</code>, the second page of the site. Both pages go into the same layout. The difference is when their HTML is rendered: <code>/</code> on request, <code>/about</code> at build time. Step 5 shows the two lines of <code>src/manifest.rs</code> that say so.</p><h2 id="5-look-at-the-generated-files">5. Look at the generated files</h2><p>Start with these three files.</p><ul>
 <li>To change the data shown on the page → <code>src/pages/home.rs</code></li>
 <li>To change the page's HTML → <code>src/pages/home.html</code></li>
 <li>To add or change a URL → <code>src/manifest.rs</code></li>
@@ -57,92 +57,92 @@ hermet<span class="w"> </span>deploy</code></pre></x-code><ul>
 </thead>
 <tbody>
 <tr>
-<td><code>Cargo.toml</code></td>
+<td data-label="File"><code>Cargo.toml</code></td>
 <td data-label="Contents">The settings of the Rust project. It depends on <code>hermet</code> and <code>worker</code>, and uses <code>hermet-build</code> and <code>hermet-config</code> only when building</td>
 <td data-label="How often you edit it">Sometimes</td>
 </tr>
 <tr>
-<td><code>build.rs</code></td>
+<td data-label="File"><code>build.rs</code></td>
 <td data-label="Contents">Takes <code>cloudflare.rs</code> in and calls <code>hermet_build::run_site(&amp;site::site())</code>. On every build, it reads the configuration, checks the templates and CSS, and collects them</td>
 <td data-label="How often you edit it">Rarely</td>
 </tr>
 <tr>
-<td><code>cloudflare.rs</code></td>
+<td data-label="File"><code>cloudflare.rs</code></td>
 <td data-label="Contents">The Cloudflare configuration: the Worker name, the compatibility date, storage, cron, and so on. No <code>wrangler.toml</code> is created</td>
 <td data-label="How often you edit it">When you add a mode or storage</td>
 </tr>
 <tr>
-<td><code>src/lib.rs</code></td>
+<td data-label="File"><code>src/lib.rs</code></td>
 <td data-label="Contents">Defines the Gate and the Renderer. Only the Gate can be reached from outside (<a href="/guide/how">How it works</a>). It also names the folders of Rust files (<code>pub mod components;</code>, <code>pub mod manifest;</code>, <code>pub mod pages;</code>)</td>
 <td data-label="How often you edit it">Rarely</td>
 </tr>
 <tr>
-<td><code>src/bin/render.rs</code></td>
+<td data-label="File"><code>src/bin/render.rs</code></td>
 <td data-label="Contents">The render program: <code>hermet build</code> runs it to write the pages that are rendered at build time. It reads <code>src/lib.rs</code> as a module, and its last line is the program</td>
 <td data-label="How often you edit it">Never</td>
 </tr>
 <tr>
-<td><code>src/manifest.rs</code></td>
+<td data-label="File"><code>src/manifest.rs</code></td>
 <td data-label="Contents">The list of pages, and for each one when its HTML is rendered. For now, two pages: <code>/</code> and <code>/about</code></td>
 <td data-label="How often you edit it">Each time you add a page</td>
 </tr>
 <tr>
-<td><code>src/components/mod.rs</code></td>
+<td data-label="File"><code>src/components/mod.rs</code></td>
 <td data-label="Contents">The types of the components that pages share, and the function that puts a page into the layout</td>
 <td data-label="How often you edit it">Each time you add a component</td>
 </tr>
 <tr>
-<td><code>src/components/layout.html</code></td>
+<td data-label="File"><code>src/components/layout.html</code></td>
 <td data-label="Contents">The shared layout: the document that every page goes into (<a href="/guide/pages#layout">A shared layout</a>)</td>
 <td data-label="How often you edit it">Sometimes</td>
 </tr>
 <tr>
-<td><code>src/components/footer.html</code></td>
+<td data-label="File"><code>src/components/footer.html</code></td>
 <td data-label="Contents">A plain component: HTML with its CSS (<a href="/guide/components">Writing a component</a>)</td>
 <td data-label="How often you edit it">Replace it with your own</td>
 </tr>
 <tr>
-<td><code>src/components/counter.html</code></td>
+<td data-label="File"><code>src/components/counter.html</code></td>
 <td data-label="Contents">A Client Island: a button with a <code>&lt;script&gt;</code> that runs in the browser (<a href="/guide/client">Components that run in the browser</a>)</td>
 <td data-label="How often you edit it">Replace it with your own</td>
 </tr>
 <tr>
-<td><code>src/components/visit.rs</code>, <code>visit.html</code></td>
+<td data-label="File"><code>src/components/visit.rs</code>, <code>visit.html</code></td>
 <td data-label="Contents">A Server Island: a line made for each request and not cached (<a href="/guide/server">Showing per-user content</a>)</td>
 <td data-label="How often you edit it">Replace it with your own</td>
 </tr>
 <tr>
-<td><code>src/pages/mod.rs</code></td>
+<td data-label="File"><code>src/pages/mod.rs</code></td>
 <td data-label="Contents">Includes the Rust files of the pages</td>
 <td data-label="How often you edit it">Each time you add a page</td>
 </tr>
 <tr>
-<td><code>src/pages/home.rs</code></td>
+<td data-label="File"><code>src/pages/home.rs</code></td>
 <td data-label="Contents">The Rust of the first page, which is rendered on request. It prepares the data shown on the page</td>
 <td data-label="How often you edit it"><strong>Most often</strong></td>
 </tr>
 <tr>
-<td><code>src/pages/home.html</code></td>
+<td data-label="File"><code>src/pages/home.html</code></td>
 <td data-label="Contents">The HTML of the first page</td>
 <td data-label="How often you edit it"><strong>Most often</strong></td>
 </tr>
 <tr>
-<td><code>src/pages/about.html</code></td>
+<td data-label="File"><code>src/pages/about.html</code></td>
 <td data-label="Contents">A page rendered at build time. It shows no value, so it is an HTML file alone, with no Rust file (<a href="/guide/pages#html-page">A page made of an HTML file alone</a>, <a href="/guide/static">Static files and static generation</a>)</td>
 <td data-label="How often you edit it">Replace it with your own</td>
 </tr>
 <tr>
-<td><code>src/pages/home/step.html</code></td>
+<td data-label="File"><code>src/pages/home/step.html</code></td>
 <td data-label="Contents">A part that only the first page shows: one item of its list. Its type is in <code>home.rs</code> (<a href="/guide/pages#small-parts">A part that only this page uses</a>)</td>
 <td data-label="How often you edit it">When you change the page</td>
 </tr>
 <tr>
-<td><code>.gitignore</code></td>
+<td data-label="File"><code>.gitignore</code></td>
 <td data-label="Contents">What Git does not track (<code>target/</code>, <code>build/</code>, <code>.hermet/</code>, and so on)</td>
 <td data-label="How often you edit it">Never</td>
 </tr>
 <tr>
-<td><code>AGENTS.md</code></td>
+<td data-label="File"><code>AGENTS.md</code></td>
 <td data-label="Contents">Notes for AI coding agents that work on the site: the rules that differ from other frameworks, the commands, and where this guide is. <code>hermet agents</code> prints the same notes</td>
 <td data-label="How often you edit it">Never (add text of your own outside the two comment lines around the notes)</td>
 </tr>

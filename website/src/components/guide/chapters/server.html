@@ -28,7 +28,7 @@
 <x-code class="doc-code" data-file><span class="doc-file">src/pages/product.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="n">hermet</span>::<span class="fm">template!</span><span class="p">(</span><span class="n">ProductView</span><span class="p">,</span> <span class="s">&#34;pages/product.html&#34;</span><span class="p">,</span> <span class="n">islands</span> <span class="p">{</span> <span class="s">&#34;cart&#34;</span>: <span class="nc">crate</span>::<span class="n">components</span>::<span class="n">cart</span>::<span class="n">render</span> <span class="p">});</span>
 </code></pre></x-code>
 </li>
-</ol><div class="doc-note" data-kind="warn"><b>Placeholders and registrations match one to one</b><p>Some mistakes are within one template: a misspelled name in <code>islands { … }</code>, a placeholder with no entry, the same placeholder twice, or the same name twice. <code>hermet check --full</code> stops on them and shows the file and the line. A placeholder that is only inside <code>&lt;template&gt;</code> does not count. If a page and its layout have placeholders with the same name, <code>hermet build</code> stops.</p><p>A template with placeholders needs <code>islands { … }</code>. Without the block, compilation stops. You cannot embed a template with placeholders in another template with <code>Markup::of</code> or <code>Markup::each</code>. If you try, compilation stops at that line. (To put a page's view into the layout, use <code>.layout</code>. See <a href="/guide/pages#layout-example">the law article example</a>.) A render function also cannot return a template that has placeholders.</p><p><strong>You cannot put a placeholder inside another placeholder.</strong> When an Island arrives, it replaces all the content of its placeholder. So a placeholder inside it is lost, whichever of the two arrives first. If you nest them within one template, compilation stops and shows the line of the inner one. If you write <code>&#123;main}</code> (the page's HTML, <code>PageMarkup</code>) inside a placeholder of the layout, compilation also stops, at the line of the layout's declaration. Write <code>&#123;main}</code> outside placeholders.</p><p>If the <code>data-island</code> attributes in the HTML still do not match the registrations, the Renderer returns 500 the first time it renders that page. This keeps the page from showing "loading" forever. If you chain two documents with <code>.map</code> and both have an Island with the same name, that Island is registered twice on the same page. That page returns 500 without running any Island. Other pages are not affected.</p></div><h2>What render receives</h2><div class="doc-table" role="region" tabindex="0" aria-label="Server Island render arguments"><table>
+</ol><div class="doc-note" data-kind="warn"><b>Placeholders and registrations match one to one</b><p>Some mistakes are within one template: a misspelled name in <code>islands { … }</code>, a placeholder with no entry, the same placeholder twice, or the same name twice. <code>hermet check --full</code> stops on them and shows the file and the line. A placeholder that is only inside <code>&lt;template&gt;</code> does not count. If a page and its layout have placeholders with the same name, <code>hermet build</code> stops.</p><p>A template with placeholders needs <code>islands { … }</code>. Without the block, compilation stops. You cannot embed a template with placeholders in another template with <code>Markup::of</code> or <code>Markup::each</code>. If you try, compilation stops at that line. (To put a page's view into the layout, use <code>.layout</code>. See <a href="/guide/pages#layout-example">the law article example</a>.) A render function also cannot return a template that has placeholders.</p><p><strong>You cannot put a placeholder inside another placeholder.</strong> When an Island arrives, it replaces all the content of its placeholder. So a placeholder inside it is lost, whichever of the two arrives first. If you nest them within one template, compilation stops and shows the line of the inner one. If you write <code>&#123;main}</code> (the page's HTML, <code>PageMarkup</code>) inside a placeholder of the layout, compilation also stops, at the line of the layout's declaration. Write <code>&#123;main}</code> outside placeholders.</p><p>If the <code>data-island</code> attributes in the HTML still do not match the registrations, the Renderer returns 500 the first time it renders that page. This keeps the page from showing "loading" forever. If you chain two documents with <code>.map</code> and both have an Island with the same name, that Island is registered twice on the same page. That page returns 500 without running any Island. Other pages are not affected.</p></div><h2 id="what-render-receives">What render receives</h2><div class="doc-table" role="region" tabindex="0" aria-label="Server Island render arguments"><table>
 <thead>
 <tr>
 <th scope="col">Argument</th>
@@ -37,15 +37,15 @@
 </thead>
 <tbody>
 <tr>
-<td><code>deps: GetDeps</code></td>
+<td data-label="Argument"><code>deps: GetDeps</code></td>
 <td data-label="Contents">Connections to storage (<code>bindings()</code>), shared data (<code>shared()</code>), cookies (<code>cookie()</code>), and the URL of the login page (<code>login_url()</code>)</td>
 </tr>
 <tr>
-<td><code>session: Option&lt;Session&gt;</code></td>
+<td data-label="Argument"><code>session: Option&lt;Session&gt;</code></td>
 <td data-label="Contents">The signed-in user (who it is, and which member type). <code>None</code> if no one is signed in</td>
 </tr>
 <tr>
-<td><code>params: RouteParams</code></td>
+<td data-label="Argument"><code>params: RouteParams</code></td>
 <td data-label="Contents">Values from the URL path (<code>&#123;id}</code> and so on). The query (<code>?sort=…</code>) is not passed as it is. If you declare names in <code>islands { … }</code>, the function receives the values of only those names, as a fourth argument (see "Receiving the query" below)</td>
 </tr>
 </tbody>
@@ -67,7 +67,7 @@
 <li>The parts that only this Island uses (one row of its list, a note under it) go in a folder named after it, <code>src/components/review/</code>. They get no <code>.rs</code> of their own: their types are in <code>review.rs</code>, as a page's parts are in the page's <code>.rs</code> (<a href="/guide/pages#small-parts">A part that only this page uses</a>).</li>
 <li>Use the function name <code>render</code> only for functions that you wire in <code>islands { … }</code>. Give another name to a function that a page's Load also calls. This is a convention of the samples. The build does not check it.</li>
 <li>The file name does not make a component a Server Island. Being wired in <code>islands { … }</code> does.</li>
-</ul><p>All the kinds of parts are in one table in <a href="/guide/parts">The kinds of parts, side by side</a>.</p><h2>Things to know</h2><div class="doc-table" role="region" tabindex="0" aria-label="Server Island behavior"><table>
+</ul><p>All the kinds of parts are in one table in <a href="/guide/parts">The kinds of parts, side by side</a>.</p><h2 id="things-to-know">Things to know</h2><div class="doc-table" role="region" tabindex="0" aria-label="Server Island behavior"><table>
 <thead>
 <tr>
 <th scope="col">Item</th>
@@ -76,23 +76,23 @@
 </thead>
 <tbody>
 <tr>
-<td>When it runs</td>
+<td data-label="Item">When it runs</td>
 <td data-label="Behavior">The Gate runs Server Islands while it is still waiting for the shared HTML. They can start even when the page later turns out to be a 404. So a component that writes data must check for itself that its target exists.</td>
 </tr>
 <tr>
-<td>When it fails</td>
+<td data-label="Item">When it fails</td>
 <td data-label="Behavior">"Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual</td>
 </tr>
 <tr>
-<td>Time limit</td>
+<td data-label="Item">Time limit</td>
 <td data-label="Behavior">5 seconds by default. You can change it with <code>App::new(…).island_timeout(Duration::from_secs(3))</code>. Writes that the Island already issued may still complete after the time runs out</td>
 </tr>
 <tr>
-<td>JavaScript is needed to show it</td>
+<td data-label="Item">JavaScript is needed to show it</td>
 <td data-label="Behavior">The Worker sends the component's HTML later, and Hermet's JavaScript in the browser shows it in its place. If JavaScript does not run, the page shows the content you wrote in the placeholder.</td>
 </tr>
 <tr>
-<td>Not cached</td>
+<td data-label="Item">Not cached</td>
 <td data-label="Behavior">It runs on every request. For heavy data that people rarely open, have a Client Island call an API when it is opened</td>
 </tr>
 </tbody>

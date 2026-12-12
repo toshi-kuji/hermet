@@ -29,7 +29,7 @@
       <h1>{title}</h1>
       {body}
     </main>
-    <nav class="pagers" aria-label="Chapters">{previous}{next}</nav>
+    <nav class="pagers hm-doc-pagination" aria-label="Chapters">{previous}{next}</nav>
   </div>
   <!-- After the chapter in the HTML, so the keyboard and a screen reader reach the chapter first at every width. A wide
        screen draws it in the left column -->
@@ -37,6 +37,7 @@
     <a class="up" href="/guide">Getting started</a>
     {toc}
   </nav>
+  {outline}
 </div>
 <footer class="wrap foot">Hermet: Getting started · The sources are the README and samples of <code>toshi-kuji/hermet</code> (version 0.11.0).</footer>
 </body>
@@ -46,13 +47,13 @@
    where they stay in view while the chapter scrolls, and the chapter in the rest. On a phone one column, in the order of
    the HTML: the chapter, then the contents */
 .frame { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--space-64); padding-top: var(--space-32); padding-bottom: var(--space-96); border-top: 1px solid var(--divider); }
-.toc { grid-column: 1; grid-row: 1; position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--space-24)); align-self: start; max-height: calc(100vh - var(--space-48)); overflow-y: auto; display: grid; gap: var(--space-24); padding-right: var(--space-4); }
-.up { font: 600 17px/1.4 var(--font-sans); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
+.toc { grid-column: 1; grid-row: 1; position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--space-24)); align-self: start; max-height: calc(100vh - var(--space-48)); overflow-y: auto; display: grid; gap: var(--space-24); padding: var(--space-4); scrollbar-width: thin; }
+.up { font: var(--text-subhead); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
 .up:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
-.up:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.up:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 .main { grid-column: 2; grid-row: 1; min-width: 0; }
-.pagers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-16); max-width: 46em; margin-top: var(--space-64); }
-.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font-size: 13px; }
+.pagers { margin-top: var(--space-64); }
+.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font: var(--text-nav); }
 /* Between a phone and a desktop (an unfolded phone, a tablet): still two columns, the left one narrower */
 @media (max-width: 920px) {
   .frame { grid-template-columns: 184px minmax(0, 1fr); gap: var(--space-32); padding-bottom: var(--space-64); }
@@ -60,9 +61,10 @@
 @media (max-width: 640px) {
   .frame { grid-template-columns: minmax(0, 1fr); gap: var(--space-48); }
   .main { grid-column: 1; }
-  .toc { grid-row: 2; position: static; max-height: none; padding: var(--space-16); border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); }
+  .toc { grid-row: 2; position: static; max-height: none; padding: var(--space-16); border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--surface); }
 }
-@media (max-width: 640px) {
-  .pagers { grid-template-columns: minmax(0, 1fr); }
+/* The outline shares a row with the reading column on wide screens. */
+@media (min-width: 1200px) {
+  .frame { grid-auto-columns: 184px; }
 }
 </style>

@@ -9,12 +9,12 @@
 </thead>
 <tbody>
 <tr>
-<td>For one component or one page</td>
+<td data-label="CSS">For one component or one page</td>
 <td data-label="Where">A <code>&lt;style&gt;</code> in its HTML file</td>
 <td data-label="Class names">Scoped to the file</td>
 </tr>
 <tr>
-<td>For the whole site: element rules (<code>body</code>, <code>a</code>), color variables, a class that two or more files use, <code>@font-face</code></td>
+<td data-label="CSS">For the whole site: element rules (<code>body</code>, <code>a</code>), color variables, a class that two or more files use, <code>@font-face</code></td>
 <td data-label="Where"><code>src/global.css</code></td>
 <td data-label="Class names">Kept as written</td>
 </tr>
@@ -62,19 +62,19 @@
 </thead>
 <tbody>
 <tr>
-<td><code>global</code></td>
+<td data-label="Layer"><code>global</code></td>
 <td data-label="Files"><code>src/global.css</code></td>
 </tr>
 <tr>
-<td><code>layout</code></td>
+<td data-label="Layer"><code>layout</code></td>
 <td data-label="Files">A file directly in <code>src/components/</code> with a name that starts with <code>layout</code> (<code>layout.html</code>)</td>
 </tr>
 <tr>
-<td><code>components</code></td>
+<td data-label="Layer"><code>components</code></td>
 <td data-label="Files">Every other file under <code>src/components/</code></td>
 </tr>
 <tr>
-<td><code>pages</code></td>
+<td data-label="Layer"><code>pages</code></td>
 <td data-label="Files">Files under <code>src/pages/</code></td>
 </tr>
 </tbody>
@@ -136,39 +136,39 @@
 </thead>
 <tbody>
 <tr>
-<td>A selector whose first part has no local class (<code>p { … }</code>)</td>
+<td data-label="Mistake">A selector whose first part has no local class (<code>p { … }</code>)</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: selector &quot;p&quot;: no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)</code></td>
 </tr>
 <tr>
-<td>A class in the CSS that no <code>class</code> attribute of the file uses</td>
+<td data-label="Mistake">A class in the CSS that no <code>class</code> attribute of the file uses</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:12: the CSS class .nots does not appear in any class attribute in this file (a typo, or a class meant to be toggled from JS; express state with data-* or aria-* and select it with [data-…])</code></td>
 </tr>
 <tr>
-<td>A local class with the name of a class in <code>global.css</code></td>
+<td data-label="Mistake">A local class with the name of a class in <code>global.css</code></td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html: the local class .note has the same name as a class in global.css. Rename one of them</code></td>
 </tr>
 <tr>
-<td><code>!important</code> in a file's CSS</td>
+<td data-label="Mistake"><code>!important</code> in a file's CSS</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: !important is not allowed in component and page CSS (global.css only; it reverses @layer order, so pages could no longer override shared styles)</code></td>
 </tr>
 <tr>
-<td><code>+</code> or <code>~</code> before an element without a local class (<code>.note + p</code>)</td>
+<td data-label="Mistake"><code>+</code> or <code>~</code> before an element without a local class (<code>.note + p</code>)</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: selector &quot;.note + p&quot;: the part after + or ~ has no local class (the element beside a component can belong to the template around it; give the element a class of this file: .row + .row)</code></td>
 </tr>
 <tr>
-<td>CSS nesting</td>
+<td data-label="Mistake">CSS nesting</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: CSS nesting is not allowed (write selectors at a single level)</code></td>
 </tr>
 <tr>
-<td><code>@font-face</code> in a file's CSS</td>
+<td data-label="Mistake"><code>@font-face</code> in a file's CSS</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: @font-face is not allowed in component and page CSS (only @media, @supports, @container, @starting-style and @keyframes are; the build adds @layer; put @font-face, @property, and the like in global.css; @import, @charset, and @namespace are not allowed anywhere)</code></td>
 </tr>
 <tr>
-<td>An image in <code>url(…)</code> that is not in <code>static/</code></td>
+<td data-label="Mistake">An image in <code>url(…)</code> that is not in <code>static/</code></td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html: the image in url(&quot;img/none.png&quot;) is not in static/ (use a path relative to static/: png, jpg, webp, avif, gif, ico or svg; a font goes inside @font-face)</code></td>
 </tr>
 <tr>
-<td>A <code>url(…)</code> of another site</td>
+<td data-label="Mistake">A <code>url(…)</code> of another site</td>
 <td data-label="Message"><code>error [css.invalid] src: pages/home.html:13: url(…) takes a file in static/, as a path relative to static/ in quotes: an image (url(&quot;img/pattern.png&quot;)), or a font inside @font-face in global.css (url(&quot;fonts/a.woff2&quot;)). Another site and data: are not allowed</code></td>
 </tr>
 </tbody>

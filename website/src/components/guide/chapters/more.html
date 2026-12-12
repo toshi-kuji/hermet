@@ -8,63 +8,63 @@
 </thead>
 <tbody>
 <tr>
-<td><code>README.md</code></td>
+<td data-label="What to read"><code>README.md</code></td>
 <td data-label="When to read it">When you want to check the detailed rules that this guide leaves out. It also covers webhooks, middleware, scheduled jobs, redirecting by user preference (<code>redirect_with</code>), HTML from external sources (<code>TrustedHtml</code>) and more.</td>
 </tr>
 <tr>
-<td><a href="/llms-full.txt"><code>llms-full.txt</code></a>, <a href="/llms.txt"><code>llms.txt</code></a></td>
+<td data-label="What to read"><a href="/llms-full.txt"><code>llms-full.txt</code></a>, <a href="/llms.txt"><code>llms.txt</code></a></td>
 <td data-label="When to read it">When you work with an AI coding agent. Hermet is new, and an agent can fall back on the conventions of the frameworks it knows. Give it <code>https://hermet.build/llms-full.txt</code> first, so that it writes routes in the manifest and the configuration in <code>cloudflare.rs</code>: it is this whole guide as one Markdown file. <code>https://hermet.build/llms.txt</code> is the index, with one line for each chapter. A site made by <code>hermet new</code> has <code>AGENTS.md</code>, short notes that an agent reads by itself and that point to this guide. For a site that exists already, <code>hermet agents</code> prints the same notes: <code>hermet agents &gt; AGENTS.md</code>.</td>
 </tr>
 <tr>
-<td><code>examples/min-form</code></td>
+<td data-label="What to read"><code>examples/min-form</code></td>
 <td data-label="When to read it">The smallest form site: the step after <code>hermet new</code>. It has only a contact page, the form that receives the message, and a page shown after sending. It uses no storage. It also shows examples of files in <code>public/</code> (<code>favicon.svg</code>, <code>robots.txt</code>).</td>
 </tr>
 <tr>
-<td><code>examples/contact</code></td>
+<td data-label="What to read"><code>examples/contact</code></td>
 <td data-label="When to read it">A contact form that notifies the owner by email. Read it when your site sends email: the binding restricted to one inbox, the visitor's text kept in the body, an exact limit in D1 on how many emails go out (<code>Limit::exact</code>, 429 with <code>Retry-After</code> at the limit), and a Rate Limiting brake at the form's entrance.</td>
 </tr>
 <tr>
-<td><code>examples/queue</code></td>
+<td data-label="What to read"><code>examples/queue</code></td>
 <td data-label="When to read it">Background jobs with Cloudflare Queues. Read it when work should run after the answer, or be tried again when it fails: a form that queues jobs and answers at once, a consumer that finishes one job and asks for another again, and a second consumer on the dead letter queue that marks a job as given up. Its page shows each job's state and how many times it was delivered.</td>
 </tr>
 <tr>
-<td><code>examples/counter</code></td>
+<td data-label="What to read"><code>examples/counter</code></td>
 <td data-label="When to read it">A Durable Object that counts. Read it when your site needs state in one place that many requests reach in order: the class written with workers-rs, its declaration and binding in <code>cloudflare.rs</code>, a form's handler that calls it, and a Server Island that shows its number on a cached page.</td>
 </tr>
 <tr>
-<td><code>examples/rooms</code></td>
+<td data-label="What to read"><code>examples/rooms</code></td>
 <td data-label="When to read it">Rooms on a WebSocket route. Read it when a page should show what others do as it happens: the route with the three types of its messages, the function that chooses the room, the callbacks that run in the room and keep its last words, a Client Island that opens the connection and opens it again when it ends, and a form whose handler sends to a room.</td>
 </tr>
 <tr>
-<td><code>examples/login</code></td>
+<td data-label="What to read"><code>examples/login</code></td>
 <td data-label="When to read it">Logging in with a one-time code sent by email, with no password stored. Read it when your site has members: the flow declared in the manifest (<code>EmailLogin</code>), the pages of its two forms, the function that makes a member the first time an address logs in, the tables it needs, and a page for members only.</td>
 </tr>
 <tr>
-<td><code>examples/knowledge-base</code></td>
+<td data-label="What to read"><code>examples/knowledge-base</code></td>
 <td data-label="When to read it">A knowledge base: articles (cached pages), search (a Client Island and <code>Api::get</code>), your own posts as CSV (a download that needs login), a Server Island that receives the query, and posting with the editor's review (a form that shows the page again when the input is not accepted). Read it when you want an example of a different entry point for each kind of data. It also shows components placed in separate folders.</td>
 </tr>
 <tr>
-<td><code>examples/status</code></td>
+<td data-label="What to read"><code>examples/status</code></td>
 <td data-label="When to read it">A demo that uses Cloudflare's public status data. It mixes pages rendered at build time and pages rendered on each request in one site. Its D1 tables are created with <code>hermet d1 migrate</code>.</td>
 </tr>
 <tr>
-<td><code>examples/shop</code></td>
+<td data-label="What to read"><code>examples/shop</code></td>
 <td data-label="When to read it">A shop sample: product list, product pages, cart, members-only pages, offers by member type, and login. Read it when you want to see Server Islands and Client Islands used together.</td>
 </tr>
 <tr>
-<td><code>examples/law</code></td>
+<td data-label="What to read"><code>examples/law</code></td>
 <td data-label="When to read it">A site for reading statutes: Japanese fonts, audio, webhooks and more. Read it when you build a large site for reading.</td>
 </tr>
 <tr>
-<td><code>examples/guide</code></td>
+<td data-label="What to read"><code>examples/guide</code></td>
 <td data-label="When to read it">Static generation with a Rust program in a package of its own. It converts Markdown to HTML and gives it to the templates as checked HTML (<code>hermet::built_html</code>); one page has footnotes. Its icons and web app manifest are files in <code>public/</code>. An example CI workflow for deploying is in <code>docs/ci-examples/deploy-guide.yml</code> (an example to copy; it is not run from this repository).</td>
 </tr>
 <tr>
-<td><code>examples/prerender-worker</code></td>
+<td data-label="What to read"><code>examples/prerender-worker</code></td>
 <td data-label="When to read it">Static generation with a Rust program in the site's own package. Its name contains "worker", but the HTML is generated on the machine that runs the build.</td>
 </tr>
 <tr>
-<td><code>docs/verification.md</code></td>
+<td data-label="What to read"><code>docs/verification.md</code></td>
 <td data-label="When to read it">Records of what was verified for each feature and how, and the edge-case rules.</td>
 </tr>
 </tbody>
