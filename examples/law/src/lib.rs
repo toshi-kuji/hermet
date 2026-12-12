@@ -21,11 +21,11 @@ mod session;
 /// Gate: not cached. Runs the middleware, authenticates, calls the Renderer, and streams the Server Islands.
 #[event(fetch)]
 async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::gate_with(middleware::middleware(), manifest::app(), req, env, ctx).await
+    hermet::gate_with(hermet::cached_middleware!(middleware::middleware), hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 
 /// Renderer: cached. Returns only HTML that can be shared.
 #[event(fetch, entrypoint = "Renderer")]
 async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::renderer(manifest::app(), req, env, ctx).await
+    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
 }

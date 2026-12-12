@@ -24,13 +24,13 @@ mod worker_entry {
     /// Gate: cache disabled. Runs on every request, answers the WebSocket handshake, and calls the Renderer for a page.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::gate(manifest::app(), req, env, ctx).await
+        hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     /// Renderer: cache enabled. Returns only HTML that can be shared.
     #[event(fetch, entrypoint = "Renderer")]
     async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(manifest::app(), req, env, ctx).await
+        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     // Hermet's two Durable Object classes for WebSocket routes. A room is an object of the first, and runs the

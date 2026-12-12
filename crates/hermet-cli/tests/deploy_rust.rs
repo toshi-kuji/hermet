@@ -1136,7 +1136,7 @@ fn a_var_changed_in_cloudflare_rs_reaches_the_running_worker() {
     fs::write(&config, text.replace("Worker::new(\"watch\")", "Worker::new(\"watch\").env(\"GREETING\", bindings::text(\"one\"))")).unwrap();
     let lib = site.join("src/lib.rs");
     let text = fs::read_to_string(&lib).unwrap();
-    let gate = "    hermet::gate(manifest::app(), req, env, ctx).await";
+    let gate = "    hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await";
     assert!(text.contains(gate), "the template's lib.rs changed: {text}");
     fs::write(&lib, text.replace(gate, &format!("    if req.path() == \"/var\" {{\n        return Response::ok(env.var(\"GREETING\")?.to_string());\n    }}\n{gate}"))).unwrap();
 

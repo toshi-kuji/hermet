@@ -31,18 +31,18 @@ mod worker_entry {
     /// Gate: cache disabled. Runs on every request and calls the Renderer.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::gate(manifest::app(), req, env, ctx).await
+        hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     /// Queues: Cloudflare hands each batch of messages here, and Hermet calls the consumer of its queue once per message.
     #[event(queue)]
     async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> {
-        hermet::queue(manifest::app(), batch, env, ctx).await
+        hermet::queue(hermet::cached_app!(manifest::app), batch, env, ctx).await
     }
 
     /// Renderer: cache enabled. Returns only HTML that can be shared.
     #[event(fetch, entrypoint = "Renderer")]
     async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(manifest::app(), req, env, ctx).await
+        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 }

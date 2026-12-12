@@ -31,12 +31,12 @@ mod worker_entry {
     /// Gate: cache disabled.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::gate(manifest::app(), req, env, ctx).await
+        hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     /// Renderer: cache enabled.
     #[event(fetch, entrypoint = "Renderer")]
     async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(manifest::app(), req, env, ctx).await
+        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 }
