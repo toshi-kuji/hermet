@@ -107,6 +107,33 @@ code { font-family: var(--font-mono); }
 .hm-link { color: var(--accent-ink); font-family: var(--font-sans); text-decoration: underline; text-underline-offset: var(--space-4); }
 .hm-link:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); border-radius: var(--space-4); }
 
+/* SkipLink: visually hidden until keyboard focus */
+.hm-skip-link {
+  position: fixed; top: 0; left: 0; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.hm-skip-link:focus,
+.hm-skip-link:focus-visible {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + var(--space-16));
+  left: calc(env(safe-area-inset-left, 0px) + var(--space-16));
+  z-index: 1000;
+  display: inline-flex; align-items: center;
+  width: auto; height: auto; min-height: var(--control-compact);
+  padding: 0 var(--space-16);
+  overflow: visible; clip-path: none;
+  border-radius: var(--radius-control);
+  background: var(--accent); color: var(--on-accent);
+  font-family: var(--font-sans); font-size: 15px; font-weight: 600; line-height: 1;
+  text-decoration: none; white-space: nowrap;
+  outline: var(--focus-ring-width) solid var(--accent-ink);
+  outline-offset: var(--focus-ring-width);
+}
+main[tabindex="-1"]:focus:not(:focus-visible),
+[id="faq-answers"][tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
 /* CodeBlock */
 .hm-code-block {
   display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-16); box-sizing: border-box;
@@ -281,8 +308,8 @@ code { font-family: var(--font-mono); }
 .doc ul, .doc ol { margin: 0 0 var(--space-16); padding-left: 1.3em; }
 .doc li { margin: var(--space-4) 0; }
 .doc li::marker { color: var(--muted); }
-.doc a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
-.doc a:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); border-radius: var(--space-4); }
+.doc a:not(.hm-skip-link) { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 3px; }
+.doc a:not(.hm-skip-link):focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); border-radius: var(--space-4); }
 .doc strong { font-weight: 700; }
 .doc code { padding: .05em .4em; border: 1px solid var(--divider); border-radius: var(--space-4); background: var(--raised); font: 400 .875em/1.6 var(--font-mono); overflow-wrap: anywhere; }
 
