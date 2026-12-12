@@ -5,12 +5,12 @@ the site sends a code of six digits to it, and typing the code starts a session.
 
 | File | What it is |
 |---|---|
-| `cloudflare.rs` | The binding that sends (`MAIL`: any recipient, the site's sender only), the D1 database (`DB`), the session store (`SESSIONS`), the brake at the forms' entrance (`BRAKE`, Rate Limiting) and the sender's address. Two modes: `default` (deployed; reads the sender and the IDs from the environment) and `local` (a sender at `example.com`, local storage) |
+| `cloudflare.rs` | The binding that sends (`MAIL`: any recipient, the site's sender only), the D1 database (`DB`), the session store (`SESSIONS`), the brake at the forms' entrance (`BRAKE`, Rate Limiting), the sender's address, and a cron trigger (once an hour: the run that removes the login requests that expired). Two modes: `default` (deployed; reads the sender and the IDs from the environment) and `local` (a sender at `example.com`, local storage) |
 | `src/manifest.rs` | The top page, the login flow (`.email_login(EmailLogin::new(DB, MAIL)…)`: its two pages and the form behind each), the page for members and the form that logs out |
 | `src/members.rs` | The member type, the text of the email, and who an address is (`of`: the member row of the address, made the first time it logs in) |
 | `src/pages/` | The views and their HTML. The two pages with a form are also the pages shown again when the input is not accepted |
 | `db/migrations/DB/` | The members, the table of Hermet's exact limit (`hermet::LIMITS_TABLE_SQL`) and the tables of the login requests (`hermet::LOGIN_TABLES_SQL`) |
-| `tests/local.py` | The whole flow on `hermet dev`, reading each code from the email that is kept as a file |
+| `tests/local.py` | The whole flow on `hermet dev`, reading each code from the email that is kept as a file; then the scheduled run (`hermet dev cron`), which removes a request that expired and keeps one that is open |
 | `src/components/next_field.html` | The hidden field `next` of the login form: the browser fills it from the query (`?next=`), and the page shown again (422) has the value the form sent |
 | `tests/next.cjs` | In Chromium (Playwright): a guest sent here from a members-only page is back on that page after logging in |
 
@@ -51,6 +51,8 @@ What holds:
 - The database holds an HMAC of the code under the secret `LOGIN_KEY`, not the code. The secret is not in the
   database, so the database alone cannot be used to log in.
 - Both forms have the brake at their entrance: one client that floods them gets 429 before the body is read.
+- A request that expired is removed, with the address it was for, when the next code is asked for and at each
+  scheduled run (`src/lib.rs`: `hermet::scheduled`; `cloudflare.rs`: once an hour). The site has no job of its own.
 
 Someone who knows a member's address can use up that address's five codes of the hour, and the member then waits for
 the next hour to log in. The brake slows this down for one client; it does not stop it.

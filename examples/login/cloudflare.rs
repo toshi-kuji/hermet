@@ -28,6 +28,9 @@ fn worker(name: &str, from: &str, db: bindings::D1Binding, sessions: bindings::K
         .env(BRAKE, bindings::rate_limit().namespace("1002").simple(30, 60))
         // The login flow reads the sender from here (src/manifest.rs)
         .env("LOGIN_FROM", bindings::text(from))
+        // Every hour: Hermet removes the login requests that are over (src/lib.rs, `hermet::scheduled`). The first form
+        // removes them as well when a code is asked for; this bounds how long an address stays when no one asks
+        .triggers([triggers::scheduled("7 * * * *")])
 }
 
 /// The deployed site. The sender and the storage are the owner's, read from the environment:
