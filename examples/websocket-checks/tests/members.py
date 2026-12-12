@@ -19,7 +19,8 @@
 #    waits after a failed read, and what waits for a room while a read does not answer (3 seconds)
 #  - a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent
 #    again does; and a logout whose deletion of the stored session fails: it fails for an ID the session KV does
-#    not show, and succeeds for a session it shows
+#    not show, and succeeds for a session it shows; when the record did not answer either, the marker for the
+#    rooms that was written before the deletion stays, and closes the session's connection
 #  - a logout with an ID the session KV does not show: a handshake of that session that comes after it, or
 #    overlaps it, opens no connection; a session made by logging in again connects; and how many such ends a
 #    user's record keeps (logouts with made-up cookies)
@@ -783,6 +784,27 @@ with Dev("default") as dev:
     remember(m7)
     check("... sent again, with the key deleted this time, the logout succeeds; and the session is not accepted where the session KV still shows it only through the record (a handshake is refused; 401)",
           status == 200 and cleared is not None and Client("/members/late/ws", headers=[f"Cookie: {m7}"]).status == 401, (status, out, cleared))
+
+    # ... the three together: the record does not answer, the marker for the rooms is written, and then the key
+    # cannot be deleted. The logout fails after it has written the marker: unconfirmed, with its side effect kept
+    m8 = login("m8")
+    kept, _ = member("mark", m8)
+    lines_for(other, 1.0)
+    forget(m8)
+    record_fault("m8", "fail:3")
+    status, out, cleared = logout_with(m8, "delete")
+    check("a logout with an ID the session KV does not show, whose record did not answer and whose key cannot be deleted, fails (500, the cookie is kept, no state of the closing in the answer)",
+          status == 500 and cleared is None and not (isinstance(out, dict) and out.get("closing")), (status, out, cleared))
+    remember(m8)
+    check("... the session is still accepted where the session KV shows it", whoami(m8) == '"m8 (paid)"', whoami(m8))
+    ok, got = hears(other, "mark", "after a logout that failed at the deletion")
+    closed, was = closed_with(kept, 4401)
+    check("... and the marker for the rooms was written before the failure: the room's check closes the session's connection at the next send (4401), and the other member receives",
+          closed and ok, (was, got))
+    status, out, cleared = logout_with(m8)
+    check("... sent again, the logout ends the session: the cookie is deleted and the session is no longer accepted",
+          status == 200 and cleared is not None and whoami(m8) == '"guest"', (status, out, cleared, whoami(m8)))
+    lines_for(other, 1.0)
 
     # --- A logout with an ID the session KV does not show, and a registration of that session ------------------
     # The session exists, and KV does not show it where the logout arrives (forget). Then KV shows it where a

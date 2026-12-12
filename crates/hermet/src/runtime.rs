@@ -714,9 +714,16 @@ impl SessionCtl {
     ///   not show as it keeps for one user (429). The end would then be written nowhere that closes or refuses a
     ///   connection of the session. Nothing was changed in KV: the key is deleted after the record has the end.
     /// - For an ID KV does not show, on every site: the key could not be deleted. A session created elsewhere a
-    ///   moment ago would still be accepted where KV shows it. Nothing was changed in KV. On a site with the two
-    ///   classes the record has the end by then: the session's connections are closed and refused, and the logout
-    ///   sent again deletes the key (or writes the markers, where KV shows the session by then).
+    ///   moment ago would still be accepted where KV shows it, so the logout is not confirmed. On a site without
+    ///   the two classes nothing was changed. On a site with them, what was done before the deletion stays, and
+    ///   which of these it was is not in the error:
+    ///   - the record answered (`Complete` or `Pending`, had the call succeeded): it has the end, gives the session
+    ///     no new connection and has told its rooms; a room's confirmation can still be missing;
+    ///   - the record did not answer (`Unrecorded`): the marker for the rooms is in KV, so a room's own check closes
+    ///     the session's connections, and the record is not known to have the end.
+    ///   So the session can lose its WebSocket connections while the Gate still accepts it. The value for
+    ///   `retry_session_disconnect` is not given with an `Err`: the logout sent again tells the record again, then
+    ///   deletes the key (or writes the markers, where KV shows the session by then).
     ///
     /// What does not fail it: a deletion of the stored session that fails after the marker of a session KV showed
     /// is written (`retire`), and a record that does not answer while the marker for the rooms is written
@@ -772,8 +779,9 @@ impl SessionCtl {
                 None => self.closing_of(cookie).await?,
             },
             Some(cookie) => {
-                // An ID KV does not show. The record is told first, and the stored key is deleted last: a logout
-                // that fails has then changed nothing in KV, and can be sent again
+                // An ID KV does not show. The record is told first, and the stored key is deleted last. A logout
+                // that fails before the deletion has changed nothing in KV; one that fails at the deletion can have
+                // left the marker for the rooms (below). Either can be sent again
                 let told = self.closing_of(cookie).await?;
                 // No marker for an ID KV does not show (anyone can send one). The one case with a marker for the
                 // rooms: the record did not answer. That is not decided by what a request carries, and without the
@@ -790,12 +798,15 @@ impl SessionCtl {
                 // stored for such an ID. If it fails, a session created elsewhere a moment ago is still accepted
                 // where KV shows it, and answering that it has ended would be wrong: the logout fails, the cookie is
                 // kept, and the logout can be sent again (2026-12-12; before, it was logged and the logout
-                // succeeded). Nothing was changed in KV. On a site with the two classes the record has the end by
-                // now, so the session's connections are closed and refused until the logout sent again ends it
+                // succeeded). What was done above is not undone, and the caller is not told which it was: the
+                // record may have the end (a room's confirmation can be missing, as with `Pending`), or, when the
+                // record did not answer, the marker for the rooms is in KV and the record is not known to have the
+                // end. So the session's connections can be closed while the session is still accepted. The logout
+                // sent again tells the record again and deletes the key
                 if let Err(e) = self.delete_stored(&cookie.id).await {
                     // The ID is not logged: it may be a credential
                     console_error!(
-                        "session: logout with an ID KV does not show here: its key could not be deleted ({}). A session created elsewhere a moment ago would still be accepted, so the logout fails and the cookie is kept: send the logout again",
+                        "session: logout with an ID KV does not show here: its key could not be deleted ({}). A session created elsewhere a moment ago would still be accepted, so the logout fails and the cookie is kept: send the logout again. On a site with WebSocket routes, the session's connections may be closed already",
                         why_not_deleted(&e)
                     );
                     return Err(e);
