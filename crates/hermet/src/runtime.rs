@@ -287,7 +287,7 @@ impl Sessions {
         self
     }
 
-    fn ttl_secs(&self) -> u64 {
+    pub(crate) fn ttl_secs(&self) -> u64 {
         self.ttl_days as u64 * 24 * 3600
     }
 }
