@@ -63,7 +63,7 @@ async function store() {
     if (!mark) continue;
     prior.push({ cache: old, headersMatch: mark.headers.get(HEADERS_HEADER) === HEADERS_VERSION });
   }
-  const headersUnchanged = prior.some((p) => p.headersMatch);
+  const headersUnchanged = prior.length > 0 && prior.every((p) => p.headersMatch);
   const cache = await caches.open(CACHE);
   const wanted = [
     ...[...PAGES].map(([path, version]) => ["page", path, version]),

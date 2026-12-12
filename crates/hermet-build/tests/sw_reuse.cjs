@@ -6,17 +6,20 @@
 //  1. First deploy fetches all entries (with cache: "no-cache") and writes COMPLETE with hermet-sw-headers.
 //  2. Second deploy with 1 changed page, 1 changed HASHED asset, and 1 changed FIXED asset performs O(changed)
 //     fetches, hashes reused HASHED and FIXED assets locally to verify SHA-256, and omits cache: "no-cache" on
-//     new HASHED assets when a prior cache has the same HEADERS_VERSION.
+//     new HASHED assets when all prior complete caches share HEADERS_VERSION.
 //  3. Corrupt HASHED entry in a prior complete cache fails SHA-256 and is re-fetched from the network.
-//  4. Missing HASHED asset (with matching prior HEADERS_VERSION) fetches without cache: "no-cache", and retries
-//     once with cache: "no-cache" on SHA-256 mismatch.
+//  4. Missing HASHED asset (with all prior complete caches matching HEADERS_VERSION) fetches without cache: "no-cache",
+//     and retries once with cache: "no-cache" on SHA-256 mismatch.
 //  5. Upgrade from an older Hermet cache (no hermet-sw-headers on COMPLETE, global VERSION on pages) safely re-fetches
 //     with cache: "no-cache".
 //  6. Incomplete prior caches (no COMPLETE marker) are ignored during reuse.
 //  7. Changing HEADERS_VERSION triggers full re-fetch of HASHED and FIXED assets with cache: "no-cache" while still
 //     reusing unchanged pages.
-//  8. Fetch failure during install aborts remaining workers, deletes only the new partial cache, and keeps prior caches.
-//  9. The fetch handler works with PAGES as a Map (PAGES.has(path)).
+//  8. Multi-generation oscillation (prior cache A with headers X without target HASHED file, prior cache B with
+//     headers Y containing target HASHED file, Deploy C with headers X) revalidates with cache: "no-cache" and
+//     stores headers X rather than stale headers Y.
+//  9. Fetch failure during install aborts remaining workers, deletes only the new partial cache, and keeps prior caches.
+// 10. The fetch handler works with PAGES as a Map (PAGES.has(path)).
 const assert = require("assert");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -465,6 +468,58 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     assert.strictEqual((await cache6.match(`${ORIGIN}/assets/a.0123456789abcdef.js`)).headers.get("x-new"), "1");
     assert.strictEqual((await cache6.match(`${ORIGIN}/logo.svg`)).headers.get("x-new"), "1");
     console.log("OK  HEADERS_VERSION change re-fetches HASHED and FIXED assets with cache: 'no-cache' while reusing unchanged pages");
+  }
+
+  // --- Scenario 6b: Multi-generation oscillation (A: headers X without target, B: headers Y with target, C: headers X) ---
+  {
+    const caches = new MockCaches();
+    // Prior complete cache A with HEADERS_VERSION = X (does not contain the target HASHED file)
+    const cacheA = await caches.open("hermet-sw / deploy000000000A");
+    await cacheA.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy000000000A", { headers: { "hermet-sw-headers": "headers-X" } }));
+    // Prior complete cache B with HEADERS_VERSION = Y (contains the target HASHED file with headers Y)
+    const cacheB = await caches.open("hermet-sw / deploy000000000B");
+    await cacheB.put(`${ORIGIN}/assets/target.0123456789abcdef.js`, makeResponse("target-js", { headers: { "x-headers-gen": "Y" } }));
+    await cacheB.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy000000000B", { headers: { "hermet-sw-headers": "headers-Y" } }));
+
+    // Deploy C with HEADERS_VERSION = X containing the target HASHED file.
+    // Simulate an HTTP cache that would serve stale headers Y if cache: "no-cache" were omitted,
+    // and fresh headers X when revalidated with cache: "no-cache".
+    const swC = loadSw(
+      {
+        version: "deploy000000000C",
+        headersVersion: "headers-X",
+        pages: [],
+        hashed: [["/assets/target.0123456789abcdef.js", sha256Hex("target-js")]],
+        fixed: [],
+      },
+      {
+        caches,
+        fetchImpl: async (url, init) => {
+          const p = new URL(url).pathname;
+          if (p === "/assets/target.0123456789abcdef.js") {
+            const gen = init.cache === "no-cache" ? "X" : "Y";
+            return makeResponse("target-js", { headers: { "x-headers-gen": gen } });
+          }
+          return makeResponse("", { status: 404 });
+        },
+      },
+    );
+    await swC.runEvent("install");
+    assert.strictEqual(swC.fetchCalls.length, 1, `expected 1 fetch on Deploy C, got ${JSON.stringify(swC.fetchCalls)}`);
+    assert.strictEqual(swC.fetchCalls[0].pathname, "/assets/target.0123456789abcdef.js");
+    assert.strictEqual(
+      swC.fetchCalls[0].cache,
+      "no-cache",
+      `Deploy C must fetch with cache: "no-cache" when another prior cache has different HEADERS_VERSION, got ${JSON.stringify(swC.fetchCalls[0])}`,
+    );
+    const cacheC = await caches.open("hermet-sw / deploy000000000C");
+    const storedTarget = await cacheC.match(`${ORIGIN}/assets/target.0123456789abcdef.js`);
+    assert.strictEqual(
+      storedTarget.headers.get("x-headers-gen"),
+      "X",
+      `Deploy C must store response carrying headers X, got ${storedTarget.headers.get("x-headers-gen")}`,
+    );
+    console.log("OK  multi-generation HEADERS_VERSION oscillation revalidates HASHED file with cache: 'no-cache' and stores headers X");
   }
 
   // --- Scenario 7: Fetch failure deletes only new partial cache and keeps prior cache intact ---
