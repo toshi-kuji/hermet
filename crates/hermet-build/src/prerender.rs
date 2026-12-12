@@ -318,13 +318,20 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
 
     // The site's Service Worker (Config::service_worker; Issue #39), from the finished pages: /sw.js with the list of what
     // it stores, the registration in every page, and the headers both need. Before the checks, which then see it all
+    let mut service_worker = None;
     if let Some(declared) = &resolved.service_worker {
         let applied = crate::service_worker::apply(&out, public, declared).map_err(at(Step::Assemble))?;
         (opts.progress)(&applied.line());
+        service_worker = Some(applied);
     }
 
     // 5-6. Check the finished HTML as it will be served, and publish
-    let report = reflect_inner(&out, public, fold, resolved.public_origin.is_some()).map_err(|problems| unfolded_by_setting(problems, fold))?;
+    let report = reflect_inner(&out, public, fold, resolved.public_origin.is_some(), service_worker.as_ref()).map_err(|problems| unfolded_by_setting(problems, fold))?;
+    // The stored pages had to share one version for their rules to be folded (Issue #280): said, because a browser then
+    // fetches every stored page again when one changes
+    if let Some(line) = &report.one_version {
+        (opts.progress)(line);
+    }
     // Record the files and header rules published this time so the next run can remove them (inside .hermet; not served)
     write_manifest(hermet, &report).map_err(at(Step::Reflect))?;
     (opts.progress)(&format!("5-6. checks passed. Applied {} HTML files ({} bytes) and {} _headers rules to .hermet/public", report.html, report.bytes, report.rules));
@@ -514,6 +521,9 @@ pub struct Report {
     /// Published files (paths relative to the public directory, excluding `_headers`) and the URLs of added header rules. Recorded so the next run can remove them
     pub files: Vec<String>,
     pub rule_urls: Vec<String>,
+    /// The line to show when the pages the site's Service Worker stores were given one version between them, so that
+    /// their rules could be folded (`crate::service_worker::share_one_version`); `None` when each kept its own
+    pub one_version: Option<String>,
 }
 
 /// Checks the temporary directory `out` and publishes to `public` only if everything passes (if anything fails, nothing changes).
@@ -543,12 +553,12 @@ fn unfolded_by_setting(mut problems: Vec<Failure>, fold: bool) -> Vec<Failure> {
 /// are merged into `/parent/:p/` before checking ([`hermet_syntax::prerender::fold_page_rules`]). The generation core calls it with `fold`
 /// except for sites whose `[assets] not_found_handling` is something other than `none`.
 pub fn reflect_with(out: &Path, public: &Path, fold: bool) -> Result<Report, Vec<Failure>> {
-    reflect_inner(out, public, fold, false)
+    reflect_inner(out, public, fold, false, None)
 }
 
 /// [`reflect_with`], told whether the site declares its public origin (`origin`): then a `sitemap.xml` in `out` is the one written from the generated pages,
 /// and the message for a second `sitemap.xml` says so. Without it, the file came from the site's own render program or `assemble` step.
-fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<Report, Vec<Failure>> {
+fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool, service_worker: Option<&crate::service_worker::Applied>) -> Result<Report, Vec<Failure>> {
     let mut files = Vec::new();
     walk(out, out, &mut files).map_err(|e| vec![Failure::new(Step::Check, e)])?;
     let mut staged_headers = fs::read_to_string(out.join("_headers")).unwrap_or_default();
@@ -586,10 +596,27 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     // in the same parent folder into /parent/:p/. With 100 or fewer, do not merge, so the served responses do not change at all
     let join = |a: &str, b: &str| if a.is_empty() || a.ends_with('\n') { format!("{a}{b}") } else { format!("{a}\n{b}") };
     let mut unfolded: Vec<String> = Vec::new();
-    if fold && parse_headers(&join(&current_headers, &staged_headers)).len() > hermet_syntax::prerender::HEADERS_MAX_RULES {
+    let mut one_version: Option<String> = None;
+    let over = |staged: &str| parse_headers(&join(&current_headers, staged)).len() > hermet_syntax::prerender::HEADERS_MAX_RULES;
+    if fold && over(&staged_headers) {
         let all: Vec<String> = files.iter().chain(public_files.iter()).filter(|r| *r != "_headers" && *r != "_redirects").cloned().collect();
         let redirects = join(&fs::read_to_string(public.join("_redirects")).unwrap_or_default(), &fs::read_to_string(out.join("_redirects")).unwrap_or_default());
-        (staged_headers, unfolded) = hermet_syntax::prerender::fold_page_rules_why(&current_headers, &staged_headers, &all, &redirects);
+        let (folded, why) = hermet_syntax::prerender::fold_page_rules_why(&current_headers, &staged_headers, &all, &redirects);
+        // Still too many, on a site with a Service Worker: each stored page's rule carries that page's own version, so no
+        // two of them are folded. The stored pages get one version between them, and the rules are folded again from
+        // there (Issue #280). Only here: under the limit, and where folding the other pages' rules is enough, each
+        // stored page keeps its own version, and a browser fetches only the pages that changed
+        let shared = match service_worker.filter(|_| over(&folded)) {
+            Some(applied) => crate::service_worker::share_one_version(out, &staged_headers, applied).map_err(|e| vec![Failure::new(Step::Check, e)])?,
+            None => None,
+        };
+        match shared {
+            Some(shared) => {
+                (staged_headers, unfolded) = hermet_syntax::prerender::fold_page_rules_why(&current_headers, &shared.headers, &all, &redirects);
+                one_version = Some(shared.line());
+            }
+            None => (staged_headers, unfolded) = (folded, why),
+        }
     }
     let mut combined = current_headers.clone();
     if !combined.is_empty() && !combined.ends_with('\n') {
@@ -670,6 +697,7 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
         rules: staged_rules.len(),
         files: files.into_iter().filter(|f| f != "_headers").collect(),
         rule_urls: staged_rules.into_iter().map(|(u, _)| u).collect(),
+        one_version,
     })
 }
 
@@ -1119,7 +1147,7 @@ mod tests {
         let problems = reflect(&out, &public).unwrap_err();
         assert!(problems.iter().any(|f| f.message.contains("sitemap.xml already exists in .hermet/public")), "{problems:?}");
         assert!(!problems.iter().any(|f| f.message.contains("public origin")), "{problems:?}");
-        let problems = reflect_inner(&out, &public, false, true).unwrap_err();
+        let problems = reflect_inner(&out, &public, false, true, None).unwrap_err();
         assert!(problems.iter().any(|f| f.url.as_deref() == Some("/sitemap.xml") && f.message.contains("the site declares its public origin")), "{problems:?}");
         // A generated page at /robots.txt while public/ placed robots.txt: nothing is published
         let (out, public, _) = setup("fixed-page", "<p>b</p>");
@@ -1291,7 +1319,7 @@ mod tests {
         let built = "/static/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n";
         let prerendered = format_rule("/guide/a/", &[("content-security-policy".into(), "default-src 'none'".into())]) + &format_rule("/guide/b/", &[("content-security-policy".into(), "default-src 'none'".into())]);
         write(&public.join("_headers"), &format!("{built}{prerendered}"));
-        let report = Report { html: 2, bytes: 2, rules: 2, files: vec!["guide/a/index.html".into(), "guide/b/index.html".into()], rule_urls: vec!["/guide/a/".into(), "/guide/b/".into()] };
+        let report = Report { html: 2, bytes: 2, rules: 2, files: vec!["guide/a/index.html".into(), "guide/b/index.html".into()], rule_urls: vec!["/guide/a/".into(), "/guide/b/".into()], one_version: None };
         write_manifest(&hermet, &report).unwrap();
         assert_eq!(remove_previous(&hermet, &public).unwrap(), (2, 2));
         assert!(!public.join("guide").exists(), "folders that became empty are removed too");
@@ -1535,6 +1563,130 @@ mod tests {
         let has = |f: &str| fs::read_to_string(site.join(f)).unwrap().lines().any(|l| l.ends_with("/.hermet/prerender.lock"));
         assert!(has("with"), "the intended child gets it");
         assert!(!has("without") && !has("plain"), "other children do not get it");
+    }
+
+    /// One build of a site with a Service Worker, as static generation does it: the Service Worker is applied to the
+    /// output, then the output is checked and published. `pages` are the generated pages as (URL, body, policy); each has
+    /// its own rule and names one image. `extra_rules` are rules the site's build wrote besides.
+    /// Gives the report, the published `/sw.js` and the published `_headers`.
+    fn sw_build(name: &str, scope: &str, pages: &[(String, String, String)], image: &str, extra_rules: &str, fold: bool) -> Result<(Report, String, String), Vec<Failure>> {
+        let d = tmp(name);
+        let (out, public) = (d.join("out"), d.join("public"));
+        write(&public.join("_headers"), &format!("/static/*\n  Cache-Control: public, max-age=31536000, immutable\n{extra_rules}"));
+        write(&public.join("static/img/a.0123456789abcdef.png"), image);
+        let mut rules = String::new();
+        for (url, body, csp) in pages {
+            write(&out.join(format!("{}index.html", &url[1..])), &format!("<!doctype html><html><head><title>t</title></head><body><img src=\"/static/img/a.0123456789abcdef.png\"><p>{body}</p></body></html>"));
+            rules.push_str(&format_rule(url, &[("content-security-policy".into(), csp.clone()), ("x-content-type-options".into(), "nosniff".into())]));
+        }
+        write(&out.join("_headers"), &rules);
+        let applied = crate::service_worker::apply(&out, &public, &crate::target::ServiceWorker::Scope(scope.to_string())).unwrap();
+        let report = reflect_inner(&out, &public, fold, false, Some(&applied))?;
+        Ok((report, fs::read_to_string(public.join("sw.js")).unwrap(), fs::read_to_string(public.join("_headers")).unwrap()))
+    }
+    /// What a published `/sw.js` says: its version, and the version of each stored page.
+    fn sw_versions(js: &str) -> (String, Vec<(String, String)>) {
+        let value = |start: &str| js.lines().find_map(|l| l.strip_prefix(start)).unwrap_or_else(|| panic!("{start} in {js}"));
+        let version = value("const VERSION = \"").trim_end_matches("\";").to_string();
+        let list = value("const PAGES = new Map([").trim_end_matches("]);");
+        let mut pages: Vec<(String, String)> = list.trim_start_matches('[').trim_end_matches(']').split("],[").map(|pair| pair.split_once(',').unwrap()).map(|(url, v)| (url.trim_matches('"').to_string(), v.trim_matches('"').to_string())).collect();
+        pages.sort();
+        (version, pages)
+    }
+    /// The versions the published `_headers` gives: (rule URL, version) for each rule that has the header.
+    fn served_versions(headers: &str) -> Vec<(String, String)> {
+        let mut served: Vec<(String, String)> = parse_headers(headers).into_iter().filter_map(|(url, set)| set.into_iter().find(|(k, _)| k == "hermet-sw-version").map(|(_, v)| (url, v))).collect();
+        served.sort();
+        served
+    }
+    const SW_CSP: &str = "default-src 'none'; script-src 'none'; img-src 'self'; require-trusted-types-for 'script'; trusted-types 'none'";
+    fn docs(n: usize) -> Vec<(String, String, String)> {
+        (0..n).map(|i| (format!("/docs/{i}/"), format!("page {i}"), SW_CSP.to_string())).collect()
+    }
+
+    /// Issue #280. Each page the Service Worker stores has a version of its own in its rule, so those rules are never
+    /// folded as they are. A site with more rules than `_headers` may have gets one version for all stored pages, and
+    /// only then: at the limit and under it, and where folding the other pages is enough, each keeps its own.
+    #[test]
+    fn stored_pages_share_one_version_only_when_their_rules_must_be_folded() {
+        let distinct = |pages: &[(String, String)]| pages.iter().map(|(_, v)| v.as_str()).collect::<std::collections::BTreeSet<_>>().len();
+        // 120 stored pages: built (it stopped at "121 rules" before). One rule for all of them, with the one version
+        // /sw.js lists for each page; the build says so
+        let (report, js, headers) = sw_build("sw-120", "/", &docs(120), "image", "", true).unwrap();
+        let (_, pages) = sw_versions(&js);
+        assert_eq!((pages.len(), distinct(&pages)), (120, 1), "{pages:?}");
+        assert_eq!(served_versions(&headers), [("/docs/:p/".to_string(), pages[0].1.clone())], "{headers}");
+        assert_eq!(report.rule_urls, ["/sw.js", "/docs/:p/"], "{report:?}");
+        let line = report.one_version.as_deref().unwrap();
+        assert!(line.starts_with("Service Worker: _headers has more rules than it may, so the 120 stored pages carry one version (") && line.contains(&pages[0].1), "{line}");
+        assert_eq!(diagnose_public(&d_public("sw-120")), Vec::new(), "the published folder passes the checks");
+
+        // The limit is 100 rules: /static/*, /sw.js and 98 pages are 100, and each page keeps its own version in its own
+        // rule (a browser then fetches only the pages that changed). One page more is 101, and they share one
+        let (report, js, headers) = sw_build("sw-98", "/", &docs(98), "image", "", true).unwrap();
+        let (own_version, own) = sw_versions(&js);
+        assert_eq!((own.len(), distinct(&own), report.one_version.is_none()), (98, 98, true), "{report:?}");
+        assert_eq!(served_versions(&headers), own, "each page's rule carries the version /sw.js lists for it");
+        let (report, js, _) = sw_build("sw-99", "/", &docs(99), "image", "", true).unwrap();
+        assert_eq!((distinct(&sw_versions(&js).1), report.one_version.is_some()), (1, true), "{report:?}");
+
+        // Where folding the pages the Service Worker does not store is enough, the stored ones keep their own versions
+        let mut mixed = docs(3);
+        mixed.extend((0..120).map(|i| (format!("/blog/{i}/"), format!("post {i}"), SW_CSP.to_string())));
+        let (report, js, headers) = sw_build("sw-mixed", "/docs/", &mixed, "image", "", true).unwrap();
+        let (_, pages) = sw_versions(&js);
+        assert_eq!((pages.len(), distinct(&pages), report.one_version.is_none()), (3, 3, true), "{report:?}");
+        assert_eq!(served_versions(&headers), pages);
+        assert!(report.rule_urls.contains(&"/blog/:p/".to_string()) && !report.rule_urls.iter().any(|u| u.starts_with("/docs/:")), "{report:?}");
+
+        // Going between the two: the same 98 pages and files, and three more rules of the site's own. The stored pages now
+        // share one version, which is none of the versions they had; and /sw.js is another version than before, so a
+        // browser installs it and takes no page stored the other way for a page of this one. Back again is the first build
+        let more = "/a.txt\n  X-A: 1\n/b.txt\n  X-A: 1\n/c.txt\n  X-A: 1\n";
+        let (report, js, headers) = sw_build("sw-98-more", "/", &docs(98), "image", more, true).unwrap();
+        let (one_version, one) = sw_versions(&js);
+        assert_eq!((distinct(&one), report.one_version.is_some()), (1, true), "{report:?}");
+        assert!(!own.iter().any(|(_, v)| *v == one[0].1) && one_version != own_version, "{one_version} {own_version}");
+        assert_eq!(served_versions(&headers), [("/docs/:p/".to_string(), one[0].1.clone())]);
+        let (_, js, _) = sw_build("sw-98-back", "/", &docs(98), "image", "", true).unwrap();
+        assert_eq!(sw_versions(&js), (own_version, own));
+
+        // With one version, what changes it: the HTML of one page, or the pages' policy. Another file's contents change
+        // the Service Worker's version and not the pages' (they are not fetched again)
+        let base = sw_versions(&sw_build("sw-one-base", "/", &docs(120), "image", "", true).unwrap().1);
+        let mut edited = docs(120);
+        edited[7].1 = "page 7, edited".to_string();
+        let html = sw_versions(&sw_build("sw-one-html", "/", &edited, "image", "", true).unwrap().1);
+        let policy: Vec<_> = docs(120).into_iter().map(|(u, b, csp)| (u, b, format!("{csp}; font-src 'self'"))).collect();
+        let csp = sw_versions(&sw_build("sw-one-csp", "/", &policy, "image", "", true).unwrap().1);
+        let file = sw_versions(&sw_build("sw-one-file", "/", &docs(120), "another image", "", true).unwrap().1);
+        assert!(html.1[0].1 != base.1[0].1 && csp.1[0].1 != base.1[0].1 && html.1[0].1 != csp.1[0].1, "{base:?} {html:?} {csp:?}");
+        assert!(html.0 != base.0 && csp.0 != base.0);
+        assert!(file.1 == base.1 && file.0 != base.0, "{file:?}");
+        // The same build twice is the same version twice
+        assert_eq!(sw_versions(&sw_build("sw-one-again", "/", &docs(120), "image", "", true).unwrap().1), base);
+
+        // Pages with another policy are not folded with the others. In two folders, each folder gets its rule, with its
+        // policy and the one version
+        let two: Vec<_> = (0..120).map(|i| (format!("/{}/{i}/", if i < 60 { "a" } else { "b" }), format!("page {i}"), if i < 60 { SW_CSP.to_string() } else { format!("{SW_CSP}; font-src 'self'") })).collect();
+        let (report, js, headers) = sw_build("sw-two-folders", "/", &two, "image", "", true).unwrap();
+        let one = sw_versions(&js).1[0].1.clone();
+        assert_eq!(served_versions(&headers), [("/a/:p/".to_string(), one.clone()), ("/b/:p/".to_string(), one)]);
+        let csp_of = |url: &str| parse_headers(&headers).into_iter().find(|(u, _)| u == url).unwrap().1.into_iter().find(|(k, _)| k == "content-security-policy").unwrap().1;
+        assert!(!csp_of("/a/:p/").contains("font-src") && csp_of("/b/:p/").contains("font-src") && report.one_version.is_some(), "{headers}");
+        // In one folder, nothing is folded and the build stops as before: with the count, and with the header that keeps
+        // the pages apart (their policy, not the version)
+        let apart: Vec<_> = (0..120).map(|i| (format!("/docs/{i}/"), format!("page {i}"), if i % 2 == 0 { SW_CSP.to_string() } else { format!("{SW_CSP}; font-src 'self'") })).collect();
+        let problems = sw_build("sw-apart", "/", &apart, "image", "", true).unwrap_err();
+        let said: Vec<&str> = problems.iter().map(|f| f.message.as_str()).collect();
+        assert!(said.contains(&"_headers has 122 rules (the limit is 100)") && said.iter().any(|m| m.starts_with("The 120 page rules under /docs/ were not folded into /docs/:p/.") && m.contains("content-security-policy") && !m.contains("hermet-sw-version")), "{said:?}");
+        assert!(!d_public("sw-apart").join("sw.js").exists(), "nothing is published");
+        // Folding turned off by the site: the stored pages keep their own versions, and the build stops on the count
+        let problems = sw_build("sw-fold-off", "/", &docs(120), "image", "", false).unwrap_err();
+        assert!(problems.iter().any(|f| f.message == "_headers has 122 rules (the limit is 100)"), "{problems:?}");
+    }
+    fn d_public(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("hermet-prerender-{name}-{}", std::process::id())).join("public")
     }
 
     /// With 100 rules or fewer, nothing is merged (the served responses do not change at all). Only above 100, page rules with the same headers in the same
