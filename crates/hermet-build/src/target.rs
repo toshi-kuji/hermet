@@ -10,6 +10,10 @@
 
 use std::path::Path;
 
+/// The state a mode writes for the site's WebSocket routes, and whether a class is one of Hermet's two for them: from
+/// `hermet-config`, passed on for the readers of a resolved environment (the CLI)
+pub use hermet_config::{is_websocket_class, WebSockets};
+
 use crate::{
     diag::{json_string, Diagnostic},
     lookup, w,
@@ -109,7 +113,12 @@ impl Resolved {
                 _ => return Err("the resolved configuration's service_worker is neither a scope nor removed".to_string()),
             },
         };
-        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin, service_worker })
+        let websockets = match json.get("websockets") {
+            None => None,
+            Some(Json::Str(word)) => Some(WebSockets::parse(word).ok_or("the resolved configuration's websockets is not a state Hermet knows")?),
+            Some(_) => return Err("the resolved configuration's websockets is not a string".to_string()),
+        };
+        Ok(Resolved { env: (mode != "default").then_some(mode), name, table: wrangler, web_analytics, public_origin, service_worker, websockets })
     }
 
     /// The configuration as `wrangler.json` text, for `wrangler dev --config`. Written from this resolved environment on
@@ -191,6 +200,9 @@ pub struct Resolved {
     pub public_origin: Option<String>,
     /// `Config::service_worker(…)`: the site's Service Worker, written by static generation. Hermet's own, like `web_analytics`
     pub service_worker: Option<ServiceWorker>,
+    /// `Worker::websockets(…)`: what the mode does with the site's WebSocket routes. `None` when it does not say.
+    /// Hermet's own, like `web_analytics`; the two classes and their bindings it stands for are in `table`
+    pub websockets: Option<WebSockets>,
 }
 
 /// The site's Service Worker, as the mode declares it (`hermet_config::ServiceWorker`).
@@ -544,15 +556,17 @@ impl Resolved {
         list.into_iter().flatten().filter_map(|item| item.as_table()).map(|t| (text(t, "binding"), text(t, "queue"))).collect()
     }
 
-    /// The Durable Object bindings (`bindings::durable_object`): the binding's name and the class's.
+    /// The Durable Object bindings: the binding's name and the class's. The site's own (`bindings::durable_object`),
+    /// then the two Hermet reaches its classes for WebSocket routes through (`Worker::websockets`), when the mode has them.
     pub fn durable_object_bindings(&self) -> Vec<(String, String)> {
         let list = lookup(&self.table, &["durable_objects", "bindings"]).and_then(|v| v.as_array());
         let text = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
         list.into_iter().flatten().filter_map(|item| item.as_table()).map(|t| (text(t, "name"), text(t, "class_name"))).collect()
     }
 
-    /// The Durable Object classes in the Worker's exports (`Worker::exports`), in name order: the entries of `exports`
-    /// whose type is `durable-object`. The Gate and the Renderer are not among them.
+    /// The Durable Object classes in the Worker's exports, in name order: the entries of `exports` whose type is
+    /// `durable-object`. The site's own (`Worker::exports`) and Hermet's two for WebSocket routes (`Worker::websockets`),
+    /// when the mode says a state for them. The Gate and the Renderer are not among them.
     pub fn durable_object_classes(&self) -> Vec<ObjectClass> {
         let Some(exports) = self.table.get("exports").and_then(|v| v.as_table()) else { return Vec::new() };
         let text = |t: &toml::Table, k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
@@ -723,6 +737,19 @@ pub fn durable_object_export_problems(me: &Resolved, main_module: &str) -> Vec<S
     let mut problems = Vec::new();
     for class in classes {
         let name = &class.name;
+        // Hermet's two classes for WebSocket routes: the build writes them for the mode, where the site's code asks for them
+        if is_websocket_class(name) {
+            match (&class.state, exported.contains(name)) {
+                (ObjectClassState::Live { .. }, false) => problems.push(format!(
+                    "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(); in the site's lib.rs, beside the Gate and the Renderer"
+                )),
+                (ObjectClassState::Deleted, true) => problems.push(format!(
+                    "the mode deletes the data of the site's WebSocket routes (WebSockets::DeleteData), and the built Worker still exports the class {name}. The site's code has a type of this name, which is Hermet's: take it out"
+                )),
+                _ => {}
+            }
+            continue;
+        }
         match (&class.state, exported.contains(name)) {
             (ObjectClassState::Live { .. }, false) => problems.push(format!(
                 "the Durable Object class {name} is declared in Worker::exports, and the built Worker does not export it. A class is a type with #[durable_object] whose name is the declared one, in the site's crate (a module of it counts)"
@@ -821,7 +848,7 @@ id = "kv-alice"
     fn resolved(settings: &str) -> Resolved {
         let table: toml::Table = settings.parse().unwrap();
         let name = table.get("name").and_then(|v| v.as_str()).map(str::to_string);
-        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None, service_worker: None }
+        Resolved { env: Some("alice".to_string()), name, table, web_analytics: false, public_origin: None, service_worker: None, websockets: None }
     }
 
     /// The error codes in order (warnings excluded)
@@ -1010,6 +1037,22 @@ id = "kv-alice"
         let deleted = "[exports.Counter]\ntype = \"durable-object\"\nstate = \"deleted\"\n";
         let problems = durable_object_export_problems(&mode(deleted), built);
         assert!(problems.len() == 1 && problems[0].starts_with("the Durable Object class Counter is declared deleted, and the built Worker still exports it."), "{problems:?}");
+        // Hermet's two classes for WebSocket routes: the site's code has them where it writes the macro, so that is
+        // what a missing one is about. Declared deleted, the build writes neither: an export of that name is the site's own
+        let hermets = |state: &str| format!("[exports.HermetWebSocketRoom]\ntype = \"durable-object\"\n{state}\n[exports.HermetWebSocketRegistry]\ntype = \"durable-object\"\n{state}\n");
+        let problems = durable_object_export_problems(&mode(&hermets("storage = \"sqlite\"")), built);
+        assert_eq!(
+            problems,
+            [
+                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRegistry. Write hermet::websocket_classes!(); in the site's lib.rs, beside the Gate and the Renderer",
+                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRoom. Write hermet::websocket_classes!(); in the site's lib.rs, beside the Gate and the Renderer",
+            ]
+        );
+        let with_classes = format!("{built}export const HermetWebSocketRegistry = new Proxy(exports.HermetWebSocketRegistry, classProxyHooks);\nexport const HermetWebSocketRoom = new Proxy(exports.HermetWebSocketRoom, classProxyHooks);\n");
+        assert_eq!(durable_object_export_problems(&mode(&hermets("storage = \"sqlite\"")), &with_classes), [] as [String; 0]);
+        assert_eq!(durable_object_export_problems(&mode(&hermets("state = \"deleted\"")), built), [] as [String; 0]);
+        let problems = durable_object_export_problems(&mode(&hermets("state = \"deleted\"")), &with_classes);
+        assert!(problems.len() == 2 && problems[1].starts_with("the mode deletes the data of the site's WebSocket routes (WebSockets::DeleteData), and the built Worker still exports the class HermetWebSocketRoom."), "{problems:?}");
         // Gone from the code as declared: nothing to say. A class in the code that is not declared is not compared,
         // and a mode without a class reads nothing
         let gone = "[exports.Old]\ntype = \"durable-object\"\nstate = \"deleted\"\n";

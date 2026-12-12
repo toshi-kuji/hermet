@@ -298,6 +298,13 @@ jobs:
           hermet-check-public
           sh ../../scripts/with-hermet-dev.sh 8802 / default python3 tests/local.py
           python3 tests/kept.py
+      # The state a mode writes for the site's WebSocket routes (Worker::websockets), in the test site
+      # examples/websocket-checks: tests/modes.py builds each of its four modes (on, stopped with the data kept, data
+      # deleted, nothing said) and starts hermet dev on it. The first two Workers export Hermet's two Durable Object
+      # classes; the other two export neither and are the same size. Nothing reaches Cloudflare
+      - name: WebSocket routes - what each state of a mode puts into the built Worker (tests/modes.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/modes.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind

@@ -1,0 +1,32 @@
+// Cloudflare configuration of this test site (Hermet reads it from this file only): one Worker per mode, and each mode
+// says another state of the WebSocket routes. The code is the same in all four; tests/modes.py builds each and looks at
+// what the built Worker exports.
+use hermet_config::*;
+
+pub fn site() -> Site {
+    Site::new(default).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid)
+}
+
+fn worker(name: &str) -> Worker {
+    Worker::new(name).compatibility_date("2026-11-13")
+}
+
+/// The routes are on: the Worker exports Hermet's two classes
+fn default(_: &Ctx) -> Result<Config, ConfigError> {
+    Ok(Config::new().worker(worker("hermet-websocket-checks").websockets(WebSockets::Enabled)))
+}
+
+/// The routes are stopped and their data stays: the Worker still exports the two classes
+fn stopped(_: &Ctx) -> Result<Config, ConfigError> {
+    Ok(Config::new().worker(worker("hermet-websocket-checks-stopped").websockets(WebSockets::DisabledKeepData)))
+}
+
+/// The data is deleted at the next deploy: the Worker exports neither class
+fn deleted(_: &Ctx) -> Result<Config, ConfigError> {
+    Ok(Config::new().worker(worker("hermet-websocket-checks-deleted").websockets(WebSockets::DeleteData)))
+}
+
+/// A mode that says nothing of WebSocket routes: the Worker is the one of a site without them
+fn unsaid(_: &Ctx) -> Result<Config, ConfigError> {
+    Ok(Config::new().worker(worker("hermet-websocket-checks-unsaid")))
+}

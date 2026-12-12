@@ -18,6 +18,7 @@ mod route;
 mod session;
 mod value;
 mod webhook;
+mod websocket;
 
 pub use hermet_macros::{build_time, html, static_url, template, FormInput};
 pub use form::{FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules};
@@ -34,6 +35,7 @@ pub use prerender::{render_main, write_prerendered, write_sitemap, write_sitemap
 pub use prerender::PrerenderUrl;
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
+pub use websocket::{WebSocketRegistryObject, WebSocketRoomObject};
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
 pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
 

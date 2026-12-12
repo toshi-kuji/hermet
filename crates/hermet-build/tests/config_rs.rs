@@ -28,6 +28,9 @@ mod sample_login;
 mod sample_queue;
 #[path = "../../../examples/counter/cloudflare.rs"]
 mod sample_counter;
+// A test site, not a sample: one mode per state of the WebSocket routes
+#[path = "../../../examples/websocket-checks/cloudflare.rs"]
+mod websocket_checks;
 
 use hermet_build::target::{AssetsUpload, Resolved};
 use hermet_config::{bindings, check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
@@ -37,6 +40,71 @@ use hermet_config::{bindings, check_same_bindings, evaluate, shared_worker_names
 fn through_the_config(site: &Site, ctx: &Ctx, public_files: bool) -> Resolved {
     let resolved = evaluate(ctx, site).unwrap_or_else(|e| panic!("mode {}: {e}", ctx.mode()));
     Resolved::from_config_json(&resolved.to_json(), public_files).unwrap()
+}
+
+/// The state a mode writes for the site's WebSocket routes (`Worker::websockets`), from `cloudflare.rs` to the upload:
+/// Hermet's two classes and their bindings, the state itself, the `cfg` the build script sets, and no constant of
+/// the two bindings in the site's code. The four modes of examples/websocket-checks are one state each.
+#[test]
+fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
+    use hermet_build::target::{ObjectClass, ObjectClassState, WebSockets};
+    let site = websocket_checks::site();
+    let through = |mode: &str| through_the_config(&site, &Ctx::with_env(mode, []), false);
+    let class = |name: &str, state| ObjectClass { name: name.to_string(), state };
+    let live = || ObjectClassState::Live { storage: "sqlite".to_string() };
+    const SET: &str = "cargo:rustc-cfg=hermet_websocket_classes";
+    const DECLARED: &str = "cargo:rustc-check-cfg=cfg(hermet_websocket_classes)";
+
+    // On, and stopped with the data kept: the Worker exports the two classes, and Hermet has a binding to each
+    for (mode, state) in [("default", WebSockets::Enabled), ("stopped", WebSockets::DisabledKeepData)] {
+        let me = through(mode);
+        assert_eq!(me.websockets, Some(state), "{mode}");
+        assert_eq!(me.durable_object_classes(), [class("HermetWebSocketRegistry", live()), class("HermetWebSocketRoom", live())], "{mode}");
+        let metadata = me.upload_metadata("index.js", None);
+        assert!(
+            metadata.contains(concat!(
+                r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"HermetWebSocketRoom":{"storage":"sqlite","type":"durable-object"},"#,
+                r#""Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#
+            )),
+            "{mode}: {metadata}"
+        );
+        assert!(
+            metadata.contains(concat!(
+                r#"{"name":"HERMET_WEBSOCKET_ROOM","type":"durable_object_namespace","class_name":"HermetWebSocketRoom"},"#,
+                r#"{"name":"HERMET_WEBSOCKET_REGISTRY","type":"durable_object_namespace","class_name":"HermetWebSocketRegistry"}"#
+            )),
+            "{mode}: {metadata}"
+        );
+        // The two bindings are Hermet's to call: the site's code gets no constant for them
+        assert!(!hermet_build::bindings_code(&me).contains("WEBSOCKET"), "{mode}: {}", hermet_build::bindings_code(&me));
+        assert_eq!(hermet_build::websocket_classes_cfg(me.websockets), [DECLARED, SET], "{mode}");
+    }
+    // The data is deleted: the two classes as deleted entries, no binding, and the site's code without the classes
+    let me = through("deleted");
+    assert_eq!(me.websockets, Some(WebSockets::DeleteData));
+    assert_eq!(me.durable_object_classes(), [class("HermetWebSocketRegistry", ObjectClassState::Deleted), class("HermetWebSocketRoom", ObjectClassState::Deleted)]);
+    let metadata = me.upload_metadata("index.js", None);
+    assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"state":"deleted","type":"durable-object"},"HermetWebSocketRoom":{"state":"deleted","type":"durable-object"},"Renderer":"#), "{metadata}");
+    assert!(!metadata.contains("durable_object_namespace") && me.durable_object_bindings().is_empty(), "{metadata}");
+    assert_eq!(hermet_build::websocket_classes_cfg(me.websockets), [DECLARED]);
+    // Nothing said: the Worker of a site without WebSocket routes
+    let me = through("unsaid");
+    assert_eq!(me.websockets, None);
+    assert!(me.durable_object_classes().is_empty() && me.durable_object_bindings().is_empty() && !me.upload_metadata("index.js", None).contains("durable"));
+    assert_eq!(hermet_build::websocket_classes_cfg(me.websockets), [DECLARED]);
+
+    // The four modes are one site: the two classes are not among what every mode must declare alike
+    let all: Vec<_> = site.mode_names().unwrap().iter().map(|mode| evaluate(&Ctx::with_env(mode, []), &site).unwrap()).collect();
+    assert_eq!(all.len(), 4);
+    assert_eq!(check_same_bindings(&all), Ok(()));
+    assert!(shared_worker_names(&all).is_empty());
+
+    // A state Hermet does not know stops the reading of the resolved configuration
+    let json = evaluate(&Ctx::with_env("default", []), &site).unwrap().to_json();
+    let unknown = json.replace(r#""websockets":"enabled""#, r#""websockets":"paused""#);
+    assert_ne!(unknown, json);
+    assert_eq!(Resolved::from_config_json(&unknown, false).unwrap_err(), "the resolved configuration's websockets is not a state Hermet knows");
+    assert_eq!(Resolved::from_config_json(&json.replace(r#""websockets":"enabled""#, r#""websockets":true"#), false).unwrap_err(), "the resolved configuration's websockets is not a string");
 }
 
 #[test]
