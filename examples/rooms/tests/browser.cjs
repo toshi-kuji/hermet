@@ -9,6 +9,7 @@
 //  5. A connection that ends is opened again by the page, which shows what the room kept
 //  6. A window leaves: the other is told
 //  7. From the home page, the link leads to a room that connects
+//  8. A bell that is not rung (the site answers 503, or cannot be reached): the page says so, and no bell arrives
 const { chromium } = require("playwright");
 
 const base = (process.argv[2] || "http://127.0.0.1:8807").replace(/\/$/, "");
@@ -33,7 +34,8 @@ function check(name, ok, extra) {
     return page;
   };
   const lines = (page) => page.locator("x-room [data-lines] li").allTextContents();
-  const connected = (page) => page.locator("x-room [data-status]", { hasText: "Connected." }).waitFor({ timeout: 10000 });
+  // The whole text: "Not connected. …" has the same words in it
+  const connected = (page) => page.locator("x-room [data-status]", { hasText: /^Connected\.$/ }).waitFor({ timeout: 10000 });
   // Waits for a line that matches, and answers the lines then
   const line = async (page, pattern) => {
     await page.locator("x-room [data-lines] li").filter({ hasText: pattern }).first().waitFor({ timeout: 10000 });
@@ -79,7 +81,7 @@ function check(name, ok, extra) {
 
   // 5. The connection ends, and the page opens it again
   await a.evaluate(() => document.querySelector("x-room").socket.close());
-  await a.locator("x-room [data-status]", { hasText: "Not connected." }).waitFor({ timeout: 5000 });
+  await a.locator("x-room [data-status]", { hasText: /^Not connected\./ }).waitFor({ timeout: 5000 });
   check("a connection that ended: the buttons are off while the page is not connected", (await a.locator("x-room button[data-word]:disabled").count()) === 5);
   await connected(a);
   // What the room kept takes the place of the lines from before: the kept word is then the first line
@@ -99,6 +101,27 @@ function check(name, ok, extra) {
   check("the home page's link leads to a room that connects", new URL(home.url()).pathname === "/rooms/lobby");
 
   check("no error in the console (the policy refused nothing)", errors.length === 0, errors.join(" | "));
+
+  // 8. A bell that is not rung. The window is apart from the ones above: a 503 is an error in its console
+  const d = await browser.newPage();
+  await d.goto(`${base}/rooms/${OTHER}`);
+  await connected(d);
+  const failed = d.locator("x-room [data-failed]");
+  const ring = () => d.click('x-room form button[type="submit"]');
+  check("before a bell is sent, the page shows no failure", await failed.isHidden());
+  await d.route("**/bell", (route) => route.fulfill({ status: 503, contentType: "text/plain", body: "stopped" }));
+  await ring();
+  await failed.filter({ hasText: /^The bell was not rung: the site answered 503\.$/ }).waitFor({ timeout: 5000 }).then(() => check("a bell the site answers 503: the page says so", true), () => check("a bell the site answers 503: the page says so", false));
+  await d.unroute("**/bell");
+  await d.route("**/bell", (route) => route.abort());
+  await ring();
+  await failed.filter({ hasText: /^The bell was not rung: the site could not be reached\.$/ }).waitFor({ timeout: 5000 }).then(() => check("a bell that does not reach the site: the page says so", true), () => check("a bell that does not reach the site: the page says so", false));
+  await d.waitForTimeout(500);
+  check("... and no bell arrived in the room", !(await lines(d)).some((text) => /bell/.test(text)) && !(await lines(c)).some((text) => /bell/.test(text)), String(await lines(d)));
+  await d.unroute("**/bell");
+  await ring();
+  await line(d, /^The bell rang$/);
+  check("a bell that is rung after that: it arrives, and the failure is no longer shown", (await failed.isHidden()) && new URL(d.url()).pathname === `/rooms/${OTHER}`);
   await browser.close();
   console.log(ng ? `NG: ${ng}` : "all OK");
   process.exit(ng ? 1 : 0);

@@ -2812,7 +2812,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | The callbacks and the two sends: a word reaches the room, sender included, and no other room; a visitor who comes later is answered with what the room kept (the room's storage); the room is told who came and who left | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
 | A message that is not of the route's type closes the connection (1008) and reaches no callback | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
 | A form's handler sends to a room (`deps.room(…).send(…)`): the bell reaches the room's connections and no other room; a POST from another site (403) rings none | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
-| The Client Island: it connects under the page's policy (`connect-src 'self'`); two windows on one room show each other's words and a window on another room shows none; the form sent by the Island does not load the page again; a connection that ends is opened again | `src/components/room.html` | `tests/browser.cjs` | CI, manual and PR (Chromium, `hermet dev`) |
+| The Client Island: it connects under the page's policy (`connect-src 'self'`); two windows on one room show each other's words and a window on another room shows none; the form sent by the Island does not load the page again, and a form that fails (503, or the site not reached) is shown on the page; a connection that ends is opened again | `src/components/room.html` | `tests/browser.cjs` | CI, manual and PR (Chromium, `hermet dev`) |
 
 #### `examples/login`: logging in with a code sent by email
 

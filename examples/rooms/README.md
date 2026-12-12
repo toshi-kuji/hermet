@@ -34,7 +34,8 @@ Nothing a visitor types is stored or shown to others: a visitor sends one of fiv
 6. "Ring the bell" is a form (`POST /bell`). Its handler sends a message to the room it names:
    `deps.room(ROOMS, room).send(&Bell {}).await`. In the room, `rooms::from_handler` counts the bell and tells the
    room. The Client Island sends the form itself, so the page stays as it is and the bell arrives over the
-   connection, as it does for everyone else.
+   connection, as it does for everyone else. When the form is not answered with its redirect (503 while the routes
+   are stopped, or the site cannot be reached), the Island says that the bell was not rung.
 7. A connection that ends (a deploy restarts the room, the network drops) is opened again by the Client Island, a
    little later each time. The room then answers with what it kept.
 
@@ -53,7 +54,7 @@ cargo test --locked -p hermet-rooms      # the room names, the messages as JSON,
 hermet build
 hermet dev --no-build                    # http://127.0.0.1:8787 : open a room in two windows
 sh ../../scripts/with-hermet-dev.sh 8807 / default python3 tests/local.py                          # 20 checks
-sh ../../scripts/with-hermet-dev.sh 8807 / default node tests/browser.cjs http://127.0.0.1:8807    # 15 checks, needs Playwright
+sh ../../scripts/with-hermet-dev.sh 8807 / default node tests/browser.cjs http://127.0.0.1:8807    # 20 checks, needs Playwright
 ```
 
 `hermet dev` runs Hermet's two classes in the same local Worker as the site and says so when it starts:

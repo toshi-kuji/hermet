@@ -12,6 +12,7 @@
   --md-secondary-container: #e8def8;
   --md-on-secondary-container: #4a4459;
   --md-outline-variant: #cac4d0;
+  --md-error: #b3261e;
   --md-font: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -25,6 +26,7 @@
     --md-secondary-container: #4a4458;
     --md-on-secondary-container: #e8def8;
     --md-outline-variant: #49454f;
+    --md-error: #f2b8b5;
   }
 }
 * { box-sizing: border-box; }

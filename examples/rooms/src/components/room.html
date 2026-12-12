@@ -13,6 +13,7 @@
 <form method="post" action="/bell">
 <input type="hidden" name="room" value="{room}">
 <p class="actions"><button class="button filled" type="submit">Ring the bell</button></p>
+<p class="failed" data-failed role="alert" hidden></p>
 </form>
 </x-room>
 <script type="module">
@@ -26,6 +27,7 @@ customElements.define("x-room", class extends HTMLElement {
     this.lines = this.querySelector("[data-lines]");
     this.line = this.querySelector("template[data-line]");
     this.buttons = [...this.querySelectorAll("button[data-word]")];
+    this.failed = this.querySelector("[data-failed]");
     this.wait = 1;
     this.addEventListener("click", (event) => {
       const button = event.target.closest("button[data-word]");
@@ -37,8 +39,7 @@ customElements.define("x-room", class extends HTMLElement {
     // and the bell arrives over the connection, as it does for everyone else in the room
     this.querySelector("form").addEventListener("submit", (event) => {
       event.preventDefault();
-      const form = event.currentTarget;
-      fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)) }).catch(() => {});
+      this.ring(event.currentTarget);
     });
     // A page kept for Back and Forward holds no connection: it connects again when it is shown
     addEventListener("pagehide", () => this.leave());
@@ -75,6 +76,20 @@ customElements.define("x-room", class extends HTMLElement {
       this.timer = setTimeout(() => this.connect(), this.wait * 1000);
       this.wait = Math.min(this.wait * 2, 30);
     });
+  }
+  // Sends the bell's form. The handler answers a success with a redirect to the room's page (303), which is not
+  // followed here: the page is already shown. Any other answer (503 while the routes are stopped, 403, 422) and a
+  // request that did not reach the site are shown, since no bell will arrive
+  async ring(form) {
+    let why = "";
+    try {
+      const answer = await fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)), redirect: "manual" });
+      if (answer.type !== "opaqueredirect" && !answer.ok) why = "the site answered " + answer.status;
+    } catch {
+      why = "the site could not be reached";
+    }
+    this.failed.textContent = why ? "The bell was not rung: " + why + "." : "";
+    this.failed.hidden = !why;
   }
   say(text) {
     this.status.textContent = text;
@@ -128,4 +143,5 @@ customElements.define("x-room", class extends HTMLElement {
 .lines li { padding: 2px 0; }
 .words { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
 .actions { margin: 0; }
+.failed { margin: 8px 0 0; color: var(--md-error); font-size: 14px; line-height: 20px; letter-spacing: 0.25px; }
 </style>
