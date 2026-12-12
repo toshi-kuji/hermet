@@ -40,7 +40,7 @@ customElements.define("x-code", class extends HTMLElement {
     const sync = () => {
       if (pre.scrollWidth > pre.clientWidth) {
         pre.setAttribute("tabindex", "0");
-        pre.setAttribute("role", "region");
+        pre.setAttribute("role", "group");
         pre.setAttribute("aria-label", label);
         pre.setAttribute("data-scrollable", "");
       } else {
