@@ -316,17 +316,28 @@ struct KeptMember {
     deadline_ms: u64,
 }
 
+impl KeptMember {
+    // Apply the current manifest's limit with the Gate's whole-second rounding, even to a
+    // connection accepted by a previous deployment. Never extend its original permission.
+    fn expires_at(&self, ttl_secs: u64) -> u64 {
+        if self.created_ms == 0 || ttl_secs == 0 {
+            return 0;
+        }
+        self.expires_ms.min((self.created_ms / 1000 + ttl_secs).saturating_mul(1000))
+    }
+}
+
 impl Kept {
     /// Whether nothing is sent to this connection any more: a member's, at or after the session's expiry.
-    fn expired(&self, now_ms: u64) -> bool {
-        self.member.as_ref().is_some_and(|member| now_ms >= member.expires_ms)
+    fn expired(&self, now_ms: u64, ttl_secs: u64) -> bool {
+        self.member.as_ref().is_some_and(|member| now_ms >= member.expires_at(ttl_secs))
     }
 
     /// Whether a message may be sent to this connection, and one from it passed on: a guest's always; a member's
     /// before its session's expiry, if the session was confirmed at `since_ms` or later (`check_members` gives the
     /// time).
-    fn current(&self, now_ms: u64, since_ms: u64) -> bool {
-        self.member.as_ref().is_none_or(|member| !member.ended && now_ms < member.expires_ms && member.checked_ms >= since_ms)
+    fn current(&self, now_ms: u64, since_ms: u64, ttl_secs: u64) -> bool {
+        self.member.as_ref().is_none_or(|member| !member.ended && now_ms < member.expires_at(ttl_secs) && member.checked_ms >= since_ms)
     }
 }
 
@@ -382,7 +393,7 @@ async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
         .filter_map(|ws| {
             let kept = kept_of(ws)?;
             let member = kept.member.as_ref()?;
-            (!member.ended && now < member.expires_ms && (every || member.checked_ms < since)).then_some((ws, kept))
+            (!member.ended && now < member.expires_at(room.ttl_secs()) && (every || member.checked_ms < since)).then_some((ws, kept))
         })
         .collect();
     if due.is_empty() {
@@ -403,7 +414,7 @@ async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
         checks.push(keys.len());
         let _ = storage.put("hermet:test-checks", serde_json::to_string(&checks).unwrap_or_default()).await;
     }
-    let mut found = match room.sessions_kv {
+    let mut found = match room.sessions.as_ref().map(|sessions| sessions.kv) {
         _ if unread => Default::default(),
         Some(binding) => room_check::read_markers(&room.state, room.env.kv(binding).ok(), keys, stalled).await,
         None => Default::default(),
@@ -469,7 +480,7 @@ async fn send_to_all(room: &RoomInner, text: &str) {
     }
     let now = runtime::now_ms();
     for ws in members {
-        if kept_of(&ws).is_some_and(|kept| kept.current(now, since)) {
+        if kept_of(&ws).is_some_and(|kept| kept.current(now, since, room.ttl_secs())) {
             send_text(&ws, text);
         }
     }
@@ -483,10 +494,16 @@ struct RoomInner {
     name: Rc<str>,
     /// The member types the manifest declares (`Sessions::members`)
     members: Rc<[Member]>,
-    /// The binding of the session KV (`Sessions::kv`): what the room's own check reads
-    sessions_kv: Option<&'static str>,
+    /// The current manifest's session store and time limit
+    sessions: Option<Rc<runtime::Sessions>>,
     /// When a check of this room last could not read a marker (Unix milliseconds; 0: never since the object started)
     check_failed: Rc<Cell<u64>>,
+}
+
+impl RoomInner {
+    fn ttl_secs(&self) -> u64 {
+        self.sessions.as_ref().map_or(0, |sessions| sessions.ttl_secs())
+    }
 }
 
 /// What a callback of a room works with: the room it runs in, the send to the whole room, and the room's storage.
@@ -631,7 +648,7 @@ impl<S: Serialize> Connection<S> {
     pub async fn reply(&self, message: &S) -> std::result::Result<(), RoomSendError> {
         let text = write_message(message)?;
         let since = check_members(&self.room, std::slice::from_ref(&self.ws)).await;
-        if kept_of(&self.ws).is_some_and(|kept| kept.current(runtime::now_ms(), since)) {
+        if kept_of(&self.ws).is_some_and(|kept| kept.current(runtime::now_ms(), since, self.room.ttl_secs())) {
             send_text(&self.ws, &text);
         }
         Ok(())
@@ -1407,7 +1424,7 @@ pub struct WebSocketRoomObject {
     /// What this room reads from the manifest: the declared member types, and the route of this room (`None`: the
     /// manifest has no such route)
     #[allow(clippy::type_complexity)]
-    route: OnceCell<(Rc<[Member]>, Option<&'static str>, Option<(&'static str, Rc<dyn RoomRoute>)>)>,
+    route: OnceCell<(Rc<[Member]>, Option<Rc<runtime::Sessions>>, Option<(&'static str, Rc<dyn RoomRoute>)>)>,
     /// When a check of the members' sessions last could not read a marker (`check_members`)
     check_failed: Rc<Cell<u64>>,
     /// The notices confirmed since this object started. A connection that is being accepted while a notice arrives
@@ -1459,8 +1476,6 @@ impl WebSocketRoomObject {
     /// registration up, and then the room looks at what it was told itself and at the two times. `Some`: the answer
     /// that refuses the connection.
     async fn refuse_member(&self, room: &RoomInner, member: &KeptMember) -> Result<Option<Response>> {
-        // The alarm that closes the connection at its session's expiry, set before the connection is there
-        self.alarm_by(member.expires_ms).await?;
         let own = RoomRef { route: room.route_id.to_string(), room: room.name.to_string() };
         match members::use_registration(&self.env, &member.tag, member.number, own).await {
             Told::Done(()) => {}
@@ -1478,6 +1493,13 @@ impl WebSocketRoomObject {
         if let Some(ms) = self.test_fault().await.strip_prefix("slow-accept:").and_then(|ms| ms.parse::<u64>().ok()) {
             worker::Delay::from(std::time::Duration::from_millis(ms)).await;
         }
+        // An earlier alarm can run while we wait for the record. Arm this one after that
+        // wait, while the remaining work before acceptance uses only this object's storage.
+        let expires_ms = member.expires_at(room.ttl_secs());
+        if expires_ms <= runtime::now_ms() {
+            return refusal(401).map(Some);
+        }
+        self.alarm_by(expires_ms).await?;
         // A notice can have come while the record was asked: the registration was used before the end, and the
         // room was told to refuse what it covers. Nothing waits between this look and the accepting
         let stored = self.stored_refusals().await?;
@@ -1491,7 +1513,7 @@ impl WebSocketRoomObject {
             console_warn!("WebSocket route {:?}, room {:?}: a connection is not accepted: its registration's 30 seconds are over", room.route_id, &*room.name);
             return refusal(403).map(Some);
         }
-        if now >= member.expires_ms {
+        if now >= expires_ms {
             return refusal(401).map(Some);
         }
         Ok(None)
@@ -1547,7 +1569,7 @@ impl WebSocketRoomObject {
     /// refuse. It does not ask whether a session was ended.
     pub async fn alarm(&self) -> Result<Response> {
         // A stopped route's connections are closed where this version runs
-        let _ = self.room();
+        let ttl_secs = self.room().map_or(0, |(room, _)| room.ttl_secs());
         #[cfg(feature = "test-faults")]
         if self.test_fault().await == "skip-alarm" {
             return Response::empty();
@@ -1556,7 +1578,7 @@ impl WebSocketRoomObject {
         let mut next: Option<u64> = None;
         let mut by = |at_ms: u64| next = Some(next.map_or(at_ms, |set| set.min(at_ms)));
         for ws in self.state.get_websockets_with_tag(TAG_MEMBER) {
-            match kept_of(&ws).and_then(|kept| kept.member.as_ref().map(|member| member.expires_ms)) {
+            match kept_of(&ws).and_then(|kept| kept.member.as_ref().map(|member| member.expires_at(ttl_secs))) {
                 Some(expires_ms) if expires_ms > now => by(expires_ms),
                 _ => {
                     let _ = ws.close(Some(WEBSOCKET_CLOSE_SESSION_ENDED), Some("the session has expired"));
@@ -1575,7 +1597,7 @@ impl WebSocketRoomObject {
             }
         }
         if let Some(next) = next {
-            self.state.storage().set_alarm(members::alarm_at(next.max(now + 1))).await?;
+            self.alarm_by(next.max(now + 1)).await?;
         }
         Response::empty()
     }
@@ -1586,10 +1608,10 @@ impl WebSocketRoomObject {
     fn room(&self) -> Option<(RoomInner, Rc<dyn RoomRoute>)> {
         let name = self.state.id().name()?;
         let (route_id, room) = websocket_object_name_parts(&name)?;
-        let (members, sessions_kv, route) = self.route.get_or_init(|| {
+        let (members, sessions, route) = self.route.get_or_init(|| {
             let app = (self.app)();
             let route = routes_of(app.websockets).into_iter().find(|e| e.id == route_id).map(|entry| (entry.id, entry.room.clone()));
-            (app.declared_members().into(), app.sessions.as_ref().map(|sessions| sessions.kv), route)
+            (app.declared_members().into(), app.sessions, route)
         });
         match (routes_on(&self.env), route) {
             (true, Some((id, route))) => Some((
@@ -1599,7 +1621,7 @@ impl WebSocketRoomObject {
                     route_id: id,
                     name: Rc::from(room),
                     members: members.clone(),
-                    sessions_kv: *sessions_kv,
+                    sessions: sessions.clone(),
                     check_failed: self.check_failed.clone(),
                 },
                 route.clone(),
@@ -1711,7 +1733,7 @@ impl WebSocketRoomObject {
             return Ok(());
         };
         // A member whose session has expired is a member no longer: the message reaches no callback
-        if kept.expired(runtime::now_ms()) {
+        if kept.expired(runtime::now_ms(), room.ttl_secs()) {
             let _ = ws.close(Some(WEBSOCKET_CLOSE_SESSION_ENDED), Some("the session has expired"));
             return Ok(());
         }
@@ -1721,7 +1743,7 @@ impl WebSocketRoomObject {
         let kept = if kept.member.is_some() {
             let since = check_members(&room, std::slice::from_ref(&ws)).await;
             match kept_of(&ws) {
-                Some(kept) if kept.current(runtime::now_ms(), since) => kept,
+                Some(kept) if kept.current(runtime::now_ms(), since, room.ttl_secs()) => kept,
                 _ => return Ok(()),
             }
         } else {
@@ -1849,19 +1871,27 @@ mod tests {
         let now = 1_000_000;
         let since = room_check::checked_since(now);
         // A guest's connection has no session to confirm
-        assert!(guest.current(now, since));
+        assert!(guest.current(now, since, 3600));
         // A member's: before the session's expiry, and confirmed within the last minute
-        assert!(member(now + 1, now).current(now, since));
-        assert!(member(now + 1, now - room_check::CHECK_EVERY_MS + 1).current(now, since));
-        assert!(!member(now + 1, now - room_check::CHECK_EVERY_MS).current(now, since));
-        assert!(!member(now + 1, 0).current(now, since));
+        assert!(member(now + 1, now).current(now, since, 3600));
+        assert!(member(now + 1, now - room_check::CHECK_EVERY_MS + 1).current(now, since, 3600));
+        assert!(!member(now + 1, now - room_check::CHECK_EVERY_MS).current(now, since, 3600));
+        assert!(!member(now + 1, 0).current(now, since, 3600));
         // At or after the expiry nothing is sent, however lately the session was confirmed
-        assert!(!member(now, now).current(now, since));
-        assert!(member(now, now).expired(now));
+        assert!(!member(now, now).current(now, since, 3600));
+        assert!(member(now, now).expired(now, 3600));
+        // A deployment can shorten a connection's permission, even with a fresh check.
+        let active = member(now + 5000, now);
+        assert!(active.current(now - 1, since, 1000));
+        assert!(active.expired(now, 1000));
+        assert!(!active.current(now, since, 1000));
+        assert!(active.expired(now + 5000, 3600));
+        assert!(!active.current(now, since, 0));
+        assert!(guest.current(now, since, 0));
         // A connection the room's check has closed receives nothing while the close is on its way
         let mut closing = member(now + 1, now);
         closing.member.as_mut().unwrap().ended = true;
-        assert!(!closing.current(now, since));
+        assert!(!closing.current(now, since, 3600));
     }
 
     #[test]
@@ -1888,11 +1918,12 @@ mod tests {
         let text = r#"{"id":"c","params":[["room","a"]],"member":{"user":"u","tag":"t","member":"paid","session":"s","created_ms":5,"expires_ms":9,"checked_ms":7,"ended":true,"number":1,"deadline_ms":8}}"#;
         assert_eq!(serde_json::to_string(&ended).unwrap(), text);
         assert!(serde_json::from_str::<Kept>(text).unwrap().member.unwrap().ended);
-        // Kept without the two times (written before the room's own check existed): the connection is due for a
-        // check at once, and any revocation of the user ends it
+        // An attachment without the creation time predates the room's checks. It cannot
+        // establish when the current TTL ends, so its permission has expired.
         let old = r#"{"id":"c","params":[],"member":{"user":"u","tag":"t","member":"paid","session":"s","expires_ms":9,"number":1,"deadline_ms":8}}"#;
         let member = serde_json::from_str::<Kept>(old).unwrap().member.unwrap();
         assert_eq!((member.created_ms, member.checked_ms), (0, 0));
+        assert_eq!(member.expires_at(3600), 0);
     }
 
     static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };

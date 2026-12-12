@@ -1,5 +1,5 @@
 //! The record of one member's WebSocket connections: what the class `HermetWebSocketRegistry` keeps, and what it
-//! decides from it. The rules alone, without the Durable Object: `websocket.rs` stores a [`Record`] in the object of
+//! decides from it. The rules alone, without the Durable Object: `members.rs` stores a [`Record`] in the object of
 //! a user and carries its notices to the rooms.
 //!
 //! Permission to connect is given here, once for each connection. The Gate registers a handshake before it calls
@@ -318,7 +318,10 @@ impl Record {
         if expires_ms <= now_ms {
             return Err(Refused::SessionExpired);
         }
-        self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms, expires_ms, ended: false, rooms: Vec::new(), unseen: false });
+        // Registrations from different deployments can carry different TTLs. Keep the rooms
+        // until the last connection can expire, whichever registration came first.
+        let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms, expires_ms, ended: false, rooms: Vec::new(), unseen: false });
+        known.expires_ms = known.expires_ms.max(expires_ms);
         self.last += 1;
         let deadline_ms = now_ms + REGISTRATION_MS;
         self.registrations.insert(self.last, Registration { session: session.to_string(), route: route.to_string(), deadline_ms, used: false, void: false });
@@ -638,6 +641,20 @@ mod tests {
         let registered = record.register(now, session, T0 - 1000, T0 + 24 * HOUR, "chat").unwrap();
         record.use_registration(now, registered.number, &room(name)).unwrap();
         registered.number
+    }
+
+    #[test]
+    fn a_later_expiry_keeps_the_rooms_across_deployments() {
+        let mut record = Record::default();
+        for (i, hours) in [1, 3, 1].into_iter().enumerate() {
+            let now = T0 + i as u64;
+            let registration = record.register(now, "s", T0 - 1000, T0 + hours * HOUR, "chat").unwrap();
+            record.use_registration(now, registration.number, &room(&i.to_string())).unwrap();
+        }
+        record.prune(T0 + HOUR + 1, 400 * 24 * HOUR);
+        let fixed = record.end_session(T0 + HOUR + 2, "s", T0 + 3 * HOUR);
+        assert_eq!(fixed.state, Closing::Pending);
+        assert!(fixed.notices.iter().any(|notice| notice.room == room("1")));
     }
 
     #[test]

@@ -314,6 +314,18 @@ with Dev("default") as dev:
     check("expiry: before the time, the connection receives", ok, got)
     ok, got = closed_with(e, 4401)
     check("expiry: at the time, the room's alarm closes the connection with 4401", ok and "expired" in got[2], got)
+    # An earlier alarm runs while the next connection waits to be accepted.
+    first, greeting = member("overlap-expiry", login("earlier", seconds=3))
+    fault("overlap-expiry", "slow-accept:4000")
+    later, _ = member("overlap-expiry", login("later", seconds=8))
+    first_ok, first_got = closed_with(first, 4401)
+    # Answering the first close can deliver that member's departure before the next close.
+    later_got = later.line()
+    if isinstance(later_got, dict) and later_got.get("kind") == "left" and later_got.get("connection") == greeting["connection"]:
+        later_got = later.line()
+    later_ok = isinstance(later_got, tuple) and later_got[:2] == ("close", 4401)
+    check("expiry: an alarm during acceptance leaves the next connection its own alarm",
+          first_ok and later_ok, (first_got, later_got))
     # ... with the alarm held back: nothing is sent after the time, also while the connection is still open
     fault("expiry2", "skip-alarm")
     short = login("u4", seconds=3)
