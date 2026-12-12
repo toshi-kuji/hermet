@@ -87,6 +87,16 @@ pub fn user_tag(user_id: &str) -> String {
     session_id_from(&head)
 }
 
+/// The name a session goes by where its WebSocket connections are recorded and closed: the first 16 bytes of a
+/// SHA-256 of the session ID, as 22 base64url characters. The ID itself is the credential and is not written there;
+/// this name cannot be turned back into it, and it is no cookie's value.
+pub fn session_ref(id: &str) -> String {
+    let digest = hermet_syntax::sha256(format!("hermet-session-ref:{id}").as_bytes());
+    let mut head = [0u8; 16];
+    head.copy_from_slice(&digest[..16]);
+    session_id_from(&head)
+}
+
 /// The cookie value (`user tag.session ID`).
 pub fn session_cookie_value(tag: &str, id: &str) -> String {
     format!("{tag}.{id}")

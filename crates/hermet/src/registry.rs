@@ -94,7 +94,7 @@ pub enum Refused {
     Unknown,
     /// The registration has opened a connection already
     Used,
-    /// The registration was made void: its session ended, or the user was taken out of a room of the route
+    /// The registration was made void: the user was taken out of a room of the route
     Void,
     /// The registration's 30 seconds are over
     Late,
@@ -292,7 +292,9 @@ impl Record {
     pub fn use_registration(&mut self, now_ms: u64, number: u64, room: &RoomRef) -> Result<(), Refused> {
         let registration = self.registrations.get_mut(&number).filter(|r| r.route == room.route).ok_or(Refused::Unknown)?;
         if registration.void {
-            return Err(Refused::Void);
+            // Made void by the end of its session, or by the closing of the user's connections in a room
+            let ended = self.sessions.get(&registration.session).is_some_and(|session| session.ended);
+            return Err(if ended { Refused::SessionEnded } else { Refused::Void });
         }
         if registration.used {
             return Err(Refused::Used);
@@ -355,6 +357,17 @@ impl Record {
             self.add_closing(notice, origin.clone(), true, expires_ms.max(refuse_until_ms), now_ms);
         }
         self.fixed(&origin)
+    }
+
+    /// Whether the record has seen this session: at a registration, or at its end.
+    pub fn knows(&self, session: &str) -> bool {
+        self.sessions.contains_key(session)
+    }
+
+    /// The state of the closing of an operation (`revoke_user`, `disconnect_member`), read after its notices were
+    /// carried.
+    pub fn operation_closing(&self, operation: &str) -> Closing {
+        self.fixed(&Origin::Operation(operation.to_string())).state
     }
 
     /// What is still to confirm of a session's end, for a retry of the confirmation alone. A session the record does
@@ -470,7 +483,8 @@ impl Record {
     /// - An operation ID, once it is past its 24 hours, with a closing that only the site tries again. A closing the
     ///   alarm tries goes on until its own time.
     /// - A session, once it can no longer be used, no registration of it is left, and nothing of its end is still
-    ///   tried.
+    ///   tried. A session whose closing was given up without a confirmation stays 24 hours longer, so that a retry
+    ///   by the site is answered `ExpiredUnconfirmed` for as long as one under an operation ID is.
     /// - The latest time of revocation, once no session from before it can still be shown.
     pub fn prune(&mut self, now_ms: u64, marker_ms: u64) {
         self.registrations.retain(|_, r| now_ms <= r.deadline_ms);
@@ -482,7 +496,8 @@ impl Record {
         });
         let (registrations, open) = (&self.registrations, &self.open);
         self.sessions.retain(|id, s| {
-            now_ms <= s.expires_ms || registrations.values().any(|r| &r.session == id) || open.iter().any(|o| !o.expired && o.origin == Origin::Session(id.clone()))
+            // A closing that was given up is still answered for as long as an operation ID is: 24 hours from then
+            now_ms <= s.expires_ms || registrations.values().any(|r| &r.session == id) || open.iter().any(|o| o.origin == Origin::Session(id.clone()) && (!o.expired || now_ms < o.until_ms + OPERATION_ID_MS))
         });
         self.open.retain(|o| match &o.origin {
             Origin::Session(id) => self.sessions.contains_key(id),
@@ -491,6 +506,16 @@ impl Record {
         if self.revoked_at_ms.is_some_and(|at| now_ms > at + marker_ms) {
             self.revoked_at_ms = None;
         }
+    }
+
+    /// The time from which [`Record::prune`] leaves nothing, if no call comes before it.
+    pub fn empty_at_ms(&self, marker_ms: u64) -> u64 {
+        let registrations = self.registrations.values().map(|r| r.deadline_ms);
+        let operations = self.operations.values().map(|o| o.time_ms + OPERATION_ID_MS);
+        let sessions = self.sessions.values().map(|s| s.expires_ms);
+        let open = self.open.iter().map(|o| o.until_ms + OPERATION_ID_MS);
+        let revoked = self.revoked_at_ms.iter().map(|at| at + marker_ms);
+        registrations.chain(operations).chain(sessions).chain(open).chain(revoked).max().unwrap_or(0) + 1
     }
 
     /// Whether the record holds nothing any more.
@@ -599,7 +624,7 @@ mod tests {
         let mut record = Record::default();
         let registered = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
         assert_eq!(record.end_session(T0 + 1, "s1", T0 + HOUR), Fixed { notices: vec![], state: Closing::Complete });
-        assert_eq!(record.use_registration(T0 + 2, registered.number, &room("a")), Err(Refused::Void));
+        assert_eq!(record.use_registration(T0 + 2, registered.number, &room("a")), Err(Refused::SessionEnded));
 
         // The room asked first: its room is told, and refuses the connection until the registration's time is over
         let mut record = Record::default();
@@ -851,5 +876,28 @@ mod tests {
         // The record is stored as JSON and read back as it was
         let text = serde_json::to_string(&record).unwrap();
         assert_eq!(serde_json::from_str::<Record>(&text).unwrap(), record);
+
+        // The end of a session whose closing was given up is answered for 24 hours more, then dropped. The time
+        // from which the record holds nothing is the one at which a prune leaves nothing
+        let mut record = Record::default();
+        assert!(!record.knows("s1"));
+        connected(&mut record, T0, "s1", "a");
+        assert!(record.knows("s1"));
+        record.sessions.get_mut("s1").unwrap().expires_ms = T0 + HOUR;
+        record.end_session(T0 + 1, "s1", 0);
+        assert_eq!(record.due(T0 + HOUR), []);
+        assert_eq!(record.session_closing("s1").state, Closing::ExpiredUnconfirmed);
+        let empty_at = record.empty_at_ms(MARKER);
+        assert_eq!(empty_at, T0 + HOUR + OPERATION_ID_MS + 1);
+        record.prune(empty_at - 2, MARKER);
+        assert_eq!(record.session_closing("s1").state, Closing::ExpiredUnconfirmed);
+        record.prune(empty_at, MARKER);
+        assert!(record.is_empty(), "{record:?}");
+        // With a revocation in it, the record stays for as long as the marker of the session store
+        let mut record = Record::default();
+        record.revoke(T0, &op(T0, 3), T0).unwrap();
+        assert_eq!(record.empty_at_ms(MARKER), T0 + MARKER + 1);
+        record.prune(T0 + MARKER + 1, MARKER);
+        assert!(record.is_empty());
     }
 }

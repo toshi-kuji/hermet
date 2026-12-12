@@ -304,7 +304,7 @@ struct StoredSession {
     v: u32,
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     worker::Date::now().as_millis()
 }
 
@@ -332,7 +332,7 @@ pub(crate) fn random_16() -> Result<[u8; 16]> {
 /// Reads the session from the request cookie. The session is `None` if there is no cookie, the form is wrong, it is not in KV, or the member type is unknown.
 /// The ID is returned whenever the cookie has the right form and the ID is not already logged out, with whether KV showed a session
 /// for it (`stored`). `SessionCtl::start` retires only a stored one; `end` retires a stored one and deletes the others.
-pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_header: Option<&str>) -> Result<(Option<CookieId>, Option<Session>)> {
+pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_header: Option<&str>) -> Result<(Option<std::rc::Rc<CookieId>>, Option<Session>)> {
     let Some(cfg) = sessions else { return Ok((None, None)) };
     let Some((tag, id)) = cookie_header.and_then(|h| cookie_value(h, crate::SESSION_COOKIE)).and_then(crate::parse_session_cookie) else {
         return Ok((None, None));
@@ -350,48 +350,62 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
     if ended.map_err(|e| Error::RustError(e.to_string()))?.is_some() {
         return Ok((None, None));
     }
-    let Some(text) = text.map_err(|e| Error::RustError(e.to_string()))? else {
-        return Ok((Some(CookieId { id: id.to_string(), stored: false }), None));
-    };
-    let Ok(stored) = serde_json::from_str::<StoredSession>(&text) else { return Ok((Some(CookieId { id: id.to_string(), stored: true }), None)) };
-    // Sessions created under an earlier protection version are not accepted (markers of the earlier version left in KV do not get the new protection. Plan 7.3)
-    if !crate::session_version_ok(stored.v) {
-        return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
-    }
-    // Expiry: the earlier of the stored expiry and "creation time + current TTL" (if the TTL is shortened, earlier sessions expire after that length too,
-    // so old sessions do not pass after a revocation marker is gone. Plan 7.3). KV expiry has 60-second granularity, so the time is checked too
-    if crate::session_expired(stored.expires, stored.created, cfg.ttl_secs(), now_secs()) {
-        return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
-    }
-    // Whether the user tag in the cookie matches the person in the session (prevents switching to someone else's tag to dodge a revocation marker)
-    if crate::user_tag(&stored.user) != tag {
-        return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
-    }
-    // The marker that revoked the user's sessions (revoke_user). Sessions created before the marker are invalid (plan 7.3, D37).
-    // Also invalid if the marker value cannot be read as a time (a broken marker must not let a revoked user through)
-    if let Some(revoked) = revoked.map_err(|e| Error::RustError(e.to_string()))? {
-        match crate::revoked_by(&revoked, stored.created) {
-            Ok(false) => {}
-            Ok(true) => return Ok((Some(CookieId { id: id.to_string(), stored: true }), None)),
-            Err(()) => {
-                console_warn!("session: the revocation marker revoked:{tag} is not a valid time, so the session is rejected (fix or delete the marker)");
-                return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
+    // The cookie's ID, made once (nothing below waits): what is learned of its session is written into it, and it
+    // is handed on behind one pointer, from one place
+    let mut cookie = CookieId { id: id.to_string(), stored: false, tag: tag.to_string(), times: None };
+    let session = 'session: {
+        let Some(text) = text.map_err(|e| Error::RustError(e.to_string()))? else {
+            break 'session None;
+        };
+        cookie.stored = true;
+        let Ok(stored) = serde_json::from_str::<StoredSession>(&text) else { break 'session None };
+        // The session's own times: when it was created, and the last moment at which it can be used (the expiry below)
+        cookie.times = Some((stored.created, stored.expires.min(stored.created / 1000 + cfg.ttl_secs()).saturating_mul(1000)));
+        // Sessions created under an earlier protection version are not accepted (markers of the earlier version left in KV do not get the new protection. Plan 7.3)
+        if !crate::session_version_ok(stored.v) {
+            break 'session None;
+        }
+        // Expiry: the earlier of the stored expiry and "creation time + current TTL" (if the TTL is shortened, earlier sessions expire after that length too,
+        // so old sessions do not pass after a revocation marker is gone. Plan 7.3). KV expiry has 60-second granularity, so the time is checked too
+        if crate::session_expired(stored.expires, stored.created, cfg.ttl_secs(), now_secs()) {
+            break 'session None;
+        }
+        // Whether the user tag in the cookie matches the person in the session (prevents switching to someone else's tag to dodge a revocation marker)
+        if crate::user_tag(&stored.user) != tag {
+            break 'session None;
+        }
+        // The marker that revoked the user's sessions (revoke_user). Sessions created before the marker are invalid (plan 7.3, D37).
+        // Also invalid if the marker value cannot be read as a time (a broken marker must not let a revoked user through)
+        if let Some(revoked) = revoked.map_err(|e| Error::RustError(e.to_string()))? {
+            match crate::revoked_by(&revoked, stored.created) {
+                Ok(false) => {}
+                Ok(true) => break 'session None,
+                Err(()) => {
+                    console_warn!("session: the revocation marker revoked:{tag} is not a valid time, so the session is rejected (fix or delete the marker)");
+                    break 'session None;
+                }
             }
         }
-    }
-    let Some(member) = cfg.members.iter().copied().find(|m| m.name() == stored.member) else {
-        console_warn!("session: treating a session with undeclared member type {} as a guest", stored.member);
-        return Ok((Some(CookieId { id: id.to_string(), stored: true }), None));
+        let Some(member) = cfg.members.iter().copied().find(|m| m.name() == stored.member) else {
+            console_warn!("session: treating a session with undeclared member type {} as a guest", stored.member);
+            break 'session None;
+        };
+        Some(Session { user: crate::User { id: stored.user }, member, values: stored.values })
     };
-    Ok((Some(CookieId { id: id.to_string(), stored: true }), Some(Session { user: crate::User { id: stored.user }, member, values: stored.values })))
+    Ok((Some(std::rc::Rc::new(cookie)), session))
 }
 
 /// The session ID of the request's cookie, and whether KV showed a session stored under it. No session there is the
 /// ordinary state of a cookie whose session has expired (KV drops it at its TTL), and the rare one of a session created
 /// elsewhere a moment ago.
 pub(crate) struct CookieId {
-    id: String,
+    pub(crate) id: String,
     stored: bool,
+    /// The user tag of the cookie
+    pub(crate) tag: String,
+    /// Of a session KV showed and that could be read: when it was created (Unix milliseconds), and the last moment
+    /// at which it can be used (Unix milliseconds)
+    pub(crate) times: Option<(u64, u64)>,
 }
 
 /// Starts and ends sessions and changes settings. Used from `Deps::sessions`.
@@ -399,9 +413,12 @@ pub(crate) struct CookieId {
 pub struct SessionCtl {
     cfg: Option<std::rc::Rc<Sessions>>,
     env: Env,
-    id: Option<String>,
-    /// Whether KV showed a session stored under `id` (see `CookieId`)
-    stored: bool,
+    /// The request's cookie: its session ID, whether KV showed a session stored under it, its user tag and the
+    /// session's times (see `CookieId`). One value shared by the clones
+    cookie: Option<std::rc::Rc<CookieId>>,
+    /// What a manifest with a WebSocket route carries: the end of a session is told to the record of the user's
+    /// connections through it. `None` in a site without a route, which has no such connections
+    websockets: Option<&'static crate::websocket::WebSocketHooks>,
     current: Option<Session>,
     /// A marker placed by `revoke_user` within this request (user ID, time). Keeps a `start` right after it from being invalidated by that marker
     revoked: std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>,
@@ -456,6 +473,18 @@ impl SessionCtl {
     /// here with its cookie. It stays valid until it expires, as a session on another device does; whoever holds that
     /// cookie value could use it until then. `revoke_user` ends a user's sessions without needing to see them.
     pub async fn start(&self, user: crate::User, member: Member, values: &[(&str, &str)]) -> std::result::Result<Cookie, Reject> {
+        let ttl_secs = self.cfg()?.ttl_secs();
+        self.start_for(user, member, values, ttl_secs).await
+    }
+
+    /// For Hermet's own tests: a session that expires in `seconds`.
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn start_expiring_in(&self, user: crate::User, member: Member, values: &[(&str, &str)], seconds: u64) -> std::result::Result<Cookie, Reject> {
+        self.start_for(user, member, values, seconds).await
+    }
+
+    async fn start_for(&self, user: crate::User, member: Member, values: &[(&str, &str)], ttl_secs: u64) -> std::result::Result<Cookie, Reject> {
         let cfg = self.cfg()?;
         if !cfg.members.contains(&member) {
             return Err(Reject::Internal(Error::RustError(format!("{} is not declared in Sessions::members", member.name()))));
@@ -469,7 +498,7 @@ impl SessionCtl {
             self.started.borrow_mut().take();
         }
         let id = crate::session_id_from(&random_16()?);
-        let expires = now_secs() + cfg.ttl_secs();
+        let expires = now_secs() + ttl_secs;
         // The Workers clock only advances after waiting (I/O), so a start right after revoke_user in the same handler
         // can get the same millisecond. The marker means "anything created at or before this time is invalid", so create it 1 ms after the marker
         let revoked_at = self.revoked.borrow().iter().filter(|(u, _)| *u == user.id).map(|(_, at)| *at).max();
@@ -495,13 +524,32 @@ impl SessionCtl {
     /// session (which KV drops at its expiry anyway), so a deletion that fails is logged and this succeeds. Before
     /// 2026-11-29 it failed the logout (the cookie stayed in the browser) and a login that came with a live session's
     /// cookie; KV deletes have an allowance of their own, which requests anyone can send use up (see `end`).
-    /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`).
+    /// Retires the cookie's ID if KV showed a session under it, once in a request (`cookie_retired`), and hands the
+    /// session's WebSocket connections to the closing.
     async fn retire_cookie_id(&self) -> std::result::Result<(), Reject> {
-        if let (Some(old), true, false) = (&self.id, self.stored, self.cookie_retired.get()) {
-            self.retire(old).await?;
+        if let Some(cookie) = self.cookie.as_deref().filter(|cookie| cookie.stored && !self.cookie_retired.get()) {
+            self.retire(&cookie.id).await?;
             self.cookie_retired.set(true);
+            self.closing_of(cookie, false).await;
         }
         Ok(())
+    }
+
+    /// Tells the record of the user's WebSocket connections that the cookie's session has ended, and answers the
+    /// state of the closing with, while it is pending, the value that goes on with it. The record closes the
+    /// session's connections and gives no new permission for it; where a room does not confirm, the record tries
+    /// again by itself. A site without a WebSocket route has no such connection: `Complete`, and nothing is called.
+    ///
+    /// `only_known`: for an ID KV did not show. The record ends it if a handshake registered it, and writes
+    /// nothing otherwise (anyone can send a cookie of the right form).
+    async fn closing_of(&self, cookie: &CookieId, only_known: bool) -> (crate::Closing, Option<crate::SessionDisconnect>) {
+        let Some(hooks) = self.websockets else {
+            return (crate::Closing::Complete, None);
+        };
+        // The last moment at which the session could be used; for one KV did not show, the longest it can last
+        let expires_ms = cookie.times.map_or_else(|| now_ms() + self.cfg.as_ref().map_or(0, |cfg| cfg.ttl_secs() * 1000), |(_, expires_ms)| expires_ms);
+        let (closing, value) = (hooks.session_ended)(&self.env, &cookie.tag, &cookie.id, expires_ms, only_known).await;
+        (closing, (closing == crate::Closing::Pending).then_some(crate::SessionDisconnect(value)))
     }
 
     async fn retire(&self, id: &str) -> std::result::Result<(), Reject> {
@@ -540,23 +588,63 @@ impl SessionCtl {
     ///
     /// The one failure that fails a logout is the marker of a session KV showed: without it that session is still
     /// accepted, and answering as if it had ended would be wrong.
+    ///
+    /// On a site with a WebSocket route, the session's connections are closed as well: the end is told to the record
+    /// of the user's connections, which gives no new permission for the session and tells the rooms. This call
+    /// answers nothing about that closing; [`SessionCtl::end_with_disconnect`] does.
     pub async fn end(&self) -> std::result::Result<Cookie, Reject> {
+        Ok(self.end_with_disconnect().await?.cookie)
+    }
+
+    /// `end`, with the state of the closing of the session's WebSocket connections in the answer.
+    ///
+    /// The end of the session and the closing are two things. `Ok` says that the session has ended: answer with
+    /// `cookie`, whatever `closing` is. `closing` says what is known of the connections:
+    ///
+    /// - `Complete`: every room has confirmed that it closed the session's connections and refuses one that is
+    ///   still on its way. Nothing is sent to them, and none is open.
+    /// - `Pending`: the session has ended and a room's confirmation is missing. A connection that was permitted
+    ///   before can still be sent to until its room confirms or the session's expiry comes; no new one is
+    ///   permitted. Hermet tries again by itself; `retry` is the value for trying from the site as well
+    ///   ([`SessionCtl::retry_session_disconnect`]), in the same handler or from a queue's consumer.
+    ///
+    /// On a site without a WebSocket route the answer is always `Complete`.
+    pub async fn end_with_disconnect(&self) -> std::result::Result<Ended, Reject> {
         // A session started in this request is ended too (its cookie was not sent yet, and must not become usable)
         let started = self.started.borrow().clone();
         if let Some(started) = started {
             self.retire(&started).await?;
             self.started.borrow_mut().take();
         }
-        match (&self.id, self.stored) {
-            (Some(_), true) => self.retire_cookie_id().await?,
-            (Some(id), false) => {
-                if let Err(e) = self.kv()?.delete(&crate::session_key(id)).await {
+        let (closing, retry) = match self.cookie.as_deref() {
+            Some(cookie) if cookie.stored => {
+                self.retire_cookie_id().await?;
+                // Asked again where `start` retired the ID earlier in this request: the record answers the state
+                self.closing_of(cookie, false).await
+            }
+            Some(cookie) => {
+                if let Err(e) = self.kv()?.delete(&crate::session_key(&cookie.id)).await {
                     console_warn!("session: logout with an ID KV does not show here: its key could not be deleted ({e}); a session created elsewhere a moment ago would not be ended");
                 }
+                self.closing_of(cookie, true).await
             }
-            (None, _) => {}
-        }
-        Ok(Cookie::new(crate::SESSION_COOKIE, "").ok_or(Reject::BadRequest)?.max_age(0))
+            None => (crate::Closing::Complete, None),
+        };
+        Ok(Ended { cookie: Cookie::new(crate::SESSION_COOKIE, "").ok_or(Reject::BadRequest)?.max_age(0), closing, retry })
+    }
+
+    /// Goes on with the closing of the WebSocket connections of a session that `end_with_disconnect` ended, from
+    /// the value it gave with `Pending`. It ends no session and closes no other session's connections: a session
+    /// the member has made by logging in again is not touched.
+    ///
+    /// Answers the state now: `Complete`, `Pending` (try again later), or `ExpiredUnconfirmed`: the session's
+    /// expiry has passed without a room's confirmation, so nothing is sent to its connections any more, and there
+    /// is nothing left to do. `Reject::BadRequest` for text that is not such a value.
+    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
+        let Some(hooks) = self.websockets else {
+            return Ok(crate::Closing::Complete);
+        };
+        (hooks.session_retry)(&self.env, value.as_str()).await.ok_or(Reject::BadRequest)
     }
 
     /// Changes a setting of the current session (D28). `Reject::Login` if not signed in.
@@ -573,7 +661,7 @@ impl SessionCtl {
     /// in its one write. (Until 2026-11-30 it answered 401 to a guest and wrote to the retired session for someone
     /// signed in.) After `end`, or a `start` that failed, there is no session: `Reject::Login`.
     pub async fn set(&self, key: &str, value: &str) -> std::result::Result<(), Reject> {
-        let id = match crate::set_target(self.started.borrow().is_some(), self.cookie_retired.get(), self.id.as_deref(), self.current.is_some()) {
+        let id = match crate::set_target(self.started.borrow().is_some(), self.cookie_retired.get(), self.cookie.as_deref().map(|cookie| cookie.id.as_str()), self.current.is_some()) {
             Ok(id) => id,
             Err(crate::SetRefused::AfterStart) => {
                 return Err(Reject::Internal(Error::RustError(format!(
@@ -604,12 +692,122 @@ impl SessionCtl {
     /// Sessions created in the same millisecond are revoked too (`created <= marker`). Only a session `start`ed afterwards within this request
     /// is created with a time after the marker, so it is not revoked (for signing back in after changing a password or plan).
     /// Clocks at other locations can differ by a few milliseconds, so a session created elsewhere at almost the same time can go either way.
+    ///
+    /// On a site with a WebSocket route, the connections of the sessions this ends are closed as well, through the
+    /// record of the user's connections. This call answers nothing about that closing;
+    /// [`SessionCtl::revoke_user_with_disconnect`] does.
     pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
-        let ttl = crate::marker_ttl_secs();
-        let at = now_ms();
-        self.kv()?.put(&crate::revoked_key(&crate::user_tag(&user.id)), at.to_string()).map_err(kv_err)?.expiration_ttl(ttl).execute().await.map_err(kv_err)?;
+        let mut at = now_ms();
+        if let Some(hooks) = self.websockets {
+            // The record first: it answers the user's latest time of revocation, which does not go back. A record
+            // that cannot be told does not stop the revocation of the sessions
+            match (hooks.user_revoked)(&self.env, &user.id, None, at).await {
+                crate::members::Told::Done((latest_ms, _)) => at = latest_ms,
+                crate::members::Told::Stopped => {}
+                crate::members::Told::Refused(refused) => console_warn!("session: revoke_user: the record of the user's WebSocket connections refused the operation ({refused}); the sessions are revoked, and open connections stay until their expiry"),
+                crate::members::Told::Unreachable(e) => console_warn!("session: revoke_user: the record of the user's WebSocket connections was not told ({e}); the sessions are revoked, and open connections stay until their expiry"),
+            }
+        }
+        self.mark_revoked(user, at, false).await
+    }
+
+    /// Places the marker "this user's sessions created at or before `at` are invalid". `unless_there`: reads the
+    /// marker first and leaves one that says the same or later (a retry: KV takes one write a second to a key).
+    async fn mark_revoked(&self, user: &crate::User, at: u64, unless_there: bool) -> std::result::Result<(), Reject> {
+        let key = crate::revoked_key(&crate::user_tag(&user.id));
+        let kv = self.kv()?;
+        let there = if unless_there { kv.get(&key).text().await.map_err(kv_err)?.is_some_and(|marker| marker.trim().parse::<u64>().is_ok_and(|have| have >= at)) } else { false };
+        if !there {
+            kv.put(&key, at.to_string()).map_err(kv_err)?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(kv_err)?;
+        }
         self.revoked.borrow_mut().push((user.id.clone(), at));
         Ok(())
+    }
+
+    /// `revoke_user`, with the state of the closing of the WebSocket connections in the answer, under an operation
+    /// ID.
+    ///
+    /// `Ok` says that the user's sessions are revoked. `closing` says what is known of their connections, with the
+    /// meaning it has in [`SessionCtl::end_with_disconnect`]; `operation` is the ID the revocation ran under. An
+    /// error says that the revocation is not known to have been done: call again under the same ID.
+    ///
+    /// **A retry is a call under the same operation ID**, not a second revocation. The first call fixes the time of
+    /// the revocation; a call under the same ID goes on with the closing and keeps that time, so a session the
+    /// member has made by logging in again since stays valid and its connections stay open. A caller that passes
+    /// `None` is given an ID in the answer and can retry a `Pending` with it. A caller that must be able to retry
+    /// when the whole answer was lost makes the ID first ([`crate::OperationId::generate`]) and saves it.
+    ///
+    /// On a site without a WebSocket route the answer is always `Complete`. In a mode whose routes are stopped
+    /// (`WebSockets::DisabledKeepData`) no record is reached: the sessions are revoked as of now on each call,
+    /// whatever the ID, and the answer is `Pending`.
+    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
+        let operation = match operation {
+            Some(operation) => operation.clone(),
+            None => crate::OperationId::generate().map_err(|e| RevokeError::Failed(Reject::Internal(e)))?,
+        };
+        let at = now_ms();
+        let (at, closing) = match self.websockets {
+            None => (at, crate::Closing::Complete),
+            Some(hooks) => match (hooks.user_revoked)(&self.env, &user.id, Some(operation.as_str()), at).await {
+                crate::members::Told::Done((latest_ms, closing)) => (latest_ms, closing),
+                crate::members::Told::Stopped => (at, crate::Closing::Pending),
+                crate::members::Told::Refused(refused) => return Err(RevokeError::Operation(refused)),
+                crate::members::Told::Unreachable(e) => {
+                    return Err(RevokeError::Failed(Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: the record of the user's WebSocket connections could not be called ({e}); nothing was revoked by this call")))))
+                }
+            },
+        };
+        self.mark_revoked(user, at, true).await.map_err(RevokeError::Failed)?;
+        Ok(Revoked { closing, operation })
+    }
+}
+
+/// What `end_with_disconnect` answers: the session has ended.
+#[derive(Debug)]
+pub struct Ended {
+    /// The Set-Cookie that deletes the session's cookie: the answer to the member's logout carries it, whatever
+    /// `closing` is
+    pub cookie: Cookie,
+    /// The state of the closing of the session's WebSocket connections
+    pub closing: crate::Closing,
+    /// With `Pending`: the value that goes on with the closing (`retry_session_disconnect`)
+    pub retry: Option<crate::SessionDisconnect>,
+}
+
+/// What `revoke_user_with_disconnect` answers: the user's sessions are revoked.
+#[derive(Debug)]
+pub struct Revoked {
+    /// The state of the closing of the WebSocket connections of the sessions the revocation ended
+    pub closing: crate::Closing,
+    /// The operation ID the revocation ran under: the caller's, or the one made for a caller that passed none
+    pub operation: crate::OperationId,
+}
+
+/// Why `revoke_user_with_disconnect` did not answer that the sessions are revoked.
+#[derive(Debug)]
+pub enum RevokeError {
+    /// The operation ID was not accepted: it is not of now, it is past its 24 hours, or it named another operation
+    /// of this user before. Nothing was revoked by this call
+    Operation(crate::OperationRefused),
+    /// The record of the user's connections or the session store failed. Call again under the same operation ID
+    Failed(Reject),
+}
+
+impl std::fmt::Display for RevokeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RevokeError::Operation(e) => e.fmt(f),
+            RevokeError::Failed(_) => f.write_str("the revocation failed"),
+        }
+    }
+}
+
+impl From<RevokeError> for Reject {
+    fn from(e: RevokeError) -> Self {
+        match e {
+            RevokeError::Operation(refused) => Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: {refused}"))),
+            RevokeError::Failed(reject) => reject,
+        }
     }
 }
 
@@ -1149,6 +1347,18 @@ impl QueueDeps {
     /// Revokes all of a user's sessions (same as `SessionCtl::revoke_user`).
     pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
         self.inner.sessions().revoke_user(user).await
+    }
+
+    /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
+    /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
+    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
+        self.inner.sessions().revoke_user_with_disconnect(user, operation).await
+    }
+
+    /// Goes on with the closing of an ended session's WebSocket connections, from the value a handler saved in the
+    /// message (same as `SessionCtl::retry_session_disconnect`).
+    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
+        self.inner.sessions().retry_session_disconnect(value).await
     }
 }
 
@@ -3383,6 +3593,18 @@ impl WebhookDeps {
     pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
         self.inner.sessions().revoke_user(user).await
     }
+
+    /// Revokes all of a user's sessions under an operation ID, and answers the state of the closing of their
+    /// WebSocket connections (same as `SessionCtl::revoke_user_with_disconnect`).
+    pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
+        self.inner.sessions().revoke_user_with_disconnect(user, operation).await
+    }
+
+    /// Goes on with the closing of an ended session's WebSocket connections (same as
+    /// `SessionCtl::retry_session_disconnect`).
+    pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
+        self.inner.sessions().retry_session_disconnect(value).await
+    }
 }
 
 type WebhookFn = Box<dyn Fn(WebhookDeps, WebhookBody) -> Boxed<std::result::Result<(), Reject>>>;
@@ -3814,9 +4036,13 @@ impl App {
         self
     }
 
-    fn session_ctl(&self, env: &Env, id: Option<CookieId>, current: Option<Session>) -> SessionCtl {
-        let stored = id.as_ref().is_some_and(|c| c.stored);
-        SessionCtl { cfg: self.sessions.clone(), env: env.clone(), id: id.map(|c| c.id), stored, current, revoked: Default::default(), started: Default::default(), cookie_retired: Default::default() }
+    fn session_ctl(&self, env: &Env, id: Option<std::rc::Rc<CookieId>>, current: Option<Session>) -> SessionCtl {
+        SessionCtl { cfg: self.sessions.clone(), env: env.clone(), cookie: id, websockets: self.websocket_hooks, current, revoked: Default::default(), started: Default::default(), cookie_retired: Default::default() }
+    }
+
+    /// The member types the manifest declares (`Sessions::members`).
+    pub(crate) fn declared_members(&self) -> Vec<Member> {
+        self.sessions.as_ref().map(|sessions| sessions.members.clone()).unwrap_or_default()
     }
 
     /// The login page. When a guest comes to an `only_for` page, they are sent here with a 302 (with the original page in `next`).
@@ -5170,7 +5396,7 @@ async fn brake_passes(env: &Env, binding: &str, key: &str) -> Result<bool> {
 }
 
 /// Whether any of a route's limits is counted per client, and so needs the session (the user's ID) and the connecting IP.
-fn limits_by_client(limits: &[crate::Limit]) -> bool {
+pub(crate) fn limits_by_client(limits: &[crate::Limit]) -> bool {
     limits.iter().any(|l| l.kept_for() == crate::LimitFor::Client)
 }
 
@@ -5204,7 +5430,7 @@ async fn exact_passes(env: &Env, exact: crate::Exact, key: &str) -> Result<Optio
 /// the 429 to answer (with `Retry-After` for an exact limit, whose window's end is known); or the limit cannot be
 /// applied, with a 500 for a brake that names a binding the Worker does not have and a 503 for an exact limit whose
 /// count D1 did not take (the reason goes to the log). `method` is the route's (`GET` for a HEAD too).
-async fn refuse_by_limit(env: &Env, method: &str, path: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
+pub(crate) async fn refuse_by_limit(env: &Env, method: &str, path: &str, limits: &[crate::Limit], session: Option<&Session>, ip: Option<&str>) -> Result<Option<Response>> {
     // Exact limits that share a row are one check: a request is counted once
     for limit in &crate::combined_limits(limits) {
         let key = crate::limit_key(method, path, limit.kept_for(), session.map(|s| s.user.id.as_str()), ip);
@@ -5268,7 +5494,7 @@ pub(crate) fn reject_response(path: &str, reject: Reject) -> Result<Response> {
 ///
 /// `guest_to`: for a form on a site with a login page, where to send a guest instead of the 401 (the login page, with the
 /// page the form was on in `next`): a form is a navigation, and a bare 401 would leave the visitor with no way on.
-fn refuse_by_member(app: &App, path: &str, only_for: Option<&[Member]>, session: Option<&Session>, guest_to: Option<String>) -> Result<Option<Response>> {
+pub(crate) fn refuse_by_member(app: &App, path: &str, only_for: Option<&[Member]>, session: Option<&Session>, guest_to: Option<String>) -> Result<Option<Response>> {
     if let Some(mistake) = only_for_mistake_response(app, path, only_for)? {
         return Ok(Some(mistake));
     }
