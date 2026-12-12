@@ -168,7 +168,7 @@ mod rooms {
 }
 
 mod gate {
-    use hermet::{ApiBody, Closing, Deps, DisconnectError, GetDeps, Json, Member, OperationId, Query, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
+    use hermet::{ApiBody, Closing, Deps, GetDeps, Json, Member, OperationId, Query, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
     use serde::{Deserialize, Serialize};
 
     use crate::routes::{self, Notice};
@@ -294,7 +294,6 @@ mod gate {
         };
         Ok(Json::new(match deps.room(routes::MEMBERS, &ask.room).disconnect_member(&User { id: ask.user }, &operation).await {
             Ok(closing) => Closed { closing: state(closing), ..Closed::default() },
-            Err(DisconnectError::Stopped) => Closed { error: Some("stopped".to_string()), ..Closed::default() },
             Err(e) => Closed { error: Some(e.to_string()), ..Closed::default() },
         }))
     }

@@ -11,9 +11,11 @@
 #  - a user taken out of one room (disconnect_member), its operation IDs and its retries
 #  - a room that does not confirm: Pending, the retry by the site, the retry by the record's alarm, and the time at
 #    which the record gives up
-#  - a mode whose routes are stopped
+#  - a mode whose routes are stopped: no connection is accepted, and the end of a session still reaches the record
+#    and the rooms (the stopped mode is started on the storage the default mode left), also on a build whose
+#    manifest registers no route any more
 # The room's faults and the sessions that expire in seconds come from hermet's feature test-faults (Cargo.toml).
-import json, os, re, threading, time, urllib.parse
+import json, os, re, shutil, threading, time, urllib.parse
 from ws import *
 
 def post(path, body, cookie=None):
@@ -357,18 +359,65 @@ with Dev("default") as dev:
     said = dev.said()
     check("the Gate and the rooms say in the log why a connection was refused", "the record refuses it" in said and "the session can no longer be used" in said, said[-1500:])
 
+    # What the stopped mode is started on, further down: members whose records know of a connection in a room. The
+    # room "through-deaf" loses its notices, which shows in the stopped mode whether a room was told
+    through = {user: login(user) for user in ("t1", "t2", "t3", "t4", "t5")}
+    for user, room in (("t1", "through"), ("t2", "through"), ("t3", "through"), ("t4", "through-deaf"), ("t5", "through-deaf2")):
+        _, greeting = member(room, through[user])
+        check(f"before the stop: {user} is connected in {room}", greeting is not None, greeting)
+    fault("through-deaf", "lose-notices")
+    fault("through-deaf2", "lose-notices")
+
+# The stopped mode, on the storage the default mode left: the sessions, the records and the rooms are those of before
+# the stop, as they are at a deploy that stops the routes. (The connections themselves do not outlast hermet dev.)
 build("stopped")
-with Dev("stopped") as dev:
-    s1 = login("s1")
-    check("stopped: a session is started as before", whoami(s1) == '"s1 (paid)"', whoami(s1))
-    c = Client("/members/a/ws", headers=[f"Cookie: {s1}"])
+state = lambda mode: os.path.join(SITE, ".hermet", "dev", mode, "state")
+shutil.rmtree(state("stopped"), ignore_errors=True)
+shutil.copytree(state("default"), state("stopped"))
+with Dev("stopped", fresh=False) as dev:
+    check("stopped: a session of before the stop is still one", whoami(through["t1"]) == '"t1 (paid)"', whoami(through["t1"]))
+    c = Client("/members/through/ws", headers=[f"Cookie: {through['t1']}"])
     check("stopped: a member's handshake is refused with 503", c.status == 503, c.head)
-    out = disconnect("a", "s1", operation())
-    check("stopped: disconnect_member answers the error that says the routes are stopped", out.get("error") == "stopped", out)
-    done = revoke("s1")
-    check("stopped: revoke_user_with_disconnect revokes the sessions and answers Pending", done.get("closing") == "pending" and whoami(s1) == '"guest"', done)
+    # The record is reached and tells the room, which confirms: the answers are those of a mode whose routes are on
+    ended = logout(through["t1"])
+    check("stopped: end_with_disconnect ends the session, and the room of its connection confirms (Complete)", ended.get("closing") == "complete" and not ended.get("retry") and whoami(through["t1"]) == '"guest"', ended)
+    done = revoke("t2")
+    check("stopped: revoke_user_with_disconnect revokes the sessions, and the room confirms (Complete)", done.get("closing") == "complete" and whoami(through["t2"]) == '"guest"', done)
+    out = disconnect("through", "t3", operation())
+    check("stopped: disconnect_member reaches the record and the room (Complete), and the session stays", out.get("closing") == "complete" and whoami(through["t3"]) == '"t3 (paid)"', out)
+    # A room that does not confirm: Pending with the value for a retry, as where the routes are on; and the retry
+    # goes on once the room answers
+    ended = logout(through["t4"])
+    check("stopped: a room that loses the notice leaves the closing Pending, with the value for a retry", ended.get("closing") == "pending" and ended.get("retry"), ended)
+    # The record goes on by itself in a stopped mode too: its alarm carries the notice again (the first time after 5
+    # seconds), which the room's log line shows while the room still loses it
+    lost = lambda: len(re.findall(r'the room "through-deaf" of route "members" answered 500 to a notice', dev.said()))
+    until = time.time() + 30
+    while time.time() < until and lost() < 2:
+        time.sleep(0.5)
+    check("stopped: the record's alarm carries the notice to the room again by itself", lost() >= 2, lost())
+    fault("through-deaf", "")
+    again = retry(ended.get("retry") or "")
+    check("stopped: the retry goes on with the closing once the room answers (Complete)", again.get("closing") == "complete", again)
+    said = dev.said()
+    check("stopped: the log says why the handshake was refused", "the WebSocket routes are not on in this mode" in said, said[-1500:])
+    # A session started while the routes are stopped, with no connection anywhere: nothing to close
     s1 = login("s1")
     ended = logout(s1)
-    check("stopped: end_with_disconnect ends the session and answers Pending, with the value for a retry", ended.get("closing") == "pending" and ended.get("retry") and whoami(s1) == '"guest"', ended)
+    check("stopped: the end of a session that has no connection is Complete", ended.get("closing") == "complete" and whoami(s1) == '"guest"', ended)
+
+# The routes taken out of the manifest, in a mode that keeps the two classes: the rooms can still hold connections, so
+# the end of a session is told to the record as before. The room "through-deaf2" loses its notices, which is what shows
+# that it was told (a session nobody was told of would be answered Complete)
+build("stopped", "no-routes")
+with Dev("stopped", fresh=False) as dev:
+    check("no route in the manifest: a session of before is still one", whoami(through["t5"]) == '"t5 (paid)"', whoami(through["t5"]))
+    c = Client("/members/through/ws", headers=[f"Cookie: {through['t5']}"])
+    check("no route in the manifest: nothing answers at the route's URL (404)", c.status == 404, c.head)
+    ended = logout(through["t5"])
+    check("no route in the manifest: the end of a session reaches the record and the room (Pending, as the room loses the notice)", ended.get("closing") == "pending" and ended.get("retry") and whoami(through["t5"]) == '"guest"', ended)
+    fault("through-deaf2", "")
+    again = retry(ended.get("retry") or "")
+    check("no route in the manifest: the retry goes on with the closing once the room answers (Complete)", again.get("closing") == "complete", again)
 
 finish()

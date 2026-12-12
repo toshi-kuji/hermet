@@ -1232,16 +1232,16 @@ fn websocket_classes_against_a_mock_api() {
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks")[0]);
-    assert!(sent.contains(CLASSES) && sent.contains(BINDINGS), "{sent}");
+    assert!(sent.contains(CLASSES) && sent.contains(BINDINGS) && sent.contains(r#"{"name":"HERMET_WEBSOCKET_STATE","type":"plain_text","text":"enabled"}"#), "{sent}");
     assert!(out.contains(&format!("{UPLOADED}  Durable Object classes created: HermetWebSocketRegistry, HermetWebSocketRoom\n")), "{out}");
 
-    // 2. The routes are stopped and their data stays: the same two classes in the upload, with no binding to them
-    // (the Worker can pass nothing to a room), and nothing is created or deleted (the mock keeps one list of
-    // classes, as one Worker's)
+    // 2. The routes are stopped and their data stays: the same two classes in the upload and the same two bindings
+    // (the end of a session still reaches the record and the rooms), with the variable that says the routes are
+    // stopped; nothing is created or deleted (the mock keeps one list of classes, as one Worker's)
     let (ok, out) = deploy(&site, Some("stopped"), &mock);
     assert!(ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-stopped")[0]);
-    assert!(sent.contains(CLASSES) && !sent.contains("durable_object_namespace"), "{sent}");
+    assert!(sent.contains(CLASSES) && sent.contains(BINDINGS) && sent.contains(r#"{"name":"HERMET_WEBSOCKET_STATE","type":"plain_text","text":"disabled-keep-data"}"#), "{sent}");
     assert!(!out.contains("Durable Object"), "{out}");
     // The stop is written, so the deploy goes on, and it names the routes that are stopped
     assert!(out.contains("Stopped in mode stopped (WebSockets::DisabledKeepData): the WebSocket routes limited, members, rooms, text. "), "{out}");

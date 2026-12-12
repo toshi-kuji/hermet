@@ -29,9 +29,13 @@ use crate::{
 
 type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 
-/// The binding the Gate and the handlers reach the rooms through. `cloudflare.rs` writes it for a mode whose routes are
-/// on (`WebSockets::Enabled`), and for no other: a Worker without it passes no connection and no message to a room.
+/// The binding the Gate, the handlers and the record of a member's connections reach the rooms through.
+/// `cloudflare.rs` writes it for a mode whose routes are on (`WebSockets::Enabled`) and for one whose routes are
+/// stopped with their data kept (`WebSockets::DisabledKeepData`). Whether the routes are on is said apart, by
+/// [`WEBSOCKET_STATE_BINDING`].
 pub use hermet_syntax::WEBSOCKET_ROOM_BINDING;
+/// The variable that says which state the mode has the routes in, and its value where they are on.
+pub use hermet_syntax::{WEBSOCKET_STATE_BINDING, WEBSOCKET_STATE_ENABLED};
 /// The section of the built Worker's Wasm that holds the IDs of the routes the site's code registers.
 pub use hermet_syntax::WEBSOCKET_ROUTES_SECTION;
 pub(crate) use hermet_syntax::WEBSOCKET_BINDING_PREFIX;
@@ -771,8 +775,9 @@ struct WebSocketEntry {
     room: Rc<dyn RoomRoute>,
 }
 
-/// What a manifest with a WebSocket route carries of the routes' code. A manifest without a route has none, and the
-/// code of a handshake is not in its Worker.
+/// What a manifest carries of the routes' code: one with a WebSocket route (`App::websocket`), and one built for a
+/// mode whose Worker exports the two classes ([`WEBSOCKET_CLASSES`]). Any other manifest has none, and the code of a
+/// handshake is not in its Worker.
 pub(crate) struct WebSocketHooks {
     /// The Gate's entry: the answer to a request at a route's URL, or `None` for a path that is no route's.
     pub(crate) answer: for<'a> fn(&'a App, &'a Request, &'a Env, &'a worker::Url, &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>,
@@ -793,6 +798,17 @@ pub(crate) struct WebSocketHooks {
 
 static HOOKS: WebSocketHooks =
     WebSocketHooks { answer, refuse_same_shape, session_ended: members::session_ended, session_retry: members::session_retry, user_revoked: members::user_revoked };
+
+/// What the build gives a manifest whose mode has Hermet's two classes in its Worker (`Generated::websocket_classes`).
+/// With it the end of a session is told to the record of the user's connections whether or not the manifest
+/// registers a route: a room can still hold the connections of a route that was taken out of the manifest, and they
+/// must not outlast their session.
+#[doc(hidden)]
+pub struct WebSocketClasses(pub(crate) &'static WebSocketHooks);
+
+/// The one value of [`WebSocketClasses`]: the build's generated code names it.
+#[doc(hidden)]
+pub static WEBSOCKET_CLASSES: WebSocketClasses = WebSocketClasses(&HOOKS);
 
 fn answer<'a>(app: &'a App, req: &'a Request, env: &'a Env, url: &'a worker::Url, path: &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>> {
     let (entry, params) = find(app, path)?;
@@ -860,8 +876,9 @@ fn find(app: &App, path: &str) -> Option<(Rc<WebSocketEntry>, RouteParams)> {
     Some((entry.clone(), params))
 }
 
-/// The namespace of one of Hermet's two classes, or `None` in a Worker whose mode has the routes stopped or says
-/// nothing of them.
+/// The namespace of one of Hermet's two classes, or `None` in a Worker that has no binding to it. `hermet-config`
+/// writes the two bindings for a mode whose routes are on and for one whose routes are stopped with their data kept,
+/// so a binding does not say that the routes are on: [`routes_on`] does.
 pub(crate) fn namespace(env: &Env, binding: &str) -> Option<worker::ObjectNamespace> {
     let found = worker::js_sys::Reflect::get(env, &worker::wasm_bindgen::JsValue::from(binding)).ok()?;
     if found.is_undefined() || found.is_null() {
@@ -872,6 +889,21 @@ pub(crate) fn namespace(env: &Env, binding: &str) -> Option<worker::ObjectNamesp
 
 fn rooms(env: &Env) -> Option<worker::ObjectNamespace> {
     namespace(env, WEBSOCKET_ROOM_BINDING)
+}
+
+/// Whether the WebSocket routes are on where this runs: the variable `hermet-config` writes for the mode says so
+/// ([`WEBSOCKET_STATE_BINDING`]). With any other value, or without the variable, the routes are stopped: the Gate
+/// refuses handshakes, a handler's send reaches no callback, and a room closes the connections it holds. What ends
+/// a member's connections does not ask this: the end of a session reaches the record and the rooms in both states.
+pub(crate) fn routes_on(env: &Env) -> bool {
+    let found = worker::js_sys::Reflect::get(env, &worker::wasm_bindgen::JsValue::from(WEBSOCKET_STATE_BINDING)).ok();
+    websocket_state_on(found.and_then(|state| state.as_string()).as_deref())
+}
+
+/// What a value of [`WEBSOCKET_STATE_BINDING`] says: the routes are on with the one word, and stopped with any other
+/// value and with none. A Worker whose state cannot be read passes nothing on.
+pub(crate) fn websocket_state_on(state: Option<&str>) -> bool {
+    state == Some(WEBSOCKET_STATE_ENABLED)
 }
 
 /// The Gate's part of a handshake: where it comes from, the site's function, and the pass to the room's object.
@@ -886,9 +918,12 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
         console_warn!("WebSocket handshake at {path} refused: it does not come from a page of this site (sec-fetch-site={site:?} origin={origin:?})");
         return runtime::plain(403, "Forbidden");
     }
-    let Some(rooms) = rooms(env) else {
-        console_warn!("WebSocket handshake at {path} refused: the WebSocket routes are not on in this mode (cloudflare.rs: .websockets(WebSockets::Enabled)); 503");
-        return runtime::plain(503, "Service Unavailable");
+    let rooms = match rooms(env) {
+        Some(rooms) if routes_on(env) => rooms,
+        _ => {
+            console_warn!("WebSocket handshake at {path} refused: the WebSocket routes are not on in this mode (cloudflare.rs: .websockets(WebSockets::Enabled)); 503");
+            return runtime::plain(503, "Service Unavailable");
+        }
     };
     let cookie_header = headers.get("cookie")?;
     let (cookie, session) = runtime::load_session(app.sessions.as_deref(), env, cookie_header.as_deref()).await?;
@@ -925,8 +960,8 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
                     console_warn!("WebSocket handshake at {path} refused: the session can no longer be used ({refused:?}); 401");
                     return runtime::plain(401, "Unauthorized");
                 }
-                Told::Stopped => {
-                    console_warn!("WebSocket handshake at {path} refused: the WebSocket routes are not on in this mode; 503");
+                Told::Unbound => {
+                    console_error!("WebSocket handshake at {path} refused: this Worker has no binding to the record of the user's connections; 503");
                     return runtime::plain(503, "Service Unavailable");
                 }
                 Told::Unreachable(e) => {
@@ -1005,7 +1040,8 @@ pub enum WebSocketSendError {
     /// The constant is not a route of this Worker's manifest (`App::websocket`). The room was not called
     NotRegistered,
     /// The WebSocket routes are not on where this ran: the mode has them stopped (`WebSockets::DisabledKeepData`),
-    /// or the room runs a version that has. The message reached no callback
+    /// or the room runs a version that has. The message reached no callback, and from a stopped mode no room was
+    /// called
     Stopped,
     /// The route has no callback for messages from handlers ([`WebSocketAt::from_handler`])
     NoCallback,
@@ -1076,6 +1112,10 @@ impl<H: Serialize> RoomCall<H> {
             RoomSendError::NotJson(e) => WebSocketSendError::NotJson(e),
         })?;
         let name = websocket_object_name(self.route_id, &self.room).map_err(WebSocketSendError::RoomNameTooLong)?;
+        // The state first: a stopped mode has the binding too, and calls no room for a message
+        if !routes_on(&self.env) {
+            return Err(WebSocketSendError::Stopped);
+        }
         let rooms = rooms(&self.env).ok_or(WebSocketSendError::Stopped)?;
         let unreachable = |e: Error| WebSocketSendError::Unreachable(e.to_string());
         let mut init = RequestInit::new();
@@ -1100,9 +1140,6 @@ pub enum DisconnectError {
     NotRegistered,
     /// The room's name is over [`WEBSOCKET_ROOM_NAME_MAX`]. Nothing was called
     RoomNameTooLong(RoomNameTooLong),
-    /// The WebSocket routes are not on where this ran (`WebSockets::DisabledKeepData`): no record is reached. A room
-    /// that has started on such a version has closed its connections
-    Stopped,
     /// The operation ID was not accepted: it is not of now, it is past its 24 hours, or it named another operation
     /// of this user before. Nothing was closed by this call
     Operation(OperationRefused),
@@ -1115,7 +1152,6 @@ impl std::fmt::Display for DisconnectError {
         match self {
             DisconnectError::NotRegistered => f.write_str("the WebSocket route is not registered in the manifest (App::websocket)"),
             DisconnectError::RoomNameTooLong(e) => e.fmt(f),
-            DisconnectError::Stopped => f.write_str("the WebSocket routes are not on in this mode"),
             DisconnectError::Operation(e) => e.fmt(f),
             DisconnectError::Unreachable(e) => write!(f, "the record of the user's connections could not be called: {e}"),
         }
@@ -1148,6 +1184,9 @@ impl<H> RoomCall<H> {
     /// - `Pending`: the operation is saved and the room has not confirmed. Call again under the same ID.
     /// - An error: see [`DisconnectError`].
     ///
+    /// It answers the same in a mode whose routes are stopped (`WebSockets::DisabledKeepData`): the record is
+    /// reached there as well, and a room that is told closes what it holds.
+    ///
     /// While this closes a room of a route, a handshake of the same user for another room of that route can be
     /// refused once (403); a connection that is open there is not touched.
     pub async fn disconnect_member(&self, user: &crate::User, operation: &OperationId) -> std::result::Result<Closing, DisconnectError> {
@@ -1158,7 +1197,7 @@ impl<H> RoomCall<H> {
         let room = RoomRef { route: self.route_id.to_string(), room: self.room.clone() };
         match members::disconnect(&self.env, &user.id, operation.as_str(), room).await {
             Told::Done(closing) => Ok(closing),
-            Told::Stopped => Err(DisconnectError::Stopped),
+            Told::Unbound => Err(DisconnectError::Unreachable("this Worker has no binding to the record".into())),
             Told::Refused(refused) => Err(DisconnectError::Operation(refused)),
             Told::Unreachable(e) => Err(DisconnectError::Unreachable(e)),
         }
@@ -1253,7 +1292,7 @@ impl WebSocketRoomObject {
                 console_warn!("WebSocket route {:?}, room {:?}: a connection is not accepted: the record refuses it ({refused:?})", room.route_id, &*room.name);
                 return refusal(refused_status(refused)).map(Some);
             }
-            Told::Stopped => return Response::error("Service Unavailable", 503).map(Some),
+            Told::Unbound => return Response::error("Service Unavailable", 503).map(Some),
             Told::Unreachable(e) => {
                 console_error!("WebSocket route {:?}, room {:?}: a connection is not accepted: the record could not be asked ({e})", room.route_id, &*room.name);
                 return Response::error("Service Unavailable", 503).map(Some);
@@ -1372,8 +1411,8 @@ impl WebSocketRoomObject {
             let route = routes_of(app.websockets).into_iter().find(|e| e.id == route_id).map(|entry| (entry.id, entry.room.clone()));
             (app.declared_members().into(), route)
         });
-        match (rooms(&self.env), route) {
-            (Some(_), Some((id, route))) => Some((RoomInner { state: self.state.clone(), route_id: id, name: Rc::from(room), members: members.clone() }, route.clone())),
+        match (routes_on(&self.env), route) {
+            (true, Some((id, route))) => Some((RoomInner { state: self.state.clone(), route_id: id, name: Rc::from(room), members: members.clone() }, route.clone())),
             _ => {
                 for ws in self.state.get_websockets() {
                     let _ = ws.close(Some(1001), Some("the route is stopped"));
@@ -1585,7 +1624,7 @@ macro_rules! websocket_classes {
 mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "" };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
 
     /// A route is registered with the macro: the value for `App::websocket`, and what the build reads.
     #[test]
@@ -1693,6 +1732,16 @@ mod tests {
         // A constant with the route's ID and other types is not the route
         let call = room_call_with(env(), a.websockets, OTHER_TYPES, "lobby");
         assert!(matches!(call.send(&1).now_or_never(), Some(Err(WebSocketSendError::NotRegistered))));
+    }
+
+    /// The routes are on with the one word `hermet-config` writes for `WebSockets::Enabled`, and with nothing else:
+    /// the word of a stopped mode, a Worker without the variable, a value written by hand
+    #[test]
+    fn the_state_a_mode_wrote() {
+        assert!(websocket_state_on(Some("enabled")));
+        for other in [None, Some("disabled-keep-data"), Some("delete-data"), Some(""), Some("Enabled"), Some("enabled "), Some("1")] {
+            assert!(!websocket_state_on(other), "{other:?}");
+        }
     }
 
     #[test]

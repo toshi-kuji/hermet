@@ -2355,6 +2355,7 @@ deps.room(routes::CHAT, "lobby").disconnect_member(&user, &operation).await  // 
 - **An operation ID** (`OperationId`) is a UUIDv7, good for 24 hours from the time in it; the site makes it (`OperationId::generate()`) and saves it before the first call, so that it can call again when the answer was lost. The same ID with another room or another kind of operation is refused (`OperationRefused::Conflict`), and so is one past its 24 hours.
 - **What the browser sees**: a connection closed for its member carries the Close code 4401 (the session ended or expired) or 4403 (taken out of the room); a handshake with a session that has ended is answered 401, and one the room refuses after `disconnect_member` 403.
 - **`revoke_user_with_disconnect` revokes nothing when the record of the user's connections cannot be reached** (it answers an error); `revoke_user` revokes all the same and says in the log that the connections were not told.
+- **All of this holds in a mode whose routes are stopped** (`WebSockets::DisabledKeepData`, below) as it does where they are on: the end of a session, a revocation and `disconnect_member` reach the record and the rooms, the answers mean the same, and Hermet's own retries go on. A member whose session ends while the routes are stopped has no connection left when they are on again.
 
 **The state of the routes, per mode**
 
@@ -2363,16 +2364,18 @@ deps.room(routes::CHAT, "lobby").disconnect_member(&user, &operation).await  // 
 | Written on the Worker | At a deploy | With a route in the manifest, the build |
 |---|---|---|
 | `.websockets(WebSockets::Enabled)` | Hermet's two classes are declared; the routes accept connections and messages | Goes on |
-| `.websockets(WebSockets::DisabledKeepData)` | The two classes and their data stay; a handshake is answered 503 and a handler's send `Stopped` | Goes on, and names the routes that are stopped |
+| `.websockets(WebSockets::DisabledKeepData)` | The two classes and their data stay; a handshake is answered 503 and a handler's send `Stopped`. What closes a member's connections goes on working | Goes on, and names the routes that are stopped |
 | `.websockets(WebSockets::DeleteData)` | **The two classes are deleted, with everything the rooms of every route stored. This cannot be undone** | Stops before anything is sent: take the routes out, or keep the data |
 | Nothing | No class of Hermet's, and none of the routes' code in the Worker | Stops, names the mode and the routes, and says to write the state |
 
-- **Two classes for the whole site**: `HermetWebSocketRoom` (the rooms) and `HermetWebSocketRegistry` (the record of a member's connections). A route creates no class of its own. The two names are reserved, and the site's code cannot reach their bindings: only Hermet calls a room.
+- **Two classes for the whole site**: `HermetWebSocketRoom` (the rooms) and `HermetWebSocketRegistry` (the record of a member's connections). A route creates no class of its own. The two names are reserved, and the site's code cannot reach their bindings: only Hermet calls a room. The Worker has the two bindings with the routes on and with the routes stopped; which of the two it is, a variable Hermet writes beside them says (`HERMET_WEBSOCKET_STATE`, a name the site cannot give a binding of its own).
 - **The build reads the routes from the built Worker**, without running it: `hermet::websocket_route!` leaves the route's ID there, once for each place in the code that registers a route. One ID at two places stops the build; a constant that nothing registers is no route.
-- **Stopping takes effect where the new code runs**, not at the moment the deploy is answered: the new Gate refuses, and a room that has started on the new code closes the connections it holds. A room that is asleep keeps its connections until something wakes it.
+- **Stopping takes effect where the new code runs**, not at the moment the deploy is answered: the new Gate refuses, and a room that has started on the new code closes the connections it holds. A room that is asleep keeps its connections until something wakes it, and nothing is sent to them in between: a handler's send calls no room from a stopped mode.
+- **The end of a session wakes a stopped room.** A stopped mode keeps Hermet's bindings to the two classes for this: a logout, a login that ends the earlier session, `revoke_user` and `disconnect_member` reach the record of the user's connections, the record tells the rooms, and a room that is told closes the connections the notice covers (4401 or 4403) and then every other connection it holds (1001). So a connection that outlasts a stop is one whose session did not end during it.
 - **A deploy can close the connections of a room in use.** A page connects again, as the Client Island of `examples/rooms` does, and asks the room for what it missed (there, the room answers every new connection with what it kept).
 - **On `hermet dev`** the two classes run in the same local Worker as the site, the handshake and the refusals are the same, and what the rooms store is kept with the other local storage (`.hermet/dev/<mode>/state`; `--fresh` empties it).
-- **A site without a route** has none of this in its Worker, and its handlers answer as before.
+- **A route taken out of the manifest** leaves its rooms where they are for as long as the mode keeps the two classes (`Enabled` or `DisabledKeepData`). A room of it that wakes closes the connections it holds, and the end of a session is still told to the record and the rooms, with no route left in the manifest as well.
+- **A site without a route, in a mode that says nothing of WebSocket routes,** has none of this in its Worker, and its handlers answer as before.
 - **Not in Hermet yet**: messages in bytes (bytes can travel encoded as text), timed work of the site's own in a room, a WebSocket passed on to a class the site writes itself, and a connection out from the Worker to another server.
 
 ### Limiting requests

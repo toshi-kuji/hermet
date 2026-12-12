@@ -1958,13 +1958,24 @@ const K: [u32; 64] = [
 /// binding of that name; a test of `hermet-build` compares the two).
 pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
 
-/// The binding the Gate and the handlers reach the rooms of the WebSocket routes through. `hermet-config` writes it
-/// under the same name for a mode whose routes are on, and for no other; a test of `hermet-build` compares the two.
+/// The binding the Gate, the handlers and the record of a member's connections reach the rooms of the WebSocket
+/// routes through. `hermet-config` writes it under the same name for a mode whose Worker exports the two classes
+/// (the routes on, or stopped with their data kept), and for no other; a test of `hermet-build` compares the two.
+/// That the binding is there does not say that the routes are on: [`WEBSOCKET_STATE_BINDING`] says.
 pub const WEBSOCKET_ROOM_BINDING: &str = "HERMET_WEBSOCKET_ROOM";
 
 /// The binding the Gate, the rooms and the handlers reach the record of a member's WebSocket connections through.
 /// Written by `hermet-config` as the room's is; a test of `hermet-build` compares the two.
 pub const WEBSOCKET_REGISTRY_BINDING: &str = "HERMET_WEBSOCKET_REGISTRY";
+
+/// The text variable that says which state the mode has the WebSocket routes in, in the words of
+/// `hermet_config::WebSockets::as_str`. `hermet-config` writes it beside the two bindings. The routes are on where it
+/// says [`WEBSOCKET_STATE_ENABLED`]; with any other value, or none, the Gate and the rooms pass nothing on, while the
+/// end of a session still reaches the record and the rooms.
+pub const WEBSOCKET_STATE_BINDING: &str = "HERMET_WEBSOCKET_STATE";
+
+/// What [`WEBSOCKET_STATE_BINDING`] says where the routes are on.
+pub const WEBSOCKET_STATE_ENABLED: &str = "enabled";
 
 /// What the names of Hermet's bindings to its two classes for WebSocket routes begin with: the site's code is given
 /// neither.

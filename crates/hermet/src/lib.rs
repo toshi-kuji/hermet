@@ -38,7 +38,7 @@ pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS}
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
 pub use websocket::{
     read_websocket_message, websocket_message_size, websocket_object_name, websocket_object_name_parts, websocket_route_id_ok, __websocket_route_at, __websocket_route_entry, ClosedConnection, Connection,
-    DisconnectError, MessageTooLarge, Room, RoomCall, RoomDeps, RoomNameTooLong, RoomSendError, RoomStorage, WebSocketAt, WebSocketClose, WebSocketRoomObject,
+    DisconnectError, MessageTooLarge, Room, RoomCall, RoomDeps, RoomNameTooLong, RoomSendError, RoomStorage, WebSocketAt, WebSocketClasses, WebSocketClose, WebSocketRoomObject, WEBSOCKET_CLASSES,
     WebSocketRoute, WebSocketSendError, WEBSOCKET_MESSAGE_MAX, WEBSOCKET_ROOM_BINDING, WEBSOCKET_ROOM_NAME_MAX, WEBSOCKET_ROUTES_SECTION, WEBSOCKET_ROUTE_ID_MAX,
 };
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
@@ -87,6 +87,12 @@ pub struct Generated {
     /// (`Page::keep_across_deploys`) is cached under it: a build with another value renders the page again. Empty where
     /// no site was built (a check of the code alone)
     pub html_key: &'static str,
+    /// Set by the build for a mode whose Worker exports Hermet's two classes for WebSocket routes
+    /// (`WebSockets::Enabled`, `WebSockets::DisabledKeepData`): what tells the record of a member's connections that
+    /// a session ended. It does not depend on the manifest registering a route, because the rooms can hold
+    /// connections of a route the manifest no longer has. `None` in every other build, whose Worker carries none of
+    /// that code
+    pub websocket_classes: Option<&'static WebSocketClasses>,
 }
 
 pub use hermet_syntax::ElementScript;

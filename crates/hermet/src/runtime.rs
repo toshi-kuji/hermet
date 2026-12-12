@@ -420,7 +420,8 @@ pub struct SessionCtl {
     /// session's times (see `CookieId`). One value shared by the clones
     cookie: Option<std::rc::Rc<CookieId>>,
     /// What a manifest with a WebSocket route carries: the end of a session is told to the record of the user's
-    /// connections through it. `None` in a site without a route, which has no such connections
+    /// connections through it. `None` where the manifest registers no route and the Worker has neither of Hermet's
+    /// two classes: there are no such connections
     websockets: Option<&'static crate::websocket::WebSocketHooks>,
     current: Option<Session>,
     /// A marker placed by `revoke_user` within this request (user ID, time). Keeps a `start` right after it from being invalidated by that marker
@@ -541,7 +542,8 @@ impl SessionCtl {
     /// Tells the record of the user's WebSocket connections that the cookie's session has ended, and answers the
     /// state of the closing with, while it is pending, the value that goes on with it. The record closes the
     /// session's connections and gives no new permission for it; where a room does not confirm, the record tries
-    /// again by itself. A site without a WebSocket route has no such connection: `Complete`, and nothing is called.
+    /// again by itself. A site without a WebSocket route, in a mode that keeps neither class, has no such connection:
+    /// `Complete`, and nothing is called.
     ///
     /// `only_known`: for an ID KV did not show. The record ends it if a handshake registered it, and writes
     /// nothing otherwise (anyone can send a cookie of the right form).
@@ -611,7 +613,9 @@ impl SessionCtl {
     ///   permitted. Hermet tries again by itself; `retry` is the value for trying from the site as well
     ///   ([`SessionCtl::retry_session_disconnect`]), in the same handler or from a queue's consumer.
     ///
-    /// On a site without a WebSocket route the answer is always `Complete`.
+    /// On a site without a WebSocket route the answer is always `Complete`, unless the mode still keeps Hermet's two
+    /// classes (`Worker::websockets`): a room can hold the connections of a route taken out of the manifest, so
+    /// the record is told there as well.
     pub async fn end_with_disconnect(&self) -> std::result::Result<Ended, Reject> {
         // A session started in this request is ended too (its cookie was not sent yet, and must not become usable)
         let started = self.started.borrow().clone();
@@ -706,7 +710,7 @@ impl SessionCtl {
             // that cannot be told does not stop the revocation of the sessions
             match (hooks.user_revoked)(&self.env, &user.id, None, at).await {
                 crate::members::Told::Done((latest_ms, _)) => at = latest_ms,
-                crate::members::Told::Stopped => {}
+                crate::members::Told::Unbound => console_warn!("session: revoke_user: this Worker has no binding to the record of the user's WebSocket connections; the sessions are revoked, and open connections stay until their expiry"),
                 crate::members::Told::Refused(refused) => console_warn!("session: revoke_user: the record of the user's WebSocket connections refused the operation ({refused}); the sessions are revoked, and open connections stay until their expiry"),
                 crate::members::Told::Unreachable(e) => console_warn!("session: revoke_user: the record of the user's WebSocket connections was not told ({e}); the sessions are revoked, and open connections stay until their expiry"),
             }
@@ -740,9 +744,11 @@ impl SessionCtl {
     /// `None` is given an ID in the answer and can retry a `Pending` with it. A caller that must be able to retry
     /// when the whole answer was lost makes the ID first ([`crate::OperationId::generate`]) and saves it.
     ///
-    /// On a site without a WebSocket route the answer is always `Complete`. In a mode whose routes are stopped
-    /// (`WebSockets::DisabledKeepData`) no record is reached: the sessions are revoked as of now on each call,
-    /// whatever the ID, and the answer is `Pending`.
+    /// On a site without a WebSocket route, in a mode that keeps neither class, the answer is always `Complete`. In a
+    /// mode whose routes are stopped
+    /// (`WebSockets::DisabledKeepData`) the record is reached as where they are on, and the answer means the same.
+    /// Only a Worker that has no binding to the record reaches none (its configuration says nothing of the routes):
+    /// there the sessions are revoked as of now on each call, whatever the ID, and the answer is `Pending`.
     pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
         let operation = match operation {
             Some(operation) => operation.clone(),
@@ -753,7 +759,7 @@ impl SessionCtl {
             None => (at, crate::Closing::Complete),
             Some(hooks) => match (hooks.user_revoked)(&self.env, &user.id, Some(operation.as_str()), at).await {
                 crate::members::Told::Done((latest_ms, closing)) => (latest_ms, closing),
-                crate::members::Told::Stopped => (at, crate::Closing::Pending),
+                crate::members::Told::Unbound => (at, crate::Closing::Pending),
                 crate::members::Told::Refused(refused) => return Err(RevokeError::Operation(refused)),
                 crate::members::Told::Unreachable(e) => {
                     return Err(RevokeError::Failed(Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: the record of the user's WebSocket connections could not be called ({e}); nothing was revoked by this call")))))
@@ -3693,7 +3699,7 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: None }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0) }
     }
 
     /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
@@ -6159,7 +6165,18 @@ async fn purge_own_cache(body: &str) -> Result<Response> {
 mod tests {
     use super::*;
 
-    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "" };
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+
+    /// A build for a mode whose Worker has Hermet's two classes tells the record of a member's connections that a
+    /// session ended, with no route in the manifest as well: a room can hold the connections of a route that was
+    /// taken out. Any other manifest without a route has nothing of that code
+    #[test]
+    fn the_two_classes_tell_the_record_without_a_route() {
+        static WITH_CLASSES: crate::Generated =
+            crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: Some(&crate::WEBSOCKET_CLASSES) };
+        assert!(App::new(&WITH_CLASSES).websocket_hooks.is_some());
+        assert!(App::new(&GENERATED).websocket_hooks.is_none());
+    }
 
     struct LoginDoc;
     impl crate::Islands for LoginDoc {}

@@ -71,8 +71,10 @@ pub(crate) struct RoomNotice {
 
 /// How a call to the record ended.
 pub(crate) enum Told<T, R> {
-    /// This Worker has no binding to the record: its mode has the routes stopped
-    Stopped,
+    /// This Worker has no binding to the record. A mode whose routes are on has it, and so has one whose routes are
+    /// stopped with their data kept: only a Worker whose configuration says nothing of the routes, or deletes their
+    /// data, is without
+    Unbound,
     Done(T),
     Refused(R),
     /// The record could not be called, or did not answer as one
@@ -91,7 +93,7 @@ fn post(url: &str, body: &str) -> Result<Request> {
 
 async fn tell<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask) -> Told<T, R> {
     let Some(records) = namespace(env, WEBSOCKET_REGISTRY_BINDING) else {
-        return Told::Stopped;
+        return Told::Unbound;
     };
     let answer = async {
         let request = post(REGISTRY_ORIGIN, &serde_json::to_string(ask).map_err(failed)?)?;
@@ -138,9 +140,9 @@ pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires
 async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, only_known: bool) -> Closing {
     match tell::<Closing, ()>(env, tag, &Ask::End { session, expires_ms, only_known }).await {
         Told::Done(closing) => closing,
-        // Where the routes are stopped no record is reached: a room that still runs a version of before can hold a
-        // connection, so the closing is not known to be complete
-        Told::Stopped | Told::Refused(()) => Closing::Pending,
+        // A Worker without the binding reaches no record: a room can hold a connection all the same (the classes
+        // stay where a deploy does not delete them), so the closing is not known to be complete
+        Told::Unbound | Told::Refused(()) => Closing::Pending,
         Told::Unreachable(e) => {
             console_warn!("session: the record of the user's WebSocket connections was not told of the session's end ({e}); the closing is pending");
             Closing::Pending
@@ -177,7 +179,7 @@ pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option
         };
         match tell::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms }).await {
             Told::Done(revoked) => Told::Done((revoked.latest_ms, revoked.closing)),
-            Told::Stopped => Told::Stopped,
+            Told::Unbound => Told::Unbound,
             Told::Refused(refused) => Told::Refused(refused),
             Told::Unreachable(e) => Told::Unreachable(e),
         }
