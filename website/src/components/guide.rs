@@ -3,6 +3,10 @@
 
 use hermet::{Markup, Url};
 
+/// The guide header searches the same chapter links as the contents.
+pub struct Search;
+hermet::template!(Search, "components/guide/search.html");
+
 /// One group of the contents ("The big picture", …) and its chapters.
 pub struct TocGroup {
     pub name: &'static str,
@@ -26,6 +30,19 @@ pub struct PagerLink {
     pub title: &'static str,
 }
 hermet::template!(PagerLink, "components/guide/pager_link.html");
+
+/// The right-hand list of headings on longer chapters.
+pub struct Outline {
+    pub links: Markup,
+}
+hermet::template!(Outline, "components/guide/outline.html");
+
+pub struct OutlineLink {
+    pub level: &'static str,
+    pub href: Url,
+    pub title: String,
+}
+hermet::template!(OutlineLink, "components/guide/outline_link.html");
 
 // The chapters, in the order of `pages::guide::CHAPTERS`
 pub struct About;

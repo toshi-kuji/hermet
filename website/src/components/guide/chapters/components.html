@@ -235,27 +235,27 @@
 </thead>
 <tbody>
 <tr>
-<td>The HTML has a field that the type does not have (<code>&#123;labl}</code>)</td>
+<td data-label="Mistake">The HTML has a field that the type does not have (<code>&#123;labl}</code>)</td>
 <td data-label="Found by">The compiler</td>
 <td data-label="Message"><code>error[E0609]: no field `labl` on type `&amp;Badge`</code>, at the <code>hermet::template!</code> line of the type</td>
 </tr>
 <tr>
-<td>A <code>String</code> where <code>href</code> needs a <code>Url</code></td>
+<td data-label="Mistake">A <code>String</code> where <code>href</code> needs a <code>Url</code></td>
 <td data-label="Found by">The compiler</td>
 <td data-label="Message"><code>error[E0308]: mismatched types</code> with <code>expected `&amp;Url`, found `&amp;String`</code>, at the <code>hermet::template!</code> line of the type</td>
 </tr>
 <tr>
-<td>A <code>&lt;script&gt;</code> in a page's HTML</td>
+<td data-label="Mistake">A <code>&lt;script&gt;</code> in a page's HTML</td>
 <td data-label="Found by"><code>hermet check</code></td>
 <td data-label="Message"><code>error [html.script_outside_client] src/pages/about.html: &lt;script&gt; is not allowed in a file under src/pages/. Put the JS in a file under src/components/ (a custom element), and use that element in the page</code></td>
 </tr>
 <tr>
-<td>Two <code>&lt;script&gt;</code> in one component</td>
+<td data-label="Mistake">Two <code>&lt;script&gt;</code> in one component</td>
 <td data-label="Found by"><code>hermet check</code></td>
 <td data-label="Message"><code>error [html.client_many_scripts] src/components/buy.html: only one &lt;script&gt; is allowed</code></td>
 </tr>
 <tr>
-<td>A CSS rule that does not start with a class of the same file (<code>li { … }</code>)</td>
+<td data-label="Mistake">A CSS rule that does not start with a class of the same file (<code>li { … }</code>)</td>
 <td data-label="Found by"><code>hermet check</code></td>
 <td data-label="Message"><code>error [css.invalid] src: pages/product_list/row.html:8: selector &quot;li&quot;: no local class (component CSS must start from a class of the same file; put site-wide rules in global.css)</code></td>
 </tr>

@@ -71,7 +71,7 @@ pub struct Index {
 hermet::template!(Index, "pages/guide/index.html");
 
 pub async fn index(_params: RouteParams) -> Result<Option<Index>> {
-    Ok(Some(Index { font_preload: FontPreload::markup(), header: SiteHeader::markup(), start: url(&CHAPTERS[0]), toc: toc(None) }))
+    Ok(Some(Index { font_preload: FontPreload::markup(), header: SiteHeader::with_search(Markup::of(&guide::Search)), start: url(&CHAPTERS[0]), toc: toc(None) }))
 }
 
 /// `/guide/{chapter}`: one chapter, with the contents beside it.
@@ -84,6 +84,7 @@ pub struct ChapterPage {
     description: String,
     toc: Markup,
     body: Markup,
+    outline: Markup,
     previous: Markup,
     next: Markup,
 }
@@ -103,14 +104,34 @@ pub async fn chapter(params: RouteParams) -> Result<Option<ChapterPage>> {
         Some(c) => Markup::of(&PagerLink { href: url(c), to, label, title: c.nav }),
         None => Markup::empty(),
     };
+    let body = (here.body)();
+    // Static generation runs natively. Keep the chapter parser out of the Worker.
+    #[cfg(not(target_arch = "wasm32"))]
+    let outline = {
+        use hermet::Template;
+        let headings = crate::llms::headings(&body.to_html()).expect("valid guide chapter");
+        if headings.len() < 4 {
+            Markup::empty()
+        } else {
+            let links = Markup::each(headings.into_iter().map(|(level, id, title)| guide::OutlineLink {
+                level,
+                href: Url::fragment(&id).expect("each heading in a long chapter needs an id"),
+                title,
+            }));
+            Markup::of(&guide::Outline { links })
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let outline = Markup::empty();
     Ok(Some(ChapterPage {
         font_preload: FontPreload::markup(),
-        header: SiteHeader::markup(),
+        header: SiteHeader::with_search(Markup::of(&guide::Search)),
         title: here.title,
         slug: here.slug,
         description: here.summary.replace('`', ""),
         toc: toc(Some(here.slug)),
-        body: (here.body)(),
+        body,
+        outline,
         previous: pager("previous", "Previous", at.checked_sub(1).map(|i| &CHAPTERS[i])),
         next: pager("next", "Next", CHAPTERS.get(at + 1)),
     }))
@@ -142,6 +163,22 @@ pub fn llms_full() -> std::result::Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chapter_navigation_has_targets_and_mobile_table_labels() {
+        use hermet::Template;
+        for chapter in &CHAPTERS {
+            let html = (chapter.body)().to_html();
+            let headings = crate::llms::headings(&html).unwrap();
+            if headings.len() >= 4 {
+                for (_, id, title) in headings {
+                    assert!(!id.is_empty() && Url::fragment(&id).is_some(), "{}: {title}", chapter.slug);
+                    assert_eq!(html.matches(&format!(" id=\"{id}\"")).count(), 1, "{}: {title}", chapter.slug);
+                }
+            }
+            assert_eq!(html.matches("<td").count(), html.matches("<td data-label=\"").count(), "{}", chapter.slug);
+        }
+    }
 
     /// Nothing of a chapter is lost on the way to llms-full.txt: every chapter is there once, and it has as many code
     /// samples and tables as the chapters' HTML.

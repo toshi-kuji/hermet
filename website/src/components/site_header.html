@@ -7,11 +7,14 @@
     <img class="logo logo-light" src="{logo_light}" width="479" height="136" alt="Hermet">
     <span class="tagline">SSR. Islands. Rust.</span>
   </a>
-  <nav class="nav" aria-label="Site">
+  <div class="tools">
+    {search}
     {theme_toggle}
+  </div>
+  <nav class="nav" aria-label="Site">
     <a class="nav-link" href="/guide">Guide</a>
     <a class="nav-link" href="/faq">Q&amp;A</a>
-    <a class="nav-link wide" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
+    <a class="nav-link" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
     <a class="nav-link" href="https://github.com/toshi-kuji/hermet">GitHub <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
   </nav>
 </div>
@@ -19,31 +22,25 @@
 <style>
 .top-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); padding-block: var(--space-24); }
 .brand { display: grid; gap: var(--space-4); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
-.brand:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.brand:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 .logo { height: 40px; width: auto; margin-left: -4px; }
 .logo-dark { display: var(--logo-dark); }
 .logo-light { display: var(--logo-light); }
-.tagline { font: 600 11px/1.4 var(--font-sans); letter-spacing: .22em; text-transform: uppercase; }
+.tagline { font: var(--text-tagline); letter-spacing: .22em; text-transform: uppercase; }
+.tools { display: flex; align-items: center; margin-left: auto; }
 .nav { display: flex; align-items: center; gap: var(--space-8); }
-.nav-link { display: inline-flex; align-items: center; gap: var(--space-4); height: var(--control-height); padding: 0 var(--space-16); color: var(--text); font-weight: 500; text-decoration: none; border-radius: var(--radius-control); }
+.nav-link { display: inline-flex; align-items: center; gap: var(--space-4); height: var(--control-default); padding: 0 var(--space-16); color: var(--text); font: var(--text-nav-current); text-decoration: none; border-radius: var(--radius-control); }
 .nav-link:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
-.nav-link:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
+.nav-link:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 .out { width: 14px; height: 14px; }
 @media (max-width: 720px) {
   .nav-link { padding: 0 var(--space-8); }
 }
-/* A phone: the row keeps the logo, the switch, Guide, Q&A and GitHub, so the tagline stays on one line */
-@media (max-width: 480px) {
-  .top-row { gap: var(--space-8); }
-  .tagline { white-space: nowrap; }
-  .nav { gap: 0; }
+/* Keep a full row of links below the wordmark on phones. */
+@media (max-width: 560px) {
+  .top-row { flex-wrap: wrap; gap: var(--space-8); padding-block: var(--space-16) var(--space-8); }
+  .nav { width: 100%; justify-content: space-between; gap: 0; }
   .nav-link { padding: 0 var(--space-4); }
-  .wide { display: none; }
-  .out { display: none; }
-}
-/* A narrow phone (360px): a smaller logo, so the four controls still fit; the tagline may take two lines */
-@media (max-width: 380px) {
-  .logo { height: 32px; }
-  .tagline { white-space: normal; }
+  .logo { height: 36px; }
 }
 </style>

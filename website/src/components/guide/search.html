@@ -1,0 +1,82 @@
+<x-guide-search hidden>
+  <button class="open" type="button" aria-label="Search the guide" aria-haspopup="dialog">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="M13 13l5 5"/></svg>
+  </button>
+  <dialog class="hm-search" aria-label="Search the guide">
+    <div class="hm-search__field" role="search">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="M13 13l5 5"/></svg>
+      <input class="hm-search__input" type="search" placeholder="Search the guide" aria-label="Search the guide" autocomplete="off">
+      <button class="hm-search__close" type="button">Esc</button>
+    </div>
+    <ul class="hm-search__results" hidden></ul>
+    <p class="hm-search__empty" role="status" hidden></p>
+  </dialog>
+</x-guide-search>
+<style>
+.open { display: grid; place-items: center; width: var(--control-default); height: var(--control-default); border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text); cursor: pointer; }
+.open svg { width: var(--space-20); height: var(--space-20); }
+.open:hover { background: var(--surface); }
+.open:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
+</style>
+<script type="module" for="x-guide-search">
+customElements.define("x-guide-search", class extends HTMLElement {
+  connectedCallback() {
+    if (this.dataset.ready) return;
+    this.dataset.ready = "1";
+    const dialog = this.querySelector("dialog"), input = this.querySelector("input");
+    const list = this.querySelector("ul"), empty = this.querySelector("p");
+    const chapters = [...document.querySelectorAll(".hm-nav-item")];
+    const filter = () => {
+      const query = input.value.trim().toLowerCase();
+      const matches = query ? chapters.filter(a => a.textContent.toLowerCase().includes(query)).slice(0, 8) : [];
+      list.replaceChildren();
+      list.hidden = !matches.length;
+      empty.hidden = !query || matches.length > 0;
+      empty.textContent = empty.hidden ? "" : 'No pages match "' + input.value.trim() + '".';
+      for (const chapter of matches) {
+        const li = document.createElement("li"), link = document.createElement("a");
+        link.href = chapter.href;
+        link.className = "hm-search__result";
+        const group = document.createElement("span"), title = document.createElement("span");
+        group.className = "hm-search__where";
+        group.textContent = chapter.closest("section").querySelector("h2").textContent;
+        title.className = "hm-search__title";
+        title.textContent = chapter.textContent;
+        link.append(group, title);
+        li.append(link);
+        list.append(li);
+      }
+    };
+    // Keep the current chapter in sight inside the independently scrolling sidebar.
+    const current = chapters.find(link => link.getAttribute("aria-current") === "page");
+    if (current) {
+      const toc = current.closest("nav");
+      if (toc.scrollHeight > toc.clientHeight) {
+        toc.scrollTop = current.getBoundingClientRect().top - toc.getBoundingClientRect().top - toc.clientHeight / 2;
+      }
+    }
+    this.hidden = false;
+    this.querySelector("button").addEventListener("click", () => {
+      input.value = "";
+      filter();
+      dialog.showModal();
+      input.focus();
+    });
+    dialog.querySelector("button").addEventListener("click", () => dialog.close());
+    input.addEventListener("input", filter);
+    dialog.addEventListener("keydown", event => {
+      // Close on the first Escape, even when the search field would clear itself.
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dialog.close();
+        return;
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      const items = [input, ...list.querySelectorAll("a")];
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
+    });
+  }
+});
+</script>

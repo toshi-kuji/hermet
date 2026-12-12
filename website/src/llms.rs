@@ -91,6 +91,23 @@ pub fn markdown(html: &str, path: &str) -> Result<String, String> {
     Ok(blocks(&nodes, path)?.join("\n\n"))
 }
 
+/// Reuse the chapter parser for the static page outline. Keep inline code as plain text.
+pub fn headings(html: &str) -> Result<Vec<(&'static str, String, String)>, String> {
+    let mut headings = Vec::new();
+    for node in parse(html)? {
+        let Node::Element { tag, attrs, children } = node else { continue };
+        let level = match tag.as_str() {
+            "h2" => "2",
+            "h3" => "3",
+            _ => continue,
+        };
+        let mut title = String::new();
+        plain(&children, &mut title)?;
+        headings.push((level, attr(&attrs, "id").unwrap_or_default().to_owned(), title));
+    }
+    Ok(headings)
+}
+
 enum Node {
     Text(String),
     Element { tag: String, attrs: Vec<(String, String)>, children: Vec<Node> },

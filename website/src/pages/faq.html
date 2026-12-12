@@ -264,19 +264,19 @@
 </html>
 <style>
 .page { padding-top: var(--space-48); padding-bottom: var(--space-96); border-top: 1px solid var(--divider); }
-.intro { color: var(--muted); font-size: 18px; }
+.intro { color: var(--muted); font: var(--text-lede); }
 /* The list of questions: two columns where there is room, and a group never breaks across them */
-.questions { max-width: 60em; margin: var(--space-32) 0 var(--space-48); padding: var(--space-24); border: 1px solid var(--divider); border-radius: 12px; background: var(--surface); columns: 2 22em; column-gap: var(--space-48); }
-.questions .q-group { margin: 0 0 var(--space-8); font: 600 13px/1.4 var(--font-sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); break-after: avoid; }
+.questions { max-width: 60em; margin: var(--space-32) 0 var(--space-48); padding: var(--space-24); border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--surface); columns: 2 22em; column-gap: var(--space-48); }
+.questions .q-group { margin: 0 0 var(--space-8); font: var(--text-tagline); letter-spacing: .22em; text-transform: uppercase; color: var(--muted); break-after: avoid; }
 .questions .q-list { max-width: none; margin: 0 0 var(--space-24); padding-left: 1.2em; break-inside: avoid; }
 .questions .q-list:last-child { margin-bottom: 0; }
 .answers .a-group { margin: var(--space-64) 0 0; padding-bottom: var(--space-8); border-bottom: 1px solid var(--divider); }
 .qa { scroll-margin-top: var(--space-16); }
-.answers .qa h3 { margin-top: var(--space-32); font-size: 19px; }
+.answers .qa h3 { margin-top: var(--space-32); font: var(--text-subhead); }
 .qa .anchor { color: var(--text); text-decoration: none; }
 .qa .anchor:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
-.more { color: var(--muted); font-size: 14px; }
-.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font-size: 13px; }
+.more { color: var(--muted); font: var(--text-nav); }
+.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font: var(--text-nav); }
 @media (max-width: 640px) {
   .page { padding-top: var(--space-32); padding-bottom: var(--space-64); }
   .questions { padding: var(--space-16); }

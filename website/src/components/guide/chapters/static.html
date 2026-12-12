@@ -1,5 +1,5 @@
 <!-- Getting started: Static files and static generation (/guide/static). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>Images, fonts, and HTML that you made as files in advance can be served from Cloudflare Static Assets. Requests for these files are answered without going through the Worker.</p><h2>Images and fonts (static/)</h2><x-code class="doc-code" data-file><span class="doc-file">Site folder</span><pre class="highlight" data-lang="text"><code class="language-text">static/
+<p>Images, fonts, and HTML that you made as files in advance can be served from Cloudflare Static Assets. Requests for these files are answered without going through the Worker.</p><h2 id="images-and-fonts-static">Images and fonts (static/)</h2><x-code class="doc-code" data-file><span class="doc-file">Site folder</span><pre class="highlight" data-lang="text"><code class="language-text">static/
   fonts/serif-0.woff2
   img/logo.png</code></pre></x-code><ul>
 <li>Put <strong>only files that anyone may see</strong> here. They are served without going through the Gate, so do not put members-only images here.</li>
@@ -9,7 +9,7 @@
 <li>An image can be used in CSS the same way, in a component, a page or <code>global.css</code>: <code>background: url("img/pattern.png")</code>. The build checks that the file is there and writes its served path. See <a href="/guide/styles#more">Styles (CSS)</a>.</li>
 <li>Hermet adds the public directory to the configuration by itself. After you create or remove the <code>static/</code> or <code>public/</code> folder itself, build with <code>hermet build</code>, <code>hermet dev</code> or <code>hermet deploy</code>. If you use <code>cargo build</code> or a similar command directly, the build may not notice a new folder until the next change to the sources.</li>
 <li>Files that you want at a fixed URL, such as <code>/favicon.ico</code> or <code>/robots.txt</code>, go in <code>public/</code> (files in <code>static/</code> get a hash in their names, so their URLs change).</li>
-</ul><h3>Files at a fixed URL (<code>public/</code>)</h3><x-code class="doc-code"><pre><code>public/
+</ul><h3 id="files-at-a-fixed-url-public">Files at a fixed URL (<code>public/</code>)</h3><x-code class="doc-code"><pre><code>public/
   favicon.ico                  → /favicon.ico
   robots.txt                   → /robots.txt
   .well-known/security.txt     → /.well-known/security.txt</code></pre></x-code><ul>
@@ -18,7 +18,7 @@
 <li>The names have no hash, so the browser asks again each time. Put an image that only your own pages reference in <code>static/</code>.</li>
 <li>If you register a page at the same URL as a file in <code>public/</code>, the Worker stops at startup.</li>
 <li>The example is <code>examples/min-form</code>.</li>
-</ul><p>For audio and video, form submissions to other sites, and similar cases, declare them in <code>Cargo.toml</code>, under <code>[package.metadata.hermet]</code>, and they are added to the CSP (for example <code>media = ["self"]</code>). Without the declaration, the browser blocks them. In <code>public/</code>, images and a Web App Manifest (<code>.webmanifest</code>) need no declaration: Hermet adds them to the CSP.</p><h2>When and where HTML is rendered</h2><p>For a page that shows the latest data in D1, the Worker renders the HTML on request and uses the cache as the route specifies. For a page whose content is fixed when you deploy, such as a written article, the build can make the HTML file. This is called <strong>static generation (prerendering)</strong>.</p><div class="doc-table" role="region" tabindex="0" aria-label="On request vs. at build time rendering"><table>
+</ul><p>For audio and video, form submissions to other sites, and similar cases, declare them in <code>Cargo.toml</code>, under <code>[package.metadata.hermet]</code>, and they are added to the CSP (for example <code>media = ["self"]</code>). Without the declaration, the browser blocks them. In <code>public/</code>, images and a Web App Manifest (<code>.webmanifest</code>) need no declaration: Hermet adds them to the CSP.</p><h2 id="when-and-where-html-is-rendered">When and where HTML is rendered</h2><p>For a page that shows the latest data in D1, the Worker renders the HTML on request and uses the cache as the route specifies. For a page whose content is fixed when you deploy, such as a written article, the build can make the HTML file. This is called <strong>static generation (prerendering)</strong>.</p><div class="doc-table" role="region" tabindex="0" aria-label="On request vs. at build time rendering"><table>
 <thead>
 <tr>
 <th scope="col">Aspect</th>
@@ -28,42 +28,42 @@
 </thead>
 <tbody>
 <tr>
-<td>Typical use</td>
+<td data-label="Aspect">Typical use</td>
 <td data-label="On request (the usual case)">Pages that show database content, pages with per-user parts</td>
 <td data-label="At build time (static generation)">Guides and articles made from text in the repository</td>
 </tr>
 <tr>
-<td>How to write it</td>
+<td data-label="Aspect">How to write it</td>
 <td data-label="On request (the usual case)"><code>.cache(…)</code> or <code>.until_deploy()</code> on the route</td>
 <td data-label="At build time (static generation)"><code>cloudflare.rs</code>: <code>.build(Build::prerender())</code>; <code>Cargo.toml</code>: <code>native</code>; a render program; the route's <code>.prerender()</code> or <code>.prerender_each(paths)</code></td>
 </tr>
 <tr>
-<td>Served by</td>
+<td data-label="Aspect">Served by</td>
 <td data-label="On request (the usual case)">The Worker. Whether the cache is used depends on the route</td>
 <td data-label="At build time (static generation)">Static Assets. It returns the HTML file directly</td>
 </tr>
 <tr>
-<td>Server Islands, members-only pages</td>
+<td data-label="Aspect">Server Islands, members-only pages</td>
 <td data-label="On request (the usual case)">Supported</td>
 <td data-label="At build time (static generation)">Not supported</td>
 </tr>
 <tr>
-<td>Client Islands</td>
+<td data-label="Aspect">Client Islands</td>
 <td data-label="On request (the usual case)">Supported</td>
 <td data-label="At build time (static generation)">Supported</td>
 </tr>
 <tr>
-<td>Node.js and Wrangler</td>
+<td data-label="Aspect">Node.js and Wrangler</td>
 <td data-label="On request (the usual case)">Not needed</td>
 <td data-label="At build time (static generation)">Not needed</td>
 </tr>
 <tr>
-<td>Sample</td>
+<td data-label="Aspect">Sample</td>
 <td data-label="On request (the usual case)"><code>examples/shop</code>, <code>examples/law</code></td>
 <td data-label="At build time (static generation)"><code>examples/guide</code>, <code>examples/prerender-worker</code></td>
 </tr>
 </tbody>
-</table></div><p>If the render program is in a package of its own (<code>examples/guide</code>), that package can have Client Islands and modules in <code>src/modules/</code> too: the render program writes their JavaScript with the pages. Images and fonts in <code>static/</code> are not supported in the render package yet.</p><h2>Render at build time (static generation)</h2><p><code>hermet build</code> first builds the Worker. Then it makes the HTML files with a Rust program that the site provides. The word <strong>native</strong> means that this program runs directly on the build machine. Hermet checks the generated HTML and applies it to the public directory.</p><p>Below is an example setup with the render program inside <code>my-site</code>. You write in the manifest which pages to generate. A site made by <code>hermet new</code> has this setup already (<code>Build::prerender()</code>, the lines in <code>Cargo.toml</code>, <code>src/bin/render.rs</code>, <code>pub mod manifest;</code>): there, skip to the <code>src/manifest.rs</code> example below, which registers the pages to generate. The steps for <code>cloudflare.rs</code> and <code>Cargo.toml</code> before it, and for <code>src/bin/render.rs</code> and <code>src/lib.rs</code> after it, are for a site that does not have the setup. For working examples, see <code>examples/prerender-worker</code> and <code>examples/status</code>.</p><p>Choose static generation in the <code>cloudflare.rs</code> configuration.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre><code>fn default(_: &amp;Ctx) -&gt; Result&lt;Config, ConfigError&gt; {
+</table></div><p>If the render program is in a package of its own (<code>examples/guide</code>), that package can have Client Islands and modules in <code>src/modules/</code> too: the render program writes their JavaScript with the pages. Images and fonts in <code>static/</code> are not supported in the render package yet.</p><h2 id="render-at-build-time-static-generation">Render at build time (static generation)</h2><p><code>hermet build</code> first builds the Worker. Then it makes the HTML files with a Rust program that the site provides. The word <strong>native</strong> means that this program runs directly on the build machine. Hermet checks the generated HTML and applies it to the public directory.</p><p>Below is an example setup with the render program inside <code>my-site</code>. You write in the manifest which pages to generate. A site made by <code>hermet new</code> has this setup already (<code>Build::prerender()</code>, the lines in <code>Cargo.toml</code>, <code>src/bin/render.rs</code>, <code>pub mod manifest;</code>): there, skip to the <code>src/manifest.rs</code> example below, which registers the pages to generate. The steps for <code>cloudflare.rs</code> and <code>Cargo.toml</code> before it, and for <code>src/bin/render.rs</code> and <code>src/lib.rs</code> after it, are for a site that does not have the setup. For working examples, see <code>examples/prerender-worker</code> and <code>examples/status</code>.</p><p>Choose static generation in the <code>cloudflare.rs</code> configuration.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre><code>fn default(_: &amp;Ctx) -&gt; Result&lt;Config, ConfigError&gt; {
     Ok(Config::new()
         .build(Build::prerender())
         .worker(Worker::new("my-site").compatibility_date("2026-11-13")))
@@ -145,7 +145,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 <li>Inside the function, write what exists only on your machine with its path, as <code>hermet::built_html(…)</code> above. A <code>use hermet::built_html;</code> at the top of the file does not compile for the Worker.</li>
 <li>A <code>use</code> or a function that only this <code>load</code> needs is unused in the Worker's build, and the compiler warns. Write it inside the <code>load</code>, or put <code>#[cfg(not(target_arch = "wasm32"))]</code> on it.</li>
 <li>The attribute goes on an <code>async fn</code> without type parameters that says what it returns. In a test, <code>load(params).await</code> works as before.</li>
-</ul><div class="doc-note" data-kind="warn"><b>Do not forget the <code>native</code> line</b><p>If you use <code>Build::prerender()</code>, <code>native</code> is required. Without it, <code>hermet check</code> and <code>hermet build</code> report <code>site.prerender_native_missing</code>. Follow its guidance and write the render program's package name in <code>Cargo.toml</code>.</p></div><h2>Let generated pages open offline (a Service Worker)</h2><p>A site with static generation can let its generated pages open without a network connection. Add <code>.service_worker(ServiceWorker::scope("/"))</code> to the mode's configuration.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="n">Config</span>::<span class="n">new</span><span class="p">().</span><span class="n">build</span><span class="p">(</span><span class="n">Build</span>::<span class="n">prerender</span><span class="p">()).</span><span class="n">service_worker</span><span class="p">(</span><span class="n">ServiceWorker</span>::<span class="n">scope</span><span class="p">(</span><span class="s">&#34;/&#34;</span><span class="p">)).</span><span class="n">worker</span><span class="p">(</span><span class="n">Worker</span>::<span class="n">new</span><span class="p">(</span><span class="s">&#34;my-site&#34;</span><span class="p">).</span><span class="n">compatibility_date</span><span class="p">(</span><span class="s">&#34;2026-11-13&#34;</span><span class="p">))</span>
+</ul><div class="doc-note" data-kind="warn"><b>Do not forget the <code>native</code> line</b><p>If you use <code>Build::prerender()</code>, <code>native</code> is required. Without it, <code>hermet check</code> and <code>hermet build</code> report <code>site.prerender_native_missing</code>. Follow its guidance and write the render program's package name in <code>Cargo.toml</code>.</p></div><h2 id="let-generated-pages-open-offline-a-service-worker">Let generated pages open offline (a Service Worker)</h2><p>A site with static generation can let its generated pages open without a network connection. Add <code>.service_worker(ServiceWorker::scope("/"))</code> to the mode's configuration.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="n">Config</span>::<span class="n">new</span><span class="p">().</span><span class="n">build</span><span class="p">(</span><span class="n">Build</span>::<span class="n">prerender</span><span class="p">()).</span><span class="n">service_worker</span><span class="p">(</span><span class="n">ServiceWorker</span>::<span class="n">scope</span><span class="p">(</span><span class="s">&#34;/&#34;</span><span class="p">)).</span><span class="n">worker</span><span class="p">(</span><span class="n">Worker</span>::<span class="n">new</span><span class="p">(</span><span class="s">&#34;my-site&#34;</span><span class="p">).</span><span class="n">compatibility_date</span><span class="p">(</span><span class="s">&#34;2026-11-13&#34;</span><span class="p">))</span>
 </code></pre></x-code><ul>
 <li>After a visitor's first visit, every generated page under the scope opens offline, including the pages the visitor has not opened: the text, the styles, the fonts, the images and the Client Islands. Forms and API calls still need the network.</li>
 <li>Hermet writes the Service Worker (<code>/sw.js</code>) during static generation and registers it from every page. You do not write one, and you do not change the CSP: Hermet adds what the registration needs.</li>

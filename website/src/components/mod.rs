@@ -16,12 +16,18 @@ pub struct SiteHeader {
     logo_dark: Url,
     logo_light: Url,
     theme_toggle: Markup,
+    search: Markup,
 }
 hermet::template!(SiteHeader, "components/site_header.html");
 
 impl SiteHeader {
     pub fn markup() -> Markup {
+        Self::with_search(Markup::empty())
+    }
+
+    pub fn with_search(search: Markup) -> Markup {
         Markup::of(&SiteHeader {
+            search,
             logo_dark: hermet::static_url!("img/hermet-logo-dark.webp"),
             logo_light: hermet::static_url!("img/hermet-logo-light.webp"),
             theme_toggle: Markup::of(&ThemeToggle),

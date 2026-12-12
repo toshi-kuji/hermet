@@ -167,8 +167,8 @@
 .hero-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 520px); gap: var(--space-48); align-items: start; }
 .hero-copy { display: grid; gap: var(--space-32); justify-items: start; min-width: 0; }
 .hero-lines { display: grid; gap: var(--space-4); }
-.lead { font-size: 20px; line-height: 1.5; }
-.what { font-size: 20px; line-height: 1.5; color: var(--muted); }
+.lead { font: var(--text-lede); }
+.what { font: var(--text-lede); color: var(--muted); }
 .cta { display: flex; flex-wrap: wrap; gap: var(--space-16); padding-top: var(--space-8); }
 .art { margin-top: calc(-1 * var(--space-64)); }
 
@@ -178,14 +178,14 @@
 .alt { background: var(--surface); }
 .split { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: var(--space-64); align-items: center; }
 .split-left { display: grid; gap: var(--space-64); }
-.nolist { display: grid; font: 700 clamp(28px, 3.6vw, 48px)/1.08 var(--font-sans); letter-spacing: -0.035em; }
+.nolist { display: grid; font: var(--text-statement); font-size: var(--fluid-statement); letter-spacing: -0.035em; }
 .quiet { color: var(--muted); }
 
 /* The closing band */
 .shut { scroll-margin-top: env(safe-area-inset-top, 0px); }
 .shut-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-48); justify-items: start; padding-block: var(--space-160); }
-.shut-title { font-size: clamp(48px, 9.4vw, 128px); line-height: .96; letter-spacing: -0.05em; }
-.say { display: grid; gap: var(--space-8); font: 600 clamp(20px, 2.6vw, 32px)/1.25 var(--font-sans); letter-spacing: -0.02em; }
+.shut-title { font: var(--text-display-close); font-size: var(--fluid-display-close); letter-spacing: -0.05em; }
+.say { display: grid; gap: var(--space-8); font: var(--text-section); letter-spacing: -0.02em; }
 
 /* Footer */
 .foot-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-16) var(--space-32); padding-block: var(--space-48) var(--space-64); color: var(--muted); }
@@ -202,6 +202,7 @@
   .band-inner { gap: var(--space-48); padding-block: var(--space-96); }
   .split { gap: var(--space-48); }
   .split-left { gap: var(--space-48); }
+  .say { font: var(--text-subhead); }
   .shut-inner { gap: var(--space-32); padding-block: var(--space-128); }
   .foot-row { padding-block: var(--space-48); }
 }
