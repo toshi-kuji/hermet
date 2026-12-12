@@ -5,7 +5,7 @@ hermet new my-site
 cd my-site
 hermet dev</code></pre>
   <button class="hm-code-block__copy" type="button" aria-label="Copy"><svg class="copy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
-  <span class="sr" data-said aria-live="polite"></span>
+  <span class="sr" data-said role="status" aria-live="polite" aria-atomic="true"></span>
 </x-copy-code>
 <style>
 .start { width: 100%; max-width: 880px; }
@@ -21,17 +21,35 @@ customElements.define("x-copy-code", class extends HTMLElement {
     if (!this.dataset.ready) {
       this.dataset.ready = "1";
       const code = this.querySelector("[data-code]"), said = this.querySelector("[data-said]");
+      let timer, announce;
+      const say = (text) => {
+        clearTimeout(timer);
+        const pending = Boolean(said.textContent || announce);
+        clearTimeout(announce);
+        announce = 0;
+        if (pending) {
+          said.textContent = "";
+          announce = setTimeout(() => { announce = 0; said.textContent = text; }, 100);
+        } else {
+          said.textContent = text;
+        }
+        timer = setTimeout(() => {
+          clearTimeout(announce);
+          announce = 0;
+          said.textContent = "";
+        }, 1500);
+      };
       this.querySelector("button").addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(code.textContent);
-          said.textContent = "Copied";
+          say("Copied");
         } catch {
           const range = document.createRange();
           range.selectNodeContents(code);
           const selection = getSelection();
           selection.removeAllRanges();
           selection.addRange(range);
-          said.textContent = "Selected";
+          say("Selected");
         }
       });
     }
