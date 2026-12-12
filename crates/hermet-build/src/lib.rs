@@ -226,7 +226,7 @@ pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, t
 pub const CHECK_ONLY_ENV: &str = "HERMET_CHECK_ONLY";
 
 /// What `hermet::generated!()` reads when the site's own checks found problems and only its code is checked.
-const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: \"\" }";
+const GENERATED_FOR_CHECK: &str = "::hermet::Generated { head: \"\", csp: \"\", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: \"\", websocket_classes: None }";
 
 /// The build script under [`CHECK_ONLY_ENV`]: writes `hermet_gen.rs` and the constants of the bindings, and nothing else.
 /// The mode being compiled may have no problem itself (the command lists every mode, and the compiler takes one): then
@@ -1168,6 +1168,8 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let mut web_analytics = false;
     // Config::public_origin(…) of the mode being built; none when there is no configuration to read
     let mut public_origin: Option<String> = None;
+    // Whether the mode's Worker exports Hermet's two classes for WebSocket routes (Worker::websockets)
+    let mut websocket_classes = false;
     // Config::service_worker(…) of the mode being built; none when there is no configuration to read
     let mut service_worker: Option<target::ServiceWorker> = None;
     // The font_css value is checked up front regardless of whether global.css exists (2026-11-20, fixed in review. Previously it was checked only when global.css
@@ -1442,6 +1444,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                         problems.extend(found.map(|d| rust_config_diagnostic(in_mode(d, &env))));
                         web_analytics = env.web_analytics;
                         public_origin = env.public_origin.clone();
+                        websocket_classes = env.websockets.is_some_and(hermet_config::WebSockets::exports_classes);
                         service_worker = env.service_worker.clone();
                         *resolved_out = Some(env);
                     }
@@ -1663,9 +1666,11 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         .collect();
     let html_key = html_key(&head, &csp, public_origin.as_deref(), served, template_hashes);
     let code = format!(
-        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?} }}",
+        "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?}, websocket_classes: {} }}",
         page_scripts.join(", "),
-        carried.join(", ")
+        carried.join(", "),
+        // The reference is what puts the code that tells the record into the Worker: written only where the classes are
+        if websocket_classes { "Some(&::hermet::WEBSOCKET_CLASSES)" } else { "None" }
     );
     Ok((code, files))
 }
@@ -2725,6 +2730,10 @@ binding = "HERMET_WORKER_VERSION"
         assert_eq!(hermet_config::WEBSOCKET_OBJECTS[0].0, hermet_syntax::WEBSOCKET_ROOM_BINDING);
         assert_eq!(hermet_config::WEBSOCKET_OBJECTS[1].0, hermet_syntax::WEBSOCKET_REGISTRY_BINDING);
         assert!(hermet_config::WEBSOCKET_OBJECTS.iter().all(|(binding, _)| binding.starts_with(hermet_syntax::WEBSOCKET_BINDING_PREFIX)));
+        // The variable of the routes' state, and the word that says they are on: written by the one, read by the other
+        assert_eq!(hermet_config::WEBSOCKET_STATE_BINDING, hermet_syntax::WEBSOCKET_STATE_BINDING);
+        assert!(hermet_syntax::WEBSOCKET_STATE_BINDING.starts_with(hermet_syntax::WEBSOCKET_BINDING_PREFIX));
+        assert_eq!(hermet_config::WebSockets::Enabled.as_str(), hermet_syntax::WEBSOCKET_STATE_ENABLED);
     }
 
     #[test]

@@ -62,6 +62,17 @@ pub fn marker_ttl_secs() -> u64 {
     SESSION_TTL_MAX_DAYS as u64 * 24 * 3600
 }
 
+/// Until when the end of a session is kept where the session store did not show the session (Unix milliseconds):
+/// the record of the user's WebSocket connections refuses a registration of it until then.
+///
+/// The session's own expiry is not known there. What is known: it was created before now, and no session lasts
+/// longer than the limit of the TTL. So this is now plus the limit, not now plus the configured TTL: a session
+/// created under a longer TTL than the one configured at its logout would otherwise outlast the end, and be given
+/// permission again if a later deploy configured the longer TTL again (the same reasoning as [`marker_ttl_secs`]).
+pub fn unseen_end_until_ms(now_ms: u64) -> u64 {
+    now_ms.saturating_add(marker_ttl_secs() * 1000)
+}
+
 /// Whether a session has expired (plan 7.3, D37).
 ///
 /// It expires at the earlier of the stored expiry (`expires`, Unix seconds, set by the TTL at creation) and "creation time + currently configured TTL".
@@ -135,6 +146,15 @@ pub fn ended_key(id: &str) -> String {
     format!("ended:{id}")
 }
 
+/// The KV key of the marker that says "this session has ended" to a WebSocket room, by the session's name in the
+/// record of the user's connections ([`session_ref`]), which is what a room keeps of a session: a room does not have
+/// the ID. Written before the logout marker on a site whose Worker has Hermet's two WebSocket classes, and kept as
+/// long ([`marker_ttl_secs`]); a room reads it before it sends to a member's connection it has not checked for a
+/// minute.
+pub fn ended_ref_key(session_ref: &str) -> String {
+    format!("ended-ref:{session_ref}")
+}
+
 /// Whether setting keys and values are within the rules (keys are alphanumerics and `- _ : .`, up to 64 characters; up to 2 KB total).
 pub fn session_values_ok(values: &[(String, String)]) -> bool {
     let key_ok = |k: &str| !k.is_empty() && k.len() <= 64 && k.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c));
@@ -183,6 +203,31 @@ mod tests {
     }
 
     use super::*;
+
+    /// The end of a session KV did not show is kept for the limit of a session's TTL, whatever TTL is configured:
+    /// longer than any session created before it can last.
+    #[test]
+    fn how_long_the_end_of_an_unseen_session_is_kept() {
+        let now_ms = 1_800_000_000_000;
+        let until_ms = unseen_end_until_ms(now_ms);
+        assert_eq!(until_ms, now_ms + 400 * 24 * 3600 * 1000);
+        // A session created just before, under the longest TTL there is, has expired by then: at any configured TTL
+        let (created_ms, expires_secs) = (now_ms - 1, (now_ms - 1) / 1000 + SESSION_TTL_MAX_DAYS as u64 * 24 * 3600);
+        for ttl_days in [1, 30, SESSION_TTL_MAX_DAYS as u64] {
+            assert!(session_expired(expires_secs, created_ms, ttl_days * 24 * 3600, until_ms / 1000), "{ttl_days}");
+        }
+        assert_eq!(unseen_end_until_ms(u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn the_marker_a_room_reads() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let name = session_ref(id);
+        assert_eq!(ended_ref_key(&name), format!("ended-ref:{name}"));
+        // The key does not carry the ID, and is no key of the two the Gate reads for the ID
+        assert!(!ended_ref_key(&name).contains(id));
+        assert_ne!(ended_ref_key(&name), ended_key(&name));
+    }
 
     #[test]
     fn broken_revoke_marker_rejects() {

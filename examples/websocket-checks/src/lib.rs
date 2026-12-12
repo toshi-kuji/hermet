@@ -5,7 +5,8 @@
 //! (on, stopped with the data kept, data deleted, nothing said). `tests/modes.py` builds each and looks at what the
 //! build says and what the Worker exports; `tests/rooms.py` connects to the rooms of the first two routes below, on
 //! `hermet dev`; `tests/members.py` signs in and connects to the route for members, and ends the session, revokes the
-//! user and takes the user out of a room while connected.
+//! user and takes the user out of a room while connected; `tests/logout.cjs` opens the logout form's two pages in a
+//! browser.
 //!
 //! `tests/modes.py` also builds the code in three other shapes, chosen by the environment variable `WEBSOCKET_CHECKS`
 //! (`build.rs` turns it into `cfg(checks = "…")`): `no-routes` (the manifest registers no route),
@@ -105,7 +106,8 @@ mod rooms {
             // Who connected, as the Gate read it from the session
             user: connection.user().map(str::to_string),
             member: connection.member().map(|member| member.name().to_string()),
-        })?;
+        })
+        .await?;
         Ok(())
     }
 
@@ -120,33 +122,33 @@ mod rooms {
             "count" => {
                 let count = room.storage().get::<u32>("count").await?.unwrap_or(0) + 1;
                 room.storage().put("count", &count).await?;
-                connection.reply(&Line::Count { count })?;
+                connection.reply(&Line::Count { count }).await?;
             }
             // A message of exactly the largest size, to the room
-            "largest" => room.send_to_room(&Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX) })?,
+            "largest" => room.send_to_room(&Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX) }).await?,
             // One byte over, to the room and to the sender: neither is sent, and the sender is told why
             "over" => {
                 let over = Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX + 1) };
-                let to_room = room.send_to_room(&over).err().map(|e| e.to_string()).unwrap_or_default();
-                let to_sender = connection.reply(&over).err().map(|e| e.to_string()).unwrap_or_default();
-                connection.reply(&Line::Refused { why: format!("{to_room} / {to_sender}") })?;
+                let to_room = room.send_to_room(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
+                let to_sender = connection.reply(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
+                connection.reply(&Line::Refused { why: format!("{to_room} / {to_sender}") }).await?;
             }
             // What Hermet keeps in the room is not under the site's keys
             "keys" => {
                 let keys: Vec<String> = room.storage().list::<serde::de::IgnoredAny>("").await?.into_iter().map(|(key, _)| key).collect();
-                connection.reply(&Line::Refused { why: keys.join(",") })?;
+                connection.reply(&Line::Refused { why: keys.join(",") }).await?;
             }
             // A callback that answers an error: the connection stays open
             "fail" => return Err(worker::Error::RustError("the callback failed on purpose".into())),
             // A long text is answered with its size alone
-            text if text.len() > 1000 => connection.reply(&Line::Count { count: text.len() as u32 })?,
-            _ => room.send_to_room(&Line::Said { from: connection.id().to_string(), text: post.text })?,
+            text if text.len() > 1000 => connection.reply(&Line::Count { count: text.len() as u32 }).await?,
+            _ => room.send_to_room(&Line::Said { from: connection.id().to_string(), text: post.text }).await?,
         }
         Ok(())
     }
 
     pub async fn closed(room: RoomDeps<Line>, connection: ClosedConnection) -> Result<()> {
-        room.send_to_room(&Line::Left { connection: connection.id().to_string(), user: connection.user().map(str::to_string) })?;
+        room.send_to_room(&Line::Left { connection: connection.id().to_string(), user: connection.user().map(str::to_string) }).await?;
         Ok(())
     }
 
@@ -157,18 +159,18 @@ mod rooms {
         }
         // A long text is passed on as its size alone
         if notice.text.len() > 1000 {
-            room.send_to_room(&Line::Count { count: notice.text.len() as u32 })?;
+            room.send_to_room(&Line::Count { count: notice.text.len() as u32 }).await?;
             return Ok(());
         }
         let saved = room.storage().list::<String>("notice:").await?.len();
         room.storage().put(&format!("notice:{saved:06}"), &notice.text).await?;
-        room.send_to_room(&Line::Notice { text: notice.text, saved: saved + 1 })?;
+        room.send_to_room(&Line::Notice { text: notice.text, saved: saved + 1 }).await?;
         Ok(())
     }
 }
 
 mod gate {
-    use hermet::{ApiBody, Closing, Deps, DisconnectError, GetDeps, Json, Member, OperationId, Query, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
+    use hermet::{ApiBody, Closing, Deps, FormData, GetDeps, Json, LocalUrl, Member, OperationId, Query, Redirect, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
     use serde::{Deserialize, Serialize};
 
     use crate::routes::{self, Notice};
@@ -218,6 +220,7 @@ mod gate {
             Closing::Complete => "complete",
             Closing::Pending => "pending",
             Closing::ExpiredUnconfirmed => "expired unconfirmed",
+            Closing::Unrecorded => "unrecorded",
         })
     }
 
@@ -225,16 +228,55 @@ mod gate {
     pub struct Logout {
         /// With the call that answers the state of the closing; without, the call of before
         with: bool,
+        /// A marker that fails to be written in this request (`hermet`'s feature `test-faults`): `ended-ref`, the
+        /// one a room reads, or `ended`, the logout marker
+        marker_fault: Option<String>,
     }
 
     /// `POST /logout` → ends the session of the request's cookie.
     pub async fn logout(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Logout = body.json()?;
+        if let Some(fault) = &ask.marker_fault {
+            deps.sessions().test_marker_fault(fault);
+        }
         if !ask.with {
             return Ok(Json::new(Closed::default()).set_cookie(deps.sessions().end().await?));
         }
         let ended = deps.sessions().end_with_disconnect().await?;
         Ok(Json::new(Closed { closing: state(ended.closing), retry: ended.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(ended.cookie))
+    }
+
+    /// `POST /logout-form` → the logout as a site's form writes it (the example of the README and the guide). A
+    /// logout that fails was not completed, or could not be confirmed as complete: no cookie is deleted, and the
+    /// browser is sent to a page of the site that says so and has the logout button again (`/logout-failed`).
+    /// Whether the session is still accepted is not known from the error. `marker_fault` as in `Logout`.
+    pub async fn logout_form(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+        if let Some(fault) = form.get("marker_fault") {
+            deps.sessions().test_marker_fault(fault);
+        }
+        match deps.sessions().end().await {
+            // The session has ended: the answer deletes the cookie
+            Ok(cookie) => Ok(Redirect::to(LocalUrl::new("/").ok_or(Reject::BadRequest)?).set_cookie(cookie)),
+            // The logout is not confirmed as complete: no cookie is deleted, and the page says to try again
+            Err(reject) => {
+                worker::console_error!("logout: {reject:?}");
+                Ok(Redirect::to(LocalUrl::new("/logout-failed").ok_or(Reject::BadRequest)?))
+            }
+        }
+    }
+
+    /// `POST /forget` → takes the stored session of the request's cookie out of the session KV and changes nothing
+    /// else (`hermet`'s feature `test-faults`): the next request comes with an ID the session KV does not show.
+    pub async fn forget(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        deps.sessions().test_forget_session().await?;
+        Ok(Json::new("forgotten"))
+    }
+
+    /// `POST /remember` → puts the stored session back that `/forget` took out, whatever happened to its key since:
+    /// what a location shows that has not seen a logout's deletion yet.
+    pub async fn remember(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        deps.sessions().test_remember_session().await?;
+        Ok(Json::new("remembered"))
     }
 
     #[derive(Deserialize)]
@@ -294,7 +336,6 @@ mod gate {
         };
         Ok(Json::new(match deps.room(routes::MEMBERS, &ask.room).disconnect_member(&User { id: ask.user }, &operation).await {
             Ok(closing) => Closed { closing: state(closing), ..Closed::default() },
-            Err(DisconnectError::Stopped) => Closed { error: Some("stopped".to_string()), ..Closed::default() },
             Err(e) => Closed { error: Some(e.to_string()), ..Closed::default() },
         }))
     }
@@ -315,6 +356,39 @@ mod gate {
         let ask: Fault = body.json()?;
         deps.room(routes::MEMBERS, &ask.room).test_fault(&ask.fault).await?;
         Ok(Json::new("set"))
+    }
+
+    #[derive(Deserialize)]
+    pub struct RecordFault {
+        user: String,
+        fault: String,
+    }
+
+    /// `POST /record-fault` → makes the record of a user's connections fail its next calls that tell of a closing
+    /// (`hermet`'s feature `test-faults`): `fail:<n>` or `lose-answer:<n>`.
+    pub async fn record_fault(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        let ask: RecordFault = body.json()?;
+        deps.sessions().test_record_fault(&User { id: ask.user }, &ask.fault).await?;
+        Ok(Json::new("set"))
+    }
+
+    #[derive(Deserialize)]
+    pub struct Lost {
+        room: String,
+    }
+
+    /// `POST /lost` → when a room of the members' route lost each notice under the fault `lose-notices` (Unix
+    /// milliseconds).
+    pub async fn lost(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Vec<u64>>, Reject> {
+        let ask: Lost = body.json()?;
+        Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_lost_notices().await?))
+    }
+
+    /// `POST /checks` → how many keys a room of the members' route read from the session KV in each check of its
+    /// members' sessions, since a fault was last set on it.
+    pub async fn checks(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Vec<usize>>, Reject> {
+        let ask: Lost = body.json()?;
+        Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_checks().await?))
     }
 
     /// `GET /classes` → whether this build has Hermet's two classes in the site's code.
@@ -379,7 +453,7 @@ mod gate {
 }
 
 mod manifest {
-    use hermet::{Api, App, Limit, Room, Sessions};
+    use hermet::{Api, App, Form, Limit, Page, Room, Sessions};
 
     use crate::{bindings::{BRAKE, SESSIONS}, gate, rooms, routes};
 
@@ -390,10 +464,20 @@ mod manifest {
             .api(Api::get("/operation", gate::operation))
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))
+            // The two pages of the logout form: where it sends the browser once the session has ended, and where it
+            // sends it when the logout could not be confirmed (tests/logout.cjs opens them in a browser)
+            .page(Page::at("/", hermet::html!("pages/top.html")).until_deploy())
+            .page(Page::at("/logout-failed", hermet::html!("pages/logout_failed.html")).until_deploy())
+            .form(Form::at("/logout-form", gate::logout_form))
+            .api(Api::post("/forget", gate::forget))
+            .api(Api::post("/remember", gate::remember))
             .api(Api::post("/retry", gate::retry))
             .api(Api::post("/revoke", gate::revoke))
             .api(Api::post("/disconnect", gate::disconnect))
             .api(Api::post("/fault", gate::fault))
+            .api(Api::post("/lost", gate::lost))
+            .api(Api::post("/checks", gate::checks))
+            .api(Api::post("/record-fault", gate::record_fault))
             .api(Api::get("/classes", gate::classes))
             .api(Api::get("/bindings", gate::bindings))
             .api(Api::post("/notify", gate::notify))
@@ -410,7 +494,7 @@ mod manifest {
             )
             // One room for everyone, which answers each text to its sender. It has no callback for handlers
             .websocket(hermet::websocket_route!(routes::TEXT, "/text/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }).message(|_room, connection, text: String| async move {
-                connection.reply(&format!("you said: {text}"))?;
+                connection.reply(&format!("you said: {text}")).await?;
                 Ok(())
             }))
             // For members of one type: the callbacks are the first route's

@@ -15,6 +15,7 @@ mod http;
 mod prerender;
 mod redirect;
 mod registry;
+mod room_check;
 mod route;
 mod session;
 mod value;
@@ -29,7 +30,7 @@ pub use data::{binding_refusal, is_shared, read_only_sql, shared_kv_conflict, sh
 pub use download::{content_disposition, parse_range, range_request, RangeRequest, RANGE_NUMBER_MAX, public_file_browser_cache, range_for_method, renderer_age_secs, single_range, usable_range, PUBLIC_FILE_BROWSER_MAX_AGE, ByteRange, FileKind, Text, TextKind, TEXT_CSP};
 pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, Status};
 pub use http::{names_status_429, allow_header, cookie_value, island_query, origin_allowed, same_origin_request, websocket_origin_allowed, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX, ISLAND_QUERY_VALUE_MAX};
-pub use session::{set_target, SetRefused, ended_key, marker_ttl_secs, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_value, session_expired, session_id_from, session_key, session_ref, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
+pub use session::{set_target, SetRefused, ended_key, ended_ref_key, marker_ttl_secs, unseen_end_until_ms, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_value, session_expired, session_id_from, session_key, session_ref, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
 pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prerender::{render_main, write_prerendered, write_sitemap, write_sitemap_dated, PUBLIC_ORIGIN_ENV};
@@ -38,7 +39,7 @@ pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS}
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
 pub use websocket::{
     read_websocket_message, websocket_message_size, websocket_object_name, websocket_object_name_parts, websocket_route_id_ok, __websocket_route_at, __websocket_route_entry, ClosedConnection, Connection,
-    DisconnectError, MessageTooLarge, Room, RoomCall, RoomDeps, RoomNameTooLong, RoomSendError, RoomStorage, WebSocketAt, WebSocketClose, WebSocketRoomObject,
+    DisconnectError, MessageTooLarge, Room, RoomCall, RoomDeps, RoomNameTooLong, RoomSendError, RoomStorage, WebSocketAt, WebSocketClasses, WebSocketClose, WebSocketRoomObject, WEBSOCKET_CLASSES,
     WebSocketRoute, WebSocketSendError, WEBSOCKET_MESSAGE_MAX, WEBSOCKET_ROOM_BINDING, WEBSOCKET_ROOM_NAME_MAX, WEBSOCKET_ROUTES_SECTION, WEBSOCKET_ROUTE_ID_MAX,
 };
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
@@ -87,6 +88,12 @@ pub struct Generated {
     /// (`Page::keep_across_deploys`) is cached under it: a build with another value renders the page again. Empty where
     /// no site was built (a check of the code alone)
     pub html_key: &'static str,
+    /// Set by the build for a mode whose Worker exports Hermet's two classes for WebSocket routes
+    /// (`WebSockets::Enabled`, `WebSockets::DisabledKeepData`): what tells the record of a member's connections that
+    /// a session ended. It does not depend on the manifest registering a route, because the rooms can hold
+    /// connections of a route the manifest no longer has. `None` in every other build, whose Worker carries none of
+    /// that code
+    pub websocket_classes: Option<&'static WebSocketClasses>,
 }
 
 pub use hermet_syntax::ElementScript;

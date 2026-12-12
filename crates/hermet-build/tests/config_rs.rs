@@ -57,8 +57,9 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
     const SET: &str = "cargo:rustc-cfg=hermet_websocket_classes";
     const DECLARED: &str = "cargo:rustc-check-cfg=cfg(hermet_websocket_classes)";
 
-    // On, and stopped with the data kept: the Worker exports the two classes. Hermet has a binding to each only
-    // where the routes are on: a Worker without them can pass nothing to a room
+    // On, and stopped with the data kept: the Worker exports the two classes, and Hermet has a binding to each in
+    // both (a stopped mode still closes the connections of a session that ends). Which of the two states it is, the
+    // variable beside them says
     for (mode, state) in [("default", WebSockets::Enabled), ("stopped", WebSockets::DisabledKeepData)] {
         let me = through(mode);
         assert_eq!(me.websockets, Some(state), "{mode}");
@@ -75,8 +76,8 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
             r#"{"name":"HERMET_WEBSOCKET_ROOM","type":"durable_object_namespace","class_name":"HermetWebSocketRoom"},"#,
             r#"{"name":"HERMET_WEBSOCKET_REGISTRY","type":"durable_object_namespace","class_name":"HermetWebSocketRegistry"}"#
         ));
-        assert_eq!(bound, state == WebSockets::Enabled, "{mode}: {metadata}");
-        assert_eq!(metadata.contains("durable_object_namespace"), state == WebSockets::Enabled, "{mode}: {metadata}");
+        assert!(bound, "{mode}: {metadata}");
+        assert!(metadata.contains(&format!(r#"{{"name":"HERMET_WEBSOCKET_STATE","type":"plain_text","text":"{}"}}"#, state.as_str())), "{mode}: {metadata}");
         // The two bindings are Hermet's to call: the site's code gets no constant for them
         assert!(!hermet_build::bindings_code(&me).contains("WEBSOCKET"), "{mode}: {}", hermet_build::bindings_code(&me));
         assert_eq!(hermet_build::websocket_classes_cfg(me.websockets), [DECLARED, SET], "{mode}");

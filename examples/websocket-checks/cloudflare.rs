@@ -23,7 +23,8 @@ fn default(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(worker("hermet-websocket-checks").websockets(WebSockets::Enabled)))
 }
 
-/// The routes are stopped and their data stays: the Worker still exports the two classes, and has no binding to them
+/// The routes are stopped and their data stays: the Worker still exports the two classes and keeps its bindings to
+/// them, so that the end of a session still closes the connections a room holds
 fn stopped(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(worker("hermet-websocket-checks-stopped").websockets(WebSockets::DisabledKeepData)))
 }

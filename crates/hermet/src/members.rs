@@ -8,13 +8,13 @@
 use std::{future::Future, pin::Pin, task::Poll, time::Duration};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use worker::{console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State};
+use worker::{console_error, console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State};
 
 pub use hermet_syntax::WEBSOCKET_REGISTRY_BINDING;
 
 pub use crate::registry::{Closing, OperationRefused};
 use crate::{
-    registry::{uuid_v7, uuid_v7_time_ms, Notice, Record, Refused, Registered, RoomRef},
+    registry::{uuid_v7, uuid_v7_time_ms, EndRefused, Notice, Record, Refused, Registered, RoomRef},
     runtime,
     websocket::{namespace, ROOM_ORIGIN},
     WEBSOCKET_ROOM_BINDING,
@@ -29,6 +29,17 @@ const RECORD_KEY: &str = "record";
 /// How long the record waits for a room to answer a notice, before it counts the notice as not confirmed.
 const NOTICE_TIMEOUT_MS: u64 = 10_000;
 
+/// How often a call tells the record of a closing (the end of a session, a revocation, the closing of a user's
+/// connections in a room), the first time included, when the record cannot be called or does not answer as one.
+pub(crate) const TELL_TRIES: u32 = 3;
+
+/// The waits before the second and before the third try.
+const TELL_WAITS_MS: [u64; 2] = [150, 600];
+
+/// No try begins at or after this long since the first began. It bounds the waits between the tries, not a call to
+/// the record itself (see `tell_closing`).
+const TELL_WITHIN_MS: u64 = 3_000;
+
 /// The Close code of a connection whose session has expired or was ended (a logout, a login that ended the earlier
 /// session, `revoke_user`).
 pub const WEBSOCKET_CLOSE_SESSION_ENDED: u16 = 4401;
@@ -37,21 +48,99 @@ pub const WEBSOCKET_CLOSE_SESSION_ENDED: u16 = 4401;
 pub const WEBSOCKET_CLOSE_REMOVED: u16 = 4403;
 
 /// What a call asks of the record.
+///
+/// **The form of these messages is fixed** (and of the answers, of [`RoomNotice`] and of the retry value below):
+/// at a deploy Cloudflare runs the Gate, the record and the rooms of two versions side by side, in both directions,
+/// and for a time Hermet does not decide (an object in use goes on with the code it has until Cloudflare resets it;
+/// one asleep takes the new code when it next wakes). So a version must read what the one before and the one after
+/// it write. From the first release that has them:
+///
+/// - A field is only added, with `#[serde(default)]`, and its default is what the version before meant.
+/// - A field is not renamed or removed, and does not change its meaning. A new meaning is a new field or a new
+///   message.
+/// - A message one side cannot read must not end as a success there: the record answers 400 and changes nothing,
+///   and a Gate treats that as a record that did not answer (`Unrecorded`, with the marker for the rooms).
+///
+/// The test `what_the_gate_the_record_and_the_rooms_say_to_each_other` holds the JSON of each. A change that fails
+/// it is a change of the form: decide what a version of before does with it first.
+///
+/// The end of a session ([`SessionEnd`]) is written under two names for what is one fact. That is from before the
+/// first release, and stays: the rule above holds from it on.
 #[derive(Serialize, Deserialize)]
 enum Ask {
     Register { session: String, created_ms: u64, expires_ms: u64, route: String },
     Use { number: u64, room: RoomRef },
-    /// `only_known`: end the session only if the record has seen it (for a cookie whose session the session store did
-    /// not show: anyone can send one, and a record is not written for each)
-    End { session: String, expires_ms: u64, only_known: bool },
+    End(SessionEnd),
     Revoke { operation: String, at_ms: u64 },
     Disconnect { operation: String, room: RoomRef },
+    /// For Hermet's own tests: makes the record fail its next calls that tell of a closing. `fail:<n>`: the next n
+    /// are answered 500 with nothing done; `lose-answer:<n>`: the next n are carried out and then answered 500
+    #[cfg(feature = "test-faults")]
+    TestFault { fault: String },
 }
 
 #[derive(Serialize, Deserialize)]
 enum Answer<T, R> {
     Done(T),
     Refused(R),
+}
+
+/// The end of a session, as the record is told of it.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "SessionEndForm", into = "SessionEndForm")]
+struct SessionEnd {
+    session: String,
+    /// The last moment at which the session can be used; for a session the store did not show, the latest a
+    /// session can last
+    expires_ms: u64,
+    /// The session store did not show a session for the cookie at the Gate's location. The end is recorded all the
+    /// same, so that a registration that comes after it is refused (the session may exist, shown at another
+    /// location); the record keeps a bounded number of these (`Record::end_unseen_session`), because anyone can
+    /// send such a cookie.
+    unseen: bool,
+}
+
+/// [`SessionEnd`] as JSON. One of the two last fields is there, and which one says what the Gate saw:
+///
+/// - **`only_known: false`**: a session the session store showed. `main` wrote the message this way before
+///   2026-12-12 (no release had it), and its record carries it out: the end of a session, and the closing of its
+///   connections. So a logout of a session the store shows closes the connections whichever of the two versions
+///   the record runs.
+/// - **`unseen: true`**: an ID the session store did not show. A record of before does not read this, and that is
+///   meant: it keeps nothing of such an ID and would answer `Complete`. It answers 400 instead, and the Gate goes
+///   the way of a record that did not answer (`Unrecorded`, with the marker for the rooms).
+///
+/// Read as well: `only_known: true`, which a Gate of before wrote for the same cookies as `unseen: true` (it gives
+/// `expires_ms` as now plus the configured TTL for them, which the record does not rely on; it cannot read the
+/// answer `Refused(Full)` and takes it for a record that did not answer), and `unseen: false`. A message with both
+/// fields, or with neither, is not read.
+#[derive(Serialize, Deserialize)]
+struct SessionEndForm {
+    session: String,
+    expires_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    only_known: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unseen: Option<bool>,
+}
+
+impl From<SessionEnd> for SessionEndForm {
+    fn from(end: SessionEnd) -> Self {
+        let (only_known, unseen) = if end.unseen { (None, Some(true)) } else { (Some(false), None) };
+        SessionEndForm { session: end.session, expires_ms: end.expires_ms, only_known, unseen }
+    }
+}
+
+impl TryFrom<SessionEndForm> for SessionEnd {
+    type Error = &'static str;
+
+    fn try_from(form: SessionEndForm) -> std::result::Result<Self, Self::Error> {
+        let unseen = match (form.only_known, form.unseen) {
+            (Some(unseen), None) | (None, Some(unseen)) => unseen,
+            _ => return Err("the end of a session says one of `only_known` and `unseen`"),
+        };
+        Ok(SessionEnd { session: form.session, expires_ms: form.expires_ms, unseen })
+    }
 }
 
 /// What a revocation answers: the user's latest time of revocation, and the state of the closing.
@@ -71,8 +160,10 @@ pub(crate) struct RoomNotice {
 
 /// How a call to the record ended.
 pub(crate) enum Told<T, R> {
-    /// This Worker has no binding to the record: its mode has the routes stopped
-    Stopped,
+    /// This Worker has no binding to the record. A mode whose routes are on has it, and so has one whose routes are
+    /// stopped with their data kept: only a Worker whose configuration says nothing of the routes, or deletes their
+    /// data, is without
+    Unbound,
     Done(T),
     Refused(R),
     /// The record could not be called, or did not answer as one
@@ -91,7 +182,7 @@ fn post(url: &str, body: &str) -> Result<Request> {
 
 async fn tell<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask) -> Told<T, R> {
     let Some(records) = namespace(env, WEBSOCKET_REGISTRY_BINDING) else {
-        return Told::Stopped;
+        return Told::Unbound;
     };
     let answer = async {
         let request = post(REGISTRY_ORIGIN, &serde_json::to_string(ask).map_err(failed)?)?;
@@ -108,6 +199,56 @@ async fn tell<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, as
     }
 }
 
+/// The wait before the next try, after `tried` tries of which the last has just failed, `elapsed_ms` after the first
+/// began. `None`: no further try. A wait that would end at or after [`TELL_WITHIN_MS`] is not begun.
+fn tell_wait(tried: u32, elapsed_ms: u64) -> Option<u64> {
+    let wait = *TELL_WAITS_MS.get(tried.checked_sub(1)? as usize)?;
+    (tried < TELL_TRIES && elapsed_ms.saturating_add(wait) < TELL_WITHIN_MS).then_some(wait)
+}
+
+/// A closing told to the record: [`tell`], tried again within the call when the record could not be called or did
+/// not answer as one, up to [`TELL_TRIES`] times in all. Every try sends the same request (the same session, the
+/// same operation ID, the same time of revocation), and the record fixes an operation once, at the first request
+/// that reaches it: a later try goes on with what was fixed and covers nothing more. So a try whose answer was lost
+/// and a try that never arrived are answered alike by the next one. `Unreachable` after the last try says that it is
+/// not known whether the record has the operation.
+///
+/// [`TELL_WITHIN_MS`] is about when a try begins: the time is looked at before a wait and again after it (a wait
+/// can end late), and no try begins at or after it. It is not a time limit of one call to the record: Hermet sets
+/// none, and a call ends when the platform answers it or fails it. The whole of this function can therefore take
+/// longer than `TELL_WITHIN_MS`, by the length of the last call.
+async fn tell_closing<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask, what: &str) -> Told<T, R> {
+    let began = runtime::now_ms();
+    let mut tried = 0;
+    loop {
+        let told = tell(env, tag, ask).await;
+        tried += 1;
+        let Told::Unreachable(e) = &told else {
+            return told;
+        };
+        let Some(wait) = tell_wait(tried, runtime::now_ms().saturating_sub(began)) else {
+            return told;
+        };
+        console_warn!("WebSocket record: {what} was not answered ({e}); try {} of {TELL_TRIES} follows", tried + 1);
+        worker::Delay::from(Duration::from_millis(wait)).await;
+        if runtime::now_ms().saturating_sub(began) >= TELL_WITHIN_MS {
+            console_warn!("WebSocket record: {what}: the wait ended {TELL_WITHIN_MS} ms or more after the first try began; no further try");
+            return told;
+        }
+    }
+}
+
+/// For Hermet's own tests: makes the record of a user fail its next calls that tell of a closing (`Ask::TestFault`).
+#[cfg(feature = "test-faults")]
+pub(crate) async fn test_fault(env: &Env, user_id: &str, fault: &str) -> Result<()> {
+    match tell::<(), ()>(env, &crate::user_tag(user_id), &Ask::TestFault { fault: fault.to_string() }).await {
+        Told::Done(()) => Ok(()),
+        Told::Unbound => Err(Error::RustError("this Worker has no binding to the record".into())),
+        Told::Refused(()) => Err(Error::RustError("the record refused the fault".into())),
+        Told::Unreachable(e) => Err(Error::RustError(e)),
+    }
+}
+
 /// The Gate's registration of a handshake, before the site's function runs.
 pub(crate) async fn register(env: &Env, tag: &str, session: &str, created_ms: u64, expires_ms: u64, route: &str) -> Told<Registered, Refused> {
     tell(env, tag, &Ask::Register { session: session.to_string(), created_ms, expires_ms, route: route.to_string() }).await
@@ -120,47 +261,85 @@ pub(crate) async fn use_registration(env: &Env, tag: &str, number: u64, room: Ro
 
 /// The closing of a user's connections in one room (`RoomCall::disconnect_member`).
 pub(crate) async fn disconnect(env: &Env, user_id: &str, operation: &str, room: RoomRef) -> Told<Closing, OperationRefused> {
-    tell(env, &crate::user_tag(user_id), &Ask::Disconnect { operation: operation.to_string(), room }).await
+    tell_closing(env, &crate::user_tag(user_id), &Ask::Disconnect { operation: operation.to_string(), room }, "the closing of a user's connections in a room").await
 }
 
 type Hooked<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// The end of a session, told to the record of its user: the state of the closing of its connections, and the value
 /// that goes on with it. `id` is the session ID; the record is given the name made from it ([`crate::session_ref`]).
-pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, only_known: bool) -> Hooked<'a, (Closing, String)> {
+///
+/// `unseen`: the session store did not show a session for the cookie. `Err`: the record holds as many ends of such
+/// sessions as it keeps, and did not record this one.
+pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
     Box::pin(async move {
         let session = crate::session_ref(id);
-        let value = format!("v1.{tag}.{session}.{expires_ms}");
-        (end(env, tag, session, expires_ms, only_known).await, value)
+        let value = retry_value(tag, &session, expires_ms, unseen);
+        (end(env, tag, session, expires_ms, unseen).await, value)
     })
 }
 
-async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, only_known: bool) -> Closing {
-    match tell::<Closing, ()>(env, tag, &Ask::End { session, expires_ms, only_known }).await {
-        Told::Done(closing) => closing,
-        // Where the routes are stopped no record is reached: a room that still runs a version of before can hold a
-        // connection, so the closing is not known to be complete
-        Told::Stopped | Told::Refused(()) => Closing::Pending,
-        Told::Unreachable(e) => {
-            console_warn!("session: the record of the user's WebSocket connections was not told of the session's end ({e}); the closing is pending");
-            Closing::Pending
-        }
+/// The value that goes on with the closing of an ended session's connections (`SessionDisconnect`): `v1`, the user
+/// tag, the session's name and its expiry, with dots between. A fifth part `u` says that the session store did not
+/// show the session: a retry is then counted as such too. A site can keep the value (in a queue) across a deploy,
+/// so its form is fixed like the messages' ([`Ask`]).
+///
+/// A value without the fifth part is read as one of a session the store showed. That is what it is when this
+/// version wrote it. A Gate of before 2026-12-12 wrote four parts for both kinds, so a value of that time does not
+/// say which it was: it is read, and what it was is not known. One of an ID the store did not show is then carried
+/// out as the end of a session the store showed: the record keeps it until the expiry in the value (that Gate's:
+/// the logout's time plus the configured TTL) and not for as long as a session can last, and does not count it
+/// among the ends of sessions the store did not show.
+fn retry_value(tag: &str, session: &str, expires_ms: u64, unseen: bool) -> String {
+    format!("v1.{tag}.{session}.{expires_ms}{}", if unseen { ".u" } else { "" })
+}
+
+/// The parts of a [`retry_value`]: the user tag, the session's name, its expiry, and whether the session store did
+/// not show the session. `None`: not such a value.
+fn retry_parts(value: &str) -> Option<(&str, &str, u64, bool)> {
+    let mut parts = value.split('.');
+    let (Some("v1"), Some(tag), Some(session), Some(expires_ms), unseen, None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    if !crate::valid_session_id(tag) || !crate::valid_session_id(session) || !matches!(unseen, None | Some("u")) {
+        return None;
     }
+    Some((tag, session, expires_ms.parse().ok()?, unseen.is_some()))
+}
+
+async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: bool) -> std::result::Result<Closing, EndRefused> {
+    Ok(match tell_closing::<Closing, EndRefused>(env, tag, &Ask::End(SessionEnd { session, expires_ms, unseen }), "the end of a session").await {
+        Told::Done(closing) => closing,
+        Told::Refused(refused) => return Err(refused),
+        // A Worker without the binding reaches no record: a room can hold a connection all the same (the classes
+        // stay where a deploy does not delete them). What ends it is then the room's own check, where a version
+        // with the routes runs the room
+        Told::Unbound => {
+            console_error!("session: this Worker has no binding to the record of the user's WebSocket connections, so the end of the session is not recorded: a connection of it stays until its room checks the session store itself, or the session's expiry");
+            Closing::Unrecorded
+        }
+        Told::Unreachable(e) => {
+            console_error!(
+                "session: the record of the user's WebSocket connections did not answer to the end of a session in {TELL_TRIES} tries ({e}). The session is ended. Whether the record has it is not known, and it is not guaranteed that anything tries again: until the site's retry_session_disconnect (with the value of end_with_disconnect) reaches the record, a connection of the session is closed only by its room's own check of the session store, before the room next sends to it"
+            );
+            Closing::Unrecorded
+        }
+    })
 }
 
 /// Goes on with the closing of an ended session's connections, from the value [`session_ended`] gave. `None`: not
 /// such a value.
 pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Option<Closing>> {
     Box::pin(async move {
-        let mut parts = value.split('.');
-        let (Some("v1"), Some(tag), Some(session), Some(expires_ms), None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else {
-            return None;
-        };
-        if !crate::valid_session_id(tag) || !crate::valid_session_id(session) {
-            return None;
-        }
-        let expires_ms: u64 = expires_ms.parse().ok()?;
-        Some(end(env, tag, session.to_string(), expires_ms, false).await)
+        let (tag, session, expires_ms, unseen) = retry_parts(value)?;
+        Some(match end(env, tag, session.to_string(), expires_ms, unseen).await {
+            Ok(closing) => closing,
+            // The record has not got the end and has no room for it now: the answer of before stands
+            Err(EndRefused::Full) => {
+                console_warn!("session: the record of the user's WebSocket connections keeps no further end of a session the session store did not show ({} are kept): the end is still not recorded", crate::registry::UNSEEN_ENDS_MAX);
+                Closing::Unrecorded
+            }
+        })
     })
 }
 
@@ -175,9 +354,9 @@ pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option
                 Err(e) => return Told::Unreachable(e.to_string()),
             },
         };
-        match tell::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms }).await {
+        match tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms }, "a revocation").await {
             Told::Done(revoked) => Told::Done((revoked.latest_ms, revoked.closing)),
-            Told::Stopped => Told::Stopped,
+            Told::Unbound => Told::Unbound,
             Told::Refused(refused) => Told::Refused(refused),
             Told::Unreachable(e) => Told::Unreachable(e),
         }
@@ -266,11 +445,19 @@ async fn all<'a, T>(mut futures: Vec<Hooked<'a, T>>) -> Vec<T> {
 pub struct WebSocketRegistryObject {
     state: State,
     env: Env,
+    /// For Hermet's own tests: the kind of fault and how many more calls it holds for (`Ask::TestFault`)
+    #[cfg(feature = "test-faults")]
+    fault: std::cell::RefCell<(String, u32)>,
 }
 
 impl WebSocketRegistryObject {
     pub fn new(state: State, env: Env) -> Self {
-        WebSocketRegistryObject { state, env }
+        WebSocketRegistryObject {
+            state,
+            env,
+            #[cfg(feature = "test-faults")]
+            fault: Default::default(),
+        }
     }
 
     /// The user tag this record is named with.
@@ -333,15 +520,19 @@ impl WebSocketRegistryObject {
         if notices.is_empty() {
             return Ok(());
         }
+        // How often each was tried when this try begins: a try that fails counts once, also when another carries
+        // the same notice at the same time (a call of the site's and the alarm)
+        let before = self.load().await?;
+        let seen: Vec<u32> = notices.iter().map(|notice| before.attempts(notice.closing).unwrap_or(0)).collect();
         let confirmed = all(notices.iter().map(|notice| Box::pin(self.notify(tag, notice)) as Hooked<'_, bool>).collect()).await;
         let now = runtime::now_ms();
         let variation = runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0);
         let mut record = self.load().await?;
-        for (notice, confirmed) in notices.iter().zip(confirmed) {
+        for ((notice, confirmed), seen) in notices.iter().zip(confirmed).zip(seen) {
             if confirmed {
                 record.confirmed(notice.closing);
             } else {
-                record.not_confirmed(notice.closing, now, variation);
+                record.not_confirmed(notice.closing, seen, now, variation);
             }
         }
         self.save(&mut record, now).await
@@ -357,6 +548,35 @@ impl WebSocketRegistryObject {
         let Ok(ask) = serde_json::from_str::<Ask>(&req.text().await?) else {
             return Response::error("Bad Request", 400);
         };
+        #[cfg(feature = "test-faults")]
+        let lose_answer = {
+            if let Ask::TestFault { fault } = &ask {
+                let (kind, times) = fault.split_once(':').unwrap_or((fault.as_str(), "0"));
+                *self.fault.borrow_mut() = (kind.to_string(), times.parse().unwrap_or(0));
+                return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
+            }
+            let mut fault = self.fault.borrow_mut();
+            if fault.1 > 0 && matches!(ask, Ask::End { .. } | Ask::Revoke { .. } | Ask::Disconnect { .. }) {
+                fault.1 -= 1;
+                if fault.0 == "fail" {
+                    return Response::error("test fault: the record does not answer", 500);
+                }
+                fault.0 == "lose-answer"
+            } else {
+                false
+            }
+        };
+        let answer = self.answer(&tag, ask).await;
+        #[cfg(feature = "test-faults")]
+        if lose_answer {
+            answer?;
+            return Response::error("test fault: the record's answer is lost", 500);
+        }
+        answer
+    }
+
+    /// Carries out one call and answers it.
+    async fn answer(&self, tag: &str, ask: Ask) -> Result<Response> {
         let now = runtime::now_ms();
         let mut record = self.load().await?;
         fn answer<T: Serialize, R: Serialize>(answer: Answer<T, R>) -> Result<Response> {
@@ -379,21 +599,26 @@ impl WebSocketRegistryObject {
                 self.save(&mut record, now).await?;
                 answer(of(used))
             }
-            Ask::End { session, expires_ms, only_known } => {
-                if only_known && !record.knows(&session) {
-                    return answer(Answer::<Closing, ()>::Done(Closing::Complete));
-                }
-                let fixed = record.end_session(now, &session, expires_ms);
+            Ask::End(SessionEnd { session, expires_ms, unseen }) => {
+                let fixed = if unseen {
+                    match record.end_unseen_session(now, &session, expires_ms) {
+                        Ok(fixed) => fixed,
+                        // Nothing was changed, and nothing is written
+                        Err(refused) => return answer(Answer::<Closing, _>::Refused(refused)),
+                    }
+                } else {
+                    record.end_session(now, &session, expires_ms)
+                };
                 // Saved before a room hears of it: an object's write is durable before anything leaves the object
                 self.save(&mut record, now).await?;
-                self.carry(&tag, fixed.notices).await?;
-                answer(Answer::<Closing, ()>::Done(self.load().await?.session_closing(&session).state))
+                self.carry(tag, fixed.notices).await?;
+                answer(Answer::<Closing, EndRefused>::Done(self.load().await?.session_closing(&session).state))
             }
             Ask::Revoke { operation, at_ms } => match record.revoke(now, &operation, at_ms) {
                 Err(refused) => answer(Answer::<RevokedAt, _>::Refused(refused)),
                 Ok(revoked) => {
                     self.save(&mut record, now).await?;
-                    self.carry(&tag, revoked.fixed.notices).await?;
+                    self.carry(tag, revoked.fixed.notices).await?;
                     let closing = self.load().await?.operation_closing(&operation);
                     answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing }))
                 }
@@ -402,10 +627,12 @@ impl WebSocketRegistryObject {
                 Err(refused) => answer(Answer::<Closing, _>::Refused(refused)),
                 Ok(fixed) => {
                     self.save(&mut record, now).await?;
-                    self.carry(&tag, fixed.notices).await?;
+                    self.carry(tag, fixed.notices).await?;
                     answer(Answer::<_, OperationRefused>::Done(self.load().await?.operation_closing(&operation)))
                 }
             },
+            #[cfg(feature = "test-faults")]
+            Ask::TestFault { .. } => Response::error("Bad Request", 400),
         }
     }
 
@@ -427,4 +654,138 @@ impl WebSocketRegistryObject {
 /// A time of an object's alarm (Unix milliseconds).
 pub(crate) fn alarm_at(ms: u64) -> worker::durable::ScheduledTime {
     worker::durable::ScheduledTime::new(worker::js_sys::Date::new(&worker::wasm_bindgen::JsValue::from_f64(ms as f64)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_waits_between_the_tries() {
+        // After the first failed try and after the second; none after the third
+        assert_eq!(tell_wait(1, 10), Some(150));
+        assert_eq!(tell_wait(2, 400), Some(600));
+        assert_eq!(tell_wait(3, 1_200), None);
+        assert_eq!(tell_wait(0, 0), None);
+        // A wait that would end at or after the limit is not begun: a second try that failed 2.9 s after the
+        // first began is the last
+        assert_eq!(tell_wait(2, 2_900), None);
+        assert_eq!(tell_wait(2, TELL_WITHIN_MS - 600), None);
+        assert_eq!(tell_wait(2, TELL_WITHIN_MS - 601), Some(600));
+        assert_eq!(tell_wait(1, TELL_WITHIN_MS - 150), None);
+        assert_eq!(tell_wait(1, TELL_WITHIN_MS), None);
+    }
+
+    /// The form of what the Gate, the record and the rooms say to each other, as JSON. Two versions run side by
+    /// side at a deploy, so this form is fixed (the rule is at `Ask`): a change that fails this test changes what a
+    /// version of before reads or writes.
+    #[test]
+    fn what_the_gate_the_record_and_the_rooms_say_to_each_other() {
+        use crate::registry::{Notice, Reason, Refused, Registered};
+        // Written as the text, and the text read back and written again is the same text
+        fn holds<T: Serialize + DeserializeOwned>(value: &T, text: &str) {
+            assert_eq!(serde_json::to_string(value).unwrap(), text);
+            assert_eq!(serde_json::to_string(&serde_json::from_str::<T>(text).unwrap()).unwrap(), text);
+        }
+        let room = || RoomRef { route: "chat".into(), room: "lobby".into() };
+
+        // The Gate (and a room, for `Use`) to the record
+        holds(&Ask::Register { session: "s".into(), created_ms: 1, expires_ms: 2, route: "chat".into() }, r#"{"Register":{"session":"s","created_ms":1,"expires_ms":2,"route":"chat"}}"#);
+        holds(&Ask::Use { number: 3, room: room() }, r#"{"Use":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
+        // The end of a session: a session the session store showed, and an ID it did not show
+        let end = |unseen| Ask::End(SessionEnd { session: "s".into(), expires_ms: 2, unseen });
+        const SHOWN: &str = r#"{"End":{"session":"s","expires_ms":2,"only_known":false}}"#;
+        const UNSEEN: &str = r#"{"End":{"session":"s","expires_ms":2,"unseen":true}}"#;
+        holds(&end(false), SHOWN);
+        holds(&end(true), UNSEEN);
+        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4 }, r#"{"Revoke":{"operation":"o","at_ms":4}}"#);
+        holds(&Ask::Disconnect { operation: "o".into(), room: room() }, r#"{"Disconnect":{"operation":"o","room":{"route":"chat","room":"lobby"}}}"#);
+
+        // The record's answers
+        holds(&Answer::<Registered, Refused>::Done(Registered { number: 3, deadline_ms: 5 }), r#"{"Done":{"number":3,"deadline_ms":5}}"#);
+        for (refused, text) in [
+            (Refused::SessionEnded, r#"{"Refused":"SessionEnded"}"#),
+            (Refused::SessionExpired, r#"{"Refused":"SessionExpired"}"#),
+            (Refused::Unknown, r#"{"Refused":"Unknown"}"#),
+            (Refused::Used, r#"{"Refused":"Used"}"#),
+            (Refused::Void, r#"{"Refused":"Void"}"#),
+            (Refused::Late, r#"{"Refused":"Late"}"#),
+        ] {
+            holds(&Answer::<Registered, Refused>::Refused(refused), text);
+        }
+        holds(&Answer::<(), Refused>::Done(()), r#"{"Done":null}"#);
+        // The record answers these three states of a closing. `Unrecorded` is the Gate's own answer when the
+        // record gave none, and is not sent
+        for (closing, text) in [(Closing::Complete, r#"{"Done":"Complete"}"#), (Closing::Pending, r#"{"Done":"Pending"}"#), (Closing::ExpiredUnconfirmed, r#"{"Done":"ExpiredUnconfirmed"}"#)] {
+            holds(&Answer::<Closing, EndRefused>::Done(closing), text);
+            holds(&Answer::<Closing, OperationRefused>::Done(closing), text);
+        }
+        holds(&Answer::<Closing, EndRefused>::Refused(EndRefused::Full), r#"{"Refused":"Full"}"#);
+        holds(&Answer::<RevokedAt, OperationRefused>::Done(RevokedAt { latest_ms: 4, closing: Closing::Pending }), r#"{"Done":{"latest_ms":4,"closing":"Pending"}}"#);
+        for (refused, text) in [
+            (OperationRefused::NotAnId, r#"{"Refused":"NotAnId"}"#),
+            (OperationRefused::Ahead, r#"{"Refused":"Ahead"}"#),
+            (OperationRefused::Expired, r#"{"Refused":"Expired"}"#),
+            (OperationRefused::Conflict, r#"{"Refused":"Conflict"}"#),
+        ] {
+            holds(&Answer::<Closing, OperationRefused>::Refused(refused), text);
+            holds(&Answer::<RevokedAt, OperationRefused>::Refused(refused), text);
+        }
+
+        // The record to a room (the room confirms with the status 204)
+        let notice = |sessions, reason| RoomNotice { user: "t".into(), notice: Notice { closing: 6, room: room(), sessions, number: 3, refuse_until_ms: 7, reason } };
+        holds(&notice(Some(vec!["s".to_string()]), Reason::SessionEnded), r#"{"user":"t","notice":{"closing":6,"room":{"route":"chat","room":"lobby"},"sessions":["s"],"number":3,"refuse_until_ms":7,"reason":"SessionEnded"}}"#);
+        holds(&notice(None, Reason::Removed), r#"{"user":"t","notice":{"closing":6,"room":{"route":"chat","room":"lobby"},"sessions":null,"number":3,"refuse_until_ms":7,"reason":"Removed"}}"#);
+
+        // What else is read: `only_known: true`, which a Gate of before 2026-12-12 (`main`, no release) wrote for the
+        // cookies this Gate writes `unseen: true` for, and `unseen: false`
+        for (text, unseen) in [(SHOWN, false), (UNSEEN, true), (r#"{"End":{"session":"s","expires_ms":2,"only_known":true}}"#, true), (r#"{"End":{"session":"s","expires_ms":2,"unseen":false}}"#, false)] {
+            let Ok(Ask::End(SessionEnd { session, expires_ms, unseen: read })) = serde_json::from_str::<Ask>(text) else {
+                panic!("{text} is not read as the end of a session");
+            };
+            assert_eq!((session.as_str(), expires_ms, read), ("s", 2, unseen), "{text}");
+        }
+        // ... and not a message with neither field, or with both
+        assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2}}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"only_known":true}}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":false,"only_known":false}}"#).is_err());
+        // A field this version does not know is passed over: what a later version adds does not stop this one
+        assert!(matches!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"only_known":false,"later":1}}"#), Ok(Ask::End(SessionEnd { unseen: false, .. }))));
+
+        // The record of before 2026-12-12, by the type `main` had for this message. It reads the end of a session
+        // the store showed, and carries it out (`only_known: false`: the end is recorded whether or not the record
+        // has seen the session). It does not read the end of an ID the store did not show and answers 400: it would
+        // keep nothing of it, so the Gate must not take its answer for the end
+        #[derive(Deserialize)]
+        enum AskBefore {
+            End { session: String, expires_ms: u64, only_known: bool },
+        }
+        let AskBefore::End { session, expires_ms, only_known } = serde_json::from_str::<AskBefore>(SHOWN).unwrap();
+        assert_eq!((session.as_str(), expires_ms, only_known), ("s", 2, false));
+        assert!(serde_json::from_str::<AskBefore>(UNSEEN).is_err());
+    }
+
+    /// The value that goes on with a closing: a site can keep it across a deploy.
+    #[test]
+    fn the_retry_value() {
+        const TAG: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+        const SESSION: &str = "BBBBBBBBBBBBBBBBBBBB-_";
+        assert_eq!(retry_value(TAG, SESSION, 1_800_000_000_000, false), "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000");
+        assert_eq!(retry_value(TAG, SESSION, 1_800_000_000_000, true), "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u");
+        // Four parts are read as a session the session store showed. A Gate of before 2026-12-12 wrote four parts
+        // for an ID the store did not show as well: such a value is read the same way, and which it was is not known
+        assert_eq!(retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000"), Some((TAG, SESSION, 1_800_000_000_000, false)));
+        assert_eq!(retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u"), Some((TAG, SESSION, 1_800_000_000_000, true)));
+        for not_one in [
+            "",
+            "v2.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000",
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_",
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.soon",
+            "v1.short.BBBBBBBBBBBBBBBBBBBB-_.1800000000000",
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.x",
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u.u",
+        ] {
+            assert_eq!(retry_parts(not_one), None, "{not_one}");
+        }
+    }
 }

@@ -612,9 +612,10 @@ pub enum WebSockets {
     /// The routes are on. The Worker exports the two classes, and Cloudflare creates them at the first deploy.
     Enabled,
     /// The routes are stopped and what the rooms stored stays: the Worker still exports the two classes, and no new
-    /// connection and no message from a handler reaches a room. The Worker has no binding to the classes in this
-    /// state, so nothing in it can call a room. Back to [`WebSockets::Enabled`], the rooms have their data as they
-    /// left it.
+    /// connection and no message from a handler reaches a room. The Worker keeps its bindings to the two classes, so
+    /// that the end of a session (a logout, a revocation, the closing of a member's connections in a room) still
+    /// reaches the record and the rooms, and closes the connections a room still holds. Back to
+    /// [`WebSockets::Enabled`], the rooms have their data as they left it.
     DisabledKeepData,
     /// The routes are gone: the next deploy **deletes the two classes with every room's data, and that cannot be
     /// undone**. The Worker no longer exports the classes. Once a deploy says the setting can be taken out, it has no
@@ -639,10 +640,11 @@ impl WebSockets {
     pub fn exports_classes(self) -> bool {
         !matches!(self, WebSockets::DeleteData)
     }
-    /// Whether the Worker has the bindings Hermet reaches the two classes through: only where the routes are on.
-    /// The Gate and the rooms of a Worker without them pass nothing on, which is what stops the routes.
+    /// Whether the Worker has the bindings Hermet reaches the two classes through, and the variable that says the
+    /// state ([`WEBSOCKET_STATE_BINDING`]): wherever it exports the classes. The bindings do not say that the routes
+    /// are on; the variable does. A stopped mode keeps the bindings for the closing of connections.
     pub fn binds_classes(self) -> bool {
-        matches!(self, WebSockets::Enabled)
+        self.exports_classes()
     }
 }
 
@@ -1717,6 +1719,9 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     if let Some(name) = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).find(|n| WEBSOCKET_OBJECTS.iter().any(|(binding, _)| binding == n)) {
         return Err(ConfigError::Invalid(format!("the binding name {name} is Hermet's own (it reaches a class the site's WebSocket routes run on). Use another name")));
     }
+    if worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).any(|n| n == WEBSOCKET_STATE_BINDING) {
+        return Err(ConfigError::Invalid(format!("the binding name {WEBSOCKET_STATE_BINDING} is Hermet's own (it says which state the site's WebSocket routes are in). Use another name")));
+    }
     let mut names: Vec<&str> = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).collect();
     names.sort_unstable();
     if let Some(dup) = names.windows(2).find(|w| w[0] == w[1]) {
@@ -2029,8 +2034,12 @@ impl Resolved {
         }
         top.push(("exports", obj(exports)));
         top.push(("version_metadata", obj(vec![("binding", text(WORKER_VERSION_BINDING))])));
-        if !self.worker.vars.is_empty() {
-            let vars = self.worker.vars.iter().map(|(name, var)| (name.clone(), match var { Var::Text(t) => Json::Str(t.clone()), Var::Json(j) => j.clone() })).collect();
+        let mut vars: Vec<_> = self.worker.vars.iter().map(|(name, var)| (name.clone(), match var { Var::Text(t) => Json::Str(t.clone()), Var::Json(j) => j.clone() })).collect();
+        // The state of the WebSocket routes, after the site's own variables: written wherever the two bindings are
+        if let Some(state) = self.worker.websockets.filter(|state| state.binds_classes()) {
+            vars.push((WEBSOCKET_STATE_BINDING.to_string(), Json::Str(state.as_str().to_string())));
+        }
+        if !vars.is_empty() {
             top.push(("vars", Json::Obj(vars)));
         }
         let (mut d1, mut kv, mut r2, mut email, mut ratelimits, mut producers, mut objects) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -2077,7 +2086,8 @@ impl Resolved {
                 Storage::DurableObject(o) => objects.push(obj(vec![("name", text(binding)), ("class_name", text(&o.export_name))])),
             }
         }
-        // The bindings Hermet reaches its two classes through, after the site's own: only where the routes are on
+        // The bindings Hermet reaches its two classes through, after the site's own: where the routes are on, and
+        // where they are stopped with their data kept
         if self.worker.websockets.is_some_and(WebSockets::binds_classes) {
             objects.extend(WEBSOCKET_OBJECTS.iter().map(|(binding, class)| obj(vec![("name", text(binding)), ("class_name", text(class))])));
         }
@@ -2163,6 +2173,11 @@ pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
 /// [`Worker::websockets`] declares them. A site can give neither a class nor a binding of its own one of these names,
 /// and the names stay as they are: a class's objects and their data are kept under the class's name.
 pub const WEBSOCKET_OBJECTS: [(&str, &str); 2] = [("HERMET_WEBSOCKET_ROOM", "HermetWebSocketRoom"), ("HERMET_WEBSOCKET_REGISTRY", "HermetWebSocketRegistry")];
+
+/// The text variable Hermet writes beside the two bindings of [`WEBSOCKET_OBJECTS`]: the state the mode has the
+/// WebSocket routes in, in the words of [`WebSockets::as_str`]. The Gate and the rooms read from it whether the routes
+/// are on. A site can give no binding of its own this name.
+pub const WEBSOCKET_STATE_BINDING: &str = "HERMET_WEBSOCKET_STATE";
 
 /// Whether `class` is one of Hermet's two classes for WebSocket routes ([`WEBSOCKET_OBJECTS`]).
 pub fn is_websocket_class(class: &str) -> bool {
@@ -3130,8 +3145,8 @@ mod tests {
         let w = || Worker::new("w");
         let counter = || exports::durable_object("Counter").storage("sqlite");
         let all = |state: WebSockets| check(w().websockets(state), "2026-11-13").unwrap();
-        // On, and stopped with the data kept: the two classes with SQLite storage beside the Gate and the Renderer.
-        // The two bindings Hermet reaches them through are there only where the routes are on
+        // On, and stopped with the data kept: the two classes with SQLite storage beside the Gate and the Renderer,
+        // and the two bindings Hermet reaches them through in both. The variable says which of the two states it is
         for (state, word) in [(WebSockets::Enabled, "enabled"), (WebSockets::DisabledKeepData, "disabled-keep-data")] {
             let (resolved, json) = (all(state), all(state).wrangler_json());
             assert!(
@@ -3142,8 +3157,8 @@ mod tests {
                 "{json}"
             );
             let bound = json.contains(r#""durable_objects":{"bindings":[{"name":"HERMET_WEBSOCKET_ROOM","class_name":"HermetWebSocketRoom"},{"name":"HERMET_WEBSOCKET_REGISTRY","class_name":"HermetWebSocketRegistry"}]}"#);
-            assert_eq!(bound, state == WebSockets::Enabled, "{json}");
-            assert_eq!(json.contains("HERMET_WEBSOCKET"), state == WebSockets::Enabled, "{json}");
+            assert!(bound, "{json}");
+            assert!(json.contains(&format!(r#""vars":{{"HERMET_WEBSOCKET_STATE":"{word}"}}"#)), "{json}");
             assert_eq!(resolved.websockets(), Some(state));
             assert!(resolved.to_json().ends_with(&format!(",\"websockets\":\"{word}\"}}")), "{}", resolved.to_json());
         }
@@ -3155,10 +3170,11 @@ mod tests {
         // A mode that does not say: nothing of the two classes, and the resolved configuration as before
         let resolved = check(w(), "2026-11-13").unwrap();
         assert!(!resolved.to_json().contains("WebSocket") && !resolved.to_json().contains("websockets") && resolved.websockets().is_none(), "{}", resolved.to_json());
-        // Beside the site's own class and binding: the site's come first. The last call is the mode's state
-        let json = check(w().env(COUNTER, bindings::durable_object().export_name("Counter")).exports([counter()]).websockets(WebSockets::DeleteData).websockets(WebSockets::Enabled), "2026-11-13").unwrap().wrangler_json();
+        // Beside the site's own class, binding and variable: the site's come first. The last call is the mode's state
+        let json = check(w().env(COUNTER, bindings::durable_object().export_name("Counter")).env("GREETING", bindings::text("hi")).exports([counter()]).websockets(WebSockets::DeleteData).websockets(WebSockets::Enabled), "2026-11-13").unwrap().wrangler_json();
         assert!(json.contains(r#""Counter":{"type":"durable-object","storage":"sqlite"},"HermetWebSocketRoom":{"type":"durable-object","storage":"sqlite"},"#), "{json}");
         assert!(json.contains(r#""bindings":[{"name":"COUNTER","class_name":"Counter"},{"name":"HERMET_WEBSOCKET_ROOM","class_name":"HermetWebSocketRoom"},"#), "{json}");
+        assert!(json.contains(r#""vars":{"GREETING":"hi","HERMET_WEBSOCKET_STATE":"enabled"}"#), "{json}");
         // The names are Hermet's, whether or not the mode has WebSocket routes: a class, the new name of a class, the
         // class of a binding, and the name of a binding of any kind
         let cases = [
@@ -3168,6 +3184,7 @@ mod tests {
             (w().websockets(WebSockets::Enabled).env(COUNTER, bindings::durable_object().export_name("HermetWebSocketRoom")), "the binding COUNTER names the class HermetWebSocketRoom, a class of Hermet's (the site's WebSocket routes run on it). Only Hermet calls it: take the binding out"),
             (w().env(DurableObject::binding("HERMET_WEBSOCKET_ROOM"), bindings::durable_object().export_name("Counter")).exports([counter()]), "the binding name HERMET_WEBSOCKET_ROOM is Hermet's own (it reaches a class the site's WebSocket routes run on). Use another name"),
             (w().env("HERMET_WEBSOCKET_REGISTRY", bindings::text("x")), "the binding name HERMET_WEBSOCKET_REGISTRY is Hermet's own"),
+            (w().env("HERMET_WEBSOCKET_STATE", bindings::text("enabled")), "the binding name HERMET_WEBSOCKET_STATE is Hermet's own (it says which state the site's WebSocket routes are in). Use another name"),
         ];
         for (worker, expected) in cases {
             let said = why(check(worker, "2026-11-13"));

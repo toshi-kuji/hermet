@@ -447,6 +447,16 @@ jobs:
           hermet build
           hermet-check-public
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8807 / default sh -c 'python3 tests/local.py && node tests/browser.cjs http://127.0.0.1:8807'
+      # The logout form of the test site examples/websocket-checks, in Chromium (tests/logout.cjs): a logout that
+      # could not be confirmed leaves the browser on the site's page that says so, with the cookie kept, and the
+      # button on that page sends the logout again. With a marker that cannot be written, and with an ID the session
+      # KV does not show at a record that keeps no more such ends (hermet's `test-faults` feature). Nothing reaches
+      # Cloudflare
+      - name: WebSocket routes - a logout that could not be confirmed, as a visitor sees it (tests/logout.cjs)
+        working-directory: examples/websocket-checks
+        run: |
+          hermet build --mode default
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8805 /classes default node tests/logout.cjs http://127.0.0.1:8805
 
   generator:
     name: The static generator, and hermet dev's stand-ins for Cloudflare's services (public files, R2, D1, KV, Rate Limiting)
