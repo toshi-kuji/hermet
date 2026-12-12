@@ -31,8 +31,9 @@ jobs:
         include:
           - { os: ubuntu-latest, browser: firefox }
           # With a profile folder (PROFILE=1), as a browser a person uses has. Without one, in a context that keeps
-          # nothing on disk, WebKit loses every entry of every cache of the site once its pages are closed (also of a
-          # cache the Service Worker never touches): seen on macOS (2026-12-05) and Linux (WebKit 26.6)
+          # nothing on disk, WebKit can lose every entry of every cache of the site (also of a cache the Service Worker
+          # never touches), seen after a failed installation and once its pages are closed: macOS (2026-12-05) and Linux
+          # (WebKit 26.6)
           - { os: ubuntu-latest, browser: webkit, profile: "1" }
           - { os: macos-latest, browser: webkit, profile: "1" }
     runs-on: ${{ matrix.os }}
