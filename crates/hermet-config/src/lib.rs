@@ -603,6 +603,43 @@ pub mod exports {
     }
 }
 
+/// What a mode does with the site's WebSocket routes: the value given to [`Worker::websockets`].
+///
+/// The routes run on two Durable Object classes of Hermet's ([`WEBSOCKET_OBJECTS`]): the rooms, and the record of who
+/// is connected. The site does not declare them in [`Worker::exports`] and binds neither: this setting does both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebSockets {
+    /// The routes are on. The Worker exports the two classes, and Cloudflare creates them at the first deploy.
+    Enabled,
+    /// The routes are stopped and what the rooms stored stays: the Worker still exports the two classes, and no new
+    /// connection and no message from a handler reaches a room. Back to [`WebSockets::Enabled`], the rooms have
+    /// their data as they left it.
+    DisabledKeepData,
+    /// The routes are gone: the next deploy **deletes the two classes with every room's data, and that cannot be
+    /// undone**. The Worker no longer exports the classes. Once a deploy says the setting can be taken out, it has no
+    /// effect any more.
+    DeleteData,
+}
+
+impl WebSockets {
+    /// The setting as the resolved configuration carries it (`"websockets"` in [`Resolved::to_json`]).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WebSockets::Enabled => "enabled",
+            WebSockets::DisabledKeepData => "disabled-keep-data",
+            WebSockets::DeleteData => "delete-data",
+        }
+    }
+    /// The state of a word [`WebSockets::as_str`] wrote. `None` for any other text.
+    pub fn parse(word: &str) -> Option<WebSockets> {
+        [WebSockets::Enabled, WebSockets::DisabledKeepData, WebSockets::DeleteData].into_iter().find(|state| state.as_str() == word)
+    }
+    /// Whether the Worker exports the two classes in this state.
+    pub fn exports_classes(self) -> bool {
+        !matches!(self, WebSockets::DeleteData)
+    }
+}
+
 /// A binding that can be given to [`Worker::env`] under a name of type `N`: a typed constant ([`D1`], [`Kv`], [`R2`],
 /// [`Email`], [`RateLimit`], [`Queue`], [`DurableObject`]) takes its own kind of binding, and a plain name (`"GREETING"`, or a `String`) takes a text, a JSON value or the assets.
 #[diagnostic::on_unimplemented(
@@ -910,6 +947,8 @@ pub struct Worker {
     trigger_misuse: Vec<String>,
     /// The Durable Object classes, and what became of earlier ones (`Worker::exports`)
     classes: Vec<exports::Export>,
+    /// What the mode does with the site's WebSocket routes (`Worker::websockets`); `None` when it does not say
+    websockets: Option<WebSockets>,
     domains: Vec<String>,
     workers_dev: Option<bool>,
     preview_urls: Option<bool>,
@@ -932,6 +971,7 @@ impl Worker {
             detached: Vec::new(),
             trigger_misuse: Vec::new(),
             classes: Vec::new(),
+            websockets: None,
             domains: Vec::new(),
             workers_dev: None,
             preview_urls: None,
@@ -997,6 +1037,20 @@ impl Worker {
     /// may differ per mode.
     pub fn exports(mut self, exports: impl IntoIterator<Item = exports::Export>) -> Self {
         self.classes = exports.into_iter().collect();
+        self
+    }
+    /// What this mode does with the site's WebSocket routes: `.websockets(WebSockets::Enabled)`. A site without
+    /// WebSocket routes leaves it out.
+    ///
+    /// - [`WebSockets::Enabled`]: the routes are on.
+    /// - [`WebSockets::DisabledKeepData`]: the routes are stopped in this mode, and what the rooms stored stays.
+    /// - [`WebSockets::DeleteData`]: the next deploy **deletes every room's data, and that cannot be undone**.
+    ///
+    /// Each mode says its own state: the manifest is the same in every mode, and a mode may stop the routes, or
+    /// delete their data, while another has them on. With `Enabled` or `DisabledKeepData` the Worker exports
+    /// Hermet's two classes, which the site's `lib.rs` writes with `hermet::websocket_classes!()`.
+    pub fn websockets(mut self, state: WebSockets) -> Self {
+        self.websockets = Some(state);
         self
     }
     /// Observability settings, as a JSON object in the shape of Wrangler's `[observability]`. It goes into the Worker upload as is.
@@ -1404,6 +1458,9 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         if name == "default" || name == "Renderer" {
             return Err(ConfigError::Invalid(format!("the class name {name} in Worker::exports is an entry point of Hermet's (the Gate is the default export, and the Renderer is Renderer). Give the class another name")));
         }
+        if is_websocket_class(name) {
+            return Err(ConfigError::Invalid(format!("the class name {name} in Worker::exports is a class of Hermet's (the site's WebSocket routes run on it). Worker::websockets(…) declares it; give a class of the site's another name")));
+        }
         if worker.classes[..i].iter().any(|before| before.class == class.class) {
             return Err(ConfigError::Invalid(format!("the class {name} is declared twice in Worker::exports")));
         }
@@ -1426,6 +1483,9 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         if let Some(to) = &class.renamed_to {
             if to == name {
                 return Err(ConfigError::Invalid(format!("the class {name} is renamed to itself")));
+            }
+            if is_websocket_class(to) {
+                return Err(ConfigError::Invalid(format!("the class {name} is renamed to {to}, a class of Hermet's (the site's WebSocket routes run on it). Give the class another name")));
             }
             // Cloudflare's rule: the new name is in the same list, as a class the Worker exports
             if !worker.classes.iter().any(|c| &c.class == to && c.storage.is_some()) {
@@ -1496,6 +1556,9 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     for (binding, storage) in &worker.storage {
         let Storage::DurableObject(o) = storage else { continue };
         let class = o.export_name.as_str();
+        if is_websocket_class(class) {
+            return Err(ConfigError::Invalid(format!("the binding {binding} names the class {class}, a class of Hermet's (the site's WebSocket routes run on it). Only Hermet calls it: take the binding out")));
+        }
         match worker.classes.iter().find(|c| c.class == class) {
             Some(c) if c.storage.is_some() => {}
             Some(c) if c.deleted => {
@@ -1644,6 +1707,9 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     // Binding names: vars, storage, and the assets binding share one namespace in the Worker, with the one Hermet adds
     if worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).any(|n| n == WORKER_VERSION_BINDING) {
         return Err(ConfigError::Invalid(format!("the binding name {WORKER_VERSION_BINDING} is Hermet's own (the Worker reads its version from it). Use another name")));
+    }
+    if let Some(name) = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).find(|n| WEBSOCKET_OBJECTS.iter().any(|(binding, _)| binding == n)) {
+        return Err(ConfigError::Invalid(format!("the binding name {name} is Hermet's own (it reaches a class the site's WebSocket routes run on). Use another name")));
     }
     let mut names: Vec<&str> = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).collect();
     names.sort_unstable();
@@ -1877,6 +1943,12 @@ impl Resolved {
         self.config.service_worker.as_ref()
     }
 
+    /// What the mode does with the site's WebSocket routes, as written in [`Worker::websockets`]. `None` when the
+    /// mode does not say.
+    pub fn websockets(&self) -> Option<WebSockets> {
+        self.worker.websockets
+    }
+
     /// `workers.dev` is on unless the site turns it off or the Worker has a custom domain (Wrangler's rule: on when
     /// there are no routes, and a custom domain is a route).
     pub fn workers_dev(&self) -> bool {
@@ -1941,6 +2013,14 @@ impl Resolved {
             }
             exports.push((class.class.as_str(), obj(entry)));
         }
+        // Hermet's two classes for the site's WebSocket routes, as the mode's state has them: exported with SQLite
+        // storage, or deleted. A mode that does not say has neither entry
+        if let Some(state) = self.worker.websockets {
+            for (_, class) in WEBSOCKET_OBJECTS {
+                let entry = if state.exports_classes() { ("storage", text("sqlite")) } else { ("state", text("deleted")) };
+                exports.push((class, obj(vec![("type", text("durable-object")), entry])));
+            }
+        }
         top.push(("exports", obj(exports)));
         top.push(("version_metadata", obj(vec![("binding", text(WORKER_VERSION_BINDING))])));
         if !self.worker.vars.is_empty() {
@@ -1990,6 +2070,10 @@ impl Resolved {
                 // Wrangler's `[[durable_objects.bindings]]`
                 Storage::DurableObject(o) => objects.push(obj(vec![("name", text(binding)), ("class_name", text(&o.export_name))])),
             }
+        }
+        // The bindings Hermet reaches its two classes through, after the site's own
+        if self.worker.websockets.is_some_and(WebSockets::exports_classes) {
+            objects.extend(WEBSOCKET_OBJECTS.iter().map(|(binding, class)| obj(vec![("name", text(binding)), ("class_name", text(class))])));
         }
         if !objects.is_empty() {
             top.push(("durable_objects", obj(vec![("bindings", Json::Arr(objects))])));
@@ -2056,7 +2140,9 @@ impl Resolved {
             Some(Some(scope)) => format!(",\"service_worker\":{{\"scope\":{}}}", json_string(scope)),
             Some(None) => ",\"service_worker\":{\"removed\":true}".to_string(),
         };
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        // "websockets" likewise: the state the mode wrote, in the words of `WebSockets::as_str`
+        let websockets = self.worker.websockets.map(|state| format!(",\"websockets\":{}", json_string(state.as_str()))).unwrap_or_default();
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}{websockets}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -2065,6 +2151,17 @@ impl Resolved {
 /// deploy starts from an empty cache for everything except the pages that chose to be kept across deploys. A site
 /// cannot give a binding of its own this name.
 pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
+
+/// Hermet's two Durable Object classes for the site's WebSocket routes, each with the binding Hermet reaches it
+/// through: the rooms (one object per room of a route), and the record of who is connected (one object per member).
+/// [`Worker::websockets`] declares them. A site can give neither a class nor a binding of its own one of these names,
+/// and the names stay as they are: a class's objects and their data are kept under the class's name.
+pub const WEBSOCKET_OBJECTS: [(&str, &str); 2] = [("HERMET_WEBSOCKET_ROOM", "HermetWebSocketRoom"), ("HERMET_WEBSOCKET_REGISTRY", "HermetWebSocketRegistry")];
+
+/// Whether `class` is one of Hermet's two classes for WebSocket routes ([`WEBSOCKET_OBJECTS`]).
+pub fn is_websocket_class(class: &str) -> bool {
+    WEBSOCKET_OBJECTS.iter().any(|(_, name)| *name == class)
+}
 
 /// Where the objects of a Durable Object class keep their data, as Cloudflare names it (`exports::durable_object(…).storage(…)`).
 const OBJECT_STORAGE: [&str; 2] = ["sqlite", "legacy-kv"];
@@ -3019,6 +3116,84 @@ mod tests {
         // The binding's name is checked as every binding's is, and shares their one set of names
         assert!(why(check(w().env(DurableObject::binding("my-counter"), bindings::durable_object().export_name("Counter")).exports([counter()]), "2026-11-13")).contains("the binding name \"my-counter\" is not usable"));
         assert!(why(check(bound("Counter").env("COUNTER", bindings::text("x")).exports([counter()]), "2026-11-13")).contains("the binding name COUNTER is used twice"));
+    }
+
+    #[test]
+    fn websocket_routes_and_hermets_two_classes() {
+        const COUNTER: DurableObject = DurableObject::binding("COUNTER");
+        let w = || Worker::new("w");
+        let counter = || exports::durable_object("Counter").storage("sqlite");
+        let all = |state: WebSockets| check(w().websockets(state), "2026-11-13").unwrap();
+        // On, and stopped with the data kept: the two classes with SQLite storage beside the Gate and the Renderer,
+        // and the two bindings Hermet reaches them through. The two states differ in the resolved configuration alone
+        for (state, word) in [(WebSockets::Enabled, "enabled"), (WebSockets::DisabledKeepData, "disabled-keep-data")] {
+            let (resolved, json) = (all(state), all(state).wrangler_json());
+            assert!(
+                json.contains(concat!(
+                    r#""Renderer":{"type":"worker","cache":{"enabled":true}},"#,
+                    r#""HermetWebSocketRoom":{"type":"durable-object","storage":"sqlite"},"HermetWebSocketRegistry":{"type":"durable-object","storage":"sqlite"}}"#
+                )),
+                "{json}"
+            );
+            assert!(json.contains(r#""durable_objects":{"bindings":[{"name":"HERMET_WEBSOCKET_ROOM","class_name":"HermetWebSocketRoom"},{"name":"HERMET_WEBSOCKET_REGISTRY","class_name":"HermetWebSocketRegistry"}]}"#), "{json}");
+            assert_eq!(resolved.websockets(), Some(state));
+            assert!(resolved.to_json().ends_with(&format!(",\"websockets\":\"{word}\"}}")), "{}", resolved.to_json());
+        }
+        // Deleted: the two classes as deleted entries, and no binding (a class is not deleted while a binding names it)
+        let (resolved, json) = (all(WebSockets::DeleteData), all(WebSockets::DeleteData).wrangler_json());
+        assert!(json.contains(r#""HermetWebSocketRoom":{"type":"durable-object","state":"deleted"},"HermetWebSocketRegistry":{"type":"durable-object","state":"deleted"}}"#), "{json}");
+        assert!(!json.contains("durable_objects") && !json.contains("HERMET_WEBSOCKET"), "{json}");
+        assert!(resolved.to_json().ends_with(",\"websockets\":\"delete-data\"}"), "{}", resolved.to_json());
+        // A mode that does not say: nothing of the two classes, and the resolved configuration as before
+        let resolved = check(w(), "2026-11-13").unwrap();
+        assert!(!resolved.to_json().contains("WebSocket") && !resolved.to_json().contains("websockets") && resolved.websockets().is_none(), "{}", resolved.to_json());
+        // Beside the site's own class and binding: the site's come first. The last call is the mode's state
+        let json = check(w().env(COUNTER, bindings::durable_object().export_name("Counter")).exports([counter()]).websockets(WebSockets::DeleteData).websockets(WebSockets::Enabled), "2026-11-13").unwrap().wrangler_json();
+        assert!(json.contains(r#""Counter":{"type":"durable-object","storage":"sqlite"},"HermetWebSocketRoom":{"type":"durable-object","storage":"sqlite"},"#), "{json}");
+        assert!(json.contains(r#""bindings":[{"name":"COUNTER","class_name":"Counter"},{"name":"HERMET_WEBSOCKET_ROOM","class_name":"HermetWebSocketRoom"},"#), "{json}");
+        // The names are Hermet's, whether or not the mode has WebSocket routes: a class, the new name of a class, the
+        // class of a binding, and the name of a binding of any kind
+        let cases = [
+            (w().exports([exports::durable_object("HermetWebSocketRoom").storage("sqlite")]), "the class name HermetWebSocketRoom in Worker::exports is a class of Hermet's (the site's WebSocket routes run on it). Worker::websockets(…) declares it; give a class of the site's another name"),
+            (w().websockets(WebSockets::Enabled).exports([exports::durable_object("HermetWebSocketRegistry").deleted()]), "the class name HermetWebSocketRegistry in Worker::exports is a class of Hermet's"),
+            (w().exports([exports::durable_object("Counter").renamed_to("HermetWebSocketRoom")]), "the class Counter is renamed to HermetWebSocketRoom, a class of Hermet's"),
+            (w().websockets(WebSockets::Enabled).env(COUNTER, bindings::durable_object().export_name("HermetWebSocketRoom")), "the binding COUNTER names the class HermetWebSocketRoom, a class of Hermet's (the site's WebSocket routes run on it). Only Hermet calls it: take the binding out"),
+            (w().env(DurableObject::binding("HERMET_WEBSOCKET_ROOM"), bindings::durable_object().export_name("Counter")).exports([counter()]), "the binding name HERMET_WEBSOCKET_ROOM is Hermet's own (it reaches a class the site's WebSocket routes run on). Use another name"),
+            (w().env("HERMET_WEBSOCKET_REGISTRY", bindings::text("x")), "the binding name HERMET_WEBSOCKET_REGISTRY is Hermet's own"),
+        ];
+        for (worker, expected) in cases {
+            let said = why(check(worker, "2026-11-13"));
+            assert!(said.starts_with(expected), "{said}");
+        }
+    }
+
+    /// Each mode says its own state of the WebSocket routes: the two classes are not among the classes every mode
+    /// must share, as the code that has them is written by the build for the mode
+    #[test]
+    fn modes_have_their_own_state_of_the_websocket_routes() {
+        fn with(name: &str, state: Option<WebSockets>) -> Result<Config, ConfigError> {
+            let worker = Worker::new(name).compatibility_date("2026-11-13").env(DB, bindings::d1().id("id"));
+            Ok(base().worker(match state {
+                Some(state) => worker.websockets(state),
+                None => worker,
+            }))
+        }
+        fn on(_: &Ctx) -> Result<Config, ConfigError> {
+            with("w", Some(WebSockets::Enabled))
+        }
+        fn stopped(_: &Ctx) -> Result<Config, ConfigError> {
+            with("w-stopped", Some(WebSockets::DisabledKeepData))
+        }
+        fn deleted(_: &Ctx) -> Result<Config, ConfigError> {
+            with("w-deleted", Some(WebSockets::DeleteData))
+        }
+        fn unsaid(_: &Ctx) -> Result<Config, ConfigError> {
+            with("w-unsaid", None)
+        }
+        let site = Site::new(on).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid);
+        let all: Vec<Resolved> = ["default", "stopped", "deleted", "unsaid"].iter().map(|m| evaluate(&Ctx::with_env(m, []), &site).unwrap()).collect();
+        assert_eq!(check_same_bindings(&all), Ok(()));
+        assert_eq!(all.iter().map(Resolved::websockets).collect::<Vec<_>>(), [Some(WebSockets::Enabled), Some(WebSockets::DisabledKeepData), Some(WebSockets::DeleteData), None]);
     }
 
     #[test]

@@ -414,6 +414,17 @@ fn ratelimit_bound(me: &target::Resolved) -> Vec<(String, String)> {
 /// The names `entry.js` exports itself, beside everything the site's Worker exports.
 const DEV_EXPORTS: [&str; 2] = ["HermetDevCron", "HermetDevQueue"];
 
+/// What `hermet dev` says about the site's WebSocket routes, from the state the mode writes (`Worker::websockets`).
+/// `None` for a mode that says nothing of them.
+fn websockets_line(state: Option<target::WebSockets>) -> Option<&'static str> {
+    use target::WebSockets;
+    Some(match state? {
+        WebSockets::Enabled => "WebSocket routes: on. Hermet's two classes run in the local Worker, and what the rooms store is kept with the storage below",
+        WebSockets::DisabledKeepData => "WebSocket routes: stopped in this mode (WebSockets::DisabledKeepData). Hermet's two classes run in the local Worker, and what the rooms stored stays with the storage below",
+        WebSockets::DeleteData => "WebSocket routes: their data is deleted at a deploy (WebSockets::DeleteData). Not carried out here: what the rooms stored here stays on the disk until --fresh",
+    })
+}
+
 /// What `hermet dev` cannot serve in this configuration (asked before anything is built), if anything.
 /// `local_names`: the names of `.dev.vars`.
 pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str]) -> Result<Option<String>, String> {
@@ -1422,11 +1433,15 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
             consumer.consumer, consumer.queue, consumer.consumer
         );
     }
-    for (binding, class) in &objects {
+    // The site's own classes. Hermet's two for WebSocket routes are said as the mode's state, below
+    for (binding, class) in objects.iter().filter(|(_, class)| !target::is_websocket_class(class)) {
         println!("  Durable Object {binding}: local (the class {class}); its objects are kept with the storage below");
     }
+    if let Some(line) = websockets_line(me.websockets) {
+        println!("  {line}");
+    }
     // A rename or a deletion is Cloudflare's to carry out, at a deploy. Here the objects stay under the name they were made with
-    for class in &classes {
+    for class in classes.iter().filter(|class| !target::is_websocket_class(&class.name)) {
         match &class.state {
             target::ObjectClassState::RenamedTo(to) => println!("  Durable Object class {} (renamed to {to}): not carried out here. Objects made here as {} stay under that name, and {to} starts without them", class.name, class.name),
             target::ObjectClassState::Deleted => println!("  Durable Object class {} (deleted): not carried out here. Objects made here as {} stay on the disk until --fresh", class.name, class.name),
