@@ -4634,7 +4634,7 @@ fn spawn_islands(
     fragments
 }
 
-/// Fallback patches emitted before `TAIL` when an overlapped session KV read fails after `200` headers are already sent.
+/// Fallback patches emitted before `TAIL` when an overlapped session KV read fails on a `200` page.
 fn failed_island_patches(islands: &[Island], page_scripts: &[hermet_syntax::ElementScript], elapsed: u64) -> Vec<Result<Vec<u8>>> {
     let scripts = hermet_syntax::fragment_scripts(ISLAND_FAILED, page_scripts);
     islands
@@ -4649,7 +4649,141 @@ fn failed_island_patches(islands: &[Island], page_scripts: &[hermet_syntax::Elem
         .collect()
 }
 
-fn page_response_headers(app: &App, renderer_res: &Response, session_dur: u64, renderer_dur: u64) -> Result<Headers> {
+/// How the session lookup duration is reported in the `Server-Timing` header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionTiming {
+    /// Session lookup completed (or was skipped on a page that does not need one), duration in milliseconds.
+    Measured(u64),
+    /// Session lookup is still in flight because the Renderer finished first and HTML headers are sent immediately.
+    Pending,
+}
+
+fn format_server_timing(session: SessionTiming, renderer_dur: u64, renderer_cache: Option<&str>) -> String {
+    let cache = renderer_cache.unwrap_or("-");
+    match session {
+        SessionTiming::Measured(dur) => format!("hermet-session;dur={dur}, hermet-renderer;dur={renderer_dur};desc=\"{cache}\""),
+        SessionTiming::Pending => format!("hermet-session;desc=\"pending\", hermet-renderer;dur={renderer_dur};desc=\"{cache}\""),
+    }
+}
+
+type PatchStream = Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>>>>>;
+
+/// Result of racing the Renderer fetch against an overlapped session lookup for a public GET page with Server Islands.
+struct OverlappedPage<R> {
+    session_timing: SessionTiming,
+    renderer_dur: u64,
+    renderer_res: R,
+    patches: PatchStream,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn overlap_renderer_and_session<R, RFut, StatusFn, SpawnFn, FailFn, ClockFn>(
+    renderer_fut: RFut,
+    session_fut: Boxed<Result<Option<Session>>>,
+    status_of: StatusFn,
+    spawn: SpawnFn,
+    on_session_error: FailFn,
+    now: ClockFn,
+    t0: u64,
+    t_session_start: u64,
+    t_renderer_start: u64,
+) -> Result<OverlappedPage<R>>
+where
+    RFut: Future<Output = Result<R>>,
+    StatusFn: Fn(&R) -> u16,
+    SpawnFn: FnOnce(Option<Session>) -> FuturesUnordered<Boxed<Result<Vec<u8>>>> + 'static,
+    FailFn: FnOnce(Error, u64) -> Vec<Result<Vec<u8>>> + 'static,
+    ClockFn: Fn() -> u64 + 'static,
+{
+    let renderer_fut = Box::pin(renderer_fut);
+    match futures_util::future::select(renderer_fut, session_fut).await {
+        futures_util::future::Either::Right((session_res, mut renderer_fut)) => {
+            let t_session = now();
+            let session_timing = SessionTiming::Measured(t_session.saturating_sub(t_session_start));
+            match session_res {
+                Ok(session) => {
+                    let mut fragments = spawn(session);
+                    let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
+                    let renderer_res = loop {
+                        if fragments.is_empty() {
+                            break renderer_fut.await?;
+                        }
+                        match futures_util::future::select(renderer_fut, fragments.next()).await {
+                            futures_util::future::Either::Left((res, _)) => break res?,
+                            futures_util::future::Either::Right((fragment, rest)) => {
+                                ready.extend(fragment.filter(sends_something));
+                                renderer_fut = rest;
+                            }
+                        }
+                    };
+                    let t_renderer = now();
+                    let patches: PatchStream = if status_of(&renderer_res) == 200 {
+                        Box::pin(stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f)))))
+                    } else {
+                        Box::pin(stream::empty())
+                    };
+                    Ok(OverlappedPage {
+                        session_timing,
+                        renderer_dur: t_renderer.saturating_sub(t_renderer_start),
+                        renderer_res,
+                        patches,
+                    })
+                }
+                Err(e) => {
+                    // Preserve the public page regardless of whether KV failed before or after the Renderer finished:
+                    // await the Renderer, keep its status, and emit ISLAND_FAILED patches before TAIL only for 200.
+                    let renderer_res = renderer_fut.await?;
+                    let t_renderer = now();
+                    let patches: PatchStream = if status_of(&renderer_res) == 200 {
+                        let failed = on_session_error(e, t_session.saturating_sub(t0));
+                        Box::pin(stream::iter(failed))
+                    } else {
+                        Box::pin(stream::empty())
+                    };
+                    Ok(OverlappedPage {
+                        session_timing,
+                        renderer_dur: t_renderer.saturating_sub(t_renderer_start),
+                        renderer_res,
+                        patches,
+                    })
+                }
+            }
+        }
+        futures_util::future::Either::Left((renderer_res, session_fut)) => {
+            let t_renderer = now();
+            let renderer_res = renderer_res?;
+            let patches: PatchStream = if status_of(&renderer_res) != 200 {
+                drop(session_fut);
+                Box::pin(stream::empty())
+            } else {
+                // Cached HTML flushes immediately; once the in-flight session lookup finishes, Islands run and stream patches before TAIL.
+                Box::pin(
+                    stream::once(async move {
+                        match session_fut.await {
+                            Ok(session) => {
+                                let fragments = spawn(session);
+                                futures_util::future::Either::Left(fragments.filter(|f| std::future::ready(sends_something(f))))
+                            }
+                            Err(e) => {
+                                let failed = on_session_error(e, now().saturating_sub(t0));
+                                futures_util::future::Either::Right(stream::iter(failed))
+                            }
+                        }
+                    })
+                    .flatten(),
+                )
+            };
+            Ok(OverlappedPage {
+                session_timing: SessionTiming::Pending,
+                renderer_dur: t_renderer.saturating_sub(t_renderer_start),
+                renderer_res,
+                patches,
+            })
+        }
+    }
+}
+
+fn page_response_headers(app: &App, renderer_res: &Response, session_timing: SessionTiming, renderer_dur: u64) -> Result<Headers> {
     let headers = Headers::new();
     headers.set("content-type", "text/html; charset=utf-8")?;
     headers.set("cache-control", "private, no-store")?;
@@ -4661,15 +4795,7 @@ fn page_response_headers(app: &App, renderer_res: &Response, session_dur: u64, r
         headers.set("x-hermet-renderer-cache", cache)?;
     }
     // Time inside the Gate (milliseconds): reading the session, and the arrival of the Renderer response headers. Island times go on hermet-patch in the body
-    headers.set(
-        "server-timing",
-        &format!(
-            "hermet-session;dur={}, hermet-renderer;dur={};desc=\"{}\"",
-            session_dur,
-            renderer_dur,
-            renderer_cache.as_deref().unwrap_or("-")
-        ),
-    )?;
+    headers.set("server-timing", &format_server_timing(session_timing, renderer_dur, renderer_cache.as_deref()))?;
     // For inspection: the Cache-Control the Renderer set for Workers Cache (the browser one is reset above)
     if let Some(cc) = renderer_res.headers().get("cache-control")? {
         headers.set("x-hermet-renderer-cache-control", &cc)?;
@@ -4749,7 +4875,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Resp
     let is_head = req.method() == Method::Head;
     let session_need = page_session_need(page, is_head);
 
-    let (session_dur, renderer_dur, mut renderer_res, mut ready, mut fragments) = match session_need {
+    let (session_timing, renderer_dur, mut renderer_res, mut ready, mut fragments) = match session_need {
         PageSessionNeed::BeforeRenderer => {
             let cookie_header = req.headers().get("cookie")?;
             let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
@@ -4877,7 +5003,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Resp
                 }
             };
             let t_renderer = now_ms();
-            (t_session.saturating_sub(t0), t_renderer.saturating_sub(t_renderer_start), renderer_res, ready, fragments)
+            (SessionTiming::Measured(t_session.saturating_sub(t0)), t_renderer.saturating_sub(t_renderer_start), renderer_res, ready, fragments)
         }
         PageSessionNeed::None => {
             if let Some(twice) = registered_twice(&page.body.islands) {
@@ -4895,7 +5021,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Resp
             let t_renderer_start = now_ms();
             let renderer_res = target.fetch_request(renderer_req).await?;
             let t_renderer = now_ms();
-            (0, t_renderer.saturating_sub(t_renderer_start), renderer_res, Vec::new(), FuturesUnordered::new())
+            (SessionTiming::Measured(0), t_renderer.saturating_sub(t_renderer_start), renderer_res, Vec::new(), FuturesUnordered::new())
         }
         PageSessionNeed::ForIslands => {
             if let Some(twice) = registered_twice(&page.body.islands) {
@@ -4920,6 +5046,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Resp
             let login_url = app.login_link(&path, &next);
             let bindings = app.bindings(&env);
             let islands = page.body.islands.clone();
+            let islands_for_err = islands.clone();
             let timeout = app.island_timeout;
             let page_scripts = app.generated.page_scripts;
 
@@ -4933,12 +5060,12 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Resp
             });
 
             let t_renderer_start = now_ms();
-            let renderer_fut = Box::pin(target.fetch_request(renderer_req));
-            let raced = match futures_util::future::select(renderer_fut, session_fut).await {
-                futures_util::future::Either::Right((session_res, mut renderer_fut)) => {
-                    let t_session = now_ms();
-                    let session = session_res?;
-                    let mut fragments = spawn_islands(
+            let overlapped = overlap_renderer_and_session(
+                target.fetch_request(renderer_req),
+                session_fut,
+                Response::status_code,
+                move |session| {
+                    spawn_islands(
                         &islands,
                         bindings,
                         cookie_header,
@@ -4949,76 +5076,29 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Resp
                         timeout,
                         page_scripts,
                         t0,
-                    );
-                    let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
-                    let renderer_res = loop {
-                        if fragments.is_empty() {
-                            break renderer_fut.await?;
-                        }
-                        match futures_util::future::select(renderer_fut, fragments.next()).await {
-                            futures_util::future::Either::Left((res, _)) => break res?,
-                            futures_util::future::Either::Right((fragment, rest)) => {
-                                ready.extend(fragment.filter(sends_something));
-                                renderer_fut = rest;
-                            }
-                        }
-                    };
-                    let t_renderer = now_ms();
-                    (
-                        t_session.saturating_sub(t_session_start),
-                        t_renderer.saturating_sub(t_renderer_start),
-                        renderer_res,
-                        ready,
-                        fragments,
                     )
-                }
-                futures_util::future::Either::Left((renderer_res, session_fut)) => {
-                    let t_renderer = now_ms();
-                    let mut renderer_res = renderer_res?;
-                    let status = renderer_res.status_code();
-                    let headers = page_response_headers(app, &renderer_res, 0, t_renderer.saturating_sub(t_renderer_start))?;
-                    let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
-                    if status != 200 {
-                        drop(session_fut);
-                        let body = renderer_res.stream()?.chain(tail);
-                        return Ok(Response::from_stream(body)?.with_status(status).with_headers(headers));
-                    }
-                    // Cached HTML flushes immediately; once the in-flight session lookup finishes, Islands run and stream patches before TAIL.
-                    let deferred_islands = stream::once(async move {
-                        match session_fut.await {
-                            Ok(session) => {
-                                let fragments = spawn_islands(
-                                    &islands,
-                                    bindings,
-                                    cookie_header,
-                                    login_url,
-                                    session,
-                                    params,
-                                    query_str.as_deref(),
-                                    timeout,
-                                    page_scripts,
-                                    t0,
-                                );
-                                futures_util::future::Either::Left(fragments.filter(|f| std::future::ready(sends_something(f))))
-                            }
-                            Err(e) => {
-                                console_error!("session: {e}");
-                                let failed = failed_island_patches(&islands, page_scripts, now_ms().saturating_sub(t0));
-                                futures_util::future::Either::Right(stream::iter(failed))
-                            }
-                        }
-                    })
-                    .flatten();
-                    let body = renderer_res.stream()?.chain(deferred_islands).chain(tail);
-                    return Ok(Response::from_stream(body)?.with_status(status).with_headers(headers));
-                }
-            };
-            raced
+                },
+                move |e, elapsed| {
+                    console_error!("session: {e}");
+                    failed_island_patches(&islands_for_err, page_scripts, elapsed)
+                },
+                now_ms,
+                t0,
+                t_session_start,
+                t_renderer_start,
+            )
+            .await?;
+            let mut renderer_res = overlapped.renderer_res;
+            let status = renderer_res.status_code();
+            let headers = page_response_headers(app, &renderer_res, overlapped.session_timing, overlapped.renderer_dur)?;
+            let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
+            let body = renderer_res.stream()?.chain(overlapped.patches).chain(tail);
+            return Ok(Response::from_stream(body)?.with_status(status).with_headers(headers));
         }
     };
 
     let status = renderer_res.status_code();
-    let headers = page_response_headers(app, &renderer_res, session_dur, renderer_dur)?;
+    let headers = page_response_headers(app, &renderer_res, session_timing, renderer_dur)?;
     let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
     if status != 200 {
         ready.clear();
@@ -6687,6 +6767,186 @@ mod tests {
         let second = String::from_utf8(patches[1].as_ref().unwrap().clone()).unwrap();
         assert_eq!(first, format!("<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n"));
         assert_eq!(second, format!("<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n"));
+    }
+
+    #[test]
+    fn format_server_timing_distinguishes_pending_from_skipped_and_measured() {
+        assert_eq!(
+            format_server_timing(SessionTiming::Measured(0), 12, Some("HIT")),
+            r#"hermet-session;dur=0, hermet-renderer;dur=12;desc="HIT""#
+        );
+        assert_eq!(
+            format_server_timing(SessionTiming::Measured(35), 12, Some("MISS")),
+            r#"hermet-session;dur=35, hermet-renderer;dur=12;desc="MISS""#
+        );
+        assert_eq!(
+            format_server_timing(SessionTiming::Pending, 4, Some("HIT")),
+            r#"hermet-session;desc="pending", hermet-renderer;dur=4;desc="HIT""#
+        );
+        assert_eq!(
+            format_server_timing(SessionTiming::Pending, 4, None),
+            r#"hermet-session;desc="pending", hermet-renderer;dur=4;desc="-""#
+        );
+    }
+
+    #[test]
+    fn overlap_renderer_and_session_handles_kv_failure_identically_in_both_completion_orders() {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+            task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+        };
+
+        fn noop_waker() -> Waker {
+            unsafe fn clone(_: *const ()) -> RawWaker {
+                RawWaker::new(std::ptr::null(), &VTABLE)
+            }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+        }
+
+        fn drive<F: Future>(fut: F) -> F::Output {
+            let waker = noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            let mut fut = Box::pin(fut);
+            for _ in 0..32 {
+                if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+                    return out;
+                }
+            }
+            panic!("test future did not complete within 32 polls");
+        }
+
+        struct YieldThen<T> {
+            remaining_pending: usize,
+            value: Option<T>,
+        }
+        impl<T> Unpin for YieldThen<T> {}
+        impl<T> Future for YieldThen<T> {
+            type Output = T;
+            fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> {
+                if self.remaining_pending > 0 {
+                    self.remaining_pending -= 1;
+                    Poll::Pending
+                } else {
+                    Poll::Ready(self.value.take().expect("YieldThen polled after Ready"))
+                }
+            }
+        }
+
+        #[derive(Clone)]
+        struct FakeResponse {
+            status: u16,
+            html: &'static str,
+        }
+
+        struct Frag;
+        impl crate::Islands for Frag {}
+        impl crate::Template for Frag {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<p>ok</p>");
+            }
+        }
+        impl crate::EmbeddableTemplate for Frag {}
+        async fn handler(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> crate::Result<Frag> {
+            Ok(Frag)
+        }
+
+        let mut registry = IslandRegistry { islands: Vec::new() };
+        registry.add("cart", handler);
+        registry.add("recent", handler);
+        let islands = registry.islands;
+
+        let run_case = |renderer_pending: usize, session_pending: usize, response: FakeResponse| -> (u16, SessionTiming, String, Vec<String>) {
+            let islands_for_err = islands.clone();
+            let logged = Rc::new(RefCell::new(Vec::<String>::new()));
+            let logged_for_err = logged.clone();
+            let tick = Rc::new(Cell::new(100u64));
+            let tick_for_clock = tick.clone();
+            let clock = move || {
+                let next = tick_for_clock.get() + 10;
+                tick_for_clock.set(next);
+                next
+            };
+
+            let renderer_fut = YieldThen {
+                remaining_pending: renderer_pending,
+                value: Some(Ok(response)),
+            };
+            let session_fut: Boxed<Result<Option<Session>>> = Box::pin(YieldThen {
+                remaining_pending: session_pending,
+                value: Some(Err(Error::RustError("kv read failed".into()))),
+            });
+
+            let overlapped = drive(overlap_renderer_and_session(
+                renderer_fut,
+                session_fut,
+                |r: &FakeResponse| r.status,
+                |_session| panic!("spawn should not be called when session lookup fails"),
+                move |e, elapsed| {
+                    logged_for_err.borrow_mut().push(e.to_string());
+                    failed_island_patches(&islands_for_err, &[], elapsed)
+                },
+                clock,
+                100,
+                100,
+                100,
+            ))
+            .expect("KV failure on ForIslands page must not abort the public page");
+
+            let status = overlapped.renderer_res.status;
+            let timing = overlapped.session_timing;
+            let mut body = overlapped.renderer_res.html.to_string();
+            let chunks: Vec<Vec<u8>> = drive(async move {
+                let mut stream = overlapped.patches;
+                let mut out = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    out.push(chunk.expect("patch stream chunk must be Ok"));
+                }
+                out
+            });
+            for chunk in chunks {
+                body.push_str(&String::from_utf8(chunk).unwrap());
+            }
+            body.push_str(TAIL);
+            let errors = logged.borrow().clone();
+            (status, timing, body, errors)
+        };
+
+        // 200 response + KV error: both completion orders keep status 200, intact HTML, and ISLAND_FAILED patches before TAIL.
+        let ok_response = FakeResponse { status: 200, html: "<!doctype html><html><body>public" };
+        let (early_status, early_timing, early_body, early_errors) = run_case(1, 0, ok_response.clone());
+        let (late_status, late_timing, late_body, late_errors) = run_case(0, 1, ok_response);
+
+        assert_eq!(early_status, 200);
+        assert_eq!(late_status, 200);
+        assert!(matches!(early_timing, SessionTiming::Measured(10)));
+        assert_eq!(late_timing, SessionTiming::Pending);
+        assert_eq!(early_errors, vec!["kv read failed"]);
+        assert_eq!(late_errors, vec!["kv read failed"]);
+
+        let expected_cart = format!("<hermet-patch for=\"cart\" data-ms=\"10-10\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
+        let expected_recent = format!("<hermet-patch for=\"recent\" data-ms=\"10-10\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(early_body, format!("<!doctype html><html><body>public{expected_cart}{expected_recent}{TAIL}"));
+
+        let expected_cart_late = format!("<hermet-patch for=\"cart\" data-ms=\"20-20\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
+        let expected_recent_late = format!("<hermet-patch for=\"recent\" data-ms=\"20-20\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(late_body, format!("<!doctype html><html><body>public{expected_cart_late}{expected_recent_late}{TAIL}"));
+
+        // Non-200 response + KV error: both completion orders preserve the Renderer's status and emit no failure patches before TAIL.
+        let not_found = FakeResponse { status: 404, html: "<!doctype html><html><body>not found" };
+        let (early_404_status, early_404_timing, early_404_body, early_404_errors) = run_case(1, 0, not_found.clone());
+        let (late_404_status, late_404_timing, late_404_body, late_404_errors) = run_case(0, 1, not_found);
+
+        assert_eq!(early_404_status, 404);
+        assert_eq!(late_404_status, 404);
+        assert!(matches!(early_404_timing, SessionTiming::Measured(10)));
+        assert_eq!(late_404_timing, SessionTiming::Pending);
+        assert!(early_404_errors.is_empty());
+        assert!(late_404_errors.is_empty());
+        assert_eq!(early_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
+        assert_eq!(late_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
     }
 
 }
