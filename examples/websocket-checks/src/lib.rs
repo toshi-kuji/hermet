@@ -105,7 +105,8 @@ mod rooms {
             // Who connected, as the Gate read it from the session
             user: connection.user().map(str::to_string),
             member: connection.member().map(|member| member.name().to_string()),
-        })?;
+        })
+        .await?;
         Ok(())
     }
 
@@ -120,33 +121,33 @@ mod rooms {
             "count" => {
                 let count = room.storage().get::<u32>("count").await?.unwrap_or(0) + 1;
                 room.storage().put("count", &count).await?;
-                connection.reply(&Line::Count { count })?;
+                connection.reply(&Line::Count { count }).await?;
             }
             // A message of exactly the largest size, to the room
-            "largest" => room.send_to_room(&Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX) })?,
+            "largest" => room.send_to_room(&Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX) }).await?,
             // One byte over, to the room and to the sender: neither is sent, and the sender is told why
             "over" => {
                 let over = Line::Fill { fill: fill(hermet::WEBSOCKET_MESSAGE_MAX + 1) };
-                let to_room = room.send_to_room(&over).err().map(|e| e.to_string()).unwrap_or_default();
-                let to_sender = connection.reply(&over).err().map(|e| e.to_string()).unwrap_or_default();
-                connection.reply(&Line::Refused { why: format!("{to_room} / {to_sender}") })?;
+                let to_room = room.send_to_room(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
+                let to_sender = connection.reply(&over).await.err().map(|e| e.to_string()).unwrap_or_default();
+                connection.reply(&Line::Refused { why: format!("{to_room} / {to_sender}") }).await?;
             }
             // What Hermet keeps in the room is not under the site's keys
             "keys" => {
                 let keys: Vec<String> = room.storage().list::<serde::de::IgnoredAny>("").await?.into_iter().map(|(key, _)| key).collect();
-                connection.reply(&Line::Refused { why: keys.join(",") })?;
+                connection.reply(&Line::Refused { why: keys.join(",") }).await?;
             }
             // A callback that answers an error: the connection stays open
             "fail" => return Err(worker::Error::RustError("the callback failed on purpose".into())),
             // A long text is answered with its size alone
-            text if text.len() > 1000 => connection.reply(&Line::Count { count: text.len() as u32 })?,
-            _ => room.send_to_room(&Line::Said { from: connection.id().to_string(), text: post.text })?,
+            text if text.len() > 1000 => connection.reply(&Line::Count { count: text.len() as u32 }).await?,
+            _ => room.send_to_room(&Line::Said { from: connection.id().to_string(), text: post.text }).await?,
         }
         Ok(())
     }
 
     pub async fn closed(room: RoomDeps<Line>, connection: ClosedConnection) -> Result<()> {
-        room.send_to_room(&Line::Left { connection: connection.id().to_string(), user: connection.user().map(str::to_string) })?;
+        room.send_to_room(&Line::Left { connection: connection.id().to_string(), user: connection.user().map(str::to_string) }).await?;
         Ok(())
     }
 
@@ -157,12 +158,12 @@ mod rooms {
         }
         // A long text is passed on as its size alone
         if notice.text.len() > 1000 {
-            room.send_to_room(&Line::Count { count: notice.text.len() as u32 })?;
+            room.send_to_room(&Line::Count { count: notice.text.len() as u32 }).await?;
             return Ok(());
         }
         let saved = room.storage().list::<String>("notice:").await?.len();
         room.storage().put(&format!("notice:{saved:06}"), &notice.text).await?;
-        room.send_to_room(&Line::Notice { text: notice.text, saved: saved + 1 })?;
+        room.send_to_room(&Line::Notice { text: notice.text, saved: saved + 1 }).await?;
         Ok(())
     }
 }
@@ -343,6 +344,13 @@ mod gate {
         Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_lost_notices().await?))
     }
 
+    /// `POST /checks` → how many keys a room of the members' route read from the session KV in each check of its
+    /// members' sessions, since a fault was last set on it.
+    pub async fn checks(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Vec<usize>>, Reject> {
+        let ask: Lost = body.json()?;
+        Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_checks().await?))
+    }
+
     /// `GET /classes` → whether this build has Hermet's two classes in the site's code.
     pub async fn classes(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<&'static str, Reject> {
         Ok(if cfg!(hermet_websocket_classes) { "exported" } else { "none" })
@@ -421,6 +429,7 @@ mod manifest {
             .api(Api::post("/disconnect", gate::disconnect))
             .api(Api::post("/fault", gate::fault))
             .api(Api::post("/lost", gate::lost))
+            .api(Api::post("/checks", gate::checks))
             .api(Api::post("/record-fault", gate::record_fault))
             .api(Api::get("/classes", gate::classes))
             .api(Api::get("/bindings", gate::bindings))
@@ -438,7 +447,7 @@ mod manifest {
             )
             // One room for everyone, which answers each text to its sender. It has no callback for handlers
             .websocket(hermet::websocket_route!(routes::TEXT, "/text/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }).message(|_room, connection, text: String| async move {
-                connection.reply(&format!("you said: {text}"))?;
+                connection.reply(&format!("you said: {text}")).await?;
                 Ok(())
             }))
             // For members of one type: the callbacks are the first route's

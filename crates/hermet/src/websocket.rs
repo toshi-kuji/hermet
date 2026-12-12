@@ -14,9 +14,10 @@
 //!
 //! A connection that comes with a session is a member's: the Gate registers it at the member's record before the
 //! site's function runs, and the room asks the record before it accepts it. Nothing is sent to it after its session
-//! expires, and the end of its session closes it.
+//! expires, and the end of its session closes it: the record tells the room, and the room also reads the session
+//! store itself before it sends to a connection it has not checked for a minute (`room_check.rs`).
 
-use std::{any::TypeId, cell::{OnceCell, RefCell}, future::Future, marker::PhantomData, pin::Pin, rc::Rc};
+use std::{any::TypeId, cell::{Cell, OnceCell, RefCell}, future::Future, marker::PhantomData, pin::Pin, rc::Rc};
 
 use serde::{de::DeserializeOwned, Serialize};
 use worker::{console_error, console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State, WebSocket, WebSocketIncomingMessage, WebSocketPair};
@@ -24,6 +25,7 @@ use worker::{console_error, console_warn, Env, Error, Method, Request, RequestIn
 use crate::{
     members::{self, RoomNotice, Told, WEBSOCKET_CLOSE_REMOVED, WEBSOCKET_CLOSE_SESSION_ENDED},
     registry::{Closing, OperationRefused, Reason, Refusal, Refused, RoomRef},
+    room_check::{self, Verdict},
     runtime, App, GetDeps, Member, OperationId, Pattern, Reject, RouteParams, Session,
 };
 
@@ -274,7 +276,7 @@ fn write_message<T: Serialize>(value: &T) -> std::result::Result<String, RoomSen
 
 /// What is kept with a connection, attached to its socket: it is still there after the object slept, and after a
 /// change of code.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Kept {
     /// The connection's ID
     id: String,
@@ -286,7 +288,7 @@ struct Kept {
 }
 
 /// A member's connection: who it is, and what its permission rests on.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct KeptMember {
     /// The user ID
     user: String,
@@ -296,8 +298,19 @@ struct KeptMember {
     member: String,
     /// The session, by the name it has in the record (not its ID)
     session: String,
+    /// When the session was created (Unix milliseconds): what a revocation of the user's sessions is compared with
+    #[serde(default)]
+    created_ms: u64,
     /// The last moment at which the session can be used (Unix milliseconds): nothing is sent from then on
     expires_ms: u64,
+    /// When the session was last confirmed against the session store (Unix milliseconds): by the Gate at the
+    /// handshake, then by the room's own checks (`room_check.rs`)
+    #[serde(default)]
+    checked_ms: u64,
+    /// The room's own check found that the session has ended, and closed the connection. Kept for the time until
+    /// the close is answered: nothing is sent to the connection, and it is not checked again
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ended: bool,
     /// The registration this connection was permitted with, and the time by which the room must have accepted it
     number: u64,
     deadline_ms: u64,
@@ -307,6 +320,13 @@ impl Kept {
     /// Whether nothing is sent to this connection any more: a member's, at or after the session's expiry.
     fn expired(&self, now_ms: u64) -> bool {
         self.member.as_ref().is_some_and(|member| now_ms >= member.expires_ms)
+    }
+
+    /// Whether a message may be sent to this connection, and one from it passed on: a guest's always; a member's
+    /// before its session's expiry, if the session was confirmed at `since_ms` or later (`check_members` gives the
+    /// time).
+    fn current(&self, now_ms: u64, since_ms: u64) -> bool {
+        self.member.as_ref().is_none_or(|member| !member.ended && now_ms < member.expires_ms && member.checked_ms >= since_ms)
     }
 }
 
@@ -321,20 +341,126 @@ fn send_text(ws: &WebSocket, text: &str) {
     let _ = ws.send_with_str(text);
 }
 
-/// A message to every connection of a room that may receive it. A member's connection is looked at where the message
-/// is sent: at or after its session's expiry nothing is written to it, whether or not the room's alarm has closed it
-/// yet.
-fn send_to_all(state: &State, text: &str) {
-    for ws in state.get_websockets_with_tag(TAG_GUEST) {
-        send_text(&ws, text);
+/// For Hermet's own tests: the fault a test set on this room.
+#[cfg(feature = "test-faults")]
+async fn test_fault_of(state: &State) -> String {
+    state.storage().get::<String>("hermet:test-fault").await.ok().flatten().unwrap_or_default()
+}
+
+/// The room's own check of members' connections, before a message goes to them or comes from them: each of
+/// `sockets` whose session was last confirmed [`room_check::CHECK_EVERY_MS`] ago or more is checked against the
+/// session store (`room_check.rs`).
+///
+/// - A session that has ended: its connection is closed (4401).
+/// - A session neither marker ends: the connection is confirmed as of the time the read began.
+/// - A marker could not be read: the connection stays open and unconfirmed. Nothing is sent to it, and nothing from
+///   it is passed on, until a later check reads the markers; a failure of KV alone closes nothing.
+///
+/// Answers the time a connection must have been confirmed at or after to count as checked ([`Kept::current`]).
+/// Where no connection is due for a check, nothing is read and nothing waits.
+async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
+    let now = runtime::now_ms();
+    // For Hermet's own tests: every connection is due at every send (`check-every-send`), and no marker can be
+    // read (`fail-checks`), or the revocation marker of one user cannot (`fail-checks-of:<user ID>`)
+    #[cfg(feature = "test-faults")]
+    let (every, unread, unread_of) = {
+        let fault = if sockets.is_empty() { String::new() } else { test_fault_of(&room.state).await };
+        (fault == "check-every-send" || fault.starts_with("fail-checks"), fault == "fail-checks", fault.strip_prefix("fail-checks-of:").map(crate::user_tag))
+    };
+    #[cfg(not(feature = "test-faults"))]
+    let (every, unread, unread_of) = (false, false, None::<String>);
+    let since = if every { now } else { room_check::checked_since(now) };
+    let due: Vec<(&WebSocket, Rc<Kept>)> = sockets
+        .iter()
+        .filter_map(|ws| {
+            let kept = kept_of(ws)?;
+            let member = kept.member.as_ref()?;
+            (!member.ended && now < member.expires_ms && (every || member.checked_ms < since)).then_some((ws, kept))
+        })
+        .collect();
+    if due.is_empty() {
+        return since;
     }
-    let members = state.get_websockets_with_tag(TAG_MEMBER);
-    if members.is_empty() {
-        return;
+    // KV did not answer a moment ago: it is not asked again yet, and the connections that are due receive nothing
+    if !every && now.saturating_sub(room.check_failed.get()) < room_check::CHECK_AGAIN_MS {
+        return since;
+    }
+    let keys = room_check::keys_of(due.iter().filter_map(|(_, kept)| kept.member.as_ref()).map(|member| (member.session.as_str(), member.tag.as_str())));
+    // For Hermet's own tests: how many keys each check read (`RoomCall::test_checks`)
+    #[cfg(feature = "test-faults")]
+    {
+        let storage = room.state.storage();
+        let mut checks: Vec<usize> = storage.get::<String>("hermet:test-checks").await.ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+        checks.push(keys.len());
+        let _ = storage.put("hermet:test-checks", serde_json::to_string(&checks).unwrap_or_default()).await;
+    }
+    let mut found = match room.sessions_kv {
+        _ if unread => Default::default(),
+        Some(binding) => room_check::read_markers(&room.state, room.env.kv(binding).ok(), keys).await,
+        None => Default::default(),
+    };
+    if let Some(tag) = unread_of {
+        found.remove(&crate::revoked_key(&tag));
+    }
+    let (mut ended, mut unknown) = (0, 0);
+    for (ws, kept) in due {
+        let Some(member) = kept.member.as_ref() else { continue };
+        let read = |key: String| room_check::read_of(&found, &key);
+        match room_check::verdict(&read(crate::ended_ref_key(&member.session)), &read(crate::revoked_key(&member.tag)), member.created_ms) {
+            Verdict::Valid => {
+                let mut kept = (*kept).clone();
+                if let Some(member) = kept.member.as_mut() {
+                    member.checked_ms = now;
+                }
+                // A connection whose confirmation cannot be kept stays unconfirmed
+                if serde_json::to_string(&kept).ok().and_then(|text| ws.serialize_attachment(text).ok()).is_none() {
+                    unknown += 1;
+                }
+            }
+            Verdict::Ended => {
+                ended += 1;
+                // Said with the connection first: until the browser answers the close, the socket is still among
+                // the room's, and a send in between must neither reach it nor read its markers again
+                let mut kept = (*kept).clone();
+                if let Some(member) = kept.member.as_mut() {
+                    member.ended = true;
+                }
+                if let Ok(text) = serde_json::to_string(&kept) {
+                    let _ = ws.serialize_attachment(text);
+                }
+                let _ = ws.close(Some(WEBSOCKET_CLOSE_SESSION_ENDED), Some("the session has ended"));
+            }
+            Verdict::Unknown => unknown += 1,
+        }
+    }
+    if ended > 0 {
+        console_warn!("WebSocket route {:?}, room {:?}: {ended} connection(s) closed: the session store says their session has ended, and no notice of it had closed them", room.route_id, &*room.name);
+    }
+    if unknown > 0 {
+        room.check_failed.set(runtime::now_ms());
+        console_error!(
+            "WebSocket route {:?}, room {:?}: the session of {unknown} connection(s) could not be confirmed in the session store (KV did not answer, or the room has no session KV). Nothing is sent to them and nothing from them is passed on until a check succeeds; the next is made in {} seconds at the earliest",
+            room.route_id,
+            &*room.name,
+            room_check::CHECK_AGAIN_MS / 1000
+        );
+    }
+    since
+}
+
+/// A message to every connection of a room that may receive it. The members' connections are checked first
+/// (`check_members`), and a member's connection is looked at where the message is sent: nothing is written to it at
+/// or after its session's expiry, whether or not the room's alarm has closed it yet, and nothing while its session
+/// is not confirmed.
+async fn send_to_all(room: &RoomInner, text: &str) {
+    let members = room.state.get_websockets_with_tag(TAG_MEMBER);
+    let since = check_members(room, &members).await;
+    for ws in room.state.get_websockets_with_tag(TAG_GUEST) {
+        send_text(&ws, text);
     }
     let now = runtime::now_ms();
     for ws in members {
-        if kept_of(&ws).is_some_and(|kept| !kept.expired(now)) {
+        if kept_of(&ws).is_some_and(|kept| kept.current(now, since)) {
             send_text(&ws, text);
         }
     }
@@ -343,10 +469,15 @@ fn send_to_all(state: &State, text: &str) {
 #[derive(Clone)]
 struct RoomInner {
     state: Rc<State>,
+    env: Env,
     route_id: &'static str,
     name: Rc<str>,
     /// The member types the manifest declares (`Sessions::members`)
     members: Rc<[Member]>,
+    /// The binding of the session KV (`Sessions::kv`): what the room's own check reads
+    sessions_kv: Option<&'static str>,
+    /// When a check of this room last could not read a marker (Unix milliseconds; 0: never since the object started)
+    check_failed: Rc<Cell<u64>>,
 }
 
 /// What a callback of a room works with: the room it runs in, the send to the whole room, and the room's storage.
@@ -372,8 +503,15 @@ impl<S: Serialize> RoomDeps<S> {
     /// [`WEBSOCKET_MESSAGE_MAX`] is sent to no one, and the connections stay open.
     ///
     /// A member's connection whose session has expired receives nothing, also before the room has closed it.
-    pub fn send_to_room(&self, message: &S) -> std::result::Result<(), RoomSendError> {
-        send_to_all(&self.inner.state, &write_message(message)?);
+    ///
+    /// **The send waits where the room first checks its members.** A member's connection whose session was last
+    /// confirmed a minute ago or more is checked against the session store before the message goes out: a session
+    /// that has ended is closed and receives nothing, and one that could not be checked (KV did not answer)
+    /// receives nothing until a later check succeeds, while the other connections receive the message as usual.
+    /// A message not sent for that reason is not sent later. No other event of the room is delivered during the
+    /// check, so messages leave the room in the order of the sends. Most sends read nothing and do not wait.
+    pub async fn send_to_room(&self, message: &S) -> std::result::Result<(), RoomSendError> {
+        send_to_all(&self.inner, &write_message(message)?).await;
         Ok(())
     }
 
@@ -437,9 +575,9 @@ impl RoomStorage {
 
 /// A connection of a room, in a callback that belongs to one: what the Gate passed on with it, and the answer to it.
 pub struct Connection<ToBrowser> {
+    room: RoomInner,
     ws: WebSocket,
     kept: Rc<Kept>,
-    members: Rc<[Member]>,
     types: PhantomData<fn(ToBrowser)>,
 }
 
@@ -472,14 +610,19 @@ impl<S: Serialize> Connection<S> {
 
     /// The member type of the user who connected, as the session had it at the handshake. `None` for a guest.
     pub fn member(&self) -> Option<Member> {
-        member_of(&self.kept, &self.members)
+        member_of(&self.kept, &self.room.members)
     }
 
     /// Sends a message to this connection alone. A message over [`WEBSOCKET_MESSAGE_MAX`] is not sent, and the
     /// connection stays open. Nothing is sent to a member's connection whose session has expired.
-    pub fn reply(&self, message: &S) -> std::result::Result<(), RoomSendError> {
+    ///
+    /// As [`RoomDeps::send_to_room`], the send first checks a member's connection whose session was last confirmed
+    /// a minute ago or more, and sends nothing to one whose session has ended or could not be checked. In the
+    /// callback for a message the connection was checked just before, so the reply does not wait.
+    pub async fn reply(&self, message: &S) -> std::result::Result<(), RoomSendError> {
         let text = write_message(message)?;
-        if !self.kept.expired(runtime::now_ms()) {
+        let since = check_members(&self.room, std::slice::from_ref(&self.ws)).await;
+        if kept_of(&self.ws).is_some_and(|kept| kept.current(runtime::now_ms(), since)) {
             send_text(&self.ws, &text);
         }
         Ok(())
@@ -544,7 +687,7 @@ struct Callbacks<B, H, S> {
 ///     hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", |_deps, _session, params| async move {
 ///         Ok(Room::named(params.require("room")?))
 ///     })
-///     .message(|room, _from, post: Post| async move { Ok(room.send_to_room(&Line { text: post.text })?) }),
+///     .message(|room, _from, post: Post| async move { Ok(room.send_to_room(&Line { text: post.text }).await?) }),
 /// )
 /// ```
 ///
@@ -717,10 +860,7 @@ fn done() -> Boxed<Result<()>> {
 impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> RoomRoute for Callbacks<B, H, S> {
     fn opened(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>) -> Boxed<Result<()>> {
         match &self.opened {
-            Some(callback) => {
-                let members = room.members.clone();
-                callback(RoomDeps { inner: room, types: PhantomData }, Connection { ws, kept, members, types: PhantomData })
-            }
+            Some(callback) => callback(RoomDeps { inner: room.clone(), types: PhantomData }, Connection { room, ws, kept, types: PhantomData }),
             None => done(),
         }
     }
@@ -728,10 +868,7 @@ impl<B: DeserializeOwned + 'static, H: DeserializeOwned + 'static, S: 'static> R
     fn message(&self, room: RoomInner, ws: WebSocket, kept: Rc<Kept>, text: String) -> std::result::Result<Boxed<Result<()>>, WebSocketClose> {
         let message: B = read_websocket_message(&text)?;
         Ok(match &self.message {
-            Some(callback) => {
-                let members = room.members.clone();
-                callback(RoomDeps { inner: room, types: PhantomData }, Connection { ws, kept, members, types: PhantomData }, message)
-            }
+            Some(callback) => callback(RoomDeps { inner: room.clone(), types: PhantomData }, Connection { room, ws, kept, types: PhantomData }, message),
             None => done(),
         })
     }
@@ -926,6 +1063,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
         }
     };
     let cookie_header = headers.get("cookie")?;
+    let read_at = runtime::now_ms();
     let (cookie, session) = runtime::load_session(app.sessions.as_deref(), env, cookie_header.as_deref()).await?;
     // Who may connect, then the route's limits: as on a GET API
     if let Some(refused) = runtime::refuse_by_member(app, path, entry.only_for.as_deref(), session.as_ref(), None)? {
@@ -952,7 +1090,11 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
                     tag: cookie.tag.clone(),
                     member: session.member.name().to_string(),
                     session: name,
+                    created_ms,
                     expires_ms,
+                    // The Gate read the session and its two markers for this handshake, after this time
+                    checked_ms: read_at,
+                    ended: false,
                     number: registered.number,
                     deadline_ms: registered.deadline_ms,
                 }),
@@ -1225,6 +1367,17 @@ impl<H> RoomCall<H> {
         let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-lost"), Method::Get)?).await?;
         serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
     }
+
+    /// For Hermet's own tests: the number of keys this room read from the session KV in each check of its members'
+    /// sessions, in the order of the checks. Setting a fault empties the list.
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_checks(&self) -> Result<Vec<usize>> {
+        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-checks"), Method::Get)?).await?;
+        serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
+    }
 }
 
 /// What the class `HermetWebSocketRoom` does: one object is one room of one route.
@@ -1244,7 +1397,9 @@ pub struct WebSocketRoomObject {
     /// What this room reads from the manifest: the declared member types, and the route of this room (`None`: the
     /// manifest has no such route)
     #[allow(clippy::type_complexity)]
-    route: OnceCell<(Rc<[Member]>, Option<(&'static str, Rc<dyn RoomRoute>)>)>,
+    route: OnceCell<(Rc<[Member]>, Option<&'static str>, Option<(&'static str, Rc<dyn RoomRoute>)>)>,
+    /// When a check of the members' sessions last could not read a marker (`check_members`)
+    check_failed: Rc<Cell<u64>>,
     /// The notices confirmed since this object started. A connection that is being accepted while a notice arrives
     /// looks here, without a wait; the storage has the same for an object that started again
     recent: RefCell<Vec<Refusal>>,
@@ -1265,7 +1420,7 @@ fn refusal(status: u16) -> Result<Response> {
 
 impl WebSocketRoomObject {
     pub fn new(state: State, env: Env, app: fn() -> App) -> Self {
-        WebSocketRoomObject { state: Rc::new(state), env, app, route: OnceCell::new(), recent: RefCell::new(Vec::new()) }
+        WebSocketRoomObject { state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()) }
     }
 
     /// What the room keeps of the notices it has confirmed.
@@ -1287,7 +1442,7 @@ impl WebSocketRoomObject {
 
     #[cfg(feature = "test-faults")]
     async fn test_fault(&self) -> String {
-        self.state.storage().get::<String>("hermet:test-fault").await.ok().flatten().unwrap_or_default()
+        test_fault_of(&self.state).await
     }
 
     /// The checks of a member's connection before the room accepts it: the record is asked, which uses the
@@ -1421,13 +1576,24 @@ impl WebSocketRoomObject {
     fn room(&self) -> Option<(RoomInner, Rc<dyn RoomRoute>)> {
         let name = self.state.id().name()?;
         let (route_id, room) = websocket_object_name_parts(&name)?;
-        let (members, route) = self.route.get_or_init(|| {
+        let (members, sessions_kv, route) = self.route.get_or_init(|| {
             let app = (self.app)();
             let route = routes_of(app.websockets).into_iter().find(|e| e.id == route_id).map(|entry| (entry.id, entry.room.clone()));
-            (app.declared_members().into(), route)
+            (app.declared_members().into(), app.sessions.as_ref().map(|sessions| sessions.kv), route)
         });
         match (routes_on(&self.env), route) {
-            (true, Some((id, route))) => Some((RoomInner { state: self.state.clone(), route_id: id, name: Rc::from(room), members: members.clone() }, route.clone())),
+            (true, Some((id, route))) => Some((
+                RoomInner {
+                    state: self.state.clone(),
+                    env: self.env.clone(),
+                    route_id: id,
+                    name: Rc::from(room),
+                    members: members.clone(),
+                    sessions_kv: *sessions_kv,
+                    check_failed: self.check_failed.clone(),
+                },
+                route.clone(),
+            )),
             _ => {
                 for ws in self.state.get_websockets() {
                     let _ = ws.close(Some(1001), Some("the route is stopped"));
@@ -1450,7 +1616,13 @@ impl WebSocketRoomObject {
         if (req.method(), url.path()) == (Method::Post, "/test-fault") {
             self.state.storage().put("hermet:test-fault", req.text().await?).await?;
             self.state.storage().delete("hermet:test-lost").await?;
+            self.state.storage().delete("hermet:test-checks").await?;
+            self.check_failed.set(0);
             return Ok(Response::empty()?.with_status(204));
+        }
+        #[cfg(feature = "test-faults")]
+        if (req.method(), url.path()) == (Method::Get, "/test-checks") {
+            return Response::ok(self.state.storage().get::<String>("hermet:test-checks").await.ok().flatten().unwrap_or_else(|| "[]".to_string()));
         }
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-lost") {
@@ -1533,6 +1705,18 @@ impl WebSocketRoomObject {
             let _ = ws.close(Some(WEBSOCKET_CLOSE_SESSION_ENDED), Some("the session has expired"));
             return Ok(());
         }
+        // Nor does the message of a member whose session has ended, or cannot be confirmed now: the room's own
+        // check, due a minute after the session was last confirmed. It has closed the connection of an ended
+        // session; one that could not be checked stays open, and this message is dropped
+        let kept = if kept.member.is_some() {
+            let since = check_members(&room, std::slice::from_ref(&ws)).await;
+            match kept_of(&ws) {
+                Some(kept) if kept.current(runtime::now_ms(), since) => kept,
+                _ => return Ok(()),
+            }
+        } else {
+            kept
+        };
         match route.message(room.clone(), ws.clone(), kept, text) {
             Ok(called) => {
                 if let Err(e) = called.await {
@@ -1643,6 +1827,49 @@ macro_rules! websocket_classes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn which_connection_a_message_goes_to() {
+        let member = |expires_ms, checked_ms| Kept {
+            id: "c".into(),
+            params: Vec::new(),
+            member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms, checked_ms, ended: false, number: 1, deadline_ms: 0 }),
+        };
+        let guest = Kept { id: "g".into(), params: Vec::new(), member: None };
+        let now = 1_000_000;
+        let since = room_check::checked_since(now);
+        // A guest's connection has no session to confirm
+        assert!(guest.current(now, since));
+        // A member's: before the session's expiry, and confirmed within the last minute
+        assert!(member(now + 1, now).current(now, since));
+        assert!(member(now + 1, now - room_check::CHECK_EVERY_MS + 1).current(now, since));
+        assert!(!member(now + 1, now - room_check::CHECK_EVERY_MS).current(now, since));
+        assert!(!member(now + 1, 0).current(now, since));
+        // At or after the expiry nothing is sent, however lately the session was confirmed
+        assert!(!member(now, now).current(now, since));
+        assert!(member(now, now).expired(now));
+        // A connection the room's check has closed receives nothing while the close is on its way
+        let mut closing = member(now + 1, now);
+        closing.member.as_mut().unwrap().ended = true;
+        assert!(!closing.current(now, since));
+    }
+
+    #[test]
+    fn what_is_kept_with_a_connection_is_read_back() {
+        let kept = Kept {
+            id: "c".into(),
+            params: vec![("room".into(), "a".into())],
+            member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms: 9, checked_ms: 7, ended: false, number: 1, deadline_ms: 8 }),
+        };
+        let read: Kept = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        let member = read.member.unwrap();
+        assert_eq!((member.created_ms, member.expires_ms, member.checked_ms), (5, 9, 7));
+        // Kept without the two times (written before the room's own check existed): the connection is due for a
+        // check at once, and any revocation of the user ends it
+        let old = r#"{"id":"c","params":[],"member":{"user":"u","tag":"t","member":"paid","session":"s","expires_ms":9,"number":1,"deadline_ms":8}}"#;
+        let member = serde_json::from_str::<Kept>(old).unwrap().member.unwrap();
+        assert_eq!((member.created_ms, member.checked_ms), (0, 0));
+    }
 
     static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
 

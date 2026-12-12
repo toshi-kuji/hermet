@@ -36,7 +36,8 @@ pub(crate) const TELL_TRIES: u32 = 3;
 /// The waits before the second and before the third try.
 const TELL_WAITS_MS: [u64; 2] = [150, 600];
 
-/// No further try begins once this long has passed since the first began: what the tries add to a call is bounded.
+/// No try begins at or after this long since the first began. It bounds the waits between the tries, not a call to
+/// the record itself (see `tell_closing`).
 const TELL_WITHIN_MS: u64 = 3_000;
 
 /// The Close code of a connection whose session has expired or was ended (a logout, a login that ended the earlier
@@ -124,12 +125,24 @@ async fn tell<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, as
     }
 }
 
+/// The wait before the next try, after `tried` tries of which the last has just failed, `elapsed_ms` after the first
+/// began. `None`: no further try. A wait that would end at or after [`TELL_WITHIN_MS`] is not begun.
+fn tell_wait(tried: u32, elapsed_ms: u64) -> Option<u64> {
+    let wait = *TELL_WAITS_MS.get(tried.checked_sub(1)? as usize)?;
+    (tried < TELL_TRIES && elapsed_ms.saturating_add(wait) < TELL_WITHIN_MS).then_some(wait)
+}
+
 /// A closing told to the record: [`tell`], tried again within the call when the record could not be called or did
 /// not answer as one, up to [`TELL_TRIES`] times in all. Every try sends the same request (the same session, the
 /// same operation ID, the same time of revocation), and the record fixes an operation once, at the first request
 /// that reaches it: a later try goes on with what was fixed and covers nothing more. So a try whose answer was lost
 /// and a try that never arrived are answered alike by the next one. `Unreachable` after the last try says that it is
 /// not known whether the record has the operation.
+///
+/// [`TELL_WITHIN_MS`] is about when a try begins: the time is looked at before a wait and again after it (a wait
+/// can end late), and no try begins at or after it. It is not a time limit of one call to the record: Hermet sets
+/// none, and a call ends when the platform answers it or fails it. The whole of this function can therefore take
+/// longer than `TELL_WITHIN_MS`, by the length of the last call.
 async fn tell_closing<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask, what: &str) -> Told<T, R> {
     let began = runtime::now_ms();
     let mut tried = 0;
@@ -139,12 +152,15 @@ async fn tell_closing<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: 
         let Told::Unreachable(e) = &told else {
             return told;
         };
-        let wait = match TELL_WAITS_MS.get(tried as usize - 1) {
-            Some(wait) if tried < TELL_TRIES && runtime::now_ms().saturating_sub(began) < TELL_WITHIN_MS => *wait,
-            _ => return told,
+        let Some(wait) = tell_wait(tried, runtime::now_ms().saturating_sub(began)) else {
+            return told;
         };
         console_warn!("WebSocket record: {what} was not answered ({e}); try {} of {TELL_TRIES} follows", tried + 1);
         worker::Delay::from(Duration::from_millis(wait)).await;
+        if runtime::now_ms().saturating_sub(began) >= TELL_WITHIN_MS {
+            console_warn!("WebSocket record: {what}: the wait ended {TELL_WITHIN_MS} ms or more after the first try began; no further try");
+            return told;
+        }
     }
 }
 
@@ -190,14 +206,15 @@ async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, only_known:
     match tell_closing::<Closing, ()>(env, tag, &Ask::End { session, expires_ms, only_known }, "the end of a session").await {
         Told::Done(closing) => closing,
         // A Worker without the binding reaches no record: a room can hold a connection all the same (the classes
-        // stay where a deploy does not delete them), and nothing will close it before the session's expiry
+        // stay where a deploy does not delete them). What ends it is then the room's own check, where a version
+        // with the routes runs the room
         Told::Unbound | Told::Refused(()) => {
-            console_error!("session: this Worker has no binding to the record of the user's WebSocket connections, so the end of the session is not recorded: a connection of it stays until the session's expiry");
+            console_error!("session: this Worker has no binding to the record of the user's WebSocket connections, so the end of the session is not recorded: a connection of it stays until its room checks the session store itself, or the session's expiry");
             Closing::Unrecorded
         }
         Told::Unreachable(e) => {
             console_error!(
-                "session: the record of the user's WebSocket connections did not answer to the end of a session in {TELL_TRIES} tries ({e}). The session is ended. Whether the record has it is not known, and nothing tries again by itself: a connection of the session can stay until the session's expiry, unless the site calls retry_session_disconnect with the value of end_with_disconnect"
+                "session: the record of the user's WebSocket connections did not answer to the end of a session in {TELL_TRIES} tries ({e}). The session is ended. Whether the record has it is not known, and it is not guaranteed that anything tries again: until the site's retry_session_disconnect (with the value of end_with_disconnect) reaches the record, a connection of the session is closed only by its room's own check of the session store, before the room next sends to it"
             );
             Closing::Unrecorded
         }
@@ -526,4 +543,25 @@ impl WebSocketRegistryObject {
 /// A time of an object's alarm (Unix milliseconds).
 pub(crate) fn alarm_at(ms: u64) -> worker::durable::ScheduledTime {
     worker::durable::ScheduledTime::new(worker::js_sys::Date::new(&worker::wasm_bindgen::JsValue::from_f64(ms as f64)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_waits_between_the_tries() {
+        // After the first failed try and after the second; none after the third
+        assert_eq!(tell_wait(1, 10), Some(150));
+        assert_eq!(tell_wait(2, 400), Some(600));
+        assert_eq!(tell_wait(3, 1_200), None);
+        assert_eq!(tell_wait(0, 0), None);
+        // A wait that would end at or after the limit is not begun: a second try that failed 2.9 s after the
+        // first began is the last
+        assert_eq!(tell_wait(2, 2_900), None);
+        assert_eq!(tell_wait(2, TELL_WITHIN_MS - 600), None);
+        assert_eq!(tell_wait(2, TELL_WITHIN_MS - 601), Some(600));
+        assert_eq!(tell_wait(1, TELL_WITHIN_MS - 150), None);
+        assert_eq!(tell_wait(1, TELL_WITHIN_MS), None);
+    }
 }

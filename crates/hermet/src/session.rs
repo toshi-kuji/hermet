@@ -135,6 +135,15 @@ pub fn ended_key(id: &str) -> String {
     format!("ended:{id}")
 }
 
+/// The KV key of the marker that says "this session has ended" to a WebSocket room, by the session's name in the
+/// record of the user's connections ([`session_ref`]), which is what a room keeps of a session: a room does not have
+/// the ID. Written before the logout marker on a site whose Worker has Hermet's two WebSocket classes, and kept as
+/// long ([`marker_ttl_secs`]); a room reads it before it sends to a member's connection it has not checked for a
+/// minute.
+pub fn ended_ref_key(session_ref: &str) -> String {
+    format!("ended-ref:{session_ref}")
+}
+
 /// Whether setting keys and values are within the rules (keys are alphanumerics and `- _ : .`, up to 64 characters; up to 2 KB total).
 pub fn session_values_ok(values: &[(String, String)]) -> bool {
     let key_ok = |k: &str| !k.is_empty() && k.len() <= 64 && k.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c));
@@ -183,6 +192,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_marker_a_room_reads() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let name = session_ref(id);
+        assert_eq!(ended_ref_key(&name), format!("ended-ref:{name}"));
+        // The key does not carry the ID, and is no key of the two the Gate reads for the ID
+        assert!(!ended_ref_key(&name).contains(id));
+        assert_ne!(ended_ref_key(&name), ended_key(&name));
+    }
 
     #[test]
     fn broken_revoke_marker_rejects() {

@@ -49,11 +49,16 @@ pub enum Closing {
     /// nothing more to do.
     ExpiredUnconfirmed,
     /// The end of the session is not known to have reached the record of the user's connections: the record could
-    /// not be called, or its answer did not arrive, on each of Hermet's tries within the call. **Nothing tries again
-    /// by itself from here**, because the record may not have it. It may also have it (an answer can be lost): then
-    /// the record goes on as with `Pending`. The site calls again, with the value the call gave
-    /// (`retry_session_disconnect`), until the answer is another one; a connection of the session can be sent to
-    /// until then, or until the session's expiry.
+    /// not be called, or its answer did not arrive, on each of Hermet's tries within the call. **Nothing is
+    /// guaranteed to try again from here**: the record may not have the closing. It may also have it (an answer can
+    /// be lost): then the record goes on by itself, as with `Pending`. The site calls again, with the value the call
+    /// gave (`retry_session_disconnect`), until the answer is another one.
+    ///
+    /// Until the record has it, what ends a connection of the session is its room's own check against the session
+    /// store: before a room sends to a member's connection, or passes on a message from it, it reads the session's
+    /// markers if the session was last confirmed a minute ago or more, and closes the connection of a session that
+    /// has ended. That check has no fixed upper bound in time: a room reads what KV shows at its location, and KV
+    /// names no time by which a write is seen everywhere.
     ///
     /// Answered by `end_with_disconnect` and `retry_session_disconnect`. `revoke_user_with_disconnect` and
     /// `disconnect_member` answer an error in this case, and are called again under the same operation ID.

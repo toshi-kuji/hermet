@@ -94,8 +94,8 @@ pub async fn opened(room: RoomDeps<Line>, connection: Connection<Line>) -> Resul
     let storage = room.storage();
     let said = storage.get::<Vec<Said>>("said").await?.unwrap_or_default();
     let bells = storage.get::<u32>("bells").await?.unwrap_or(0);
-    connection.reply(&Line::Before { said, bells })?;
-    room.send_to_room(&Line::Joined { who: who(connection.id()) })?;
+    connection.reply(&Line::Before { said, bells }).await?;
+    room.send_to_room(&Line::Joined { who: who(connection.id()) }).await?;
     Ok(())
 }
 
@@ -105,13 +105,13 @@ pub async fn message(room: RoomDeps<Line>, connection: Connection<Line>, post: P
     let storage = room.storage();
     let kept = storage.get::<Vec<Said>>("said").await?.unwrap_or_default();
     storage.put("said", &kept_with(kept, said.clone())).await?;
-    room.send_to_room(&Line::Said(said))?;
+    room.send_to_room(&Line::Said(said)).await?;
     Ok(())
 }
 
 /// In the room: a connection closed.
 pub async fn closed(room: RoomDeps<Line>, connection: ClosedConnection) -> Result<()> {
-    room.send_to_room(&Line::Left { who: who(connection.id()) })?;
+    room.send_to_room(&Line::Left { who: who(connection.id()) }).await?;
     Ok(())
 }
 
@@ -120,7 +120,7 @@ pub async fn from_handler(room: RoomDeps<Line>, _bell: Bell) -> Result<()> {
     let storage = room.storage();
     let bells = storage.get::<u32>("bells").await?.unwrap_or(0).saturating_add(1);
     storage.put("bells", &bells).await?;
-    room.send_to_room(&Line::Bell { bells })?;
+    room.send_to_room(&Line::Bell { bells }).await?;
     Ok(())
 }
 

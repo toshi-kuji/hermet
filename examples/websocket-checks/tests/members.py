@@ -12,6 +12,9 @@
 #  - a room that does not confirm: Pending, the retry by the site, the retry by the record's alarm (and when it
 #    comes), and the time at which the record gives up
 #  - a record that does not answer: the tries within the call, Unrecorded and the errors, an answer that is lost
+#  - a session whose end never reached the record: the room's own check of the session store closes its connection
+#    (after a minute, and at once under a fault that makes every send check), a session store that cannot be read,
+#    and how many keys a check reads
 #  - a mode whose routes are stopped: no connection is accepted, and the end of a session still reaches the record
 #    and the rooms (the stopped mode is started on the storage the default mode left), also on a build whose
 #    manifest registers no route any more
@@ -47,6 +50,10 @@ def fault(room, what):
 def lost(room):
     """When the room lost each notice under the fault lose-notices (Unix milliseconds)."""
     return post("/lost", {"room": room})[0]
+def checks(room):
+    """How many keys the room read from the session KV in each check of its members' sessions, since a fault was
+    last set on it."""
+    return post("/checks", {"room": room})[0]
 def record_fault(user, what):
     """Makes the record of a user's connections fail its next calls that tell of a closing: fail:<n> (nothing is
     done), lose-answer:<n> (done, and the answer is lost)."""
@@ -75,6 +82,15 @@ def hears(client, room, text, wait=5.0):
     while isinstance(got, dict) and got.get("kind") == "left":
         got = client.line(wait)
     return isinstance(got, dict) and got.get("kind") == "notice" and got.get("text") == text, (sent, got)
+def lines_for(client, seconds):
+    """Everything the client receives within a time, each as line() gives it."""
+    got, until = [], time.time() + seconds
+    while time.time() < until:
+        line = client.line(max(0.05, until - time.time()))
+        if line in (("none",), ("gone",)):
+            break
+        got.append(line)
+    return got
 class Later(threading.Thread):
     """A handshake that is answered later, run beside the test."""
     def __init__(self, room, cookie):
@@ -106,11 +122,31 @@ def slow_checks():
     check("never confirmed: the room's alarm closes the connection at the session's expiry", ok, got)
     again = retry(ended["retry"])
     check("never confirmed: the expiry is not a confirmation (the state is still Pending while the record tries)", again.get("closing") == "pending", again)
+    # The room's own check, at its real interval: a session whose end the record never heard of (it fails all three
+    # tries of the call of before, which answers nothing about it)
+    began = time.time()
+    k1, k2 = login("k1"), login("k2")
+    gone, _ = member("minute", k1)
+    stays, _ = member("minute", k2)
+    record_fault("k1", "fail:3")
+    logout(k1, with_state=False)
+    ok, got = hears(gone, "minute", "within the minute")
+    check("the room's check: a session the Gate confirmed less than a minute ago is not read again (its connection still receives, and no key was read)",
+          ok and whoami(k1) == '"guest"' and checks("minute") == [], (got, whoami(k1), checks("minute")))
+    stays.line()
     check("a registration past its 30 seconds does not open a connection (the function took 31 seconds); 403", c.status() == 403, c.client and c.client.head)
     check("a registration used in time does not open a connection after its 30 seconds (the room took 31 seconds); 403", c2.status() == 403, c2.client and c2.client.head)
     time.sleep(3)
     again = retry(ended["retry"])
     check("never confirmed: after the time fixed with the end, the answer is ExpiredUnconfirmed", again.get("closing") == "expired unconfirmed", again)
+    time.sleep(max(0, began + 62 - time.time()))
+    ok, got = hears(stays, "minute", "after the minute")
+    closed, was = closed_with(gone, 4401)
+    check("the room's check: a minute after the handshake, the next send reads the session store and closes the connection of the ended session (4401), which receives nothing",
+          closed and was[2] == "the session has ended", was)
+    check("... the member whose session is valid receives the message, and one check read four keys (two sessions, two users)", ok and checks("minute") == [4], (got, checks("minute")))
+    ok, got = hears(stays, "minute", "right after")
+    check("... and the send after it reads nothing: the session was confirmed a moment ago", ok and checks("minute") == [4], (got, checks("minute")))
 
 build("default")
 with Dev("default") as dev:
@@ -399,7 +435,7 @@ with Dev("default") as dev:
     ended = logout(v2)
     check("the record fails three times: the session is ended, and the answer is Unrecorded with the value for a retry", ended.get("closing") == "unrecorded" and ended.get("retry") and whoami(v2) == '"guest"', (ended, whoami(v2)))
     ok, got = hears(old, "rec", "nobody told the record")
-    check("... the connection is still open: nothing closes it by itself", ok, got)
+    check("... the connection is still open: nothing has closed it (the room's own check comes a minute after the handshake)", ok, got)
     again = retry(ended.get("retry") or "")
     check("retry_session_disconnect while the record still fails: Unrecorded again", again.get("closing") == "unrecorded", again)
     again = retry(ended.get("retry") or "")
@@ -413,7 +449,7 @@ with Dev("default") as dev:
     logout(v3, with_state=False)
     ok, got = hears(old, "rec", "end() could not tell the record")
     check("end (the call of before), the record fails three times: the session is ended and the connection stays open", ok and whoami(v3) == '"guest"', (got, whoami(v3)))
-    check("... and the log says that nothing tries again by itself", "did not answer to the end of a session in 3 tries" in dev.said(), dev.said()[-1500:])
+    check("... and the log says that the record did not answer, and that nothing is guaranteed to try again", "did not answer to the end of a session in 3 tries" in dev.said() and "not guaranteed that anything tries again" in dev.said(), dev.said()[-1500:])
 
     # An answer that is lost: the record has the end and has told the room; the next try finds that
     v4 = login("v4")
@@ -465,6 +501,87 @@ with Dev("default") as dev:
     out = disconnect("rec", "v8", op)
     ok, got = closed_with(old, 4403)
     check("... the call under the same ID closes (Complete)", out.get("closing") == "complete" and ok, (out, got))
+
+    # --- The room's own check of the session store ------------------------------------------------------------
+    # The fault check-every-send makes each send check every member's connection, in place of once a minute
+    w1, w2 = login("w1"), login("w2")
+    gone, _ = member("chk", w1)
+    stays, _ = member("chk", w2)
+    fault("chk", "check-every-send")
+    ok, got = hears(stays, "chk", "both are members")
+    also = gone.line()
+    check("the room's check: sessions that have not ended are confirmed, and both connections receive", ok and also.get("text") == "both are members" and checks("chk") == [4], (got, also, checks("chk")))
+    record_fault("w1", "fail:3")
+    logout(w1, with_state=False)
+    ok, got = hears(stays, "chk", "after the logout nobody told the record of")
+    closed, was = closed_with(gone, 4401)
+    check("the room's check, end (the call of before) whose record failed three times: the next send closes the connection (4401) before anything is sent to it",
+          closed and was[2] == "the session has ended" and whoami(w1) == '"guest"', (was, whoami(w1)))
+    check("... and the other member receives the message", ok, got)
+    check("... the log says that the session store closed it, not a notice", "the session store says their session has ended" in dev.said(), dev.said()[-1500:])
+
+    # revoke_user (the call of before) whose record failed: the user's revocation marker closes, and a session made
+    # after the revocation stays
+    w3 = login("w3")
+    gone, _ = member("chk", w3)
+    record_fault("w3", "fail:3")
+    revoke("w3", with_state=False)
+    w3b = login("w3")
+    new, _ = member("chk", w3b)
+    ok, got = hears(new, "chk", "after the revocation nobody told the record of")
+    closed, was = closed_with(gone, 4401)
+    check("the room's check, revoke_user (the call of before) whose record failed three times: the next send closes the connection of the revoked session (4401)", closed and whoami(w3) == '"guest"', (was, whoami(w3)))
+    check("... and the connection of a session made after the revocation receives", ok and whoami(w3b) == '"w3 (paid)"', (got, whoami(w3b)))
+
+    # A message from a member whose session has ended reaches no callback
+    w4 = login("w4")
+    gone, _ = member("chk", w4)
+    record_fault("w4", "fail:3")
+    logout(w4, with_state=False)
+    lines_for(stays, 1.0)
+    gone.say({"text": "said after the logout"})
+    closed, was = closed_with(gone, 4401)
+    got = lines_for(stays, 1.5)
+    check("the room's check: a message from a member whose session has ended closes the connection (4401) and reaches no callback (nobody receives it)",
+          closed and not any(isinstance(line, dict) and line.get("kind") == "said" for line in got), (was, got))
+    stays.say({"text": "said by a member"})
+    got = lines_for(new, 1.5)
+    check("... and a message from a member whose session is valid reaches the room as before", any(isinstance(line, dict) and line.get("text") == "said by a member" for line in got), got)
+
+    # One key for a session and one for a user: two tabs of one session, and a second session of the same user
+    w5 = login("w5")
+    tabs = [member("keys", w5)[0], member("keys", w5)[0], member("keys", login("w5"))[0]]
+    fault("keys", "check-every-send")
+    notify("members", "keys", text="three connections")
+    got = [tab.line() for tab in tabs]
+    check("the room's check: three connections of two sessions of one user are checked with three keys", checks("keys") == [3] and all(isinstance(g, dict) and g.get("text") == "three connections" for g in got), (checks("keys"), got))
+
+    # A session store that cannot be read: the connection that could not be checked receives nothing and stays open
+    w6, w7 = login("w6"), login("w7")
+    held, _ = member("unread", w6)
+    fine, _ = member("unread", w7)
+    fault("unread", "fail-checks-of:w6")
+    ok, got = hears(fine, "unread", "one marker cannot be read")
+    nothing, was = quiet(held, 1.5)
+    check("the room's check, a marker that cannot be read: the member whose session was confirmed receives the message", ok, got)
+    check("... the member whose session could not be confirmed receives nothing, and the connection stays open", nothing, was)
+    held.say({"text": "said while unconfirmed"})
+    nothing, was = quiet(fine, 1.5)
+    check("... and a message from that member reaches no callback meanwhile", nothing, was)
+    check("... the log says how many connections could not be confirmed", "could not be confirmed in the session store" in dev.said(), dev.said()[-1500:])
+    fault("unread", "check-every-send")
+    ok, got = hears(held, "unread", "the markers can be read again")
+    check("... once the markers can be read again, the connection receives again; what was not sent meanwhile is not sent later", ok, got)
+    fine.line()
+    fault("unread", "fail-checks")
+    notify("members", "unread", text="no marker can be read")
+    nothing, was = quiet(held, 1.5)
+    nothing2, was2 = quiet(fine, 0.7)
+    check("the room's check, no marker can be read: no member receives, and no connection is closed", nothing and nothing2, (was, was2))
+    fault("unread", "")
+    ok, got = hears(held, "unread", "back to the usual")
+    also = fine.line()
+    check("... and without the fault both receive again", ok and isinstance(also, dict) and also.get("text") == "back to the usual", (got, also))
 
     slow.join()
     said = dev.said()
