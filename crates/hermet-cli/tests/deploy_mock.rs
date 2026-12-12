@@ -256,6 +256,13 @@ impl Mock {
                     (500, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"mock failure\"}],\"result\":null}".to_string())
                 } else if route == "GET /workers/subdomain" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
+                } else if req.method == "PUT" && route.ends_with("/secrets") && req.text().contains("\"name\":\"ECHOED\"") {
+                    // An answer that repeats the value it was sent, as the JSON of the request wrote it
+                    (400, format!("{{\"success\":false,\"errors\":[{{\"code\":10053,\"message\":\"the value is not accepted: {}\"}}],\"result\":null}}", sent_secret_text(&req.text())))
+                } else if req.method == "PUT" && route.ends_with("/secrets") && req.text().contains("\"name\":\"NOTJSON\"") {
+                    (502, format!("upstream could not take: {}", sent_secret_text(&req.text())))
+                } else if req.method == "PUT" && route.ends_with("/secrets") && req.text().contains("\"name\":\"REFUSED\"") {
+                    (400, "{\"success\":false,\"errors\":[{\"code\":10021,\"message\":\"the name is not accepted\"}],\"result\":null}".to_string())
                 } else if route.ends_with("/secrets") {
                     (200, "{\"success\":true,\"errors\":[],\"result\":[]}".to_string())
                 } else {
@@ -277,6 +284,11 @@ impl Mock {
     fn find(&self, prefix: &str) -> Vec<Req> {
         self.log.lock().unwrap().iter().filter(|r| r.route().starts_with(prefix)).cloned().collect()
     }
+}
+
+/// The value in the body of a `PUT …/secrets`, as its JSON wrote it (between the quotes of `"text"`)
+fn sent_secret_text(body: &str) -> String {
+    body.split_once("\"text\":\"").and_then(|(_, rest)| rest.rsplit_once("\",\"type\"")).map(|(text, _)| text.to_string()).unwrap_or_default()
 }
 
 fn read_request(stream: &mut TcpStream) -> Option<Req> {
@@ -1305,6 +1317,56 @@ fn websocket_classes_against_a_mock_api() {
     assert_eq!(mock.routes().len(), before, "nothing was sent: {:?}", &mock.routes()[before..]);
 
     let _ = fs::remove_dir_all(&site);
+}
+
+/// A failed `secret put` says why, and never shows the value: an answer that repeats it is left out of what is printed
+/// (the status and the error codes stay). The output of a command ends up in the log of a CI run.
+#[test]
+fn secret_put_failure_does_not_show_the_value() {
+    let base = std::env::temp_dir().join(format!("hermet-secret-out-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "acc", "--hermet-path"]).arg(repo()).current_dir(&base).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let site = base.join("acc");
+    // A quote and a backslash: the JSON of the request writes them with a backslash before, and an answer can repeat either form
+    const VALUE: &str = r#"s3cret-"quoted"-back\slash-0123456789"#;
+    let mock = Mock::start(false);
+    let put = |key: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hermet"));
+        c.args(["secret", "put", key, "--dir"]).arg(&site).env("CLOUDFLARE_API_TOKEN", TOKEN).env("HERMET_TEST_API_BASE", &mock.base).env("CLOUDFLARE_ACCOUNT_ID", "acct123");
+        let mut child = c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(VALUE.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let hidden = |out: &str| !out.contains("s3cret") && !out.contains("quoted") && !out.contains("0123456789");
+
+    // The API's message repeats the value: the code stays, the message goes
+    let (code, out) = put("ECHOED");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(hidden(&out), "{out}");
+    assert!(out.contains("Failed: setting the secret (HTTP 400, error code 10053. The API's answer is not shown: it holds the value that was sent)"), "{out}");
+
+    // An answer that is not the API's JSON repeats it: the status stays
+    let (code, out) = put("NOTJSON");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(hidden(&out), "{out}");
+    assert!(out.contains("Failed: setting the secret (HTTP 502. The API's answer is not shown: it holds the value that was sent)"), "{out}");
+
+    // An answer without the value is shown as before
+    let (code, out) = put("REFUSED");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("Failed: setting the secret (HTTP 400: the name is not accepted (10021))"), "{out}");
+
+    // The value went out as it was typed, and a success prints the name only
+    let (code, out) = put("FINE");
+    assert_eq!(code, Some(0), "{out}");
+    assert!(hidden(&out) && out.contains("Set secret FINE on acc"), "{out}");
+    let sent = mock.find("PUT /workers/scripts/acc/secrets");
+    assert_eq!(sent.len(), 4);
+    assert!(sent.iter().all(|r| r.text().contains(r#"s3cret-\"quoted\"-back\\slash-0123456789"#)), "{}", sent[0].text());
+    let _ = fs::remove_dir_all(&base);
 }
 
 #[test]

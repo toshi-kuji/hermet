@@ -1126,7 +1126,8 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
         println!("Failed: the Worker {name} does not exist yet. Nothing was written");
         println!("  run hermet deploy{} first, then run secret put again", words.flag);
     } else {
-        println!("Failed: setting the secret ({})", reply.describe());
+        // Not `describe()`: an answer that repeats the value must not put it on the terminal (and into a CI log)
+        println!("Failed: setting the secret ({})", reply.describe_without(value));
     }
     Ok(ExitCode::from(1))
 }

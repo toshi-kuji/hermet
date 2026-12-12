@@ -74,6 +74,25 @@ impl Reply {
             format!("HTTP {}: {}", self.status, messages.join(", "))
         }
     }
+
+    /// Description of the failure of a request that carried a secret value (for humans). It goes to the terminal, and
+    /// from there into the log of a CI run, so it must not hold the value. When the answer holds the value, as it was
+    /// sent or as a JSON string writes it, nothing of the answer's text is shown: the status and the error codes
+    /// only. Otherwise this is [`Reply::describe`].
+    pub(crate) fn describe_without(&self, secret: &str) -> String {
+        let quoted = hermet_build::diag::json_string(secret);
+        let in_json = quoted.strip_prefix('"').and_then(|q| q.strip_suffix('"')).unwrap_or(&quoted);
+        if !self.raw.contains(secret) && !self.raw.contains(in_json) {
+            return self.describe();
+        }
+        let codes: Vec<String> = self.codes().iter().map(i64::to_string).collect();
+        let codes = match codes.len() {
+            0 => String::new(),
+            1 => format!(", error code {}", codes[0]),
+            _ => format!(", error codes {}", codes.join(", ")),
+        };
+        format!("HTTP {}{codes}. The API's answer is not shown: it holds the value that was sent", self.status)
+    }
 }
 
 /// Value of an environment variable (trimmed; empty counts as unset).
@@ -324,6 +343,27 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn a_failure_that_carried_a_secret_is_described_without_it() {
+        let reply = |status: u16, raw: &str| Reply { status, json: Json::parse(raw), raw: raw.to_string() };
+        let api = |message: &str| format!("{{\"success\":false,\"errors\":[{{\"code\":10053,\"message\":\"{message}\"}},{{\"code\":7003,\"message\":\"second\"}}],\"result\":null}}");
+        let secret = "p4ss \"word\"";
+        // Nothing of the value in the answer: the same text as for any request
+        let plain = reply(400, &api("the name is not accepted"));
+        assert_eq!(plain.describe_without(secret), plain.describe());
+        assert_eq!(plain.describe_without(secret), "HTTP 400: the name is not accepted (10053), second (7003)");
+        // The value as a JSON string writes it (what an API that repeats the request's field answers)
+        let echoed = reply(400, &api("not accepted: p4ss \\\"word\\\""));
+        assert!(echoed.describe().contains("p4ss"), "the case this guards: {}", echoed.describe());
+        assert_eq!(echoed.describe_without(secret), "HTTP 400, error codes 10053, 7003. The API's answer is not shown: it holds the value that was sent");
+        // The value as it was sent, in an answer that is not the API's JSON, also past the 200 characters that are shown
+        for raw in [format!("bad gateway: {secret}"), format!("{}{secret}", "x".repeat(195))] {
+            let other = reply(502, &raw);
+            assert_eq!(other.describe_without(secret), "HTTP 502. The API's answer is not shown: it holds the value that was sent", "{raw}");
+        }
+        assert_eq!(reply(502, "bad gateway").describe_without(secret), "HTTP 502: bad gateway");
+    }
 
     /// Local HTTP/1.1 keep-alive server that serves `expected` sequential requests,
     /// counts accepted TCP connections, and records `(request_line, authorization_header)`.
