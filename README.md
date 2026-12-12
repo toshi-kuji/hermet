@@ -2271,6 +2271,8 @@ let count: u32 = reply.text().await?.parse().unwrap_or(0);
 
 A WebSocket route is a path where the site accepts a connection that stays open: a room people post to, a page that shows a change as it happens. The Gate answers the handshake and decides who may connect, as it does for a form or an API, and passes the connection to a room. A room is a Durable Object that Hermet runs: Hermet's code in it holds the connections, and the site's code is told when one opens, sends a message or closes, and decides what is sent to whom. A handler can send to a room as well. The sample is `examples/rooms`.
 
+**Upgrading a site that used WebSocket routes on `main` before 0.11.0.** During a single Worker deploy the Gate may switch to the new connection header while an active room still expects a query parameter. The handshake can temporarily fail with HTTP 503. Retry with a fresh connection after a short backoff. The Gate never retries with connection data in the URL. An updated room still accepts the previous Gate's request. This transition does not affect upgrades from 0.10.0, which had no WebSocket routes.
+
 ```rust
 // cloudflare.rs: the state of the site's WebSocket routes, per mode
 Worker::new("my-site").websockets(WebSockets::Enabled)

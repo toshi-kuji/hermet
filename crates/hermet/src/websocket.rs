@@ -45,6 +45,23 @@ pub(crate) use hermet_syntax::WEBSOCKET_BINDING_PREFIX;
 /// A fictitious host for the requests to a room's object. The object is chosen by its name, not by this.
 pub(crate) const ROOM_ORIGIN: &str = "https://room.internal";
 
+// Only the Gate sets this header on the internal upgrade request. Form encoding keeps the JSON
+// ASCII even for a Unicode user ID or route value, without changing what the socket stores.
+// workerd redacts token headers in Tail Worker traces. Encoding alone offers no privacy.
+const CONNECTION_HEADER: &str = "x-hermet-connection-token";
+
+fn encode_connection(kept: &str) -> String {
+    url::form_urlencoded::Serializer::new(String::new()).append_pair("kept", kept).finish()
+}
+
+fn decode_connection(header: Option<&str>, url: &url::Url) -> Option<String> {
+    // During a rollout a Gate running the previous version still sends the original query.
+    let encoded = header.unwrap_or_else(|| url.query().unwrap_or_default());
+    let mut pairs = url::form_urlencoded::parse(encoded.as_bytes());
+    let (name, value) = pairs.next()?;
+    (name == "kept" && pairs.next().is_none()).then(|| value.into_owned())
+}
+
 /// The key of what a room keeps of the notices it has confirmed. Not a key of the site's (`site:`).
 const REFUSALS_KEY: &str = "hermet:refusals";
 
@@ -1144,9 +1161,10 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
     }
     // A request of the Gate's own: nothing the browser sent travels in it, so what the room learns about the
     // connection is what the Gate wrote
-    let to = worker::Url::parse_with_params(&format!("{ROOM_ORIGIN}/connect"), [("kept", kept.as_str())]).map_err(|e| Error::RustError(e.to_string()))?;
+    let to = format!("{ROOM_ORIGIN}/connect");
     let upgrade = worker::Headers::new();
     upgrade.set("upgrade", "websocket")?;
+    upgrade.set(CONNECTION_HEADER, &encode_connection(&kept))?;
     let mut init = RequestInit::new();
     init.with_headers(upgrade);
     let answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new_with_init(to.as_str(), &init)?).await?;
@@ -1164,6 +1182,12 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
         _ if status == 403 => {
             console_warn!("WebSocket handshake at {path} refused by the room: the connection's permission is no longer good; 403");
             runtime::plain(403, "Forbidden")
+        }
+        // Only the Gate builds /connect. A pre-header room rejects this upgrade with 400.
+        // The browser can try a fresh handshake after rollout. Never resend metadata in the URL.
+        _ if status == 400 => {
+            console_warn!("WebSocket handshake at {path}: the room rejected the internal upgrade (400), possibly during a deploy; 503");
+            runtime::plain(503, "Service Unavailable")
         }
         _ if status == 503 => {
             console_warn!("WebSocket handshake at {path} refused: the room's object does not have the route {:?} on, or could not ask the record of the user's connections; 503", entry.id);
@@ -1643,11 +1667,17 @@ impl WebSocketRoomObject {
         };
         match (req.method(), url.path()) {
             (Method::Get, "/connect") => {
-                let Some(kept) = url.query_pairs().find(|(name, _)| name == "kept").map(|(_, value)| value.into_owned()) else {
+                #[cfg(feature = "test-faults")]
+                if self.test_fault().await == "query-only-room" && url.query().is_none() {
+                    // The pre-release room understood only the query string.
                     return Response::error("Bad Request", 400);
+                }
+                // Distinguish a malformed payload in this protocol from a pre-header room's 400.
+                let Some(kept) = decode_connection(req.headers().get(CONNECTION_HEADER)?.as_deref(), &url) else {
+                    return Response::error("Invalid connection metadata", 422);
                 };
                 let Ok(read) = serde_json::from_str::<Kept>(&kept) else {
-                    return Response::error("Bad Request", 400);
+                    return Response::error("Invalid connection metadata", 422);
                 };
                 if let Some(member) = &read.member {
                     if let Some(refused) = self.refuse_member(&room, member).await? {
@@ -1837,6 +1867,20 @@ macro_rules! websocket_classes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_header_round_trips_unicode_and_accepts_an_older_gate() {
+        let json = r#"{"user":"名 +&%?=🚲","room":"テスト"}"#;
+        let url = url::Url::parse(&format!("{ROOM_ORIGIN}/connect")).unwrap();
+        let header = encode_connection(json);
+        assert!(header.is_ascii() && !header.contains(' '));
+        assert_eq!(decode_connection(Some(&header), &url).as_deref(), Some(json));
+        assert!(decode_connection(None, &url).is_none());
+        let legacy = url::Url::parse_with_params(url.as_str(), [("kept", json)]).unwrap();
+        assert_eq!(decode_connection(None, &legacy).as_deref(), Some(json));
+        assert!(decode_connection(Some("wrong=1"), &legacy).is_none());
+        assert!(decode_connection(Some("kept=a&kept=b"), &url).is_none());
+    }
 
     #[test]
     fn which_connection_a_message_goes_to() {

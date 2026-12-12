@@ -49,7 +49,10 @@ with Dev("default") as dev:
     check("handshake: a POST to the route's URL is not a handshake", out in ("404", "405"), out)
 
     # What the room is told about the connection is what the Gate wrote: a browser that sends the same names sets nothing
-    c, hello = enter("a", headers=["x-hermet-connection: forged", "Cookie: kept=forged"])
+    supplied = urllib.parse.urlencode({"kept": json.dumps({"id": "forged", "params": [["room", "other"]]})})
+    c, hello = enter("a", headers=[f"x-hermet-connection-token: {supplied}", "Cookie: kept=forged"])
+    check("the Gate supplies its own connection header even if the browser sends a valid one",
+          c.status == 101 and isinstance(hello, dict) and hello.get("connection") != "forged" and hello.get("room_param") == "a", (c.status, hello))
     c2 = Client("/rooms/a/ws?kept=%7B%22id%22%3A%22forged%22%2C%22params%22%3A%5B%5B%22room%22%2C%22other%22%5D%5D%7D")
     hello2 = c2.line() if c2.status == 101 else None
     check("what the room learns of a connection cannot be set by the browser (a query named as the Gate's, a header)",
