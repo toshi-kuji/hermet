@@ -106,7 +106,7 @@ class Client:
             self.buffer += got
         out, self.buffer = self.buffer[:n], self.buffer[n:]
         return out
-    def read(self, wait=10.0):
+    def read(self, wait=10.0, *, answer_close=True):
         """The next message: ("text", str), ("close", code, reason), ("none",) when nothing came in time, or ("gone",)."""
         self.sock.settimeout(wait)
         parts, kind = [], None
@@ -121,11 +121,12 @@ class Client:
                 payload = self.take(n)
                 if opcode == 0x8:
                     code = struct.unpack(">H", payload[:2])[0] if len(payload) >= 2 else 1005
-                    # The close is answered, as a browser does
-                    try:
-                        self.frame(0x8, payload[:2])
-                    except OSError:
-                        pass
+                    # Normally answer as a browser does. A test can hold the handshake open.
+                    if answer_close:
+                        try:
+                            self.frame(0x8, payload[:2])
+                        except OSError:
+                            pass
                     return ("close", code, payload[2:].decode("utf-8", "replace"))
                 if opcode == 0x9:
                     self.frame(0xA, payload)

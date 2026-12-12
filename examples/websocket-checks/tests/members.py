@@ -275,10 +275,35 @@ with Dev("default") as dev:
     check("a guest on a route for everyone has no user", g.status == 101 and hello.get("user") is None and hello.get("member") is None, hello)
     p, hello = member("a", u1, route="rooms")
     check("a visitor who is signed in connects to a route for everyone as that user", p.status == 101 and hello.get("user") == "u1" and hello.get("member") == "paid", hello)
+    # A room still running the query-only protocol refuses the new upgrade during rollout.
+    rollout = login("rollout")
+    fault("rollout", "query-only-room")
+    old, _ = member("rollout", rollout)
+    check("an older room's internal 400 gives the browser 503 without a query fallback", old.status == 503, old.head)
+    fault("rollout", "")
+    fresh, greeting = member("rollout", rollout)
+    check("a fresh handshake succeeds once the room upgrades", fresh.status == 101 and greeting.get("user") == "rollout", greeting)
+    fresh.close()
     codes = [Client("/limited/ws").status for _ in range(5)]
     check("limit: the handshakes over the route's limit are answered 429", codes[:3] == [101, 101, 101] and codes[3:] == [429, 429], codes)
 
     # --- A member who only listens, and loses access -------------------------------------------------------------
+    # A mismatched tag cannot authenticate. Logout still retires the stored owner's connection.
+    own, other = login("tag-own"), login("tag-other")
+    mine, _ = member("crossed", own)
+    theirs, _ = member("crossed", other)
+    name, value = own.split("=", 1)
+    other_tag = other.split("=", 1)[1].split(".", 1)[0]
+    crossed = f"{name}={other_tag}.{value.split('.', 1)[1]}"
+    check("a cookie with a different owner's tag is refused", whoami(crossed) == '"guest"')
+    out = logout(crossed)
+    ok, got = closed_with(mine, 4401, wait=5.0)
+    check("logout with a mismatched tag closes the stored owner's connection",
+          ok and out.get("closing") == "complete", (out, got))
+    ok, got = hears(theirs, "crossed", "still connected")
+    check("the owner of the supplied tag stays connected", ok, got)
+    theirs.close()
+
     u2 = login("u2")
     a2, _ = member("a", u2)
     b1, _ = member("b", u1)
@@ -316,6 +341,18 @@ with Dev("default") as dev:
     check("expiry: before the time, the connection receives", ok, got)
     ok, got = closed_with(e, 4401)
     check("expiry: at the time, the room's alarm closes the connection with 4401", ok and "expired" in got[2], got)
+    # An earlier alarm runs while the next connection waits to be accepted.
+    first, greeting = member("overlap-expiry", login("earlier", seconds=3))
+    fault("overlap-expiry", "slow-accept:4000")
+    later, _ = member("overlap-expiry", login("later", seconds=8))
+    first_ok, first_got = closed_with(first, 4401)
+    # Answering the first close can deliver that member's departure before the next close.
+    later_got = later.line()
+    if isinstance(later_got, dict) and later_got.get("kind") == "left" and later_got.get("connection") == greeting["connection"]:
+        later_got = later.line()
+    later_ok = isinstance(later_got, tuple) and later_got[:2] == ("close", 4401)
+    check("expiry: an alarm during acceptance leaves the next connection its own alarm",
+          first_ok and later_ok, (first_got, later_got))
     # ... with the alarm held back: nothing is sent after the time, also while the connection is still open
     fault("expiry2", "skip-alarm")
     short = login("u4", seconds=3)
@@ -367,6 +404,37 @@ with Dev("default") as dev:
         check(f"overlap, {how}: the end while the room is accepting answers Complete", ended.get("closing") == "complete", ended)
         check(f"overlap, {how}: ... and the connection is not accepted; 401", c.status() == 401, c.client and c.client.head)
         fault("slow-room", "")
+
+    # A terminal error claims the departure only if it can consume the attachment.
+    for case in ("connection-error", "failed-clear"):
+        watcher, _ = member(case, login("watcher"))
+        leaving, hello = member(case, login("leaving"))
+        fault(case, case + ":" + hello["connection"])
+        before = lines_for(watcher, 0.5) if case == "failed-clear" else [watcher.line()]
+        ok, got = closed_with(leaving, 1011)
+        after = [watcher.line()] if case == "failed-clear" else []
+        more = lines_for(watcher, 0.5)
+        expected = {"kind": "left", "connection": hello["connection"], "user": "leaving"}
+        check(f"{case}: exactly one departure, reported by the first event that clears the attachment",
+              ok and (before, after) == (([], [expected]) if case == "failed-clear" else ([expected], [])) and not more,
+              (before, got, after, more))
+        watcher.close()
+
+    # Permission ends when the room confirms, even while the close handshake is pending.
+    for case, code in (("remove", 4403), ("logout", 4401)):
+        name = "closing-" + case
+        cookie = login(name)
+        watcher, _ = member(name, login("watcher"))
+        leaving, _ = member(name, cookie)
+        out = disconnect(name, name, operation()) if case == "remove" else logout(cookie)
+        frame = leaving.read(5.0, answer_close=False)
+        leaving.say({"text": "during close"})
+        heard = lines_for(watcher, 1.0)
+        check(f"{case}: messages stop before the peer answers the close",
+              out.get("closing") == "complete" and frame[:2] == ("close", code) and not heard,
+              (out, frame, heard))
+        leaving.close(code)
+        watcher.close()
 
     # --- A user taken out of one room -----------------------------------------------------------------------------
     u7, u7b, u8 = login("u7"), login("u7"), login("u8")
