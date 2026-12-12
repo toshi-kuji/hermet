@@ -14,6 +14,7 @@ mod form;
 mod http;
 mod prerender;
 mod redirect;
+mod registry;
 mod route;
 mod session;
 mod value;
