@@ -219,6 +219,10 @@ impl Bindings {
     pub fn durable_object(&self, name: impl crate::BindingName<crate::DurableObject>) -> Result<worker::ObjectNamespace> {
         let name = name.binding_name();
         self.check(name)?;
+        // Hermet's bindings to the two classes of the WebSocket routes: a room is called by Hermet alone
+        if name.starts_with(crate::websocket::WEBSOCKET_BINDING_PREFIX) {
+            return Err(Error::RustError("a binding of the WebSocket routes is Hermet's and cannot be used here (a handler sends to a room with Deps::room)".into()));
+        }
         self.env.durable_object(name)
     }
 
@@ -314,7 +318,7 @@ fn kv_ttl(expires: u64) -> u64 {
 }
 
 /// 16 random bytes (Web Crypto getRandomValues).
-fn random_16() -> Result<[u8; 16]> {
+pub(crate) fn random_16() -> Result<[u8; 16]> {
     use worker::js_sys::{global, Function, Reflect, Uint8Array};
     let crypto = Reflect::get(&global(), &"crypto".into())?;
     let get = Reflect::get(&crypto, &"getRandomValues".into())?.dyn_into::<Function>().map_err(|_| Error::RustError("crypto.getRandomValues is not available".into()))?;
@@ -328,7 +332,7 @@ fn random_16() -> Result<[u8; 16]> {
 /// Reads the session from the request cookie. The session is `None` if there is no cookie, the form is wrong, it is not in KV, or the member type is unknown.
 /// The ID is returned whenever the cookie has the right form and the ID is not already logged out, with whether KV showed a session
 /// for it (`stored`). `SessionCtl::start` retires only a stored one; `end` retires a stored one and deletes the others.
-async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_header: Option<&str>) -> Result<(Option<CookieId>, Option<Session>)> {
+pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_header: Option<&str>) -> Result<(Option<CookieId>, Option<Session>)> {
     let Some(cfg) = sessions else { return Ok((None, None)) };
     let Some((tag, id)) = cookie_header.and_then(|h| cookie_value(h, crate::SESSION_COOKIE)).and_then(crate::parse_session_cookie) else {
         return Ok((None, None));
@@ -640,6 +644,11 @@ pub struct GetDeps {
 }
 
 impl GetDeps {
+    /// For the function of a WebSocket route, which receives what a GET handler receives.
+    pub(crate) fn new(bindings: Bindings, cookie_header: Option<String>) -> Self {
+        GetDeps { bindings, cookie_header, login_url: None }
+    }
+
     /// Where to send the visitor for login. The current page's path and query go into `?next=` (the same form as when `only_for` sends a guest).
     /// Has a value only inside a page's Server Island. `None` when `App::guest_redirect` is not set, in `Api::get`, in `Download::private`,
     /// and on the login page itself (2026-11-21. Before, `Deps` had it too, but only Islands have a value, so it is only here now).
@@ -680,6 +689,15 @@ impl Deps {
     /// The site's D1, KV, secrets, and variables.
     pub fn bindings(&self) -> &Bindings {
         &self.bindings
+    }
+
+    /// A room of a WebSocket route, to send to: `deps.room(routes::CHAT, "lobby").send(&notice).await`. The route is
+    /// named with its typed constant, so a message of another type than the route's `FromHandler` does not compile.
+    /// The message arrives at the route's `from_handler` callback, in the room ([`crate::RoomCall::send`]).
+    ///
+    /// Sending is a side effect, so it is here and on `WebhookDeps`, `QueueDeps` and `CronDeps`, and not on `GetDeps`.
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        crate::websocket::room_call(&self.bindings.env, route, room)
     }
 
     /// Starts and ends sessions and changes settings (plan 7.3, D9, D28).
@@ -1045,6 +1063,11 @@ impl CronDeps {
         &self.bindings
     }
 
+    /// A room of a WebSocket route, to send to (see [`Deps::room`]).
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        crate::websocket::room_call(&self.bindings.env, route, room)
+    }
+
     /// The binding that sends email (Cloudflare Email Service), declared in `cloudflare.rs` with `bindings::send_email()`.
     /// `name`: the typed constant (`hermet::bindings!()`) or a plain name. A constant of another kind does not compile.
     ///
@@ -1096,6 +1119,11 @@ impl QueueDeps {
     /// The site's D1, KV, secrets, and variables.
     pub fn bindings(&self) -> &Bindings {
         self.inner.bindings()
+    }
+
+    /// A room of a WebSocket route, to send to (see [`Deps::room`]).
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        self.inner.room(route, room)
     }
 
     /// Reads shared data (read-only).
@@ -1999,7 +2027,7 @@ fn write_headers() -> Result<Headers> {
     Ok(headers)
 }
 
-fn plain(status: u16, message: &str) -> Result<Response> {
+pub(crate) fn plain(status: u16, message: &str) -> Result<Response> {
     let headers = write_headers()?;
     headers.set("content-type", "text/plain; charset=utf-8")?;
     Ok(Response::ok(message)?.with_status(status).with_headers(headers))
@@ -3326,6 +3354,11 @@ impl WebhookDeps {
         self.inner.bindings()
     }
 
+    /// A room of a WebSocket route, to send to (see [`Deps::room`]).
+    pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
+        self.inner.room(route, room)
+    }
+
     /// Reads shared data (read-only).
     pub fn shared(&self) -> Shared {
         self.inner.shared()
@@ -3398,7 +3431,7 @@ pub struct App {
     files: Vec<PrivateDownload>,
     public_files: Vec<PublicFile>,
     webhooks: Vec<Webhook>,
-    sessions: Option<std::rc::Rc<Sessions>>,
+    pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
     /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
     /// (Where this field stands moves the Wasm of a site without queues by a few bytes either way: here it is 4
     /// bytes under what it was before the field, at the end 4 over. Measured 2026-12-09.)
@@ -3412,6 +3445,10 @@ pub struct App {
     own_sitemap: bool,
     /// The secrets of the login flows (`App::email_login`): `Bindings` refuses them to the site's code
     login_secrets: Vec<&'static str>,
+    /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
+    pub(crate) websockets: u64,
+    /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
+    websocket_hook: Option<crate::websocket::WebSocketHook>,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -3422,7 +3459,7 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), consumers: 0 }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), consumers: 0, websockets: 0, websocket_hook: None }
     }
 
     /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
@@ -3667,7 +3704,7 @@ impl App {
         self
     }
 
-    fn bindings(&self, env: &Env) -> Bindings {
+    pub(crate) fn bindings(&self, env: &Env) -> Bindings {
         let webhook_secrets = self.webhooks.iter().flat_map(|w| w.verify.secrets.iter().copied()).collect();
         Bindings { env: env.clone(), shared: self.shared.clone(), sessions_kv: self.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.login_secrets.clone()) }
     }
@@ -3696,6 +3733,42 @@ impl App {
         }
         self.pages.push(page);
         self
+    }
+
+    /// Adds a WebSocket route: `app.websocket(routes::CHAT.at("/rooms/{room}/ws", room).message(on_message))`
+    /// ([`crate::WebSocketRoute::at`]).
+    ///
+    /// The Gate answers a handshake at the route's URL: it checks that the handshake comes from a page of the site
+    /// itself (an `Origin` that is the site's; anything else gets 403), calls the route's function, and passes the
+    /// connection to the object of the room the function chose. A request to the URL that is no handshake gets 426.
+    ///
+    /// The routes run on two Durable Object classes of Hermet's, which the mode declares in `cloudflare.rs`
+    /// (`.websockets(WebSockets::Enabled)`) and the site's `lib.rs` writes with `hermet::websocket_classes!(…)`. In a
+    /// mode whose routes are stopped (`WebSockets::DisabledKeepData`) a handshake gets 503.
+    ///
+    /// Stops at startup if something that answers GET has the same shape, or if a route with the same ID is there
+    /// already. (A page or a file of the same shape that is registered after the route is found at a handshake, which
+    /// is answered 500 with the reason in the log.)
+    pub fn websocket<B, H, S>(mut self, route: crate::WebSocketAt<B, H, S>) -> Self
+    where
+        B: serde::de::DeserializeOwned + 'static,
+        H: serde::de::DeserializeOwned + 'static,
+        S: 'static,
+    {
+        check_route("WebSocket route", route.pattern(), self.get_routes(), self.generated.fixed_files);
+        let (routes, hook) = crate::websocket::register(self.websockets, route);
+        (self.websockets, self.websocket_hook) = (routes, Some(hook));
+        self
+    }
+
+    /// The pattern of the page or file that answers GET for `path`, if there is one.
+    pub(crate) fn get_pattern_for(&self, path: &str) -> Option<&Pattern> {
+        Some(match self.find_get(path)?.0 {
+            GetRoute::Page(p) => &p.pattern,
+            GetRoute::Download(d) => &d.pattern,
+            GetRoute::File(f) => &f.pattern,
+            GetRoute::PublicFile(f) => &f.pattern,
+        })
     }
 
     /// Adds a form. Forms and POST APIs are both POST, so it stops at startup if a form or POST API already exists at the same path.
@@ -4182,6 +4255,12 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
     if !matches!(req.method(), Method::Get | Method::Head) {
         let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
         return write(&app, req, env, renderer, &url, &path).await;
+    }
+    // WebSocket routes (App::websocket): the handshake is the route's own code, which a manifest without a route does not have
+    if let Some(hook) = app.websocket_hook {
+        if let Some(answer) = hook(&app, &req, &env, &url, &path) {
+            return answer.await;
+        }
     }
     // GET APIs (fixed paths). Checked before pages. No redirect (308) to the page path form either
     if let Some((handle, only_for, limits)) = app.apis.iter().find_map(|a| match &a.handle {
@@ -5143,7 +5222,7 @@ async fn refuse_by_limit(env: &Env, method: &str, path: &str, limits: &[crate::L
 }
 
 /// The response when a handler refuses. Details go only to the log.
-fn reject_response(path: &str, reject: Reject) -> Result<Response> {
+pub(crate) fn reject_response(path: &str, reject: Reject) -> Result<Response> {
     if let Reject::Internal(e) = &reject {
         console_error!("{path}: {e}");
     }

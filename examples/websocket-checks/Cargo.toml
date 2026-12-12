@@ -3,7 +3,7 @@ name = "hermet-websocket-checks"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Test site for tests/modes.py: what each state of Worker::websockets puts into the built Worker. Not a sample"
+description = "Test site for tests/modes.py and tests/rooms.py: the WebSocket routes, and what each state of Worker::websockets puts into the built Worker. Not a sample"
 
 [lib]
 crate-type = ["cdylib"]
@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 [dependencies]
 hermet = { path = "../../crates/hermet" }
 worker = { workspace = true }
+# The types of the routes' messages
+serde = { version = "1", features = ["derive"] }
 
 [build-dependencies]
 hermet-build = { path = "../../crates/hermet-build" }

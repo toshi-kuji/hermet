@@ -176,7 +176,7 @@ pub fn run_site(site: &hermet_config::Site) {
 }
 
 /// The `cfg` under which the site's code has Hermet's two Durable Object classes for WebSocket routes
-/// (`hermet::websocket_classes!()` writes them under it).
+/// (`hermet::websocket_classes!(…)` writes them under it).
 pub const WEBSOCKET_CLASSES_CFG: &str = "hermet_websocket_classes";
 
 /// The lines a site's build script prints for [`WEBSOCKET_CLASSES_CFG`]: the name is declared to the compiler in every
@@ -2709,6 +2709,9 @@ binding = "HERMET_WORKER_VERSION"
         assert_eq!(check_wrangler(GOOD), Vec::<String>::new());
         // The configuration writes the binding under the name the runtime reads it by
         assert_eq!(hermet_config::WORKER_VERSION_BINDING, hermet_syntax::WORKER_VERSION_BINDING);
+        // The same for the binding to the rooms of the WebSocket routes, and for what both of Hermet's bindings begin with
+        assert_eq!(hermet_config::WEBSOCKET_OBJECTS[0].0, hermet_syntax::WEBSOCKET_ROOM_BINDING);
+        assert!(hermet_config::WEBSOCKET_OBJECTS.iter().all(|(binding, _)| binding.starts_with(hermet_syntax::WEBSOCKET_BINDING_PREFIX)));
     }
 
     #[test]

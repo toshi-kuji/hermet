@@ -305,6 +305,13 @@ jobs:
       - name: WebSocket routes - what each state of a mode puts into the built Worker (tests/modes.py)
         working-directory: examples/websocket-checks
         run: python3 tests/modes.py
+      # The routes themselves, in the same test site: tests/rooms.py builds the mode whose routes are on and the mode
+      # whose routes are stopped, starts hermet dev on each, and connects with a WebSocket client of its own on a plain
+      # socket (it chooses each header of a handshake and each frame). The handshakes the Gate lets through and
+      # refuses, the rooms and their storage, the messages that do not fit and their Close codes, a handler's send
+      - name: WebSocket routes - the handshake, the rooms, the messages and a handler's send (tests/rooms.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/rooms.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind

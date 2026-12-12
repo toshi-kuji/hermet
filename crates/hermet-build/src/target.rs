@@ -741,7 +741,7 @@ pub fn durable_object_export_problems(me: &Resolved, main_module: &str) -> Vec<S
         if is_websocket_class(name) {
             match (&class.state, exported.contains(name)) {
                 (ObjectClassState::Live { .. }, false) => problems.push(format!(
-                    "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(); in the site's lib.rs, beside the Gate and the Renderer"
+                    "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer"
                 )),
                 (ObjectClassState::Deleted, true) => problems.push(format!(
                     "the mode deletes the data of the site's WebSocket routes (WebSockets::DeleteData), and the built Worker still exports the class {name}. The site's code has a type of this name, which is Hermet's: take it out"
@@ -1044,8 +1044,8 @@ id = "kv-alice"
         assert_eq!(
             problems,
             [
-                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRegistry. Write hermet::websocket_classes!(); in the site's lib.rs, beside the Gate and the Renderer",
-                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRoom. Write hermet::websocket_classes!(); in the site's lib.rs, beside the Gate and the Renderer",
+                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRegistry. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer",
+                "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class HermetWebSocketRoom. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer",
             ]
         );
         let with_classes = format!("{built}export const HermetWebSocketRegistry = new Proxy(exports.HermetWebSocketRegistry, classProxyHooks);\nexport const HermetWebSocketRoom = new Proxy(exports.HermetWebSocketRoom, classProxyHooks);\n");

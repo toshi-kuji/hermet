@@ -5,6 +5,11 @@
 pub struct RouteParams(Vec<(String, String)>);
 
 impl RouteParams {
+    /// Every value, as (name, value), in the order of the route's pattern.
+    pub(crate) fn pairs(&self) -> &[(String, String)] {
+        &self.0
+    }
+
     /// The value of a name, if the route has it. For a value that may or may not be there: an Island in a shared layout
     /// that looks at `slug` only on the pages that have one.
     pub fn get(&self, name: &str) -> Option<&str> {

@@ -1229,12 +1229,13 @@ fn websocket_classes_against_a_mock_api() {
     assert!(sent.contains(CLASSES) && sent.contains(BINDINGS), "{sent}");
     assert!(out.contains(&format!("{UPLOADED}  Durable Object classes created: HermetWebSocketRegistry, HermetWebSocketRoom\n")), "{out}");
 
-    // 2. The routes are stopped and their data stays: the same two classes and bindings in the upload, and nothing
-    // is created or deleted (the mock keeps one list of classes, as one Worker's)
+    // 2. The routes are stopped and their data stays: the same two classes in the upload, with no binding to them
+    // (the Worker can pass nothing to a room), and nothing is created or deleted (the mock keeps one list of
+    // classes, as one Worker's)
     let (ok, out) = deploy(&site, Some("stopped"), &mock);
     assert!(ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-stopped")[0]);
-    assert!(sent.contains(CLASSES) && sent.contains(BINDINGS), "{sent}");
+    assert!(sent.contains(CLASSES) && !sent.contains("durable_object_namespace"), "{sent}");
     assert!(!out.contains("Durable Object"), "{out}");
 
     // 3. A mode that says nothing of WebSocket routes, on a Worker that has the two classes with their data:
@@ -1269,13 +1270,13 @@ fn websocket_classes_against_a_mock_api() {
     // 6. The routes are on and the site's code does not write the classes: the deploy stops after the build, before
     // anything is sent, and says the line to write
     let lib = fs::read_to_string(site.join("src/lib.rs")).unwrap();
-    assert!(lib.contains("    hermet::websocket_classes!();\n"));
-    fs::write(site.join("src/lib.rs"), lib.replace("    hermet::websocket_classes!();\n", "")).unwrap();
+    assert!(lib.contains("    hermet::websocket_classes!(manifest::app());\n"));
+    fs::write(site.join("src/lib.rs"), lib.replace("    hermet::websocket_classes!(manifest::app());\n", "")).unwrap();
     let before = mock.routes().len();
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
     for class in ["HermetWebSocketRegistry", "HermetWebSocketRoom"] {
-        let line = format!("error [build.durable_object_export] cloudflare.rs: the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {class}. Write hermet::websocket_classes!(); in the site's lib.rs, beside the Gate and the Renderer\n");
+        let line = format!("error [build.durable_object_export] cloudflare.rs: the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {class}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer\n");
         assert!(out.contains(&line), "{out}");
     }
     assert!(out.contains("Failed: the Durable Object classes of mode default and the built Worker do not agree (2 problems). Nothing was written to Cloudflare"), "{out}");
