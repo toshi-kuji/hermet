@@ -1424,6 +1424,8 @@ pub struct WebSocketRoomObject {
     /// The notices confirmed since this object started. A connection that is being accepted while a notice arrives
     /// looks here, without a wait; the storage has the same for an object that started again
     recent: RefCell<Vec<Refusal>>,
+    #[cfg(feature = "test-faults")]
+    fail_next_clear: Cell<bool>,
 }
 
 /// How a record's refusal is answered: 401 where the session can no longer be used, 403 where the registration is no
@@ -1441,7 +1443,11 @@ fn refusal(status: u16) -> Result<Response> {
 
 impl WebSocketRoomObject {
     pub fn new(state: State, env: Env, app: fn() -> App) -> Self {
-        WebSocketRoomObject { state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()) }
+        WebSocketRoomObject {
+            state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()),
+            #[cfg(feature = "test-faults")]
+            fail_next_clear: Cell::new(false),
+        }
     }
 
     /// What the room keeps of the notices it has confirmed.
@@ -1642,10 +1648,19 @@ impl WebSocketRoomObject {
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Post, "/test-fault") {
             let fault = req.text().await?;
-            if let Some(id) = fault.strip_prefix("connection-error:") {
+            let failed_clear = fault.strip_prefix("failed-clear:");
+            if let Some(id) = failed_clear.or_else(|| fault.strip_prefix("connection-error:")) {
                 for ws in self.state.get_websockets() {
                     if kept_of(&ws).is_some_and(|kept| kept.id == id) {
-                        self.websocket_error(ws.clone(), Error::RustError("test connection error".into())).await?;
+                        self.fail_next_clear.set(failed_clear.is_some());
+                        let result = self.websocket_error(ws.clone(), Error::RustError("test connection error".into())).await;
+                        if failed_clear.is_some() {
+                            if result.is_ok() || kept_of(&ws).is_none() {
+                                return Response::error("Expected an unclaimed departure", 500);
+                            }
+                        } else {
+                            result?;
+                        }
                         ws.close(Some(1011), Some("test connection error"))?;
                         return Response::empty();
                     }
@@ -1771,21 +1786,24 @@ impl WebSocketRoomObject {
     }
 
     pub async fn websocket_close(&self, ws: WebSocket, code: usize, reason: String, _was_clean: bool) -> Result<()> {
-        let kept = Self::take_closed(&ws);
+        let kept = self.take_closed(&ws);
         // 1005 (no status) and 1006 cannot be sent in a Close frame
         let code = if (1000..=4999).contains(&code) && code != 1005 && code != 1006 { code as u16 } else { 1000 };
         let _ = ws.close(Some(code), Some(reason));
-        self.notify_closed(kept).await
+        self.notify_closed(kept?).await
     }
 
     // An error can be the only terminal event. Consume the attachment before any callback can
     // wait so a following close cannot report the same departure a second time.
-    fn take_closed(ws: &WebSocket) -> Option<Rc<Kept>> {
-        let kept = kept_of(ws)?;
-        if let Err(e) = ws.serialize_attachment(()) {
-            console_warn!("WebSocket room: could not clear a closed connection's attachment: {e}");
+    // If clearing fails, propagate the error. A later close can still claim the departure.
+    fn take_closed(&self, ws: &WebSocket) -> Result<Option<Rc<Kept>>> {
+        let Some(kept) = kept_of(ws) else { return Ok(None) };
+        #[cfg(feature = "test-faults")]
+        if self.fail_next_clear.replace(false) {
+            return Err(Error::RustError("test attachment clear failure".into()));
         }
-        Some(kept)
+        ws.serialize_attachment(())?;
+        Ok(Some(kept))
     }
 
     async fn notify_closed(&self, kept: Option<Rc<Kept>>) -> Result<()> {
@@ -1800,7 +1818,7 @@ impl WebSocketRoomObject {
 
     pub async fn websocket_error(&self, ws: WebSocket, error: Error) -> Result<()> {
         console_warn!("WebSocket room {:?}: a connection failed: {error}", self.state.id().name().unwrap_or_default());
-        self.notify_closed(Self::take_closed(&ws)).await
+        self.notify_closed(self.take_closed(&ws)?).await
     }
 }
 

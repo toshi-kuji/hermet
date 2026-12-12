@@ -366,17 +366,36 @@ with Dev("default") as dev:
         check(f"overlap, {how}: ... and the connection is not accepted; 401", c.status() == 401, c.client and c.client.head)
         fault("slow-room", "")
 
-    # An error alone reports a departure. The close that follows must not repeat it.
-    watcher, _ = member("terminal", login("watcher"))
-    leaving, hello = member("terminal", login("leaving"))
-    fault("terminal", "connection-error:" + hello["connection"])
-    departed = watcher.line()
-    ok, got = closed_with(leaving, 1011)
-    more = lines_for(watcher, 0.5)
-    check("a connection error followed by close reports a single departure",
-          ok and isinstance(departed, dict) and departed.get("kind") == "left" and
-          departed.get("connection") == hello["connection"] and not more, (departed, got, more))
-    watcher.close()
+    # A terminal error claims the departure only if it can consume the attachment.
+    for case in ("connection-error", "failed-clear"):
+        watcher, _ = member(case, login("watcher"))
+        leaving, hello = member(case, login("leaving"))
+        fault(case, case + ":" + hello["connection"])
+        before = lines_for(watcher, 0.5) if case == "failed-clear" else [watcher.line()]
+        ok, got = closed_with(leaving, 1011)
+        after = [watcher.line()] if case == "failed-clear" else []
+        more = lines_for(watcher, 0.5)
+        expected = {"kind": "left", "connection": hello["connection"], "user": "leaving"}
+        check(f"{case}: exactly one departure, reported by the first event that clears the attachment",
+              ok and (before, after) == (([], [expected]) if case == "failed-clear" else ([expected], [])) and not more,
+              (before, got, after, more))
+        watcher.close()
+
+    # Permission ends when the room confirms, even while the close handshake is pending.
+    for case, code in (("remove", 4403), ("logout", 4401)):
+        name = "closing-" + case
+        cookie = login(name)
+        watcher, _ = member(name, login("watcher"))
+        leaving, _ = member(name, cookie)
+        out = disconnect(name, name, operation()) if case == "remove" else logout(cookie)
+        frame = leaving.read(5.0, answer_close=False)
+        leaving.say({"text": "during close"})
+        heard = lines_for(watcher, 1.0)
+        check(f"{case}: messages stop before the peer answers the close",
+              out.get("closing") == "complete" and frame[:2] == ("close", code) and not heard,
+              (out, frame, heard))
+        leaving.close(code)
+        watcher.close()
 
     # --- A user taken out of one room -----------------------------------------------------------------------------
     u7, u7b, u8 = login("u7"), login("u7"), login("u8")

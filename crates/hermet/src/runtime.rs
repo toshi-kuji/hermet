@@ -721,8 +721,8 @@ impl SessionCtl {
     /// The end of the session and the closing are two things. `Ok` says that the session has ended: answer with
     /// `cookie`, whatever `closing` is. `closing` says what is known of the connections:
     ///
-    /// - `Complete`: every room has confirmed that it closed the session's connections and refuses one that is
-    ///   still on its way. Nothing is sent to them, and none is open.
+    /// - `Complete`: every room refuses pending handshakes for the session and has stopped sending to
+    ///   and accepting messages from its connections. A socket may still be awaiting a close reply.
     /// - `Pending`: the session has ended and a room's confirmation is missing. A connection that was permitted
     ///   before can still be sent to until its room confirms or the session's expiry comes; no new one is
     ///   permitted. Hermet tries again by itself; `retry` is the value for trying from the site as well
