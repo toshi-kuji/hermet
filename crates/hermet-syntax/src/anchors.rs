@@ -148,7 +148,8 @@ fn fragment_encoded(id: &str) -> String {
 /// default `html_handling` (`auto-trailing-slash`, the one static generation takes): a page at `/b/` is the file
 /// `b/index.html`, a page at `/b` is the file `b.html`, and Static Assets answers the other spellings of the address
 /// with a 307 to the page (`crates/hermet-cli/tests/front/expected.txt` has the answers of Wrangler's asset worker).
-/// The path is read as written: not percent-decoded, and one with a repeated `/` names no page here.
+/// The path is read as written: not percent-decoded, and one with a repeated `/` names no page here. A last segment
+/// that is `.html` alone (`/b/.html`, `/.html`) is not another spelling of the folder's page.
 fn other_spellings(path: &str) -> Vec<String> {
     let mut pages = Vec::new();
     if path.contains("//") {
@@ -161,8 +162,9 @@ fn other_spellings(path: &str) -> Vec<String> {
         if let Some(folder) = path.strip_suffix("index.html").or_else(|| path.strip_suffix("index")).filter(|folder| folder.ends_with('/')) {
             // /b/index.html and /b/index for a page at /b/, or else at /b
             pages.extend([folder.to_string(), folder[..folder.len() - 1].to_string()]);
-        } else if let Some(page) = path.strip_suffix(".html") {
-            // /b.html for a page at /b, or else at /b/
+        } else if let Some(page) = path.strip_suffix(".html").filter(|page| !page.ends_with('/')) {
+            // /b.html for a page at /b, or else at /b/. Not /b/.html, whose last segment is `.html` alone: that is the
+            // file b/.html, which Static Assets does not send to /b/
             pages.extend([page.to_string(), format!("{page}/")]);
         }
         // /b for a page at /b/
@@ -367,6 +369,19 @@ mod tests {
         assert_eq!(hrefs_after(&left, &ids), left);
         // /deep/index is not a page here and /deep/ is not either: it is the folder /deep/index/
         assert_eq!(hrefs_after(&["/deep/index#y", "/deep/index/index.html#y", "/deep/index.html#y"], &ids), ["/deep/index#c-y", "/deep/index/index.html#c-y", "/deep/index.html#y"]);
+    }
+
+    #[test]
+    fn a_path_that_ends_in_a_segment_of_html_alone_is_not_the_folder_s_page() {
+        // /b/.html is the file b/.html. Static Assets does not send it to /b/ (b/index.html), nor /.html to the home
+        // page, so those links stay as written; /b.html is still the page at /b/
+        let ids = pages(&[("/", "<h2 id=\"x\">X</h2>"), ("/b/", "<h2 id=\"x\">X</h2>")]);
+        assert_eq!(hrefs_after(&["/b/.html#x", "/.html#x", "/b.html#x"], &ids), ["/b/.html#x", "/.html#x", "/b.html#c-x"]);
+        // The same for a link to the page itself
+        assert_eq!(rewrite_content_anchors("<h2 id=\"x\">X</h2><a href=\"/b/.html#x\">1</a>", "/b/", &BTreeMap::new()).unwrap(), "<h2 id=\"c-x\">X</h2><a href=\"/b/.html#x\">1</a>");
+        // A folder that is named .html is a page like any other: /b/.html is sent to /b/.html/ (b/.html/index.html)
+        let ids = pages(&[("/b/.html/", "<h2 id=\"x\">X</h2>")]);
+        assert_eq!(hrefs_after(&["/b/.html#x", "/b/.html/#x", "/b/.html/index.html#x"], &ids), ["/b/.html#c-x", "/b/.html/#c-x", "/b/.html/index.html#c-x"]);
     }
 
     #[test]
