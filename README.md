@@ -12,7 +12,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
-- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -85,7 +85,7 @@ Needed only if you choose `wrangler dev` for the local run (workflow C; `hermet 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install hermet-cli --version 0.10.0 --locked   # installs hermet
+cargo install hermet-cli --version 0.11.0 --locked   # installs hermet
 ```
 
 (Working in a clone of this repository instead: `cargo install --path crates/hermet-cli`, from its root.)
@@ -370,7 +370,7 @@ Files served by Static Assets (images and fonts in `static/`, Client Island JS, 
 | Cache | Off: runs every time | On: on a HIT its code does not run |
 | Receives | Cookies, the session, the query string, form and API input | The path only: the Gate rebuilds the request without the query, cookies or headers. In the props of the call (`ctx.props`), what the response is cached under: the Worker's version (for a page kept across deploys, what its HTML was made of in place of it), and for a page with HTML per member type the member type name; for a file that is the same for everyone (`Download::public_file`), a single `Range` |
 
-**Order within a page response.** Server Islands start when the Gate requests the page from the Renderer (they do not wait for it). A fragment that finishes early is held until the shared HTML has been sent, then fragments follow in the order they finish. If the Renderer returns anything other than 200, the Gate returns that response and sends no fragments. An Island registered twice on one page is caught by the Gate after the access decision and before the Renderer request or any Island starts (that page returns 500).
+**Order within a page response.** Server Islands do not wait for the Renderer. On a page that needs the session to decide what to serve (`only_for`, `redirect_with`, HTML per member type), the session is read first and the Islands start when the Gate requests the page from the Renderer. On any other page the Gate requests the page and reads the session at the same time, and the Islands start when the session has been read. A fragment that finishes early is held until the shared HTML has been sent, then fragments follow in the order they finish. If the Renderer returns anything other than 200, the Gate returns that response and sends no fragments. An Island registered twice on one page is caught by the Gate after the access decision and before the Renderer request or any Island starts (that page returns 500).
 
 **Why a small script (`hermet-patch`) instead of no JS.** Each way of avoiding JS gives something up:
 
@@ -463,14 +463,16 @@ You write two entrypoints, the manifest, and the Rust and HTML for each page and
 // src/lib.rs
 #[event(fetch)]
 async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::gate(manifest::app(), req, env, ctx).await
+    hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 
 #[event(fetch, entrypoint = "Renderer")]
 async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::renderer(manifest::app(), req, env, ctx).await
+    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 ```
+
+`hermet::cached_app!(manifest::app)` builds the manifest once in a Worker isolate (one running copy of the Worker) and gives the same one to the requests that follow. It takes the function, not its result. `hermet::cached_middleware!(middleware::middleware)` does the same for the middleware given to `gate_with`. An entry point that calls `manifest::app()` itself, as a site made before 0.11.0 does, still compiles and builds the manifest on every request: `hermet update` does not change a site's code, so change those lines by hand.
 
 ```rust
 // src/manifest.rs
@@ -1317,9 +1319,9 @@ Wire it in the declaration of the template that holds its placeholder (`data-isl
 - Writes to D1 and KV are not blocked by types. **Recording that a page was opened (view history and the like) is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.**
 - A helper called from both POST and GET handlers should take the part it uses (for example `&Bindings` from `deps.bindings()`), not `&Deps`.
 
-Islands start running at the same moment the Gate requests the page from the Renderer entrypoint (they do not wait for it, so a cache miss does not delay them). As a result they also start when the page turns out to be a 404. Their output is discarded in that case, but any writes they perform still happen, so an Island that writes must check for itself that its target exists.
+Islands do not wait for the Renderer entrypoint, so a cache miss does not delay them: they start as soon as the session has been read, which the Gate does before it requests the page (a page with `only_for`, `redirect_with` or HTML per member type) or while it requests it (any other page). As a result they can also start when the page turns out to be a 404. Their output is discarded in that case, but any writes they perform still happen, so an Island that writes must check for itself that its target exists. (On a page that reads the session while it requests the page, a response other than 200 that arrives before the session has been read starts no Island.)
 
-When an Island returns an error or does not finish in time, "Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual. The timeout is 5 seconds from when the Gate starts that Island. You can change it for the whole app:
+When an Island returns an error or does not finish in time, "Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual. When the session cannot be read on a page that reads it while it requests the page, the page is delivered and every Island of it shows "Could not load.". The timeout is 5 seconds from when the Gate starts that Island. You can change it for the whole app:
 
 ```rust
 App::new(hermet::generated!()).island_timeout(std::time::Duration::from_secs(3))
@@ -1615,7 +1617,7 @@ let cookie = deps.sessions().end().await?;
 
 A session's first values go in `start`, not in a `sessions().set(…)` after it in the same request. `start` has just written the session, and KV takes one write a second to a key: the second write would be refused in production (429) with the session already stored, while the local KV of `hermet dev` would let it pass. So `set` after `start` is refused everywhere: the handler answers 500, and the log says to give the values to `start`. In a later request `set` works as usual.
 
-`Member` is a snapshot taken at login. When a user's member type changes or their contract ends, revoke all of that user's sessions. (This stores a revocation marker for the user meaning "sessions older than this time are invalid." It adds one KV read to every request from a signed-in user.)
+`Member` is a snapshot taken at login. When a user's member type changes or their contract ends, revoke all of that user's sessions. (This stores a revocation marker for the user meaning "sessions older than this time are invalid." It adds one KV read to every request from a signed-in user that reads the session: a public page without Server Islands, and a `HEAD` of a public page, read no session.)
 
 ```rust
 deps.sessions().revoke_user(&User { id }).await?;
@@ -2173,7 +2175,7 @@ pub async fn notify(job: Notify, deps: QueueDeps) -> Result<(), Retry> {
 // src/lib.rs: Cloudflare hands each batch here
 #[event(queue)]
 async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> {
-    hermet::queue(manifest::app(), batch, env, ctx).await
+    hermet::queue(hermet::cached_app!(manifest::app), batch, env, ctx).await
 }
 ```
 
@@ -2595,7 +2597,7 @@ Middleware runs first in the Gate, before the App. A site works without any. It 
 
 ```rust
 // src/lib.rs
-hermet::gate_with(middleware::middleware(), manifest::app(), req, env, ctx).await
+hermet::gate_with(hermet::cached_middleware!(middleware::middleware), hermet::cached_app!(manifest::app), req, env, ctx).await
 
 // src/middleware.rs
 pub fn middleware() -> Middleware {
@@ -2669,7 +2671,7 @@ With `App::purge_queue` declared, a purge that is rate-limited goes into a queue
 // src/lib.rs
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
-    if let Err(e) = hermet::scheduled(manifest::app(), env, ctx).await { console_error!("{e}"); }
+    if let Err(e) = hermet::scheduled(hermet::cached_app!(manifest::app), env, ctx).await { console_error!("{e}"); }
 }
 
 // src/manifest.rs
@@ -2722,7 +2724,7 @@ The build fails on mistakes like these:
 - A binding or var named `HERMET_WORKER_VERSION`: it is the binding Hermet adds to every Worker (the Worker reads its version from it). `hermet secret put` refuses the name too, and so does `hermet dev` for a line of `.dev.vars`
 - With Client Island bundling enabled (`experimental-island-bundle`): a Client Island that does not parse as an ES module, `import`/`export` declarations, `import.meta`, or a leading `#!` line
 
-The following mistakes stop the Worker when the manifest is built. (If, like the shop, the entrypoint builds `manifest::app()` on every request, every request returns 500 and the reason is logged.)
+The following mistakes stop the Worker when the manifest is built. (The request that builds the manifest returns 500 and the reason is logged. A manifest that stopped is not kept, so the next request builds it again.)
 
 - The same route shape declared twice (`/products/{id}` and `/products/{slug}` have the same shape; forms and APIs are both POST, so they are checked together)
 - A page, form, or API under `/assets/` or `/__hermet/` (paths reserved by Hermet)
@@ -2895,6 +2897,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | A code is used once; without the request's cookie, with a wrong code or from another site nobody is logged in; `next` takes a same-site path only | `src/manifest.rs` | `tests/local.py` | CI, every push |
 | The counts: 5 answers to a request, 10 wrong codes an hour for a client, 5 codes an hour to an address (then 429 with `Retry-After`) | `src/manifest.rs`, `db/migrations/DB/` | `tests/local.py` | CI, every push |
 | A member and a new address get the same answer from the first form; the local database holds no code | `src/manifest.rs` | `tests/local.py` | CI, every push |
+| The scheduled run removes the requests that expired, with their addresses, and keeps one that can still be answered | `src/lib.rs`, `cloudflare.rs` | `tests/local.py` (it runs `hermet dev cron`) | CI, every push |
 
 #### `examples/status`: a Hermet demo on Cloudflare's public status data
 
@@ -2935,7 +2938,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | `examples/offline` | The site's Service Worker (`Config::service_worker`): generated pages open offline with an external font, images and a Client Island loaded later; a failed installation keeps the version before; a new version waits for open tabs; another scope and `ServiceWorker::removed()` remove the earlier registration | `cloudflare.rs`, `src/pages/doc.rs`, `src/components/note.html` | `tests/offline.cjs` (Chromium, on `hermet dev`; six deploys) | CI, manual and PR; local |
 | `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
 | `examples/keep-checks` | Pages kept across deploys (`Page::keep_across_deploys`), without and with Server Islands: which cached responses a deploy ends and which it keeps, and `Purge::Page` on a kept page | `src/lib.rs` | `tests/local.cjs` (on `hermet dev`: every cached response under the key the Gate names, the placeholders of the kept page with Server Islands and their fragments, the purge); `tests/deploys.cjs` (deploys the site seven times to Cloudflare, each deploy changing one thing: Rust alone, the page's version, its seconds, a template, the layout of the page with Server Islands) | CI, manual and PR (`local.cjs`); on Cloudflare by hand (`deploys.cjs`) |
-| `examples/websocket-checks` | The WebSocket routes, with two routes and their rooms: which handshakes the Gate lets through (an `Origin` that is the site's) and what the others are answered; who in a room receives what, what a callback reads, the room's storage; the messages that do not fit (size, binary, not JSON, not the route's type) and the Close code of each; a handler's send to a room and what it is refused for; a mode whose routes are stopped. Members on a route: who a route with `only_for` lets in and what the others are answered (401 for a guest, 403 for another member type), a limit on handshakes (429), and what a callback reads of the member; the calls that end a session (a logout, a login that ends the earlier session, `revoke_user`) and `disconnect_member`, each closing the connections it covers and no others, with the Close code (4401 for a session that ended or expired, 4403 for a member taken out of a room); a session's expiry, at which the room's alarm closes the connection and after which nothing is sent to it; the end of a session that falls between the Gate's registration and the room accepting the connection; the answers `Complete`, `Pending` and `ExpiredUnconfirmed` of `end_with_disconnect`, `revoke_user_with_disconnect` and `disconnect_member`, and their retries, against a room that is made to lose its notices, with the times at which the record's alarm tells the room again; a record that does not answer: the three tries within a call, `Unrecorded` and the errors, and an answer that is lost after the record saved; the room's own check of the session store: a session whose end never reached the record is closed at the next send a minute after it was last confirmed (and its message reaches no callback), a marker that cannot be read holds back the one connection and closes none, how many keys a check reads (also more than the 100 of one operation), who is held back in the 10 seconds a room waits after a failed read (at the real interval), and what waits for a room while a read does not answer; a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent again does; a logout with an ID the session KV does not show: a handshake of that session after it, or overlapping it, opens no connection, a session made by logging in again connects, and the 64 such ends a user's record keeps; a logout form that sends the visitor to a page of the site when the logout could not be confirmed, with no cookie deleted, and in Chromium (`tests/logout.cjs`) that page as the visitor sees it and the logout sent again from it (the site turns on `hermet`'s `test-faults` feature, which is for Hermet's own tests). A mode whose routes are stopped, started on the storage the mode with the routes left, and a build whose manifest registers no route any more: the end of a session still reaches the record and the rooms. And the state a mode writes for the routes (`Worker::websockets`), one mode per state on one code: with the routes on or stopped the Worker exports Hermet's two Durable Object classes, and the build names the routes that are stopped; with their data deleted, or nothing said, the build stops while the code registers a route (it reads the routes from the built Worker, without running it), and without the routes the Worker exports neither class and carries none of their code. A route's ID registered at two places stops the build as well; a route's constant that nothing registers is no route | `cloudflare.rs`, `src/lib.rs` | `tests/rooms.py` and `tests/members.py` (a WebSocket client on a plain socket, against `hermet dev`; `tests/ws.py` is what the two share); `tests/logout.cjs` (Chromium, against `hermet dev`); `tests/modes.py` (builds each mode, with the routes and without, and starts `hermet dev` on the builds); `websocket_classes_against_a_mock_api` in `crates/hermet-cli/tests/deploy_mock.rs` (the classes created, kept, refused when left out, deleted) | CI, manual and PR; local |
+| `examples/websocket-checks` | The WebSocket routes, with two routes and their rooms: which handshakes the Gate lets through (an `Origin` that is the site's) and what the others are answered, and that the Gate tells the room of a connection in a header of its own (one the browser sends is not used); who in a room receives what, what a callback reads, the room's storage; the messages that do not fit (size, binary, not JSON, not the route's type) and the Close code of each; a handler's send to a room and what it is refused for; a mode whose routes are stopped. Members on a route: who a route with `only_for` lets in and what the others are answered (401 for a guest, 403 for another member type), a limit on handshakes (429), and what a callback reads of the member; the calls that end a session (a logout, a login that ends the earlier session, `revoke_user`) and `disconnect_member`, each closing the connections it covers and no others, with the Close code (4401 for a session that ended or expired, 4403 for a member taken out of a room); a session's expiry, at which the room's alarm closes the connection and after which nothing is sent to it; the end of a session that falls between the Gate's registration and the room accepting the connection; an expiry that comes while the next connection is being accepted, which leaves that connection its own; a logout sent with another user's tag in the cookie, which closes the connections of the session's owner and no one else's; a connection the room has closed and whose browser has not answered yet, from which no message is passed on; a connection that ends with an error and then closes, whose departure `closed` reports once; a room of before the header (pre-release `main`), whose refusal the Gate answers 503 with nothing put into the URL; the answers `Complete`, `Pending` and `ExpiredUnconfirmed` of `end_with_disconnect`, `revoke_user_with_disconnect` and `disconnect_member`, and their retries, against a room that is made to lose its notices, with the times at which the record's alarm tells the room again; a record that does not answer: the three tries within a call, `Unrecorded` and the errors, and an answer that is lost after the record saved; the room's own check of the session store: a session whose end never reached the record is closed at the next send a minute after it was last confirmed (and its message reaches no callback), a marker that cannot be read holds back the one connection and closes none, how many keys a check reads (also more than the 100 of one operation), who is held back in the 10 seconds a room waits after a failed read (at the real interval), and what waits for a room while a read does not answer; a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent again does; a logout with an ID the session KV does not show: a handshake of that session after it, or overlapping it, opens no connection, a session made by logging in again connects, and the 64 such ends a user's record keeps; a logout form that sends the visitor to a page of the site when the logout could not be confirmed, with no cookie deleted, and in Chromium (`tests/logout.cjs`) that page as the visitor sees it and the logout sent again from it (the site turns on `hermet`'s `test-faults` feature, which is for Hermet's own tests). A mode whose routes are stopped, started on the storage the mode with the routes left, and a build whose manifest registers no route any more: the end of a session still reaches the record and the rooms. And the state a mode writes for the routes (`Worker::websockets`), one mode per state on one code: with the routes on or stopped the Worker exports Hermet's two Durable Object classes, and the build names the routes that are stopped; with their data deleted, or nothing said, the build stops while the code registers a route (it reads the routes from the built Worker, without running it), and without the routes the Worker exports neither class and carries none of their code. A route's ID registered at two places stops the build as well; a route's constant that nothing registers is no route | `cloudflare.rs`, `src/lib.rs` | `tests/rooms.py` and `tests/members.py` (a WebSocket client on a plain socket, against `hermet dev`; `tests/ws.py` is what the two share); `tests/logout.cjs` (Chromium, against `hermet dev`); `tests/modes.py` (builds each mode, with the routes and without, and starts `hermet dev` on the builds); `websocket_classes_against_a_mock_api` in `crates/hermet-cli/tests/deploy_mock.rs` (the classes created, kept, refused when left out, deleted) | CI, manual and PR; local |
 
 ### Local vs. production
 
