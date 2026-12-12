@@ -1295,7 +1295,11 @@ impl CronDeps {
 
 /// The scheduled entry point (plan chapter 13, D31, D38). Called from the site's `#[event(scheduled)]`.
 /// Runs the site's jobs (`App::cron`), then processes the purge queue.
-pub async fn scheduled(app: App, env: Env, ctx: ScheduleContext) -> Result<()> {
+pub async fn scheduled(app: impl std::borrow::Borrow<App>, env: Env, ctx: ScheduleContext) -> Result<()> {
+    scheduled_inner(app.borrow(), env, ctx).await
+}
+
+async fn scheduled_inner(app: &App, env: Env, ctx: ScheduleContext) -> Result<()> {
     if let Some(job) = &app.cron {
         let deps = CronDeps { bindings: app.bindings(&env), queue: app.purge_queue };
         if let Err(e) = job(deps).await {
@@ -1433,7 +1437,11 @@ pub type QueueBatch = MessageBatch<JsValue>;
 ///
 /// Cloudflare delivers a message at least once: the same message can arrive again after it was handled, so a
 /// consumer must be safe to run twice for one message.
-pub async fn queue(app: App, batch: QueueBatch, env: Env, ctx: Context) -> Result<()> {
+pub async fn queue(app: impl std::borrow::Borrow<App>, batch: QueueBatch, env: Env, ctx: Context) -> Result<()> {
+    queue_inner(app.borrow(), batch, env, ctx).await
+}
+
+async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Result<()> {
     let name = batch.queue();
     // Only the consumers of the `App` given here: another `App` of this Worker may have registered others
     let Some((consumer, _, handle)) = app.consumer_of(&name) else {
@@ -4370,13 +4378,76 @@ fn middleware_redirect(incoming: &Incoming, to: &str) -> Result<Response> {
     Ok(Response::empty()?.with_status(status).with_headers(headers))
 }
 
+thread_local! {
+    static APP_CACHE: std::cell::OnceCell<(usize, std::rc::Rc<App>)> = const { std::cell::OnceCell::new() };
+    static APP_CACHE_EXTRA: std::cell::RefCell<Vec<(usize, std::rc::Rc<App>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static MIDDLEWARE_CACHE: std::cell::OnceCell<(usize, std::rc::Rc<Middleware>)> = const { std::cell::OnceCell::new() };
+    static MIDDLEWARE_CACHE_EXTRA: std::cell::RefCell<Vec<(usize, std::rc::Rc<Middleware>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Builds the site's [`App`] once per Worker isolate and reuses the cached `Rc<App>` on every request.
+///
+/// Keyed by `build` so that `gate`, `gate_with`, `renderer`, `scheduled`, and `queue` all calling
+/// `hermet::cached_app!(manifest::app)` (or `hermet::cached_app(manifest::app)`) share the same `Rc<App>`
+/// within a single isolate. Route validation panics in `build` run on the first cold-start call.
+pub fn cached_app(build: fn() -> App) -> std::rc::Rc<App> {
+    let key = build as usize;
+    APP_CACHE.with(|cell| {
+        if let Some((cached_key, app)) = cell.get() {
+            if *cached_key == key {
+                return std::rc::Rc::clone(app);
+            }
+        } else {
+            let app = std::rc::Rc::new(build());
+            let _ = cell.set((key, std::rc::Rc::clone(&app)));
+            return app;
+        }
+        APP_CACHE_EXTRA.with(|extra| {
+            if let Some((_, app)) = extra.borrow().iter().find(|(k, _)| *k == key) {
+                return std::rc::Rc::clone(app);
+            }
+            let app = std::rc::Rc::new(build());
+            extra.borrow_mut().push((key, std::rc::Rc::clone(&app)));
+            app
+        })
+    })
+}
+
+/// Builds the site's [`Middleware`] once per Worker isolate and reuses the cached `Rc<Middleware>` on every request.
+pub fn cached_middleware(build: fn() -> Middleware) -> std::rc::Rc<Middleware> {
+    let key = build as usize;
+    MIDDLEWARE_CACHE.with(|cell| {
+        if let Some((cached_key, middleware)) = cell.get() {
+            if *cached_key == key {
+                return std::rc::Rc::clone(middleware);
+            }
+        } else {
+            let middleware = std::rc::Rc::new(build());
+            let _ = cell.set((key, std::rc::Rc::clone(&middleware)));
+            return middleware;
+        }
+        MIDDLEWARE_CACHE_EXTRA.with(|extra| {
+            if let Some((_, middleware)) = extra.borrow().iter().find(|(k, _)| *k == key) {
+                return std::rc::Rc::clone(middleware);
+            }
+            let middleware = std::rc::Rc::new(build());
+            extra.borrow_mut().push((key, std::rc::Rc::clone(&middleware)));
+            middleware
+        })
+    })
+}
+
 /// Gate: the default entrypoint. Cache disabled; runs every time (plan 5.2). No middleware.
-pub async fn gate(app: App, req: Request, env: Env, ctx: Context) -> Result<Response> {
-    gate_with(Middleware::new(), app, req, env, ctx).await
+pub async fn gate(app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
+    gate_with_inner(&Middleware::new(), app.borrow(), req, env, ctx).await
 }
 
 /// Gate: goes through middleware, then into the App (plan 5.6).
-pub async fn gate_with(middleware: Middleware, app: App, req: Request, env: Env, ctx: Context) -> Result<Response> {
+pub async fn gate_with(middleware: impl std::borrow::Borrow<Middleware>, app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
+    gate_with_inner(middleware.borrow(), app.borrow(), req, env, ctx).await
+}
+
+async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: Env, ctx: Context) -> Result<Response> {
     let incoming = Incoming::from(&req)?;
     let mut stopped = None;
     for before in &middleware.before {
@@ -4463,7 +4534,7 @@ fn renderer_with(ctx: &Context, props: &serde_json::Value) -> Result<Fetcher> {
     Ok(Fetcher::unchecked_from_js(ctx.exports().get_with_props("Renderer", props)?))
 }
 
-async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Response> {
+async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Response> {
     // Measurement (Server-Timing; V12): the time the request was received
     let t0 = now_ms();
     let url = req.url()?;
@@ -4476,11 +4547,11 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
     }
     if !matches!(req.method(), Method::Get | Method::Head) {
         let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
-        return write(&app, req, env, renderer, &url, &path).await;
+        return write(app, req, env, renderer, &url, &path).await;
     }
     // WebSocket routes (App::websocket): the handshake is the route's own code, which a manifest without a route does not have
     if let Some(hooks) = app.websocket_hooks {
-        if let Some(answer) = (hooks.answer)(&app, &req, &env, &url, &path) {
+        if let Some(answer) = (hooks.answer)(app, &req, &env, &url, &path) {
             return answer.await;
         }
     }
@@ -4489,7 +4560,7 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
         ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.only_for.as_deref(), a.limits.as_slice())),
         _ => None,
     }) {
-        return read(&app, req, env, &url, &path, handle, only_for, limits).await;
+        return read(app, req, env, &url, &path, handle, only_for, limits).await;
     }
     // Redirect paths of the same page to one form (plan 7.2). A trailing / and the %xx spelling are distinct in the cache key, so
     // if a page were stored both ways, purge would leave one behind. The normalization is the same function as the Purge::Page tag (page_path)
@@ -4509,7 +4580,7 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
         // Files that are the same for everyone (cached through the Renderer; the cache handles Range)
         Some((GetRoute::PublicFile(_), _)) => return public_file(&req, &env, &ctx, &path).await,
         // Per-user files (returned by the Gate alone; the Renderer is not called)
-        Some((GetRoute::File(file), params)) => return serve_file(&app, &req, env, &url, &path, file, params).await,
+        Some((GetRoute::File(file), params)) => return serve_file(app, &req, env, &url, &path, file, params).await,
         Some((GetRoute::Page(page), params)) => (page, params),
         None => {
             // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
@@ -4540,7 +4611,7 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
         None => path.clone(),
     };
     let login_url = app.login_link(&path, &next);
-    if let Some(mistake) = only_for_mistake_response(&app, &path, page.only_for.as_deref())? {
+    if let Some(mistake) = only_for_mistake_response(app, &path, page.only_for.as_deref())? {
         return Ok(mistake);
     }
     match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
@@ -5570,7 +5641,11 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
 }
 
 /// Renderer: a named entrypoint. Goes through the cache. Reads only the path from the Request.
-pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Result<Response> {
+pub async fn renderer(app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
+    renderer_inner(app.borrow(), req, env, ctx).await
+}
+
+async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> Result<Response> {
     let path = req.url()?.path().to_string();
     // A purge request from the Gate. POST does not go through the cache, so this always runs.
     // This path cannot be called from outside (a named entrypoint cannot be entered from outside. V3)
@@ -6119,6 +6194,144 @@ mod tests {
         assert_eq!(from("/contact/send", false, Some("https://shop.example/contact/send")), None);
         assert_eq!(from("/contact", true, Some("https://shop.example/contact")), Some("/contact"));
         assert_eq!(from("/contact/send", false, None), None);
+    }
+
+    #[test]
+    fn cached_app_builds_manifest_once_per_isolate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static BUILD_COUNT: AtomicUsize = AtomicUsize::new(0);
+        fn build_manifest() -> App {
+            BUILD_COUNT.fetch_add(1, Ordering::SeqCst);
+            App::new(&GENERATED)
+                .page(Page::at("/", login_load).cache(Cache::Ttl(60)))
+                .page(Page::at("/items/{id}", login_load).cache(Cache::Ttl(60)))
+        }
+
+        // Simulate repeated gate, renderer, scheduled, and queue calls in the same isolate.
+        let first = crate::cached_app!(build_manifest);
+        assert_eq!(BUILD_COUNT.load(Ordering::SeqCst), 1);
+
+        for _ in 0..10 {
+            let next = crate::cached_app!(build_manifest);
+            assert!(std::rc::Rc::ptr_eq(&first, &next), "each call should reuse the same Rc<App>");
+            assert_eq!(BUILD_COUNT.load(Ordering::SeqCst), 1, "manifest builder must run only once per isolate");
+        }
+
+        // Calling the function directly shares the exact same cached Rc<App> as the macro.
+        let via_fn = cached_app(build_manifest);
+        assert!(std::rc::Rc::ptr_eq(&first, &via_fn));
+        assert_eq!(BUILD_COUNT.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cached_middleware_builds_once_per_isolate() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static MW_COUNT: AtomicUsize = AtomicUsize::new(0);
+        fn build_middleware() -> Middleware {
+            MW_COUNT.fetch_add(1, Ordering::SeqCst);
+            Middleware::new()
+        }
+
+        let first = crate::cached_middleware!(build_middleware);
+        assert_eq!(MW_COUNT.load(Ordering::SeqCst), 1);
+
+        for _ in 0..10 {
+            let next = crate::cached_middleware!(build_middleware);
+            assert!(std::rc::Rc::ptr_eq(&first, &next), "each call should reuse the same Rc<Middleware>");
+            assert_eq!(MW_COUNT.load(Ordering::SeqCst), 1, "middleware builder must run only once per isolate");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "has the same shape as /dup, declared earlier")]
+    fn cached_app_preserves_route_validation_panics_on_cold_start() {
+        fn bad_manifest() -> App {
+            App::new(&GENERATED)
+                .page(Page::at("/dup", login_load).cache(Cache::Ttl(60)))
+                .page(Page::at("/dup", login_load).cache(Cache::Ttl(60)))
+        }
+        let _ = crate::cached_app!(bad_manifest);
+    }
+
+    #[test]
+    fn entrypoints_accept_owned_borrowed_and_rc_app_and_middleware() {
+        // Compile-time check that gate, gate_with, renderer, scheduled, and queue accept
+        // owned, &T, and Rc<T> for App (and Middleware in gate_with).
+        #[allow(dead_code, unused_variables, unreachable_code)]
+        async fn check_signatures(
+            app: App,
+            app_ref: &App,
+            app_rc: std::rc::Rc<App>,
+            mw: Middleware,
+            mw_ref: &Middleware,
+            mw_rc: std::rc::Rc<Middleware>,
+            req: Request,
+            env: Env,
+            ctx: Context,
+            sctx: ScheduleContext,
+            batch: QueueBatch,
+        ) {
+            if false {
+                let _ = gate(app, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = gate(app_ref, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = gate(app_rc, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = gate_with(mw, app, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = gate_with(mw_ref, app_ref, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = gate_with(mw_rc, app_rc, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = renderer(app, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = renderer(app_ref, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = renderer(app_rc, req, env, ctx);
+                return;
+            }
+            if false {
+                let _ = scheduled(app, env, sctx);
+                return;
+            }
+            if false {
+                let _ = scheduled(app_ref, env, sctx);
+                return;
+            }
+            if false {
+                let _ = scheduled(app_rc, env, sctx);
+                return;
+            }
+            if false {
+                let _ = queue(app, batch, env, ctx);
+                return;
+            }
+            if false {
+                let _ = queue(app_ref, batch, env, ctx);
+                return;
+            }
+            let _ = queue(app_rc, batch, env, ctx);
+        }
+        let _ = check_signatures;
     }
 
     #[test]

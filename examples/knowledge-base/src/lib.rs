@@ -49,13 +49,13 @@ mod worker_entry {
     /// Gate: cache disabled. Runs on every request, calls the Renderer, streams the Server Island, answers the API.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::gate(manifest::app(), req, env, ctx).await
+        hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     /// Scheduled job: processes the purge queue (purges an approval could not do at once).
     #[event(scheduled)]
     async fn scheduled(_event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
-        if let Err(e) = hermet::scheduled(manifest::app(), env, ctx).await {
+        if let Err(e) = hermet::scheduled(hermet::cached_app!(manifest::app), env, ctx).await {
             console_error!("scheduled: {e}");
         }
     }
@@ -63,6 +63,6 @@ mod worker_entry {
     /// Renderer: cache enabled. Returns only HTML that can be shared.
     #[event(fetch, entrypoint = "Renderer")]
     async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(manifest::app(), req, env, ctx).await
+        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 }

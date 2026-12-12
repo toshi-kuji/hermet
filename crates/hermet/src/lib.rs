@@ -118,3 +118,20 @@ macro_rules! generated {
         &GENERATED
     }};
 }
+
+/// Builds the site's [`App`] once per Worker isolate and reuses the cached `Rc<App>` across `gate`, `gate_with`,
+/// `renderer`, `scheduled`, and `queue`.
+#[macro_export]
+macro_rules! cached_app {
+    ($build:expr) => {{
+        $crate::cached_app($build)
+    }};
+}
+
+/// Builds the site's [`Middleware`] once per Worker isolate and reuses the cached `Rc<Middleware>` in `gate_with`.
+#[macro_export]
+macro_rules! cached_middleware {
+    ($build:expr) => {{
+        $crate::cached_middleware($build)
+    }};
+}
