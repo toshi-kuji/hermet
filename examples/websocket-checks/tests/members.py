@@ -23,7 +23,7 @@
 #    overlaps it, opens no connection; a session made by logging in again connects; and how many such ends a
 #    user's record keeps (logouts with made-up cookies)
 #  - a logout form as a site writes it: a logout that fails sends the browser to the site's own page and deletes
-#    no cookie
+#    no cookie (tests/logout.cjs follows it in a browser)
 #  - a mode whose routes are stopped: no connection is accepted, and the end of a session still reaches the record
 #    and the rooms (the stopped mode is started on the storage the default mode left), also on a build whose
 #    manifest registers no route any more
@@ -819,7 +819,7 @@ with Dev("default") as dev:
           status == 429 and cleared is None, (status, out, cleared))
     # The same logout from a site's form (the example of the README and the guide): what the visitor is told
     status, to, cleared = logout_form(n3b)
-    check("... the site's form answers it with its own page: 303 to the page that says the logout did not complete, and no cookie is deleted",
+    check("... the site's form answers it with its own page: 303 to the page that says the logout could not be confirmed, and no cookie is deleted",
           status == 303 and to == "/logout-failed" and cleared is None, (status, to, cleared))
     remember(n3b)
     status, to, cleared = logout_form(n3b, "ended-ref")

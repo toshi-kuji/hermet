@@ -5,7 +5,8 @@
 //! (on, stopped with the data kept, data deleted, nothing said). `tests/modes.py` builds each and looks at what the
 //! build says and what the Worker exports; `tests/rooms.py` connects to the rooms of the first two routes below, on
 //! `hermet dev`; `tests/members.py` signs in and connects to the route for members, and ends the session, revokes the
-//! user and takes the user out of a room while connected.
+//! user and takes the user out of a room while connected; `tests/logout.cjs` opens the logout form's two pages in a
+//! browser.
 //!
 //! `tests/modes.py` also builds the code in three other shapes, chosen by the environment variable `WEBSOCKET_CHECKS`
 //! (`build.rs` turns it into `cfg(checks = "…")`): `no-routes` (the manifest registers no route),
@@ -246,8 +247,9 @@ mod gate {
     }
 
     /// `POST /logout-form` → the logout as a site's form writes it (the example of the README and the guide). A
-    /// logout that fails has not ended the session: no cookie is deleted, and the browser is sent to a page of the
-    /// site that says so and has the logout button again. `marker_fault` as in `Logout`.
+    /// logout that fails was not completed, or could not be confirmed as complete: no cookie is deleted, and the
+    /// browser is sent to a page of the site that says so and has the logout button again (`/logout-failed`).
+    /// Whether the session is still accepted is not known from the error. `marker_fault` as in `Logout`.
     pub async fn logout_form(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
         if let Some(fault) = form.get("marker_fault") {
             deps.sessions().test_marker_fault(fault);
@@ -255,7 +257,7 @@ mod gate {
         match deps.sessions().end().await {
             // The session has ended: the answer deletes the cookie
             Ok(cookie) => Ok(Redirect::to(LocalUrl::new("/").ok_or(Reject::BadRequest)?).set_cookie(cookie)),
-            // The session has not ended, and the visitor is still signed in: no cookie is deleted
+            // The logout is not confirmed as complete: no cookie is deleted, and the page says to try again
             Err(reject) => {
                 worker::console_error!("logout: {reject:?}");
                 Ok(Redirect::to(LocalUrl::new("/logout-failed").ok_or(Reject::BadRequest)?))
@@ -451,7 +453,7 @@ mod gate {
 }
 
 mod manifest {
-    use hermet::{Api, App, Form, Limit, Room, Sessions};
+    use hermet::{Api, App, Form, Limit, Page, Room, Sessions};
 
     use crate::{bindings::{BRAKE, SESSIONS}, gate, rooms, routes};
 
@@ -462,6 +464,10 @@ mod manifest {
             .api(Api::get("/operation", gate::operation))
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))
+            // The two pages of the logout form: where it sends the browser once the session has ended, and where it
+            // sends it when the logout could not be confirmed (tests/logout.cjs opens them in a browser)
+            .page(Page::at("/", hermet::html!("pages/top.html")).until_deploy())
+            .page(Page::at("/logout-failed", hermet::html!("pages/logout_failed.html")).until_deploy())
             .form(Form::at("/logout-form", gate::logout_form))
             .api(Api::post("/forget", gate::forget))
             .api(Api::post("/remember", gate::remember))
