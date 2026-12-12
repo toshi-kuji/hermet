@@ -14,7 +14,15 @@
 //! If any step fails, no completion token is returned (the caller does not publish the Worker). Wrangler retries a failed batch up to 5 times;
 //! this code does not retry (running the same command again sends only the files Cloudflare does not have).
 
-use std::{fs, path::Path};
+use std::{
+    collections::HashMap,
+    fs,
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
+};
 
 use crate::{
     api::{Api, Body},
@@ -23,6 +31,8 @@ use crate::{
 
 /// Size limit for a single file (25 MiB, same as Wrangler)
 const MAX_ASSET_SIZE: u64 = 25 * 1024 * 1024;
+/// Maximum number of asset groups uploaded in parallel.
+const MAX_UPLOAD_CONCURRENCY: usize = 4;
 /// Files not sent (directly under the public directory)
 const META_FILES: [&str; 3] = ["_headers", "_redirects", ".assetsignore"];
 
@@ -35,11 +45,19 @@ pub(crate) struct Entry {
     pub(crate) size: u64,
 }
 
+/// Base64-encodes `contents` once and computes the Wrangler-compatible hash (first 32 hex digits of BLAKE3 of the base64 joined with `extension`).
+fn base64_and_hash(contents: &[u8], extension: &str) -> (String, String) {
+    let encoded = hermet_syntax::base64(contents);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(encoded.as_bytes());
+    hasher.update(extension.as_bytes());
+    let digest = hasher.finalize().to_hex()[..32].to_string();
+    (encoded, digest)
+}
+
 /// Same hash as Wrangler: the first 32 hex digits of the BLAKE3 of the content's base64 joined with the extension (without `.`; empty if none).
 pub(crate) fn hash(contents: &[u8], extension: &str) -> String {
-    let mut text = hermet_syntax::base64(contents);
-    text.push_str(extension);
-    blake3::hash(text.as_bytes()).to_hex()[..32].to_string()
+    base64_and_hash(contents, extension).1
 }
 
 /// File type, looked up by extension in the same table as Wrangler (`mime_table.rs`, generated from the mime table bundled in the pinned Wrangler).
@@ -150,12 +168,16 @@ pub(crate) fn upload(api: &Api, name: &str, dir: &Path, entries: &[Entry]) -> Re
     }
     let result = reply.result().ok_or("the upload session response has no result")?;
     let jwt = result.get("jwt").and_then(Json::str).filter(|j| !j.is_empty()).ok_or("the upload session response has no jwt")?.to_string();
+    let mut by_hash: HashMap<&str, &Entry> = HashMap::with_capacity(entries.len());
+    for e in entries {
+        by_hash.entry(e.hash.as_str()).or_insert(e);
+    }
     let mut buckets: Vec<Vec<&Entry>> = Vec::new();
     for bucket in result.get("buckets").map(Json::list).unwrap_or_default() {
         let mut files = Vec::new();
         for h in bucket.list() {
             let h = h.str().ok_or("a hash in buckets is not a string")?;
-            files.push(entries.iter().find(|e| e.hash == h).ok_or_else(|| format!("the server asked for a hash that is not in the manifest ({h})"))?);
+            files.push(*by_hash.get(h).ok_or_else(|| format!("the server asked for a hash that is not in the manifest ({h})"))?);
         }
         if !files.is_empty() {
             buckets.push(files);
@@ -166,47 +188,96 @@ pub(crate) fn upload(api: &Api, name: &str, dir: &Path, entries: &[Entry]) -> Re
         return Ok(Uploaded { jwt, sent: 0, mode: None, requests: 0 });
     }
     let single = single_asset_uploads(&jwt);
-    let mut completion: Option<String> = None;
-    let mut sent = 0;
-    let mut requests = 0;
     let groups: Vec<Vec<&Entry>> = if single { buckets.into_iter().flatten().map(|e| vec![e]).collect() } else { buckets };
-    for files in groups {
-        // A file is read again here to be sent (the public files are not all kept in memory). It is sent under the hash it
-        // was listed with, so it must still be the content that was listed (and checked): if it changed in between
-        // (another build of the same site), stop rather than send something that was never checked
-        let read = |e: &Entry| -> Result<Vec<u8>, String> {
+    let mode = Some(if single { Mode::Single } else { Mode::Multipart });
+
+    if groups.len() == 1 {
+        let (sent, completion) = upload_group(api, &jwt, dir, single, &groups[0])?;
+        let jwt = completion.ok_or("no completion token (jwt) was returned for the upload")?;
+        return Ok(Uploaded { jwt, sent, mode, requests: 1 });
+    }
+
+    let workers = groups.len().min(MAX_UPLOAD_CONCURRENCY);
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+    let completion: Mutex<Option<String>> = Mutex::new(None);
+    let sent = AtomicUsize::new(0);
+    let requests = AtomicUsize::new(0);
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    if failed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(files) = groups.get(idx) else {
+                        break;
+                    };
+                    match upload_group(api, &jwt, dir, single, files) {
+                        Ok((count, token)) => {
+                            sent.fetch_add(count, Ordering::Relaxed);
+                            requests.fetch_add(1, Ordering::Relaxed);
+                            if let Some(t) = token {
+                                *completion.lock().unwrap() = Some(t);
+                            }
+                        }
+                        Err(err) => {
+                            failed.store(true, Ordering::Release);
+                            let mut slot = first_err.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some(err);
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(err) = first_err.into_inner().unwrap() {
+        return Err(err);
+    }
+    let jwt = completion.into_inner().unwrap().ok_or("no completion token (jwt) was returned for the upload")?;
+    Ok(Uploaded { jwt, sent: sent.load(Ordering::Relaxed), mode, requests: requests.load(Ordering::Relaxed) })
+}
+
+/// Uploads one group (a single file in `Mode::Single`, or a bucket in `Mode::Multipart`).
+/// Re-reads each file from disk and verifies its hash before sending so mid-deploy file swaps are never uploaded.
+fn upload_group(api: &Api, jwt: &str, dir: &Path, single: bool, files: &[&Entry]) -> Result<(usize, Option<String>), String> {
+    let reply = if single {
+        let e = files[0];
+        let file = dir.join(e.path.trim_start_matches('/'));
+        let bytes = fs::read(&file).map_err(|err| format!("cannot read {}: {err}", e.path))?;
+        let ext = file.extension().and_then(|x| x.to_str()).unwrap_or("");
+        if hash(&bytes, ext) != e.hash {
+            return Err(format!("{} changed after it was checked (is another build of this site running?). It was not sent", e.path));
+        }
+        let kind = content_type(&e.path).unwrap_or_else(|| "application/null".to_string());
+        api.call_as(jwt, "POST", &format!("/workers/assets/upload/{}", e.hash), &[], Body::Bytes { bytes, content_type: &kind })?
+    } else {
+        let mut parts = Vec::with_capacity(files.len());
+        for e in files {
             let file = dir.join(e.path.trim_start_matches('/'));
             let bytes = fs::read(&file).map_err(|err| format!("cannot read {}: {err}", e.path))?;
             let ext = file.extension().and_then(|x| x.to_str()).unwrap_or("");
-            if hash(&bytes, ext) != e.hash {
+            let (encoded, digest) = base64_and_hash(&bytes, ext);
+            if digest != e.hash {
                 return Err(format!("{} changed after it was checked (is another build of this site running?). It was not sent", e.path));
             }
-            Ok(bytes)
-        };
-        let reply = if single {
-            let e = files[0];
-            let bytes = read(e)?;
-            let kind = content_type(&e.path).unwrap_or_else(|| "application/null".to_string());
-            api.call_as(&jwt, "POST", &format!("/workers/assets/upload/{}", e.hash), &[], Body::Bytes { bytes, content_type: &kind })?
-        } else {
-            let mut parts = Vec::new();
-            for e in &files {
-                parts.push((e.hash.clone(), hermet_syntax::base64(&read(e)?), content_type(&e.path).unwrap_or_else(|| "application/null".to_string())));
-            }
-            api.call_as(&jwt, "POST", "/workers/assets/upload?base64=true", &[], Body::Assets(&parts))?
-        };
-        if !reply.ok() {
-            let names: Vec<&str> = files.iter().map(|e| e.path.as_str()).collect();
-            return Err(format!("failed to upload {}: {}", names.join(", "), reply.describe()));
+            parts.push((e.hash.clone(), encoded, content_type(&e.path).unwrap_or_else(|| "application/null".to_string())));
         }
-        sent += files.len();
-        requests += 1;
-        if let Some(j) = reply.result().and_then(|r| r.get("jwt")).and_then(Json::str).filter(|j| !j.is_empty()) {
-            completion = Some(j.to_string());
-        }
+        api.call_as(jwt, "POST", "/workers/assets/upload?base64=true", &[], Body::Assets(&parts))?
+    };
+    if !reply.ok() {
+        let names: Vec<&str> = files.iter().map(|e| e.path.as_str()).collect();
+        return Err(format!("failed to upload {}: {}", names.join(", "), reply.describe()));
     }
-    let jwt = completion.ok_or("no completion token (jwt) was returned for the upload")?;
-    Ok(Uploaded { jwt, sent, mode: Some(if single { Mode::Single } else { Mode::Multipart }), requests })
+    let token = reply.result().and_then(|r| r.get("jwt")).and_then(Json::str).filter(|j| !j.is_empty()).map(str::to_string);
+    Ok((files.len(), token))
 }
 
 /// Whether the upload-session JWT payload has `wrangler_single_asset_uploads: true` (Cloudflare's signal to send files one at a time; same as Wrangler).
@@ -324,5 +395,328 @@ mod tests {
         assert!(single_asset_uploads(&jwt(r#"{"wrangler_single_asset_uploads":true}"#)));
         assert!(!single_asset_uploads(&jwt(r#"{"wrangler_single_asset_uploads":false}"#)));
         assert!(!single_asset_uploads(&jwt("{}")) && !single_asset_uploads("x") && !single_asset_uploads("a.!!.b"));
+    }
+
+    #[test]
+    fn base64_and_hash_matches_hash_and_base64() {
+        for (bytes, ext) in [(b"hello".as_slice(), "txt"), (b"".as_slice(), ""), ("<p>こんにちは</p>".as_bytes(), "html")] {
+            let (b64, digest) = base64_and_hash(bytes, ext);
+            assert_eq!(b64, hermet_syntax::base64(bytes));
+            assert_eq!(digest, hash(bytes, ext));
+        }
+    }
+
+    struct TestReq {
+        method: String,
+        path: String,
+        auth: Option<String>,
+        content_type: Option<String>,
+        body: Vec<u8>,
+    }
+
+    struct MockServer {
+        base: String,
+        addr: std::net::SocketAddr,
+        stop: std::sync::Arc<AtomicBool>,
+        accept_thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockServer {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(TestReq) -> (u16, String) + Send + Sync + 'static,
+        {
+            use std::io::Write;
+            use std::net::TcpListener;
+            use std::sync::Arc;
+
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock listener");
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://127.0.0.1:{}", addr.port());
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let handler = Arc::new(handler);
+
+            let accept_thread = std::thread::spawn(move || {
+                let mut workers = Vec::new();
+                while let Ok((mut stream, _)) = listener.accept() {
+                    if stop_srv.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let h = Arc::clone(&handler);
+                    workers.push(std::thread::spawn(move || {
+                        let Some(req) = read_http_request(&mut stream) else {
+                            return;
+                        };
+                        let (status, body) = h(req);
+                        let resp = format!(
+                            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }));
+                }
+                for w in workers {
+                    let _ = w.join();
+                }
+            });
+
+            Self { base, addr, stop, accept_thread: Some(accept_thread) }
+        }
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            let _ = std::net::TcpStream::connect(self.addr);
+            if let Some(t) = self.accept_thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    fn read_http_request(stream: &mut std::net::TcpStream) -> Option<TestReq> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let head_end = loop {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break p;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        let mut first = head.split("\r\n").next()?.split(' ');
+        let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
+        let header = |name: &str| {
+            head.split("\r\n")
+                .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()))
+        };
+        let auth = header("authorization");
+        let content_type = header("content-type");
+        let mut body = buf[head_end + 4..].to_vec();
+        if let Some(len) = header("content-length").and_then(|l| l.parse::<usize>().ok()) {
+            while body.len() < len {
+                let n = stream.read(&mut chunk).ok()?;
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+        } else if header("transfer-encoding").is_some_and(|t| t.to_ascii_lowercase().contains("chunked")) {
+            while !body.ends_with(b"0\r\n\r\n") {
+                let n = stream.read(&mut chunk).ok()?;
+                if n == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..n]);
+            }
+        }
+        Some(TestReq { method, path, auth, content_type, body })
+    }
+
+    fn temp_public_dir(label: &str, files: &[(&str, &[u8])]) -> std::path::PathBuf {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("hermet-assets-{label}-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for (rel, content) in files {
+            let p = dir.join(rel);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(p, content).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn upload_multipart_runs_with_bounded_concurrency_and_parallel_speedup() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        const GROUPS: usize = 8;
+        const DELAY_MS: u64 = 80;
+        let files: Vec<(String, Vec<u8>)> = (0..GROUPS).map(|i| (format!("f{i}.js"), format!("console.log({i});").into_bytes())).collect();
+        let file_refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        let dir = temp_public_dir("parallel-multipart", &file_refs);
+        let entries = manifest(&dir).unwrap();
+        let buckets_json = entries.iter().map(|e| format!("[\"{}\"]", e.hash)).collect::<Vec<_>>().join(",");
+
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let uploaded_count = Arc::new(AtomicUsize::new(0));
+        let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let in_flight_srv = Arc::clone(&in_flight);
+        let peak_srv = Arc::clone(&peak);
+        let uploaded_srv = Arc::clone(&uploaded_count);
+        let bodies_srv = Arc::clone(&bodies);
+
+        let server = MockServer::start(move |req| {
+            assert_eq!(req.method, "POST");
+            if req.path.ends_with("/assets-upload-session") {
+                return (
+                    200,
+                    format!(r#"{{"success":true,"errors":[],"result":{{"jwt":"h.e30.s","buckets":[{buckets_json}]}}}}"#),
+                );
+            }
+            assert_eq!(req.path, "/accounts/acc/workers/assets/upload?base64=true");
+            assert_eq!(req.auth.as_deref(), Some("Bearer h.e30.s"));
+            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_srv.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(DELAY_MS));
+            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+            bodies_srv.lock().unwrap().push(String::from_utf8_lossy(&req.body).to_string());
+            let done = uploaded_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            if done == GROUPS {
+                (201, r#"{"success":true,"errors":[],"result":{"jwt":"comp-multipart"}}"#.to_string())
+            } else {
+                (201, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+            }
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "acct-token");
+        let start = Instant::now();
+        let res = upload(&api, "site", &dir, &entries).expect("multipart upload succeeds");
+        let elapsed = start.elapsed();
+
+        assert_eq!(res, Uploaded { jwt: "comp-multipart".to_string(), sent: GROUPS, mode: Some(Mode::Multipart), requests: GROUPS });
+        let observed_peak = peak.load(Ordering::SeqCst);
+        assert!(observed_peak >= 2 && observed_peak <= MAX_UPLOAD_CONCURRENCY, "expected peak concurrency in 2..={MAX_UPLOAD_CONCURRENCY}, got {observed_peak}");
+        // Serial execution of 8 x 80ms = 640ms; 4 workers should complete in ~160ms (+ small overhead).
+        assert!(elapsed < Duration::from_millis(DELAY_MS * (GROUPS as u64 - 2)), "expected parallel speedup, elapsed={elapsed:?}");
+
+        let all_bodies = bodies.lock().unwrap().join("\n");
+        for (i, e) in entries.iter().enumerate() {
+            let expected_b64 = hermet_syntax::base64(format!("console.log({i});").as_bytes());
+            assert!(all_bodies.contains(&e.hash), "missing hash {}", e.hash);
+            assert!(all_bodies.contains(&expected_b64), "missing base64 payload for f{i}.js");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_single_asset_mode_and_out_of_order_completion_jwt() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let single_jwt = "h.eyJ3cmFuZ2xlcl9zaW5nbGVfYXNzZXRfdXBsb2FkcyI6dHJ1ZX0.s";
+        let dir = temp_public_dir("single-ooo", &[("a.txt", b"alpha"), ("b.txt", b"beta"), ("c.txt", b"gamma"), ("d.txt", b"delta")]);
+        let entries = manifest(&dir).unwrap();
+        let bucket = entries.iter().map(|e| format!("\"{}\"", e.hash)).collect::<Vec<_>>().join(",");
+
+        let seq = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, Option<String>)>::new()));
+        let seq_srv = Arc::clone(&seq);
+        let seen_srv = Arc::clone(&seen);
+
+        let server = MockServer::start(move |req| {
+            if req.path.ends_with("/assets-upload-session") {
+                return (
+                    200,
+                    format!(r#"{{"success":true,"errors":[],"result":{{"jwt":"{single_jwt}","buckets":[[{bucket}]]}}}}"#),
+                );
+            }
+            assert_eq!(req.auth.as_deref(), Some(&format!("Bearer {single_jwt}")[..]));
+            let n = seq_srv.fetch_add(1, Ordering::SeqCst);
+            seen_srv.lock().unwrap().push((req.path.clone(), req.body.clone(), req.content_type.clone()));
+            if n == 0 {
+                // Return completion JWT immediately on the first upload; later uploads finish after it with {}.
+                (201, r#"{"success":true,"errors":[],"result":{"jwt":"comp-ooo"}}"#.to_string())
+            } else {
+                std::thread::sleep(Duration::from_millis(60));
+                (201, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+            }
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "acct-token");
+        let res = upload(&api, "site", &dir, &entries).expect("single-asset upload succeeds");
+        assert_eq!(res, Uploaded { jwt: "comp-ooo".to_string(), sent: 4, mode: Some(Mode::Single), requests: 4 });
+
+        let log = seen.lock().unwrap();
+        assert_eq!(log.len(), 4);
+        for e in &entries {
+            let want_path = format!("/accounts/acc/workers/assets/upload/{}", e.hash);
+            let item = log.iter().find(|(p, _, _)| p == &want_path).expect("uploaded hash path");
+            assert_eq!(item.2.as_deref(), Some("text/plain; charset=utf-8"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_fails_fast_and_stops_queued_groups() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        const GROUPS: usize = 12;
+        let files: Vec<(String, Vec<u8>)> = (0..GROUPS).map(|i| (format!("g{i:02}.txt"), format!("body-{i}").into_bytes())).collect();
+        let file_refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+        let dir = temp_public_dir("fail-fast", &file_refs);
+        let entries = manifest(&dir).unwrap();
+        let buckets_json = entries.iter().map(|e| format!("[\"{}\"]", e.hash)).collect::<Vec<_>>().join(",");
+
+        let upload_requests = Arc::new(AtomicUsize::new(0));
+        let upload_requests_srv = Arc::clone(&upload_requests);
+
+        let server = MockServer::start(move |req| {
+            if req.path.ends_with("/assets-upload-session") {
+                return (
+                    200,
+                    format!(r#"{{"success":true,"errors":[],"result":{{"jwt":"h.e30.s","buckets":[{buckets_json}]}}}}"#),
+                );
+            }
+            let n = upload_requests_srv.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                (500, r#"{"success":false,"errors":[{"code":10000,"message":"boom"}],"result":null}"#.to_string())
+            } else {
+                std::thread::sleep(Duration::from_millis(80));
+                (201, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+            }
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "acct-token");
+        let err = upload(&api, "site", &dir, &entries).unwrap_err();
+        assert!(err.contains("failed to upload") && err.contains("boom"), "{err}");
+        let sent_reqs = upload_requests.load(Ordering::SeqCst);
+        assert!(sent_reqs < GROUPS, "expected fail-fast to stop queued groups, sent {sent_reqs} of {GROUPS}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_rejects_file_modified_after_manifest_check() {
+        use std::sync::Arc;
+
+        let dir = temp_public_dir("hash-mismatch", &[("a.txt", b"original-a"), ("b.txt", b"original-b")]);
+        let entries = manifest(&dir).unwrap();
+        let buckets_json = entries.iter().map(|e| format!("[\"{}\"]", e.hash)).collect::<Vec<_>>().join(",");
+
+        // Mutate a.txt before upload starts to simulate a concurrent build modifying a public file.
+        fs::write(dir.join("a.txt"), b"mutated-a").unwrap();
+
+        let uploaded_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let uploaded_bodies_srv = Arc::clone(&uploaded_bodies);
+        let server = MockServer::start(move |req| {
+            if req.path.ends_with("/assets-upload-session") {
+                return (
+                    200,
+                    format!(r#"{{"success":true,"errors":[],"result":{{"jwt":"h.e30.s","buckets":[{buckets_json}]}}}}"#),
+                );
+            }
+            uploaded_bodies_srv.lock().unwrap().push(String::from_utf8_lossy(&req.body).to_string());
+            (201, r#"{"success":true,"errors":[],"result":{"jwt":"comp"}}"#.to_string())
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "acct-token");
+        let err = upload(&api, "site", &dir, &entries).unwrap_err();
+        assert!(err.contains("/a.txt changed after it was checked"), "{err}");
+        let mutated_b64 = hermet_syntax::base64(b"mutated-a");
+        assert!(uploaded_bodies.lock().unwrap().iter().all(|b| !b.contains(&mutated_b64)), "mutated file content must never be sent");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
