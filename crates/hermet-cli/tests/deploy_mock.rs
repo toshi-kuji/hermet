@@ -449,7 +449,13 @@ fn deploy(dir: &Path, env: Option<&str>, mock: &Mock) -> (bool, String) {
 
 /// `deploy` with extra arguments (`--no-build`)
 fn deploy_with(dir: &Path, env: Option<&str>, extra: &[&str], mock: &Mock) -> (bool, String) {
+    deploy_in(dir, env, extra, &[], mock)
+}
+
+/// `deploy_with`, with more environment variables for the deploy and the build it starts
+fn deploy_in(dir: &Path, env: Option<&str>, extra: &[&str], vars: &[(&str, &str)], mock: &Mock) -> (bool, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_hermet"));
+    command.envs(vars.iter().copied());
     command.arg("deploy");
     if let Some(e) = env {
         command.args(["--mode", e]);
@@ -1237,10 +1243,26 @@ fn websocket_classes_against_a_mock_api() {
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-stopped")[0]);
     assert!(sent.contains(CLASSES) && !sent.contains("durable_object_namespace"), "{sent}");
     assert!(!out.contains("Durable Object"), "{out}");
+    // The stop is written, so the deploy goes on, and it names the routes that are stopped
+    assert!(out.contains("Stopped in mode stopped (WebSockets::DisabledKeepData): the WebSocket routes rooms, text. "), "{out}");
 
-    // 3. A mode that says nothing of WebSocket routes, on a Worker that has the two classes with their data:
+    // 3. The site's code registers routes, and the mode says nothing of WebSocket routes, or deletes their data: the
+    // deploy stops after the build, before anything is sent. The routes are read from the built Worker
+    const ROUTES: &str = "error [build.websocket_route] cloudflare.rs: the site's code registers WebSocket routes (rooms, text), and mode ";
+    for (mode, why) in [("unsaid", "unsaid says nothing of WebSocket routes. Write the state on the mode's Worker"), ("deleted", "deleted deletes what their rooms stored (WebSockets::DeleteData). Take the routes out of the manifest")] {
+        let before = mock.routes().len();
+        let (ok, out) = deploy(&site, Some(mode), &mock);
+        assert!(!ok, "{out}");
+        assert!(out.contains(&format!("{ROUTES}{why}")), "{out}");
+        assert!(out.contains(&format!("Failed: the WebSocket routes of the site's code and mode {mode} do not agree (1 problems). Nothing was written to Cloudflare")), "{out}");
+        assert_eq!(mock.routes().len(), before, "nothing was sent: {:?}", &mock.routes()[before..]);
+    }
+    // The same code without the routes, for the two modes (the test site leaves them out under this variable)
+    const NO_ROUTES: &[(&str, &str)] = &[("WEBSOCKET_CHECKS", "no-routes")];
+
+    // 4. A mode that says nothing of WebSocket routes, on a Worker that has the two classes with their data:
     // Cloudflare refuses the upload and changes nothing. The deploy says what to write for each way out
-    let (ok, out) = deploy(&site, Some("unsaid"), &mock);
+    let (ok, out) = deploy_in(&site, Some("unsaid"), &[], NO_ROUTES, &mock);
     assert!(!ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-unsaid")[0]);
     assert!(!sent.contains("durable") && !sent.contains("WebSocket"), "{sent}");
@@ -1251,9 +1273,9 @@ fn websocket_classes_against_a_mock_api() {
     }
     assert!(out.contains("  nothing was created, renamed or deleted. Change cloudflare.rs or the code, and deploy again\n"), "{out}");
 
-    // 4. The data is deleted (the mode says so): the upload declares the two classes deleted and binds neither, and
+    // 5. The data is deleted (the mode says so): the upload declares the two classes deleted and binds neither, and
     // the deploy says the deletion as soon as the upload is taken
-    let (ok, out) = deploy(&site, Some("deleted"), &mock);
+    let (ok, out) = deploy_in(&site, Some("deleted"), &[], NO_ROUTES, &mock);
     assert!(ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-deleted")[0]);
     assert!(sent.contains(r#""exports":{"HermetWebSocketRegistry":{"state":"deleted","type":"durable-object"},"HermetWebSocketRoom":{"state":"deleted","type":"durable-object"},"Renderer":"#), "{sent}");
@@ -1261,13 +1283,13 @@ fn websocket_classes_against_a_mock_api() {
     let said = format!("{UPLOADED}  Durable Object classes deleted, with their objects and their data: HermetWebSocketRegistry, HermetWebSocketRoom\n");
     assert!(out.contains(&said) && out.find(&said) < out.find("Deployed: hermet-websocket-checks-deleted\n") && !out.contains("can be taken out"), "{out}");
 
-    // 5. The same mode again: nothing is left to delete, and the setting is named as what can be taken out, once
+    // 6. The same mode again: nothing is left to delete, and the setting is named as what can be taken out, once
     let (ok, out) = deploy_with(&site, Some("deleted"), &["--no-build"], &mock);
     assert!(ok, "{out}");
     assert!(!out.contains("classes deleted"), "{out}");
     assert!(out.contains("  Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: .websockets(WebSockets::DeleteData)\n"), "{out}");
 
-    // 6. The routes are on and the site's code does not write the classes: the deploy stops after the build, before
+    // 7. The routes are on and the site's code does not write the classes: the deploy stops after the build, before
     // anything is sent, and says the line to write
     let lib = fs::read_to_string(site.join("src/lib.rs")).unwrap();
     assert!(lib.contains("    hermet::websocket_classes!(manifest::app());\n"));

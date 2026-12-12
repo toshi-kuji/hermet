@@ -2,7 +2,7 @@
 //!
 //! A route is named by a typed constant ([`WebSocketRoute`]): its ID and the three types of its messages. The site
 //! registers it in the manifest with the function that chooses the room and the room's callbacks
-//! ([`WebSocketRoute::at`], `App::websocket`). The Gate checks where a handshake comes from, calls the function and
+//! ([`websocket_route!`](crate::websocket_route), `App::websocket`). The Gate checks where a handshake comes from, calls the function and
 //! passes the connection to the room's object; from then on the object holds the connection. Hermet's code in it
 //! accepts the connection, sends and closes, and the site's callbacks receive each message and decide what is sent
 //! to whom. A handler sends to a room it names (`Deps::room`).
@@ -24,6 +24,8 @@ type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 /// The binding the Gate and the handlers reach the rooms through. `cloudflare.rs` writes it for a mode whose routes are
 /// on (`WebSockets::Enabled`), and for no other: a Worker without it passes no connection and no message to a room.
 pub use hermet_syntax::WEBSOCKET_ROOM_BINDING;
+/// The section of the built Worker's Wasm that holds the IDs of the routes the site's code registers.
+pub use hermet_syntax::WEBSOCKET_ROUTES_SECTION;
 pub(crate) use hermet_syntax::WEBSOCKET_BINDING_PREFIX;
 
 /// A fictitious host for the requests to a room's object. The object is chosen by its name, not by this.
@@ -174,8 +176,9 @@ pub fn websocket_object_name_parts(name: &str) -> Option<(&str, &str)> {
 /// - `ToBrowser`: what the room sends to browsers
 ///
 /// On the wire each is JSON, sent as UTF-8 text of at most [`WEBSOCKET_MESSAGE_MAX`] bytes. The same constant
-/// registers the route in the manifest ([`WebSocketRoute::at`]) and names it where a handler sends (`Deps::room`), so
-/// a handler that sends a value of another type does not compile.
+/// registers the route in the manifest ([`websocket_route!`](crate::websocket_route)) and names it where a handler
+/// sends (`Deps::room`), so a handler that sends a value of another type does not compile. A constant alone is no
+/// route: the route is there once the manifest registers it.
 ///
 /// The ID names the route's rooms and what they stored, apart from the route's URL: a route whose URL changes keeps
 /// its rooms as long as the ID stays, and a new ID starts new rooms. It is 1 to 64 bytes of lowercase letters,
@@ -428,38 +431,78 @@ struct Callbacks<B, H, S> {
     from_handler: Option<FromHandlerFn<H, S>>,
 }
 
-impl<B, H, S> WebSocketRoute<B, H, S>
+/// A WebSocket route at a URL, with the function that chooses the room, for `App::websocket`:
+///
+/// ```ignore
+/// app.websocket(
+///     hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", |_deps, _session, params| async move {
+///         Ok(Room::named(params.require("room")?))
+///     })
+///     .message(|room, _from, post: Post| async move { Ok(room.send_to_room(&Line { text: post.text })?) }),
+/// )
+/// ```
+///
+/// - The route: its typed constant ([`WebSocketRoute`]), named as a constant.
+/// - The URL pattern, as a page's.
+/// - The function that chooses the room. It runs in the Gate for each handshake, after the Gate has checked that the
+///   handshake comes from a page of the site itself. It receives what a GET handler receives and the route's values,
+///   and answers with the room or with a refusal: a room named by the path, a room per member, a room the site first
+///   looks up in its database. **Who may enter which room is decided here**: a room named by a value of the path
+///   alone lets in everyone who may connect.
+///
+/// **This line is the route's registration, and the build reads it.** Besides the value for `App::websocket`, it leaves
+/// the route's ID in the built Worker, where `hermet build` and `hermet deploy` find it without running the Worker:
+/// they stop a mode that says nothing of WebSocket routes in `cloudflare.rs`, or deletes their data, while the code
+/// registers a route, and they stop when one ID is registered at two places. A route is registered at one place in
+/// the code, once. A constant that no line like this names is no route.
+#[macro_export]
+macro_rules! websocket_route {
+    ($route:expr, $pattern:expr, $room:expr $(,)?) => {{
+        // The route's ID, in a section of the Wasm of its own (not in the Worker's memory). The build reads the IDs
+        // there: one entry for each place in the code that registers a route
+        #[cfg(target_arch = "wasm32")]
+        const _: () = {
+            const ID: &str = $crate::WebSocketRoute::id(&$route);
+            #[used]
+            #[unsafe(link_section = "hermet_websocket_routes")]
+            static ENTRY: [u8; ID.len() + 1] = $crate::__websocket_route_entry(ID);
+        };
+        $crate::__websocket_route_at($route, $pattern, $room)
+    }};
+}
+
+/// What [`websocket_route!`](crate::websocket_route) leaves in the built Worker for a route: the length of the ID in
+/// one byte, then the ID. Entries follow each other in the section [`WEBSOCKET_ROUTES_SECTION`].
+#[doc(hidden)]
+pub const fn __websocket_route_entry<const N: usize>(id: &str) -> [u8; N] {
+    let id = id.as_bytes();
+    assert!(N == id.len() + 1 && id.len() <= WEBSOCKET_ROUTE_ID_MAX);
+    let mut entry = [0; N];
+    entry[0] = id.len() as u8;
+    let mut i = 0;
+    while i < id.len() {
+        entry[i + 1] = id[i];
+        i += 1;
+    }
+    entry
+}
+
+/// The value [`websocket_route!`](crate::websocket_route) makes. A route is registered with the macro, so that the
+/// build knows of it.
+#[doc(hidden)]
+pub fn __websocket_route_at<B, H, S, F, Fut>(route: WebSocketRoute<B, H, S>, pattern: &str, room: F) -> WebSocketAt<B, H, S>
 where
     B: DeserializeOwned + 'static,
     H: Serialize + DeserializeOwned + 'static,
     S: Serialize + 'static,
+    F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
+    Fut: Future<Output = std::result::Result<Room, Reject>> + 'static,
 {
-    /// The route at a URL, with the function that chooses the room:
-    ///
-    /// ```ignore
-    /// app.websocket(
-    ///     routes::CHAT
-    ///         .at("/rooms/{room}/ws", |_deps, _session, params| async move { Ok(Room::named(params.require("room")?)) })
-    ///         .message(|room, _from, post: Post| async move { Ok(room.send_to_room(&Line { text: post.text })?) }),
-    /// )
-    /// ```
-    ///
-    /// The function runs in the Gate for each handshake, after the Gate has checked that the handshake comes from a
-    /// page of the site itself. It receives what a GET handler receives and the route's values, and answers with the
-    /// room or with a refusal: a room named by the path, a room per member, a room the site first looks up in its
-    /// database. **Who may enter which room is decided here**: a room named by a value of the path alone lets in
-    /// everyone who may connect.
-    pub fn at<F, Fut>(self, pattern: &str, room: F) -> WebSocketAt<B, H, S>
-    where
-        F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
-        Fut: Future<Output = std::result::Result<Room, Reject>> + 'static,
-    {
-        WebSocketAt {
-            route: self,
-            pattern: Pattern::parse(pattern),
-            choose: Box::new(move |deps, session, params| Box::pin(room(deps, session, params))),
-            callbacks: Callbacks { opened: None, message: None, closed: None, from_handler: None },
-        }
+    WebSocketAt {
+        route,
+        pattern: Pattern::parse(pattern),
+        choose: Box::new(move |deps, session, params| Box::pin(room(deps, session, params))),
+        callbacks: Callbacks { opened: None, message: None, closed: None, from_handler: None },
     }
 }
 
@@ -588,14 +631,27 @@ struct WebSocketEntry {
     room: Rc<dyn RoomRoute>,
 }
 
-/// The Gate's entry to the WebSocket routes: the answer to a request at a route's URL, or `None` for a path that is
-/// no route's. A manifest that registers a route carries it; a manifest without a route has none, and the code of a
-/// handshake is not in its Worker.
-pub(crate) type WebSocketHook = for<'a> fn(&'a App, &'a Request, &'a Env, &'a worker::Url, &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>;
+/// What a manifest with a WebSocket route carries of the routes' code. A manifest without a route has none, and the
+/// code of a handshake is not in its Worker.
+pub(crate) struct WebSocketHooks {
+    /// The Gate's entry: the answer to a request at a route's URL, or `None` for a path that is no route's.
+    pub(crate) answer: for<'a> fn(&'a App, &'a Request, &'a Env, &'a worker::Url, &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>,
+    /// Stops the manifest (a panic, as the other checks of its routes) when a route of it (`own`) has the shape of
+    /// `pattern`, the path of something that answers GET and is registered after the route.
+    pub(crate) refuse_same_shape: fn(u64, &str, &Pattern),
+}
 
-fn hook<'a>(app: &'a App, req: &'a Request, env: &'a Env, url: &'a worker::Url, path: &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>> {
+static HOOKS: WebSocketHooks = WebSocketHooks { answer, refuse_same_shape };
+
+fn answer<'a>(app: &'a App, req: &'a Request, env: &'a Env, url: &'a worker::Url, path: &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>> {
     let (entry, params) = find(app, path)?;
     Some(Box::pin(connect(app, entry, params, req, env, url, path)))
+}
+
+fn refuse_same_shape(own: u64, kind: &str, pattern: &Pattern) {
+    if let Some(route) = routes_of(own).iter().find(|route| route.pattern.same_shape(pattern)) {
+        panic!("{kind} path {} has the same shape as the WebSocket route {}, declared earlier (one of the two would never be selected)", pattern.source(), route.pattern.source());
+    }
 }
 
 /// The most routes one manifest can have: a manifest keeps which routes are its own as one bit each.
@@ -610,7 +666,7 @@ thread_local! {
 
 /// Adds a route to a manifest whose routes so far are `own`. Returns the manifest's routes with the new one, and the
 /// Gate's entries. Stops at startup if the manifest has a route with the same ID already.
-pub(crate) fn register<B, H, S>(own: u64, at: WebSocketAt<B, H, S>) -> (u64, WebSocketHook)
+pub(crate) fn register<B, H, S>(own: u64, at: WebSocketAt<B, H, S>) -> (u64, &'static WebSocketHooks)
 where
     B: DeserializeOwned + 'static,
     H: DeserializeOwned + 'static,
@@ -633,7 +689,7 @@ where
                 all.len() - 1
             }
         };
-        (own | (1 << entry), hook as WebSocketHook)
+        (own | (1 << entry), &HOOKS)
     })
 }
 
@@ -643,7 +699,7 @@ fn routes_of(own: u64) -> Vec<Rc<WebSocketEntry>> {
 }
 
 /// The WebSocket route for `path`, with the path's values. Among the routes the one whose fixed segment comes first
-/// wins, and a page or a file that would win over it by the same rule keeps the path.
+/// wins, and a GET API, a page or a file that would win over it by the same rule keeps the path.
 fn find(app: &App, path: &str) -> Option<(Rc<WebSocketEntry>, RouteParams)> {
     let routes = routes_of(app.websockets);
     let (entry, params) = crate::best_match(routes.iter().map(|e| (&e.pattern, e)), path)?;
@@ -680,11 +736,6 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
     };
     let cookie_header = headers.get("cookie")?;
     let (_, session) = runtime::load_session(app.sessions.as_deref(), env, cookie_header.as_deref()).await?;
-    // A page or a file registered after the route, with the route's shape: one of the two could never answer
-    if let Some(same) = app.get_pattern_for(path).filter(|other| other.same_shape(&entry.pattern)) {
-        console_error!("{path}: the WebSocket route {} has the same shape as {}, which answers GET as well; 500. Give one of them another path", entry.pattern.source(), same.source());
-        return runtime::plain(500, "Internal Server Error");
-    }
     let deps = GetDeps::new(app.bindings(env), cookie_header);
     let kept = Kept { id: hex(&runtime::random_16()?), params: params.pairs().to_vec() };
     let room = match (entry.choose)(deps, session, params).await {
@@ -1050,6 +1101,64 @@ macro_rules! websocket_classes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "" };
+
+    /// A route is registered with the macro: the value for `App::websocket`, and what the build reads.
+    #[test]
+    fn a_registration_and_what_the_build_reads() {
+        const CHAT: WebSocketRoute<String, String, String> = WebSocketRoute::new("chat");
+        let at = crate::websocket_route!(CHAT, "/rooms/{room}/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) });
+        assert_eq!((at.route.id(), at.pattern.source()), ("chat", "/rooms/{room}/ws".to_string()));
+        // The entry the macro leaves in the Wasm: the length of the ID, then the ID
+        const ENTRY: [u8; 5] = __websocket_route_entry("chat");
+        assert_eq!(&ENTRY, b"\x04chat");
+        assert_eq!(__websocket_route_entry::<65>(&"a".repeat(64))[0], 64);
+        // The macro writes the section under the name the build reads it by
+        assert!(include_str!("websocket.rs").contains(&format!("#[unsafe(link_section = \"{WEBSOCKET_ROUTES_SECTION}\")]")));
+    }
+
+    /// A route and something that answers GET with the route's shape: the manifest stops, whichever is registered
+    /// first. One of another shape that matches the same paths is not refused.
+    #[test]
+    fn a_route_with_the_shape_of_what_answers_get() {
+        const SAME: WebSocketRoute<String, String, String> = WebSocketRoute::new("same");
+        fn route(pattern: &str) -> WebSocketAt<String, String, String> {
+            crate::websocket_route!(SAME, pattern, |_deps, _session, _params| async { Ok(Room::named("lobby")) })
+        }
+        async fn api(_deps: GetDeps, _session: Option<Session>, _query: crate::Query) -> std::result::Result<u8, Reject> {
+            Ok(0)
+        }
+        async fn text(_shared: crate::Shared, _params: RouteParams) -> crate::Result<Option<crate::Text>> {
+            Ok(None)
+        }
+        fn app() -> App {
+            App::new(&GENERATED)
+        }
+        let stopped = |build: fn() -> App| {
+            let why = std::panic::catch_unwind(build).err().expect("the manifest was built");
+            why.downcast_ref::<String>().cloned().unwrap()
+        };
+        let builds: [(fn() -> App, fn() -> App, &str, &str); 2] = [
+            (|| app().api(crate::Api::get("/live/ws", api)).websocket(route("/live/ws")), || app().websocket(route("/live/ws")).api(crate::Api::get("/live/ws", api)), "GET API", "/live/ws"),
+            (
+                || app().download(crate::Download::public("/rooms/{name}/ws", text).cache(crate::Cache::Ttl(60))).websocket(route("/rooms/{room}/ws")),
+                || app().websocket(route("/rooms/{room}/ws")).download(crate::Download::public("/rooms/{name}/ws", text).cache(crate::Cache::Ttl(60))),
+                "public text",
+                "/rooms/{name}/ws",
+            ),
+        ];
+        for (get_first, route_first, kind, path) in builds {
+            let route_path = path.replace("{name}", "{room}");
+            assert_eq!(stopped(get_first), format!("WebSocket route path {route_path} has the same shape as {path}, declared earlier (the later one would never be selected)"));
+            assert_eq!(stopped(route_first), format!("{kind} path {path} has the same shape as the WebSocket route {route_path}, declared earlier (one of the two would never be selected)"));
+        }
+        // Another shape: both are in the manifest, in either order
+        let _ = app().websocket(route("/rooms/{room}/ws")).api(crate::Api::get("/rooms/list/ws", api));
+        let _ = app().api(crate::Api::get("/rooms/list/ws", api)).websocket(route("/rooms/{room}/ws"));
+        // The same ID twice in one manifest
+        assert!(stopped(|| app().websocket(route("/a/ws")).websocket(route("/b/ws"))).contains("the WebSocket route ID \"same\" is registered twice"));
+    }
 
     #[test]
     fn route_ids() {

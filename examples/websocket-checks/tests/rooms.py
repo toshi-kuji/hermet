@@ -193,6 +193,8 @@ with Dev("default") as dev:
     check("handshake: a plain GET of the route's URL is answered 426", c.status == 426, c.head)
     c = Client("/rooms/closed/ws")
     check("handshake: a refusal of the site's function is the answer (403), and no connection opens", c.status == 403, c.head)
+    c = Client("/rooms/api/ws")
+    check("handshake: a GET API at a path the route's pattern matches keeps the path (200, no connection)", c.status == 200, c.head)
     c = Client("/rooms/" + "x" * 513 + "/ws")
     check("handshake: a room name over 512 bytes is answered 404", c.status == 404, c.head)
     c, hello = enter("x" * 512)

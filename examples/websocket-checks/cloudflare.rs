@@ -1,6 +1,7 @@
 // Cloudflare configuration of this test site (Hermet reads it from this file only): one Worker per mode, and each mode
 // says another state of the WebSocket routes. The code is the same in all four; tests/modes.py builds each and looks at
-// what the built Worker exports.
+// what the build says and what the built Worker exports. With the routes in the code, the modes "deleted" and "unsaid"
+// do not build: the test builds them without the routes too.
 use hermet_config::*;
 
 pub fn site() -> Site {

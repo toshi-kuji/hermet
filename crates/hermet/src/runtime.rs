@@ -3448,7 +3448,7 @@ pub struct App {
     /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
     pub(crate) websockets: u64,
     /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
-    websocket_hook: Option<crate::websocket::WebSocketHook>,
+    websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -3459,7 +3459,7 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), consumers: 0, websockets: 0, websocket_hook: None }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: None }
     }
 
     /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
@@ -3714,7 +3714,7 @@ impl App {
     /// `.prerender()` or `.keep_across_deploys(…)` with what runs per request (see each), or a `load` marked
     /// `#[hermet::build_time]` on a page that is not generated at build time.
     pub fn page(mut self, page: Page) -> Self {
-        check_route("page", &page.pattern, self.get_routes(), self.generated.fixed_files);
+        self.check_get("page", &page.pattern);
         if let Some(prerender) = page.prerender {
             if matches!(prerender, Prerender::ThisPath) && page.pattern.has_params() {
                 panic!("{}", crate::prerender::prerender_needs_list(&page.pattern.source()));
@@ -3735,8 +3735,9 @@ impl App {
         self
     }
 
-    /// Adds a WebSocket route: `app.websocket(routes::CHAT.at("/rooms/{room}/ws", room).message(on_message))`
-    /// ([`crate::WebSocketRoute::at`]).
+    /// Adds a WebSocket route:
+    /// `app.websocket(hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", room).message(on_message))`
+    /// ([`websocket_route!`](crate::websocket_route), which is also how the build learns of the route).
     ///
     /// The Gate answers a handshake at the route's URL: it checks that the handshake comes from a page of the site
     /// itself (an `Origin` that is the site's; anything else gets 403), calls the route's function, and passes the
@@ -3746,9 +3747,8 @@ impl App {
     /// (`.websockets(WebSockets::Enabled)`) and the site's `lib.rs` writes with `hermet::websocket_classes!(…)`. In a
     /// mode whose routes are stopped (`WebSockets::DisabledKeepData`) a handshake gets 503.
     ///
-    /// Stops at startup if something that answers GET has the same shape, or if a route with the same ID is there
-    /// already. (A page or a file of the same shape that is registered after the route is found at a handshake, which
-    /// is answered 500 with the reason in the log.)
+    /// Stops at startup if something that answers GET (a page, a GET API, a file) has the same shape, whichever of
+    /// the two the manifest registers first, or if a route with the same ID is there already.
     pub fn websocket<B, H, S>(mut self, route: crate::WebSocketAt<B, H, S>) -> Self
     where
         B: serde::de::DeserializeOwned + 'static,
@@ -3756,13 +3756,29 @@ impl App {
         S: 'static,
     {
         check_route("WebSocket route", route.pattern(), self.get_routes(), self.generated.fixed_files);
-        let (routes, hook) = crate::websocket::register(self.websockets, route);
-        (self.websockets, self.websocket_hook) = (routes, Some(hook));
+        let (routes, hooks) = crate::websocket::register(self.websockets, route);
+        (self.websockets, self.websocket_hooks) = (routes, Some(hooks));
         self
     }
 
-    /// The pattern of the page or file that answers GET for `path`, if there is one.
+    /// The checks of a route that answers GET (a page, a GET API, a file), against the others that do and against
+    /// the WebSocket routes: a WebSocket route is asked for with GET as well.
+    ///
+    /// Not inlined: written into each registration of a manifest, the checks made the Wasm of a site with many pages
+    /// larger by kilobytes (measured on `examples/counter`, 2026-12-12).
+    #[inline(never)]
+    fn check_get(&self, kind: &str, pattern: &Pattern) {
+        check_route(kind, pattern, self.get_routes(), self.generated.fixed_files);
+        if let Some(hooks) = self.websocket_hooks {
+            (hooks.refuse_same_shape)(self.websockets, kind, pattern);
+        }
+    }
+
+    /// The pattern of the GET API, page or file that answers GET for `path`, if there is one.
     pub(crate) fn get_pattern_for(&self, path: &str) -> Option<&Pattern> {
+        if let Some(api) = self.apis.iter().find(|a| a.is_get() && a.pattern.matches(path).is_some()) {
+            return Some(&api.pattern);
+        }
         Some(match self.find_get(path)?.0 {
             GetRoute::Page(p) => &p.pattern,
             GetRoute::Download(d) => &d.pattern,
@@ -3782,7 +3798,7 @@ impl App {
     /// A GET API stops if a page or GET API with the same shape already exists (one GET API and one POST API can share a path).
     pub fn api(mut self, api: Api) -> Self {
         if api.is_get() {
-            check_route("GET API", &api.pattern, self.get_routes(), self.generated.fixed_files);
+            self.check_get("GET API", &api.pattern);
         } else {
             check_route("API", &api.pattern, self.post_routes(), self.generated.fixed_files);
         }
@@ -3941,19 +3957,19 @@ impl App {
     }
 
     fn add_public_download(mut self, download: Download) -> Self {
-        check_route("public text", &download.pattern, self.get_routes(), self.generated.fixed_files);
+        self.check_get("public text", &download.pattern);
         self.downloads.push(download);
         self
     }
 
     fn add_public_file(mut self, file: PublicFile) -> Self {
-        check_route("public file", &file.pattern, self.get_routes(), self.generated.fixed_files);
+        self.check_get("public file", &file.pattern);
         self.public_files.push(file);
         self
     }
 
     fn add_private_download(mut self, file: PrivateDownload) -> Self {
-        check_route("private file", &file.pattern, self.get_routes(), self.generated.fixed_files);
+        self.check_get("private file", &file.pattern);
         self.files.push(file);
         self
     }
@@ -4257,8 +4273,8 @@ async fn run_app(app: App, req: Request, env: Env, ctx: Context) -> Result<Respo
         return write(&app, req, env, renderer, &url, &path).await;
     }
     // WebSocket routes (App::websocket): the handshake is the route's own code, which a manifest without a route does not have
-    if let Some(hook) = app.websocket_hook {
-        if let Some(answer) = hook(&app, &req, &env, &url, &path) {
+    if let Some(hooks) = app.websocket_hooks {
+        if let Some(answer) = (hooks.answer)(&app, &req, &env, &url, &path) {
             return answer.await;
         }
     }

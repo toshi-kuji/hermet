@@ -766,6 +766,97 @@ pub fn durable_object_export_problems(me: &Resolved, main_module: &str) -> Vec<S
     problems
 }
 
+/// The IDs of the WebSocket routes the site's code registers, read from the built Worker's Wasm: one for each place in
+/// the code that registers a route (`hermet::websocket_route!` leaves it in the section
+/// [`hermet_syntax::WEBSOCKET_ROUTES_SECTION`]), in the order they are there. An ID that is there twice is given twice.
+/// A constant of a route that nothing registers is not among them. Empty for a Worker without a route.
+///
+/// The Worker is not run for this. `Err` for a file that is not Wasm, or whose section is not what the macro writes.
+pub fn websocket_routes_in_wasm(wasm: &[u8]) -> Result<Vec<String>, String> {
+    const UNREADABLE: &str = "the built Worker's Wasm cannot be read for its WebSocket routes";
+    // An unsigned LEB128 number of at most 32 bits, and what follows it
+    fn number(bytes: &[u8]) -> Option<(usize, &[u8])> {
+        let mut value = 0u32;
+        for (i, byte) in bytes.iter().take(5).enumerate() {
+            value |= u32::from(byte & 0x7f).checked_shl(7 * i as u32)?;
+            if byte & 0x80 == 0 {
+                return Some((value as usize, &bytes[i + 1..]));
+            }
+        }
+        None
+    }
+    fn counted(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+        let (length, rest) = number(bytes)?;
+        (rest.len() >= length).then(|| rest.split_at(length))
+    }
+    let mut rest = wasm.strip_prefix(b"\0asm").and_then(|after| after.get(4..)).ok_or(UNREADABLE)?;
+    let mut routes = Vec::new();
+    while let Some((&kind, after)) = rest.split_first() {
+        let (section, after) = counted(after).ok_or(UNREADABLE)?;
+        rest = after;
+        // A custom section: its name, then its content
+        if kind != 0 {
+            continue;
+        }
+        let (name, mut entries) = counted(section).ok_or(UNREADABLE)?;
+        if name != hermet_syntax::WEBSOCKET_ROUTES_SECTION.as_bytes() {
+            continue;
+        }
+        while let Some((&length, after)) = entries.split_first() {
+            let id = after.get(..usize::from(length)).and_then(|id| std::str::from_utf8(id).ok()).filter(|id| !id.is_empty());
+            let id = id.ok_or("the built Worker's list of WebSocket routes is not one this version of Hermet writes. Build the site again with the hermet crate of this version")?;
+            routes.push(id.to_string());
+            entries = &after[usize::from(length)..];
+        }
+    }
+    Ok(routes)
+}
+
+/// What the routes the site's code registers (`routes`: [`websocket_routes_in_wasm`]) and the mode's state for them do
+/// not agree on, in words: an ID that is registered at more than one place, routes in a mode that says nothing of
+/// WebSocket routes, and routes in a mode that deletes their data. The build stops on each, before anything is sent.
+pub fn websocket_route_problems(me: &Resolved, routes: &[String]) -> Vec<String> {
+    let mut ids: Vec<&String> = routes.iter().collect();
+    ids.sort();
+    let mut problems = Vec::new();
+    for same in ids.chunk_by(|a, b| a == b).filter(|same| same.len() > 1) {
+        problems.push(format!(
+            "the WebSocket route ID {:?} is registered at {} places in the site's code (hermet::websocket_route!). An ID names its route's rooms and what they stored: register a route once, and give each route an ID of its own",
+            same[0],
+            same.len()
+        ));
+    }
+    ids.dedup();
+    if ids.is_empty() {
+        return problems;
+    }
+    let (label, list) = (me.label(), ids.iter().map(|id| id.as_str()).collect::<Vec<_>>().join(", "));
+    match me.websockets {
+        None => problems.push(format!(
+            "the site's code registers WebSocket routes ({list}), and {label} says nothing of WebSocket routes. Write the state on the mode's Worker: .websockets(WebSockets::Enabled) to have the routes on, or .websockets(WebSockets::DisabledKeepData) to have them stopped in this mode"
+        )),
+        Some(WebSockets::DeleteData) => problems.push(format!(
+            "the site's code registers WebSocket routes ({list}), and {label} deletes what their rooms stored (WebSockets::DeleteData). Take the routes out of the manifest, or change to a state that keeps the data (WebSockets::DisabledKeepData, or WebSockets::Enabled)"
+        )),
+        Some(WebSockets::Enabled | WebSockets::DisabledKeepData) => {}
+    }
+    problems
+}
+
+/// What a build says of routes that are stopped in the mode it builds: the stop is written, so the build goes on.
+pub fn websocket_routes_stopped(me: &Resolved, routes: &[String]) -> Option<String> {
+    let mut ids: Vec<&str> = routes.iter().map(String::as_str).collect();
+    ids.sort();
+    ids.dedup();
+    (me.websockets == Some(WebSockets::DisabledKeepData) && !ids.is_empty()).then(|| {
+        format!(
+            "Stopped in {} (WebSockets::DisabledKeepData): the WebSocket routes {}. This build refuses their handshakes and the messages handlers send to them; what their rooms stored stays",
+            me.label(),
+            ids.join(", ")
+        )
+    })
+}
+
 /// Converts a TOML value to JSON. Datetimes become strings.
 pub fn to_json(value: &toml::Value) -> String {
     match value {
@@ -1058,6 +1149,78 @@ id = "kv-alice"
         let gone = "[exports.Old]\ntype = \"durable-object\"\nstate = \"deleted\"\n";
         assert_eq!(durable_object_export_problems(&mode(gone), built), [] as [String; 0]);
         assert_eq!(durable_object_export_problems(&resolved(BASE), built), [] as [String; 0]);
+    }
+
+    /// A Wasm module with custom sections of these names and contents, between two sections of other kinds.
+    fn wasm_with(sections: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+        // A type section with no type, and a section longer than one byte of length says
+        wasm.extend([1, 1, 0]);
+        for (name, content) in sections {
+            wasm.extend([0, (1 + name.len() + content.len()) as u8, name.len() as u8]);
+            wasm.extend(name.bytes());
+            wasm.extend(*content);
+        }
+        wasm.extend([0, 0x86, 0x01, 4]);
+        wasm.extend(b"name");
+        wasm.extend([7; 129]);
+        wasm
+    }
+
+    #[test]
+    fn websocket_routes_of_a_built_worker() {
+        let ids = |wasm: &[u8]| websocket_routes_in_wasm(wasm);
+        // No route: no section, or one with nothing in it
+        assert_eq!(ids(&wasm_with(&[])), Ok(vec![]));
+        assert_eq!(ids(&wasm_with(&[("hermet_websocket_routes", b"")])), Ok(vec![]));
+        // One entry for each place that registers a route, as they are there: an ID that is there twice is given twice
+        assert_eq!(ids(&wasm_with(&[("producers", b"\x05rooms"), ("hermet_websocket_routes", b"\x05rooms\x04text\x05rooms")])), Ok(vec!["rooms".to_string(), "text".to_string(), "rooms".to_string()]));
+        // The section in two parts
+        assert_eq!(ids(&wasm_with(&[("hermet_websocket_routes", b"\x01a"), ("hermet_websocket_routes", b"\x01b")])), Ok(vec!["a".to_string(), "b".to_string()]));
+        // Not what the macro writes: an entry longer than what is left, an empty one
+        assert!(ids(&wasm_with(&[("hermet_websocket_routes", b"\x09rooms")])).unwrap_err().contains("not one this version of Hermet writes"));
+        assert!(ids(&wasm_with(&[("hermet_websocket_routes", b"\x00")])).is_err());
+        // Not Wasm, and Wasm that ends inside a section
+        assert!(ids(b"export default {}").unwrap_err().contains("cannot be read"));
+        let cut = wasm_with(&[("hermet_websocket_routes", b"\x05rooms")]);
+        assert!(ids(&cut[..cut.len() - 1]).is_err());
+        assert_eq!(hermet_syntax::WEBSOCKET_ROUTES_SECTION, "hermet_websocket_routes");
+    }
+
+    #[test]
+    fn websocket_routes_against_the_modes_state() {
+        let mode = |state: Option<WebSockets>| Resolved { websockets: state, ..resolved(BASE) };
+        let routes = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let (none, two) = (routes(&[]), routes(&["text", "rooms"]));
+        // No route: nothing to say, whatever the mode says
+        for state in [None, Some(WebSockets::Enabled), Some(WebSockets::DisabledKeepData), Some(WebSockets::DeleteData)] {
+            assert_eq!(websocket_route_problems(&mode(state), &none), [] as [String; 0]);
+            assert_eq!(websocket_routes_stopped(&mode(state), &none), None);
+        }
+        // Routes in a mode whose state has them on or stopped: the build goes on, and says a stop
+        assert_eq!(websocket_route_problems(&mode(Some(WebSockets::Enabled)), &two), [] as [String; 0]);
+        assert_eq!(websocket_routes_stopped(&mode(Some(WebSockets::Enabled)), &two), None);
+        assert_eq!(websocket_route_problems(&mode(Some(WebSockets::DisabledKeepData)), &two), [] as [String; 0]);
+        assert_eq!(
+            websocket_routes_stopped(&mode(Some(WebSockets::DisabledKeepData)), &two).unwrap(),
+            "Stopped in mode alice (WebSockets::DisabledKeepData): the WebSocket routes rooms, text. This build refuses their handshakes and the messages handlers send to them; what their rooms stored stays"
+        );
+        // Routes in a mode that says nothing, and in one that deletes the data: the build stops, naming the mode and the routes
+        assert_eq!(
+            websocket_route_problems(&mode(None), &two),
+            ["the site's code registers WebSocket routes (rooms, text), and mode alice says nothing of WebSocket routes. Write the state on the mode's Worker: .websockets(WebSockets::Enabled) to have the routes on, or .websockets(WebSockets::DisabledKeepData) to have them stopped in this mode"]
+        );
+        assert_eq!(
+            websocket_route_problems(&mode(Some(WebSockets::DeleteData)), &two),
+            ["the site's code registers WebSocket routes (rooms, text), and mode alice deletes what their rooms stored (WebSockets::DeleteData). Take the routes out of the manifest, or change to a state that keeps the data (WebSockets::DisabledKeepData, or WebSockets::Enabled)"]
+        );
+        // An ID at two places, whatever constant each names: refused in every state, with the state's own problem after it
+        let twice = routes(&["rooms", "text", "rooms", "text", "text"]);
+        let problems = websocket_route_problems(&mode(Some(WebSockets::Enabled)), &twice);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].starts_with("the WebSocket route ID \"rooms\" is registered at 2 places in the site's code") && problems[1].starts_with("the WebSocket route ID \"text\" is registered at 3 places"), "{problems:?}");
+        let problems = websocket_route_problems(&mode(None), &twice);
+        assert!(problems.len() == 3 && problems[2].starts_with("the site's code registers WebSocket routes (rooms, text), and"), "{problems:?}");
     }
 
     /// A Rate Limiting binding goes into the upload as `type: "ratelimit"`, with its namespace, limit and period

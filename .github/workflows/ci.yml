@@ -300,9 +300,11 @@ jobs:
           python3 tests/kept.py
       # The state a mode writes for the site's WebSocket routes (Worker::websockets), in the test site
       # examples/websocket-checks: tests/modes.py builds each of its four modes (on, stopped with the data kept, data
-      # deleted, nothing said) and starts hermet dev on it. The first two Workers export Hermet's two Durable Object
-      # classes; the other two export neither and are the same size. Nothing reaches Cloudflare
-      - name: WebSocket routes - what each state of a mode puts into the built Worker (tests/modes.py)
+      # deleted, nothing said) and starts hermet dev on the builds. The first two Workers export Hermet's two Durable
+      # Object classes; the other two stop at the build while the code registers a route, and without the routes they
+      # export neither class and are the same size. An ID registered at two places stops the build. Nothing reaches
+      # Cloudflare
+      - name: WebSocket routes - what each state of a mode puts into the built Worker, and the build's checks of the routes (tests/modes.py)
         working-directory: examples/websocket-checks
         run: python3 tests/modes.py
       # The routes themselves, in the same test site: tests/rooms.py builds the mode whose routes are on and the mode

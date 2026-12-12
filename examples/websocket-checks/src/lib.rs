@@ -3,7 +3,14 @@
 //!
 //! The code is one, with `hermet::websocket_classes!(…)` written once. `cloudflare.rs` has four modes, one per state
 //! (on, stopped with the data kept, data deleted, nothing said). `tests/modes.py` builds each and looks at what the
-//! Worker exports; `tests/rooms.py` connects to the rooms of the two routes below, on `hermet dev`.
+//! build says and what the Worker exports; `tests/rooms.py` connects to the rooms of the two routes below, on
+//! `hermet dev`.
+//!
+//! `tests/modes.py` also builds the code in three other shapes, chosen by the environment variable `WEBSOCKET_CHECKS`
+//! (`build.rs` turns it into `cfg(checks = "…")`): `no-routes` (the manifest registers no route),
+//! `same-constant-twice` (one constant is registered at two places) and `same-id-twice` (two constants with one ID are
+//! registered).
+#![cfg_attr(checks = "no-routes", allow(dead_code, unused_imports))]
 
 /// The routes' typed constants and the types of their messages.
 mod routes {
@@ -16,6 +23,9 @@ mod routes {
     pub const TEXT: WebSocketRoute<String, String, String> = WebSocketRoute::new("text");
     /// A constant no route is registered with: a handler's send with it is refused.
     pub const NOWHERE: WebSocketRoute<String, String, String> = WebSocketRoute::new("nowhere");
+    /// A second constant with the ID of `ROOMS`, for the build that registers both.
+    #[cfg(checks = "same-id-twice")]
+    pub const ROOMS_AGAIN: WebSocketRoute<String, String, String> = WebSocketRoute::new("rooms");
 
     /// From a browser.
     #[derive(Deserialize)]
@@ -206,23 +216,32 @@ mod manifest {
     use crate::{gate, rooms, routes};
 
     pub fn app() -> App {
-        App::new(hermet::generated!())
+        let app = App::new(hermet::generated!())
             .api(Api::get("/classes", gate::classes))
             .api(Api::get("/bindings", gate::bindings))
             .api(Api::post("/notify", gate::notify))
+            // A GET API at a path the first route's pattern matches too: the fixed path is the API's
+            .api(Api::get("/rooms/api/ws", gate::classes));
+        #[cfg(not(checks = "no-routes"))]
+        let app = app
             .websocket(
-                routes::ROOMS
-                    .at("/rooms/{room}/ws", rooms::by_path)
+                hermet::websocket_route!(routes::ROOMS, "/rooms/{room}/ws", rooms::by_path)
                     .opened(rooms::opened)
                     .message(rooms::message)
                     .closed(rooms::closed)
                     .from_handler(rooms::from_handler),
             )
             // One room for everyone, which answers each text to its sender. It has no callback for handlers
-            .websocket(routes::TEXT.at("/text/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }).message(|_room, connection, text: String| async move {
+            .websocket(hermet::websocket_route!(routes::TEXT, "/text/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }).message(|_room, connection, text: String| async move {
                 connection.reply(&format!("you said: {text}"))?;
                 Ok(())
-            }))
+            }));
+        // An ID at two places in the code: the build stops on each of the two
+        #[cfg(checks = "same-constant-twice")]
+        let app = app.websocket(hermet::websocket_route!(routes::ROOMS, "/again/ws", rooms::by_path));
+        #[cfg(checks = "same-id-twice")]
+        let app = app.websocket(hermet::websocket_route!(routes::ROOMS_AGAIN, "/again/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }));
+        app
     }
 }
 

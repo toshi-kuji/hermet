@@ -1535,6 +1535,11 @@ pub const WEBSOCKET_ROOM_BINDING: &str = "HERMET_WEBSOCKET_ROOM";
 /// neither.
 pub const WEBSOCKET_BINDING_PREFIX: &str = "HERMET_WEBSOCKET_";
 
+/// The custom section of a built Worker's Wasm that holds the IDs of the WebSocket routes the site's code registers:
+/// one entry for each place that registers a route (`hermet::websocket_route!`), the length of the ID in one byte and
+/// then the ID. The runtime's macro writes it under this name, and `hermet build` reads it there.
+pub const WEBSOCKET_ROUTES_SECTION: &str = "hermet_websocket_routes";
+
 /// SHA-256. Used only at build time (not included in the Wasm).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
