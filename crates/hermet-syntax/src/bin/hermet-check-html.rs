@@ -24,12 +24,12 @@ fn main() {
                     continue;
                 }
             };
-            if let Err(e) = hermet_syntax::check_trusted_html(&html) {
+            if let Err(e) = hermet_syntax::validate_trusted_html(&html) {
                 eprintln!("{}: {e}", n + 1);
                 failed += 1;
             }
         }
-    } else if let Err(e) = hermet_syntax::check_trusted_html(&input) {
+    } else if let Err(e) = hermet_syntax::validate_trusted_html(&input) {
         eprintln!("{e}");
         failed += 1;
     }

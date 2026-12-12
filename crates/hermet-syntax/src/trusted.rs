@@ -91,9 +91,11 @@ fn allowed_attr(tag: &str, attr: &str) -> bool {
 /// `#c-…` is `#` and an `id` this check allows ([`id_ok`]), so a link on the page can name every `id` on it: its characters
 /// are the `id`'s, not the ones above (2026-12-06, Issue #128; what an `id` may hold: Issue #217).
 ///
-/// Only `&amp;` is decoded back to `&` before checking (we check the value the browser sees after decoding). Other character references (`&#47;` etc.)
-/// and a bare `&` not written as `&amp;` are rejected. Since only `&` is decoded, a `/` or `:` cannot appear from a character reference
-/// and change the leading form (`/`, `https://`, `#c-`) or the scheme. A decoded `&` is not allowed in the host name or in `#c-…`.
+/// Checks the original bytes without allocating a decoded copy, which gives the same result as decoding `&amp;` to `&`
+/// first: every `&` must begin `&amp;` (bare `&` and other character references such as `&#47;` are rejected), the
+/// spelling `&amp;` contains only characters already in the allowed URL set and introduces no URL delimiters (`/`, `:`,
+/// `?`, `#`) that could change the leading form (`/`, `https://`, `#c-`) or the `https://` host boundary, and both the
+/// host name check and `id_ok` (for `#c-…`) still reject `&`.
 pub fn trusted_href_ok(v: &str) -> bool {
     // `&` may only be written as `&amp;`
     if v.match_indices('&').any(|(i, _)| !v[i..].starts_with("&amp;")) {
@@ -103,8 +105,6 @@ pub fn trusted_href_ok(v: &str) -> bool {
     if let Some(frag) = v.strip_prefix('#') {
         return id_ok(frag);
     }
-    let decoded = v.replace("&amp;", "&");
-    let v = decoded.as_str();
     let chars_ok = !v.is_empty() && v.bytes().all(|c| c.is_ascii_alphanumeric() || b"-._~:/?#@!$'()*+,;=%&".contains(&c));
     if !chars_ok {
         return false;
@@ -158,8 +158,12 @@ fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c-, and what follows must not be empty or hold whitespace, a control character, \" ' < > & `, a character that changes the direction of text, % or :~: : {v:?}")),
         "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
         "role" => {
-            let allowed: Vec<&str> = ROLES.iter().filter(|(_, tags)| tags.contains(&tag)).map(|(role, _)| *role).collect();
-            allowed.contains(&v).then_some(()).ok_or_else(|| format!("role on <{tag}> must be {}: {v}", allowed.join(" or ")))
+            if ROLES.iter().any(|(role, tags)| *role == v && tags.contains(&tag)) {
+                Ok(())
+            } else {
+                let allowed: Vec<&str> = ROLES.iter().filter(|(_, tags)| tags.contains(&tag)).map(|(role, _)| *role).collect();
+                Err(format!("role on <{tag}> must be {}: {v}", allowed.join(" or ")))
+            }
         }
         "scope" => matches!(v, "row" | "col").then_some(()).ok_or_else(|| "scope must be row or col".to_string()),
         "class" => v.split(' ').all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(()).ok_or_else(|| format!("class must be names of alphanumerics, -, and _ separated by single spaces: {v}")),
@@ -188,40 +192,42 @@ fn text_ok(v: &str, in_attr: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Runs the check without building the element skeleton. Used by callers that only need pass or fail.
+pub fn validate_trusted_html(html: &str) -> Result<(), String> {
+    check_trusted_html_inner(html, None)
+}
+
 /// Runs the check. On success, returns the element skeleton (in document order, "depth:tag[attribute names]"). Used by the
 /// differential test against browsers, to compare with the structure the browser builds.
 pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
+    let mut skeleton = Vec::new();
+    check_trusted_html_inner(html, Some(&mut skeleton))?;
+    Ok(skeleton)
+}
+
+fn check_trusted_html_inner(html: &str, mut skeleton: Option<&mut Vec<String>>) -> Result<(), String> {
     let b = html.as_bytes();
-    let mut stack: Vec<String> = Vec::new();
+    let mut stack: Vec<&str> = Vec::new();
     // Whether an <a> is open. One flag is enough: a closing tag must match the innermost open tag, and an <a> inside an
     // <a> is refused, so at most one is open at a time. (Until 2026-12-07 every <a> looked through the whole stack, so
     // the cost of a link grew with the depth it was at.)
     let mut in_link = false;
-    let mut skeleton = Vec::new();
-    let mut text = String::new();
+    let mut attrs: Vec<&str> = Vec::new();
     let mut i = 0;
-    // Checks text against the rules of its parent
-    let flush_text = |text: &mut String, stack: &[String]| -> Result<(), String> {
-        if text.is_empty() {
-            return Ok(());
-        }
-        text_ok(text, false)?;
-        if let Some(parent) = stack.last() {
-            if CHILDREN.iter().any(|(t, _)| t == parent) && !text.chars().all(|c| c.is_ascii_whitespace()) {
-                return Err(format!("text is not allowed directly inside <{parent}>"));
-            }
-        }
-        text.clear();
-        Ok(())
-    };
     while i < b.len() {
         if b[i] != b'<' {
-            let c = html[i..].chars().next().unwrap();
-            text.push(c);
-            i += c.len_utf8();
+            let start = i;
+            let end = b[i..].iter().position(|&c| c == b'<').map_or(b.len(), |off| i + off);
+            let span = &html[start..end];
+            text_ok(span, false)?;
+            if let Some(&parent) = stack.last() {
+                if CHILDREN.iter().any(|(t, _)| *t == parent) && !span.bytes().all(|c| c.is_ascii_whitespace()) {
+                    return Err(format!("text is not allowed directly inside <{parent}>"));
+                }
+            }
+            i = end;
             continue;
         }
-        flush_text(&mut text, &stack)?;
         let closing = b.get(i + 1) == Some(&b'/');
         let name_start = i + if closing { 2 } else { 1 };
         let mut j = name_start;
@@ -239,7 +245,7 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
             if b.get(j) != Some(&b'>') {
                 return Err(format!("malformed </{name}> (no attributes or whitespace allowed)"));
             }
-            if stack.last().map(String::as_str) != Some(name) {
+            if stack.last().copied() != Some(name) {
                 return Err(format!("</{name}> does not match the open tag"));
             }
             stack.pop();
@@ -250,7 +256,7 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
             continue;
         }
         // Start tag: attributes
-        let mut attrs: Vec<String> = Vec::new();
+        attrs.clear();
         loop {
             if b.get(j) == Some(&b'>') {
                 j += 1;
@@ -271,7 +277,7 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
             if !allowed_attr(name, attr) {
                 return Err(format!("the {attr} attribute is not allowed on <{name}>"));
             }
-            if attrs.iter().any(|a| a == attr) {
+            if attrs.contains(&attr) {
                 return Err(format!("<{name}> has the {attr} attribute twice"));
             }
             let v_start = j + 2;
@@ -279,20 +285,20 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
                 return Err(format!("the \" of {attr} on <{name}> is not closed"));
             };
             value_ok(name, attr, &html[v_start..v_start + len])?;
-            attrs.push(attr.to_string());
+            attrs.push(attr);
             j = v_start + len + 1;
         }
         if let Some((_, required)) = REQUIRED_ATTRS.iter().find(|(t, _)| *t == name) {
-            if let Some(missing) = required.iter().find(|r| !attrs.iter().any(|a| a == *r)) {
+            if let Some(missing) = required.iter().find(|r| !attrs.contains(r)) {
                 return Err(format!("<{name}> must have the {missing} attribute"));
             }
         }
         // A role that says "a link to a note" is on a link
-        if name == "a" && attrs.iter().any(|a| a == "role") && !attrs.iter().any(|a| a == "href") {
+        if name == "a" && attrs.contains(&"role") && !attrs.contains(&"href") {
             return Err("<a> with role must have the href attribute".into());
         }
         // Nesting rules
-        let parent = stack.last().map(String::as_str);
+        let parent = stack.last().copied();
         if let Some((_, parents)) = PARENT.iter().find(|(t, _)| *t == name) {
             if !parent.is_some_and(|p| parents.contains(&p)) {
                 return Err(format!("<{name}> is only allowed inside <{}>", parents.join("> or <")));
@@ -310,21 +316,22 @@ pub fn check_trusted_html(html: &str) -> Result<Vec<String>, String> {
                 return Err("<a> is not allowed inside <a>".into());
             }
         }
-        attrs.sort();
-        skeleton.push(format!("{}:{name}[{}]", stack.len(), attrs.join(",")));
+        if let Some(skeleton) = skeleton.as_deref_mut() {
+            attrs.sort_unstable();
+            skeleton.push(format!("{}:{name}[{}]", stack.len(), attrs.join(",")));
+        }
         if !VOID.contains(&name) {
-            stack.push(name.to_string());
+            stack.push(name);
             if name == "a" {
                 in_link = true;
             }
         }
         i = j;
     }
-    flush_text(&mut text, &stack)?;
     if let Some(open) = stack.last() {
         return Err(format!("<{open}> is not closed"));
     }
-    Ok(skeleton)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -349,23 +356,70 @@ mod tests {
         assert_eq!(check_trusted_html(&deep).map(|s| s.len()), Ok(1 + 200 + 2000));
     }
 
-    /// Prints what a link costs at several depths (run by hand: cargo test -p hermet-syntax link_cost -- --ignored --nocapture).
+    /// Prints what a link costs at several depths (run by hand: cargo test --release -p hermet-syntax link_cost -- --ignored --nocapture).
     #[test]
     #[ignore]
     fn link_cost_by_depth() {
         for depth in [1usize, 50, 200, 800] {
             let html = |links: usize| format!("<p>{}{}{}</p>", "<span>".repeat(depth), "<a href=\"/a\">x</a>".repeat(links), "</span>".repeat(depth));
-            let time = |links: usize| {
+            let time = |links: usize, f: fn(&str)| {
                 let page = html(links);
                 let start = std::time::Instant::now();
                 for _ in 0..20 {
-                    super::check_trusted_html(&page).unwrap();
+                    f(&page);
                 }
                 start.elapsed().as_nanos() as f64 / 20.0
             };
-            let (few, many) = (time(1000), time(21000));
-            println!("depth {depth}: {:.0} ns per added link", (many - few) / 20000.0);
+            let (few_chk, many_chk) = (time(1000, |p| { super::check_trusted_html(p).unwrap(); }), time(21000, |p| { super::check_trusted_html(p).unwrap(); }));
+            let (few_val, many_val) = (time(1000, |p| { super::validate_trusted_html(p).unwrap(); }), time(21000, |p| { super::validate_trusted_html(p).unwrap(); }));
+            println!(
+                "depth {depth}: check={:.0} ns, validate={:.0} ns per added link",
+                (many_chk - few_chk) / 20000.0,
+                (many_val - few_val) / 20000.0,
+            );
         }
+    }
+
+    /// Compares `check_trusted_html` and `validate_trusted_html` on an article-sized HTML document
+    /// (run by hand: cargo test --release -p hermet-syntax article_validation_cost -- --ignored --nocapture).
+    #[test]
+    #[ignore]
+    fn article_validation_cost() {
+        let mut article = String::new();
+        for i in 0..40 {
+            article.push_str(&format!(
+                "<h2 id=\"c-sec-{i}\">第{i}節 解説</h2>\
+                <p>第一条　この法律は、<a href=\"https://example.go.jp/law?id={i}&amp;art=2\">第二条</a>の定めにより &amp; <strong>強く</strong>規定する。<sup id=\"c-fnref:{i}\"><a href=\"#c-fn:{i}\" class=\"footnote-ref\" role=\"doc-noteref\">{i}</a></sup></p>\
+                <ul>\n  <li>項目一: <code>&#34;value&#34;</code></li>\n  <li>項目二: <a href=\"/articles/2026:01?page={i}&amp;lang=ja\">参照</a></li>\n</ul>\
+                <figure><img src=\"/img/fig-{i}.png?v=1&amp;w=640\" alt=\"図{i}\" width=\"640\" height=\"480\"><figcaption>図{i}</figcaption></figure>"
+            ));
+        }
+        article.push_str("<section role=\"doc-endnotes\" aria-label=\"Footnotes\"><hr><ol>");
+        for i in 0..40 {
+            article.push_str(&format!(
+                "<li id=\"c-fn:{i}\"><p>脚注 {i}。&nbsp;<a href=\"#c-fnref:{i}\" class=\"footnote-backref\" role=\"doc-backlink\">↩</a></p></li>"
+            ));
+        }
+        article.push_str("</ol></section>");
+
+        let iters = 500;
+        let t_check = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::check_trusted_html(&article).unwrap());
+        }
+        let check_us = t_check.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+        let t_val = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::validate_trusted_html(&article).unwrap());
+        }
+        let val_us = t_val.elapsed().as_nanos() as f64 / iters as f64 / 1000.0;
+
+        println!(
+            "article ({} bytes): check_trusted_html={check_us:.1} us, validate_trusted_html={val_us:.1} us ({:.2}x)",
+            article.len(),
+            check_us / val_us,
+        );
     }
 
     #[test]
@@ -444,6 +498,7 @@ mod tests {
         ];
         for h in ok {
             assert!(check_trusted_html(h).is_ok(), "{h}: {:?}", check_trusted_html(h));
+            assert_eq!(validate_trusted_html(h), Ok(()), "{h}");
         }
         assert_eq!(check_trusted_html("<p>a<em>b</em></p><hr>").unwrap(), vec!["0:p[]", "1:em[]", "0:hr[]"]);
     }
@@ -569,7 +624,59 @@ mod tests {
             "<p>< b</p>",
         ];
         for h in bad {
-            assert!(check_trusted_html(h).is_err(), "{h}");
+            let expected = check_trusted_html(h).map(|_| ());
+            assert!(expected.is_err(), "{h}");
+            assert_eq!(validate_trusted_html(h), expected, "{h}");
         }
+    }
+
+    #[test]
+    fn validate_matches_check_on_edge_cases() {
+        let cases = [
+            // &amp; in href and src (valid and invalid)
+            "<a href=\"https://example.go.jp/law?id=1&amp;art=2\">x</a>",
+            "<a href=\"/products?a=1&amp;b=2\">x</a>",
+            "<img src=\"/img/a.png?v=1&amp;w=2\" alt=\"a\">",
+            "<a href=\"https://ex&amp;ample.com/\">x</a>",
+            "<a href=\"/products?a=1&b=2\">x</a>",
+            "<a href=\"&amp;//evil.example\">x</a>",
+            "<a href=\"javascript&amp;:x\">x</a>",
+            "<img src=\"/img/a.png?v=1&w=2\" alt=\"a\">",
+            "<img src=\"https://example.com/a.png?v=1&amp;w=2\" alt=\"a\">",
+            // role valid and failure messages
+            "<a href=\"#c-1\" role=\"doc-noteref\">1</a>",
+            "<a href=\"#c-1\" role=\"doc-backlink\">1</a>",
+            "<section role=\"doc-endnotes\"><p>note</p></section>",
+            "<a href=\"#c-1\" role=\"doc-endnotes\">1</a>",
+            "<div role=\"doc-noteref\">x</div>",
+            "<section role=\"unknown\">x</section>",
+            // Text and whitespace inside CHILDREN-restricted tags
+            "<ul>\n\t <li>a</li>\r\n</ul>",
+            "<ul>\u{3000}<li>a</li></ul>",
+            "<ul>text<li>a</li></ul>",
+            "<table>\n<tbody>\n<tr>\n<td>a</td>\n</tr>\n</tbody>\n</table>",
+            "<table><tbody>text<tr><td>a</td></tr></tbody></table>",
+            "<tr>text<td>a</td></tr>",
+            // Consecutive start tags: attrs.clear() leaves no stale attributes
+            "<a href=\"/a\" role=\"doc-noteref\">1</a><a role=\"doc-noteref\">2</a>",
+            "<img src=\"/a.png\" alt=\"a\"><img src=\"/b.png\">",
+            "<p title=\"a\" id=\"c-1\">x</p><p title=\"b\">y</p>",
+            // Multi-byte UTF-8 text spans without and with trailing tags
+            "日本語のテキストのみ",
+            "<p>日本語<a href=\"/a\">リンク</a>終わり</p>",
+            "<ul>日本語<li>a</li></ul>",
+        ];
+        for h in cases {
+            assert_eq!(validate_trusted_html(h), check_trusted_html(h).map(|_| ()), "{h}");
+        }
+        // Verify exact role error messages
+        assert_eq!(
+            validate_trusted_html("<a href=\"#c-1\" role=\"doc-endnotes\">1</a>").unwrap_err(),
+            "role on <a> must be doc-noteref or doc-backlink: doc-endnotes",
+        );
+        assert_eq!(
+            validate_trusted_html("<div role=\"doc-noteref\">x</div>").unwrap_err(),
+            "role on <div> must be doc-endnotes: doc-noteref",
+        );
     }
 }
