@@ -50,9 +50,10 @@ pub const WEBSOCKET_CLOSE_REMOVED: u16 = 4403;
 /// What a call asks of the record.
 ///
 /// **The form of these messages is fixed** (and of the answers, of [`RoomNotice`] and of the retry value below):
-/// at a deploy Cloudflare runs the Gate, the record and the rooms of two versions side by side, in both directions
-/// (an object in use can keep its code for up to 300 seconds), so a version must read what the one before and the
-/// one after it write. From the first release that has them:
+/// at a deploy Cloudflare runs the Gate, the record and the rooms of two versions side by side, in both directions,
+/// and for a time Hermet does not decide (an object in use goes on with the code it has until Cloudflare resets it;
+/// one asleep takes the new code when it next wakes). So a version must read what the one before and the one after
+/// it write. From the first release that has them:
 ///
 /// - A field is only added, with `#[serde(default)]`, and its default is what the version before meant.
 /// - A field is not renamed or removed, and does not change its meaning. A new meaning is a new field or a new
@@ -235,8 +236,14 @@ pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires
 /// The value that goes on with the closing of an ended session's connections (`SessionDisconnect`): `v1`, the user
 /// tag, the session's name and its expiry, with dots between. A fifth part `u` says that the session store did not
 /// show the session: a retry is then counted as such too. A site can keep the value (in a queue) across a deploy,
-/// so its form is fixed like the messages' ([`Ask`]): a value without the fifth part is one of a session the store
-/// showed, also when a version of before wrote it.
+/// so its form is fixed like the messages' ([`Ask`]).
+///
+/// A value without the fifth part is read as one of a session the store showed. That is what it is when this
+/// version wrote it. A Gate of before 2026-12-12 wrote four parts for both kinds, so a value of that time does not
+/// say which it was: it is read, and what it was is not known. One of an ID the store did not show is then carried
+/// out as the end of a session the store showed: the record keeps it until the expiry in the value (that Gate's:
+/// the logout's time plus the configured TTL) and not for as long as a session can last, and does not count it
+/// among the ends of sessions the store did not show.
 fn retry_value(tag: &str, session: &str, expires_ms: u64, unseen: bool) -> String {
     format!("v1.{tag}.{session}.{expires_ms}{}", if unseen { ".u" } else { "" })
 }
@@ -705,7 +712,8 @@ mod tests {
         const SESSION: &str = "BBBBBBBBBBBBBBBBBBBB-_";
         assert_eq!(retry_value(TAG, SESSION, 1_800_000_000_000, false), "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000");
         assert_eq!(retry_value(TAG, SESSION, 1_800_000_000_000, true), "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u");
-        // Four parts: a session the session store showed. This is also every value a version of before wrote
+        // Four parts are read as a session the session store showed. A Gate of before 2026-12-12 wrote four parts
+        // for an ID the store did not show as well: such a value is read the same way, and which it was is not known
         assert_eq!(retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000"), Some((TAG, SESSION, 1_800_000_000_000, false)));
         assert_eq!(retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u"), Some((TAG, SESSION, 1_800_000_000_000, true)));
         for not_one in [
