@@ -26,9 +26,10 @@
 <!-- Questions and answers (/faq). One heading per question, each with an id, so that an answer has a link of its own.
      The list at the top and the headings below name the same questions in the same order: change both together. -->
 <div class="wrap page">
-  <main class="doc">
+  <main class="doc" id="main-content" tabindex="-1">
     <h1>Questions and answers</h1>
     <p class="intro">Short answers, one question at a time. The guide and the README hold the detail; each answer says where.</p>
+    <a class="hm-skip-link" href="#faq-answers">Skip to answers</a>
     <nav class="questions" aria-label="Questions">
       <h2 class="q-group">What Hermet is for</h2>
       <ul class="q-list">
@@ -68,7 +69,7 @@
         <li><a href="#workers-rs">Why does Hermet depend on workers-rs changes that are not merged yet?</a></li>
       </ul>
     </nav>
-    <div class="answers">
+    <div class="answers" id="faq-answers" tabindex="-1">
       <h2 class="a-group">What Hermet is for</h2>
       <section class="qa" id="fit">
         <h3><a class="anchor" href="#fit">What kind of site is Hermet for?</a></h3>
