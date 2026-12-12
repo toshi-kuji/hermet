@@ -1611,6 +1611,8 @@ Ok(Redirect::to(next).set_cookie(cookie))
 let cookie = deps.sessions().end().await?;
 ```
 
+`{:?}` of a `Cookie` prints its name and its `Max-Age`, and not its value: the session cookie's value holds the session's ID, and a debug line in a log does not get it.
+
 A session's first values go in `start`, not in a `sessions().set(…)` after it in the same request. `start` has just written the session, and KV takes one write a second to a key: the second write would be refused in production (429) with the session already stored, while the local KV of `hermet dev` would let it pass. So `set` after `start` is refused everywhere: the handler answers 500, and the log says to give the values to `start`. In a later request `set` works as usual.
 
 `Member` is a snapshot taken at login. When a user's member type changes or their contract ends, revoke all of that user's sessions. (This stores a revocation marker for the user meaning "sessions older than this time are invalid." It adds one KV read to every request from a signed-in user.)
@@ -1776,6 +1778,7 @@ CREATE TABLE hermet_login_answers (
 - **At most 5 codes are sent to one address in each hour** (`LOGIN_CODES_PER_HOUR`). The next request gets 429 with `Retry-After`, for every address alike. With the 5 answers per code, that bounds the guesses at one address's codes.
 - **The answer does not say whether an address is a member.** The first form does the same work for every address: a request, a code, the same answer. The site's function is called only once the code of the address was typed, so "this address is not a member" is said only to someone who reads the address's mail. A site by invitation answers `Err(Reject::Forbidden)` there, or `Err(Reject::Invalid(…))` with a page of its own.
 - **The code is not kept as it was sent.** D1 holds an HMAC-SHA256 of the code under the Worker's secret, and the SHA-256 of the ID in the cookie. Six digits are a million values, so a plain hash would be undone at once; with the secret outside the database, the database alone cannot be used to log in. The address of a request is in D1 as text until the request ends.
+- **A debug line does not hold the code.** `{:?}` of a `LoginCode` or of a `LoginMessage` prints neither the digits nor the email's subject and text. `code.digits()` and the message's fields give them to the site's function, as before.
 - **`hermet dev` shows the code.** It sends no email and keeps each one as a file (see [`hermet dev`](#development-workflow-with-or-without-wrangler)), so a person or a test reads the code there.
 
 **What a site sets up**
