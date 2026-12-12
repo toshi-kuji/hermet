@@ -166,17 +166,22 @@ pub fn minify(css: &str) -> String {
 
     let is_trim_both = |c: u8| matches!(c, b'{' | b'}' | b';' | b',' | b'>');
     let is_prev_token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '%' | ')' | ']' | '"' | '\'') || !c.is_ascii();
-    let is_next_token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '#' | '(' | '"' | '\'') || !c.is_ascii();
+    let is_next_token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '(' | '"' | '\'') || !c.is_ascii();
     let after_custom_prop_colon = |s: &str| -> bool {
         let Some(before_colon) = s.strip_suffix(':') else { return false };
-        let ident_start = before_colon
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
-            .map_or(0, |pos| pos + 1);
+        let delim = before_colon
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii()));
+        let ident_start = delim.map_or(0, |(pos, ch)| pos + ch.len_utf8());
         let ident = &before_colon[ident_start..];
         if !ident.starts_with("--") {
             return false;
         }
-        ident_start == 0 || matches!(before_colon.as_bytes()[ident_start - 1], b'{' | b';')
+        match delim {
+            None => true,
+            Some((_, ch)) => matches!(ch, '{' | ';'),
+        }
     };
 
     while i < b.len() {
@@ -2059,7 +2064,12 @@ mod tests {
         // Comments stripped without merging adjacent identifiers
         assert_eq!(minify("/* header */\nbody { /* inner */ margin: 0; }"), "body{margin:0}");
         assert_eq!(minify("p { padding: 10px/*c*/20px; }"), "p{padding:10px 20px}");
-        assert_eq!(minify("p { border: 1px solid/*c*/#fff; }"), "p{border:1px solid #fff}");
+        assert_eq!(minify("p { border: 1px solid/*c*/#fff; }"), "p{border:1px solid#fff}");
+        assert_eq!(minify(".card/**/#featured { color: red; }"), ".card#featured{color:red}");
+        assert_eq!(minify(".card /**/ #featured { color: red; }"), ".card #featured{color:red}");
+        assert_eq!(minify(".card/**/ #featured { color: red; }"), ".card #featured{color:red}");
+        assert_eq!(minify(".card /**/#featured { color: red; }"), ".card #featured{color:red}");
+        assert_eq!(minify(":is(.a)/**/#featured { color: red; }"), ":is(.a)#featured{color:red}");
         assert_eq!(minify(".card/**/:hover { color: red; }"), ".card:hover{color:red}");
         assert_eq!(minify("a/*c*/.b { color: red; }"), "a.b{color:red}");
         assert_eq!(minify("@media screen and/*c*/(min-width: 720px) { body { margin: 0; } }"), "@media screen and (min-width:720px){body{margin:0}}");
@@ -2088,12 +2098,15 @@ mod tests {
             "@media (prefers-color-scheme:light) and (min-width:720px){:root:not([data-theme=\"dark\"]){color-scheme:light}}"
         );
 
-        // Custom property values (multi-token and whitespace-only toggle) preserved
+        // Custom property values (multi-token, whitespace-only toggle, and non-ASCII names) preserved
         assert_eq!(
             minify(":root { --empty: ; --last:  ; --shadow: 0 2px 8px rgba(0, 0, 0, 0.2); }"),
             ":root{--empty: ;--last: ;--shadow:0 2px 8px rgba(0,0,0,0.2)}"
         );
         assert_eq!(minify(":root { --only:  }"), ":root{--only: }");
+        assert_eq!(minify(":root { --色: ; }"), ":root{--色: }");
+        assert_eq!(minify(":root { --色:  }"), ":root{--色: }");
+        assert_eq!(minify(":root { --a: 1; --色-bg: ; --accent: blue; }"), ":root{--a:1;--色-bg: ;--accent:blue}");
     }
 
     #[test]
