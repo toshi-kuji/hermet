@@ -406,10 +406,12 @@ impl Record {
     ///
     /// - A session the record has seen (a registration, or an earlier end): [`Record::end_session`], with the
     ///   expiry the record has.
-    /// - A session it has not seen: a new entry, ended, kept until `until_ms`. The caller gives the latest time a
-    ///   session can last (the limit of a session's TTL, not the configured one: the session's own expiry is not
-    ///   known, and the configured TTL can change between deploys). There is no room to tell: no registration of
-    ///   it was used.
+    /// - A session it has not seen: a new entry, ended, kept until `until_ms`, and never for less than a session
+    ///   can last from now ([`crate::unseen_end_until_ms`]: the limit of a session's TTL, not the configured one;
+    ///   the session's own expiry is not known, and the configured TTL can change between deploys). The caller
+    ///   gives that time; the record does not rely on it, because a Gate of before 2026-12-12 gives now plus the
+    ///   configured TTL, and such a Gate can run beside this record while a deploy is under way. There is no room
+    ///   to tell: no registration of it was used.
     /// - [`EndRefused::Full`] when that entry would be one more than [`UNSEEN_ENDS_MAX`]. Nothing is changed: the
     ///   caller must not answer that the session has ended.
     pub fn end_unseen_session(&mut self, now_ms: u64, session: &str, until_ms: u64) -> Result<Fixed, EndRefused> {
@@ -420,6 +422,8 @@ impl Record {
         if self.sessions.values().filter(|s| s.unseen && now_ms <= s.expires_ms).count() >= UNSEEN_ENDS_MAX {
             return Err(EndRefused::Full);
         }
+        // Not for less than a session can last, whatever the caller gave
+        let until_ms = until_ms.max(crate::unseen_end_until_ms(now_ms));
         self.sessions.insert(session.to_string(), SessionRecord { created_ms: 0, expires_ms: until_ms, ended: true, rooms: Vec::new(), unseen: true });
         Ok(self.fixed(&Origin::Session(session.to_string())))
     }
@@ -1025,6 +1029,18 @@ mod tests {
         assert!(!record.is_empty());
         record.prune(T0 + LIMIT + 1, MARKER);
         assert!(record.is_empty());
+        // Never for less than a session can last, whatever time is given: a Gate of before 2026-12-12 gives now plus
+        // the configured TTL (a day here), and a session created under a longer TTL would outlast that
+        assert_eq!(crate::unseen_end_until_ms(T0), T0 + LIMIT);
+        record.end_unseen_session(T0, "short", T0 + 24 * HOUR).unwrap();
+        assert_eq!(record.sessions["short"].expires_ms, T0 + LIMIT);
+        record.prune(T0 + LIMIT, MARKER);
+        assert_eq!(record.register(T0 + LIMIT, "short", T0 - 1000, T0 + LIMIT + HOUR, "chat"), Err(Refused::SessionEnded));
+        record.end_unseen_session(T0, "none", 0).unwrap();
+        assert_eq!(record.sessions["none"].expires_ms, T0 + LIMIT);
+        // A later time is kept as given
+        record.end_unseen_session(T0, "long", T0 + LIMIT + HOUR).unwrap();
+        assert_eq!(record.sessions["long"].expires_ms, T0 + LIMIT + HOUR);
 
         // At most UNSEEN_ENDS_MAX of them. One more is refused and changes nothing
         let mut record = Record::default();

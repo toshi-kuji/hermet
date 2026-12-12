@@ -1871,9 +1871,23 @@ mod tests {
             params: vec![("room".into(), "a".into())],
             member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms: 9, checked_ms: 7, ended: false, number: 1, deadline_ms: 8 }),
         };
-        let read: Kept = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        // The Gate sends this to the room at the handshake, and the room attaches it to the socket, where it stays
+        // across a change of code: its form is fixed like the messages' (the rule is at `Ask` in members.rs)
+        let text = r#"{"id":"c","params":[["room","a"]],"member":{"user":"u","tag":"t","member":"paid","session":"s","created_ms":5,"expires_ms":9,"checked_ms":7,"number":1,"deadline_ms":8}}"#;
+        assert_eq!(serde_json::to_string(&kept).unwrap(), text);
+        let read: Kept = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), text);
         let member = read.member.unwrap();
         assert_eq!((member.created_ms, member.expires_ms, member.checked_ms), (5, 9, 7));
+        // A connection without a session, and one the room's own check has ended
+        let guest = Kept { id: "c".into(), params: Vec::new(), member: None };
+        assert_eq!(serde_json::to_string(&guest).unwrap(), r#"{"id":"c","params":[]}"#);
+        assert!(serde_json::from_str::<Kept>(r#"{"id":"c","params":[]}"#).unwrap().member.is_none());
+        let mut ended = kept.clone();
+        ended.member.as_mut().unwrap().ended = true;
+        let text = r#"{"id":"c","params":[["room","a"]],"member":{"user":"u","tag":"t","member":"paid","session":"s","created_ms":5,"expires_ms":9,"checked_ms":7,"ended":true,"number":1,"deadline_ms":8}}"#;
+        assert_eq!(serde_json::to_string(&ended).unwrap(), text);
+        assert!(serde_json::from_str::<Kept>(text).unwrap().member.unwrap().ended);
         // Kept without the two times (written before the room's own check existed): the connection is due for a
         // check at once, and any revocation of the user ends it
         let old = r#"{"id":"c","params":[],"member":{"user":"u","tag":"t","member":"paid","session":"s","expires_ms":9,"number":1,"deadline_ms":8}}"#;

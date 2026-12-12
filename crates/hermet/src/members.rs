@@ -48,6 +48,20 @@ pub const WEBSOCKET_CLOSE_SESSION_ENDED: u16 = 4401;
 pub const WEBSOCKET_CLOSE_REMOVED: u16 = 4403;
 
 /// What a call asks of the record.
+///
+/// **The form of these messages is fixed** (and of the answers, of [`RoomNotice`] and of the retry value below):
+/// at a deploy Cloudflare runs the Gate, the record and the rooms of two versions side by side, in both directions
+/// (an object in use can keep its code for up to 300 seconds), so a version must read what the one before and the
+/// one after it write. From the first release that has them:
+///
+/// - A field is only added, with `#[serde(default)]`, and its default is what the version before meant.
+/// - A field is not renamed or removed, and does not change its meaning. A new meaning is a new field or a new
+///   message.
+/// - A message one side cannot read must not end as a success there: the record answers 400 and changes nothing,
+///   and a Gate treats that as a record that did not answer (`Unrecorded`, with the marker for the rooms).
+///
+/// The test `what_the_gate_the_record_and_the_rooms_say_to_each_other` holds the JSON of each. A change that fails
+/// it is a change of the form: decide what a version of before does with it first.
 #[derive(Serialize, Deserialize)]
 enum Ask {
     Register { session: String, created_ms: u64, expires_ms: u64, route: String },
@@ -55,8 +69,19 @@ enum Ask {
     /// `unseen`: the session store did not show a session for the cookie at the Gate's location. The end is
     /// recorded all the same, so that a registration that comes after it is refused (the session may exist, shown
     /// at another location); the record keeps a bounded number of these (`Record::end_unseen_session`), because
-    /// anyone can send such a cookie
-    End { session: String, expires_ms: u64, unseen: bool },
+    /// anyone can send such a cookie.
+    ///
+    /// `only_known` is the field's name of before 2026-12-12 (no release had it; `main` did), read as `unseen`:
+    /// it was `true` for the same cookies. A Gate of that time gives `expires_ms` as now plus the configured TTL
+    /// for them, which the record does not rely on (`Record::end_unseen_session`). It cannot read the answer
+    /// `Refused(Full)` and takes it for a record that did not answer. This Gate writes `unseen` only: a record of
+    /// that time does not read it, and the Gate goes the way of a record that did not answer
+    End {
+        session: String,
+        expires_ms: u64,
+        #[serde(alias = "only_known")]
+        unseen: bool,
+    },
     Revoke { operation: String, at_ms: u64 },
     Disconnect { operation: String, room: RoomRef },
     /// For Hermet's own tests: makes the record fail its next calls that tell of a closing. `fail:<n>`: the next n
@@ -202,10 +227,31 @@ type Hooked<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
     Box::pin(async move {
         let session = crate::session_ref(id);
-        // The fifth part says that the session store did not show the session: a retry is then counted as such too
-        let value = format!("v1.{tag}.{session}.{expires_ms}{}", if unseen { ".u" } else { "" });
+        let value = retry_value(tag, &session, expires_ms, unseen);
         (end(env, tag, session, expires_ms, unseen).await, value)
     })
+}
+
+/// The value that goes on with the closing of an ended session's connections (`SessionDisconnect`): `v1`, the user
+/// tag, the session's name and its expiry, with dots between. A fifth part `u` says that the session store did not
+/// show the session: a retry is then counted as such too. A site can keep the value (in a queue) across a deploy,
+/// so its form is fixed like the messages' ([`Ask`]): a value without the fifth part is one of a session the store
+/// showed, also when a version of before wrote it.
+fn retry_value(tag: &str, session: &str, expires_ms: u64, unseen: bool) -> String {
+    format!("v1.{tag}.{session}.{expires_ms}{}", if unseen { ".u" } else { "" })
+}
+
+/// The parts of a [`retry_value`]: the user tag, the session's name, its expiry, and whether the session store did
+/// not show the session. `None`: not such a value.
+fn retry_parts(value: &str) -> Option<(&str, &str, u64, bool)> {
+    let mut parts = value.split('.');
+    let (Some("v1"), Some(tag), Some(session), Some(expires_ms), unseen, None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    if !crate::valid_session_id(tag) || !crate::valid_session_id(session) || !matches!(unseen, None | Some("u")) {
+        return None;
+    }
+    Some((tag, session, expires_ms.parse().ok()?, unseen.is_some()))
 }
 
 async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: bool) -> std::result::Result<Closing, EndRefused> {
@@ -232,15 +278,8 @@ async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: boo
 /// such a value.
 pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Option<Closing>> {
     Box::pin(async move {
-        let mut parts = value.split('.');
-        let (Some("v1"), Some(tag), Some(session), Some(expires_ms), unseen, None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else {
-            return None;
-        };
-        if !crate::valid_session_id(tag) || !crate::valid_session_id(session) || !matches!(unseen, None | Some("u")) {
-            return None;
-        }
-        let expires_ms: u64 = expires_ms.parse().ok()?;
-        Some(match end(env, tag, session.to_string(), expires_ms, unseen.is_some()).await {
+        let (tag, session, expires_ms, unseen) = retry_parts(value)?;
+        Some(match end(env, tag, session.to_string(), expires_ms, unseen).await {
             Ok(closing) => closing,
             // The record has not got the end and has no room for it now: the answer of before stands
             Err(EndRefused::Full) => {
@@ -582,5 +621,103 @@ mod tests {
         assert_eq!(tell_wait(2, TELL_WITHIN_MS - 601), Some(600));
         assert_eq!(tell_wait(1, TELL_WITHIN_MS - 150), None);
         assert_eq!(tell_wait(1, TELL_WITHIN_MS), None);
+    }
+
+    /// The form of what the Gate, the record and the rooms say to each other, as JSON. Two versions run side by
+    /// side at a deploy, so this form is fixed (the rule is at `Ask`): a change that fails this test changes what a
+    /// version of before reads or writes.
+    #[test]
+    fn what_the_gate_the_record_and_the_rooms_say_to_each_other() {
+        use crate::registry::{Notice, Reason, Refused, Registered};
+        // Written as the text, and the text read back and written again is the same text
+        fn holds<T: Serialize + DeserializeOwned>(value: &T, text: &str) {
+            assert_eq!(serde_json::to_string(value).unwrap(), text);
+            assert_eq!(serde_json::to_string(&serde_json::from_str::<T>(text).unwrap()).unwrap(), text);
+        }
+        let room = || RoomRef { route: "chat".into(), room: "lobby".into() };
+
+        // The Gate (and a room, for `Use`) to the record
+        holds(&Ask::Register { session: "s".into(), created_ms: 1, expires_ms: 2, route: "chat".into() }, r#"{"Register":{"session":"s","created_ms":1,"expires_ms":2,"route":"chat"}}"#);
+        holds(&Ask::Use { number: 3, room: room() }, r#"{"Use":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
+        holds(&Ask::End { session: "s".into(), expires_ms: 2, unseen: false }, r#"{"End":{"session":"s","expires_ms":2,"unseen":false}}"#);
+        holds(&Ask::End { session: "s".into(), expires_ms: 2, unseen: true }, r#"{"End":{"session":"s","expires_ms":2,"unseen":true}}"#);
+        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4 }, r#"{"Revoke":{"operation":"o","at_ms":4}}"#);
+        holds(&Ask::Disconnect { operation: "o".into(), room: room() }, r#"{"Disconnect":{"operation":"o","room":{"route":"chat","room":"lobby"}}}"#);
+
+        // The record's answers
+        holds(&Answer::<Registered, Refused>::Done(Registered { number: 3, deadline_ms: 5 }), r#"{"Done":{"number":3,"deadline_ms":5}}"#);
+        for (refused, text) in [
+            (Refused::SessionEnded, r#"{"Refused":"SessionEnded"}"#),
+            (Refused::SessionExpired, r#"{"Refused":"SessionExpired"}"#),
+            (Refused::Unknown, r#"{"Refused":"Unknown"}"#),
+            (Refused::Used, r#"{"Refused":"Used"}"#),
+            (Refused::Void, r#"{"Refused":"Void"}"#),
+            (Refused::Late, r#"{"Refused":"Late"}"#),
+        ] {
+            holds(&Answer::<Registered, Refused>::Refused(refused), text);
+        }
+        holds(&Answer::<(), Refused>::Done(()), r#"{"Done":null}"#);
+        // The record answers these three states of a closing. `Unrecorded` is the Gate's own answer when the
+        // record gave none, and is not sent
+        for (closing, text) in [(Closing::Complete, r#"{"Done":"Complete"}"#), (Closing::Pending, r#"{"Done":"Pending"}"#), (Closing::ExpiredUnconfirmed, r#"{"Done":"ExpiredUnconfirmed"}"#)] {
+            holds(&Answer::<Closing, EndRefused>::Done(closing), text);
+            holds(&Answer::<Closing, OperationRefused>::Done(closing), text);
+        }
+        holds(&Answer::<Closing, EndRefused>::Refused(EndRefused::Full), r#"{"Refused":"Full"}"#);
+        holds(&Answer::<RevokedAt, OperationRefused>::Done(RevokedAt { latest_ms: 4, closing: Closing::Pending }), r#"{"Done":{"latest_ms":4,"closing":"Pending"}}"#);
+        for (refused, text) in [
+            (OperationRefused::NotAnId, r#"{"Refused":"NotAnId"}"#),
+            (OperationRefused::Ahead, r#"{"Refused":"Ahead"}"#),
+            (OperationRefused::Expired, r#"{"Refused":"Expired"}"#),
+            (OperationRefused::Conflict, r#"{"Refused":"Conflict"}"#),
+        ] {
+            holds(&Answer::<Closing, OperationRefused>::Refused(refused), text);
+            holds(&Answer::<RevokedAt, OperationRefused>::Refused(refused), text);
+        }
+
+        // The record to a room (the room confirms with the status 204)
+        let notice = |sessions, reason| RoomNotice { user: "t".into(), notice: Notice { closing: 6, room: room(), sessions, number: 3, refuse_until_ms: 7, reason } };
+        holds(&notice(Some(vec!["s".to_string()]), Reason::SessionEnded), r#"{"user":"t","notice":{"closing":6,"room":{"route":"chat","room":"lobby"},"sessions":["s"],"number":3,"refuse_until_ms":7,"reason":"SessionEnded"}}"#);
+        holds(&notice(None, Reason::Removed), r#"{"user":"t","notice":{"closing":6,"room":{"route":"chat","room":"lobby"},"sessions":null,"number":3,"refuse_until_ms":7,"reason":"Removed"}}"#);
+
+        // The form of before 2026-12-12 (`main`, no release): the end of a session said `only_known` where it says
+        // `unseen` now, true for the same cookies. The record reads it
+        for (before, unseen) in [(r#"{"End":{"session":"s","expires_ms":2,"only_known":true}}"#, true), (r#"{"End":{"session":"s","expires_ms":2,"only_known":false}}"#, false)] {
+            let Ok(Ask::End { session, expires_ms, unseen: read }) = serde_json::from_str::<Ask>(before) else {
+                panic!("{before} is not read as the end of a session");
+            };
+            assert_eq!((session.as_str(), expires_ms, read), ("s", 2, unseen));
+        }
+        // ... and not a message with neither field, or with both
+        assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2}}"#).is_err());
+        assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"only_known":true}}"#).is_err());
+        // A field this version does not know is passed over: what a later version adds does not stop this one
+        assert!(matches!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":false,"later":1}}"#), Ok(Ask::End { unseen: false, .. })));
+        // This Gate writes `unseen` alone. A record of before cannot read that (it asks for `only_known`) and answers
+        // 400: the Gate then goes the way of a record that did not answer
+        assert!(!serde_json::to_string(&Ask::End { session: "s".into(), expires_ms: 2, unseen: true }).unwrap().contains("only_known"));
+    }
+
+    /// The value that goes on with a closing: a site can keep it across a deploy.
+    #[test]
+    fn the_retry_value() {
+        const TAG: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+        const SESSION: &str = "BBBBBBBBBBBBBBBBBBBB-_";
+        assert_eq!(retry_value(TAG, SESSION, 1_800_000_000_000, false), "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000");
+        assert_eq!(retry_value(TAG, SESSION, 1_800_000_000_000, true), "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u");
+        // Four parts: a session the session store showed. This is also every value a version of before wrote
+        assert_eq!(retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000"), Some((TAG, SESSION, 1_800_000_000_000, false)));
+        assert_eq!(retry_parts("v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u"), Some((TAG, SESSION, 1_800_000_000_000, true)));
+        for not_one in [
+            "",
+            "v2.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000",
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_",
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.soon",
+            "v1.short.BBBBBBBBBBBBBBBBBBBB-_.1800000000000",
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.x",
+            "v1.AAAAAAAAAAAAAAAAAAAAAA.BBBBBBBBBBBBBBBBBBBB-_.1800000000000.u.u",
+        ] {
+            assert_eq!(retry_parts(not_one), None, "{not_one}");
+        }
     }
 }
