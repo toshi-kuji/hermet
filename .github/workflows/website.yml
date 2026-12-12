@@ -66,6 +66,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The version ci.yml uses
+  PLAYWRIGHT_VERSION: 1.63.0
 
 jobs:
   plan:
@@ -139,6 +141,17 @@ jobs:
         working-directory: website
       - run: hermet build
         working-directory: website
+      # Node.js runs the browser regression test script only
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Playwright and Chromium
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Skip links and keyboard navigation in Chromium (tests/skip-links.cjs)
+        working-directory: website
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/skip-links.cjs http://127.0.0.1:8787
       # .hermet/public starts with a dot, which upload-artifact leaves out unless told otherwise
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
