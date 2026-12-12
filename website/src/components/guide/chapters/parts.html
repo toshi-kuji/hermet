@@ -1,10 +1,10 @@
 <!-- Getting started: The kinds of parts, side by side (/guide/parts). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>The HTML of a site is made of parts, and the chapters before this one each taught one kind: a part of one page, a plain component, a Server Island and a Client Island. This chapter puts them side by side, so that you can see what differs and choose one.</p><h2 id="table">The kinds</h2><div class="doc-table"><table>
+<p>The HTML of a site is made of parts, and the chapters before this one each taught one kind: a part of one page, a plain component, a Server Island and a Client Island. This chapter puts them side by side, so that you can see what differs and choose one.</p><h2 id="table">The kinds</h2><div class="doc-table" role="region" tabindex="0" aria-label="Kinds of HTML parts"><table>
 <thead>
 <tr>
-<th>Kind</th>
-<th>What it is for</th>
-<th>How it gets into the page</th>
+<th scope="col">Kind</th>
+<th scope="col">What it is for</th>
+<th scope="col">How it gets into the page</th>
 </tr>
 </thead>
 <tbody>
@@ -34,13 +34,13 @@
 <td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in that component's code</td>
 </tr>
 </tbody>
-</table></div><h2 id="files">Where the files go</h2><p><strong>A part's type goes in the <code>.rs</code> of its owner. Only a shared part, which has no single owner, goes in <code>mod.rs</code>.</strong></p><p>The same five kinds, by their files. The build does not check where a type is written: these are the places that Hermet recommends (<a href="#why">the reason</a> is below).</p><div class="doc-table"><table>
+</table></div><h2 id="files">Where the files go</h2><p><strong>A part's type goes in the <code>.rs</code> of its owner. Only a shared part, which has no single owner, goes in <code>mod.rs</code>.</strong></p><p>The same five kinds, by their files. The build does not check where a type is written: these are the places that Hermet recommends (<a href="#why">the reason</a> is below).</p><div class="doc-table" role="region" tabindex="0" aria-label="File locations by part kind"><table>
 <thead>
 <tr>
-<th>Kind</th>
-<th>Its HTML</th>
-<th>Its type and <code>hermet::template!</code></th>
-<th><code>&lt;script&gt;</code></th>
+<th scope="col">Kind</th>
+<th scope="col">Its HTML</th>
+<th scope="col">Its type and <code>hermet::template!</code></th>
+<th scope="col"><code>&lt;script&gt;</code></th>
 </tr>
 </thead>
 <tbody>

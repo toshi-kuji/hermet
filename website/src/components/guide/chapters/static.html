@@ -18,12 +18,12 @@
 <li>The names have no hash, so the browser asks again each time. Put an image that only your own pages reference in <code>static/</code>.</li>
 <li>If you register a page at the same URL as a file in <code>public/</code>, the Worker stops at startup.</li>
 <li>The example is <code>examples/min-form</code>.</li>
-</ul><p>For audio and video, form submissions to other sites, and similar cases, declare them in <code>Cargo.toml</code>, under <code>[package.metadata.hermet]</code>, and they are added to the CSP (for example <code>media = ["self"]</code>). Without the declaration, the browser blocks them. In <code>public/</code>, images and a Web App Manifest (<code>.webmanifest</code>) need no declaration: Hermet adds them to the CSP.</p><h2>When and where HTML is rendered</h2><p>For a page that shows the latest data in D1, the Worker renders the HTML on request and uses the cache as the route specifies. For a page whose content is fixed when you deploy, such as a written article, the build can make the HTML file. This is called <strong>static generation (prerendering)</strong>.</p><div class="doc-table"><table>
+</ul><p>For audio and video, form submissions to other sites, and similar cases, declare them in <code>Cargo.toml</code>, under <code>[package.metadata.hermet]</code>, and they are added to the CSP (for example <code>media = ["self"]</code>). Without the declaration, the browser blocks them. In <code>public/</code>, images and a Web App Manifest (<code>.webmanifest</code>) need no declaration: Hermet adds them to the CSP.</p><h2>When and where HTML is rendered</h2><p>For a page that shows the latest data in D1, the Worker renders the HTML on request and uses the cache as the route specifies. For a page whose content is fixed when you deploy, such as a written article, the build can make the HTML file. This is called <strong>static generation (prerendering)</strong>.</p><div class="doc-table" role="region" tabindex="0" aria-label="On request vs. at build time rendering"><table>
 <thead>
 <tr>
-<th></th>
-<th>On request (the usual case)</th>
-<th>At build time (static generation)</th>
+<th scope="col">Aspect</th>
+<th scope="col">On request (the usual case)</th>
+<th scope="col">At build time (static generation)</th>
 </tr>
 </thead>
 <tbody>

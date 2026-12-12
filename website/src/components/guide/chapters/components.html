@@ -225,12 +225,12 @@
 <li><strong>A template with a Server Island placeholder (<code>data-island</code>).</strong> A placeholder belongs to the template of a page or of a layout, which wires it in <code>islands { … }</code>. Embedded through <code>Markup</code>, it would lose that wiring, and nothing would fill it.</li>
 <li><strong>A whole document</strong> (a template with <code>&lt;head&gt;</code> and <code>&lt;body&gt;</code>). A whole document is a page, and a page is never embedded.</li>
 </ul><p>Compilation stops at the call, with the name of the type:</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">error[E0277]: `ProductView` has Server Island placeholders (data-island), or is a whole document: it is not embedded in another template (`Markup::of`, `Markup::each`) or returned by a Server Island
-</code></pre></x-code><p>To put a page's view into the site's layout, use <code>.layout(layout)</code> on the page (see <a href="/guide/pages#layout">A shared layout</a>).</p><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> reads the HTML and the CSS without compiling the site. <code>hermet check --full</code> and <code>hermet build</code> also compile it.</p><div class="doc-table"><table>
+</code></pre></x-code><p>To put a page's view into the site's layout, use <code>.layout(layout)</code> on the page (see <a href="/guide/pages#layout">A shared layout</a>).</p><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> reads the HTML and the CSS without compiling the site. <code>hermet check --full</code> and <code>hermet build</code> also compile it.</p><div class="doc-table" role="region" tabindex="0" aria-label="Component build errors"><table>
 <thead>
 <tr>
-<th>Mistake</th>
-<th>Found by</th>
-<th>Message</th>
+<th scope="col">Mistake</th>
+<th scope="col">Found by</th>
+<th scope="col">Message</th>
 </tr>
 </thead>
 <tbody>

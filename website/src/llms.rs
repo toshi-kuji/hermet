@@ -109,9 +109,9 @@ const TAGS: [(&str, &[&str]); 20] = [
     ("thead", &[]),
     ("tbody", &[]),
     ("tr", &[]),
-    ("th", &[]),
+    ("th", &["scope"]),
     ("td", &["data-label"]),
-    ("div", &["class", "id", "data-kind"]),
+    ("div", &["class", "id", "data-kind", "role", "tabindex", "aria-label"]),
     ("x-code", &["class", "data-file"]),
     ("pre", &["class", "data-lang"]),
     ("code", &["class"]),
@@ -474,7 +474,7 @@ mod tests {
     #[test]
     fn lists_tables_and_notes() {
         assert_eq!(md("<ul>\n<li>One <code>a</code></li>\n<li><p>Two</p><p>More</p></li>\n</ul><ol class=\"doc-steps\"><li>First</li><li>Second</li></ol>"), "- One `a`\n- Two\n\n  More\n\n1. First\n2. Second");
-        assert_eq!(md("<div class=\"doc-table\"><table>\n<thead>\n<tr>\n<th>Item</th>\n<th>Status</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>A</td>\n<td data-label=\"Status\"><code>a | b</code></td>\n</tr>\n</tbody>\n</table></div>"), "| Item | Status |\n| --- | --- |\n| A | `a \\| b` |");
+        assert_eq!(md("<div class=\"doc-table\" role=\"region\" tabindex=\"0\" aria-label=\"Items and status\"><table>\n<thead>\n<tr>\n<th scope=\"col\">Item</th>\n<th scope=\"col\">Status</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>A</td>\n<td data-label=\"Status\"><code>a | b</code></td>\n</tr>\n</tbody>\n</table></div>"), "| Item | Status |\n| --- | --- |\n| A | `a \\| b` |");
         assert_eq!(md("<div class=\"doc-note\" data-kind=\"warn\"><b>Careful</b><p>One</p><ul><li>Two</li></ul></div>"), "> **Careful**\n>\n> One\n>\n> - Two");
     }
 

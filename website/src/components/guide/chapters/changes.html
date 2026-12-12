@@ -1,9 +1,9 @@
 <!-- Getting started: What will change (/guide/changes). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>This is where things stand now.</p><div class="doc-table"><table>
+<p>This is where things stand now.</p><div class="doc-table" role="region" tabindex="0" aria-label="Current version status"><table>
 <thead>
 <tr>
-<th>Item</th>
-<th>Status</th>
+<th scope="col">Item</th>
+<th scope="col">Status</th>
 </tr>
 </thead>
 <tbody>
@@ -45,11 +45,11 @@
 <li>In the site folder, run <code>hermet update</code>. It sets the site's dependencies on Hermet (<code>hermet</code>, <code>hermet-build</code>, <code>hermet-config</code> and <code>worker</code>) to that version, in every <code>Cargo.toml</code> of the site, and prints each line it changed.</li>
 <li>Read the <a href="https://github.com/toshi-kuji/hermet/releases">release notes</a> of each version after the one your site was at. When a version asks for a change in your code, its notes say so.</li>
 <li>Run <code>hermet check --full</code>, then <code>hermet build</code>. <code>--full</code> compiles your Rust code with the new version, so code that the version no longer accepts is named here. <code>hermet check</code> without it does not compile the code. Cargo downloads the new crates the first time.</li>
-</ol><p>To see what <code>hermet update</code> would change without writing anything, run <code>hermet update --plan</code>.</p><div class="doc-table"><table>
+</ol><p>To see what <code>hermet update</code> would change without writing anything, run <code>hermet update --plan</code>.</p><div class="doc-table" role="region" tabindex="0" aria-label="What hermet update does"><table>
 <thead>
 <tr>
-<th>What <code>hermet update</code> does</th>
-<th>Details</th>
+<th scope="col">What <code>hermet update</code> does</th>
+<th scope="col">Details</th>
 </tr>
 </thead>
 <tbody>

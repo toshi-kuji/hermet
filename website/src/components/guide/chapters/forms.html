@@ -1,11 +1,11 @@
 <!-- Getting started: Forms, APIs, and cache purge (/guide/forms). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p>Use an HTML form for a submission that moves to another page. To send and receive values from JavaScript in the browser, use an API that returns data as JSON (an entry point that programs call). This section also covers <strong>Purge</strong>, which deletes cached content after you update data.</p><div class="doc-table"><table>
+<p>Use an HTML form for a submission that moves to another page. To send and receive values from JavaScript in the browser, use an API that returns data as JSON (an entry point that programs call). This section also covers <strong>Purge</strong>, which deletes cached content after you update data.</p><div class="doc-table" role="region" tabindex="0" aria-label="Route kinds and caching"><table>
 <thead>
 <tr>
-<th>Route</th>
-<th>manifest</th>
-<th>What it can return</th>
-<th>Cached</th>
+<th scope="col">Route</th>
+<th scope="col">manifest</th>
+<th scope="col">What it can return</th>
+<th scope="col">Cached</th>
 </tr>
 </thead>
 <tbody>
@@ -76,12 +76,12 @@
     <span class="cp">#[field(required, max = 2000)]</span>
     <span class="k">pub</span> <span class="n">message</span>: <span class="nb">String</span><span class="p">,</span>
 <span class="p">}</span>
-</code></pre></x-code><div class="doc-table"><table>
+</code></pre></x-code><div class="doc-table" role="region" tabindex="0" aria-label="FormInput field types and rules"><table>
 <thead>
 <tr>
-<th>Type of the field</th>
-<th>What is read</th>
-<th>Rules</th>
+<th scope="col">Type of the field</th>
+<th scope="col">What is read</th>
+<th scope="col">Rules</th>
 </tr>
 </thead>
 <tbody>
@@ -357,7 +357,7 @@
 <span class="c1">// One user out of one room: first update who may enter, then
 </span><span class="kd">let</span> <span class="n">operation</span> <span class="o">=</span> <span class="n">OperationId</span>::<span class="n">generate</span><span class="p">()</span><span class="o">?</span><span class="p">;</span>                    <span class="c1">// save it before the call
 </span><span class="n">deps</span><span class="p">.</span><span class="n">room</span><span class="p">(</span><span class="n">rooms</span>::<span class="no">CHAT</span><span class="p">,</span> <span class="s">&#34;lobby&#34;</span><span class="p">).</span><span class="n">disconnect_member</span><span class="p">(</span><span class="o">&amp;</span><span class="n">user</span><span class="p">,</span> <span class="o">&amp;</span><span class="n">operation</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
-</code></pre></x-code><h3>Stopping the routes</h3><div class="doc-table"><table><thead><tr><th>Written on the Worker</th><th>At a deploy</th></tr></thead><tbody><tr><td><code>WebSockets::Enabled</code></td><td data-label="At a deploy">Hermet's two classes are declared, and the routes accept connections and messages.</td></tr><tr><td><code>WebSockets::DisabledKeepData</code></td><td data-label="At a deploy">The classes and what the rooms stored stay. A handshake is answered 503, and a handler's send is refused. Going back to <code>Enabled</code> continues with the data.</td></tr><tr><td><code>WebSockets::DeleteData</code></td><td data-label="At a deploy">The two classes are deleted, with everything the rooms of every route stored. This cannot be undone. The build stops while the manifest still registers a route.</td></tr></tbody></table></div><p>A manifest that registers a route in a mode that says nothing of them does not build: the build names the mode and the routes. Stopping takes effect where the new code runs, not at the moment the deploy is answered: the new Gate refuses, and a room that has started on the new code closes the connections it holds. A room that is asleep keeps its connections until something wakes it.</p><p>The sample <code>examples/rooms</code> is the whole of it: rooms whose visitors see each other's words, a form that rings a room's bell, and a Client Island that connects again. The README has the full rules ("WebSocket routes").</p><h2>Limiting requests</h2><p>A public form or API needs a brake. A contact form must not let one client flood the owner's inbox, and a login form must not be tried without end. Hermet uses Cloudflare's Rate Limiting binding for this. Declare it in <code>cloudflare.rs</code>, under a typed name.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">const</span> <span class="no">BRAKE</span>: <span class="nc">RateLimit</span> <span class="o">=</span> <span class="n">RateLimit</span>::<span class="n">binding</span><span class="p">(</span><span class="s">&#34;BRAKE&#34;</span><span class="p">);</span>
+</code></pre></x-code><h3>Stopping the routes</h3><div class="doc-table" role="region" tabindex="0" aria-label="WebSocket deploy modes"><table><thead><tr><th scope="col">Written on the Worker</th><th scope="col">At a deploy</th></tr></thead><tbody><tr><td><code>WebSockets::Enabled</code></td><td data-label="At a deploy">Hermet's two classes are declared, and the routes accept connections and messages.</td></tr><tr><td><code>WebSockets::DisabledKeepData</code></td><td data-label="At a deploy">The classes and what the rooms stored stay. A handshake is answered 503, and a handler's send is refused. Going back to <code>Enabled</code> continues with the data.</td></tr><tr><td><code>WebSockets::DeleteData</code></td><td data-label="At a deploy">The two classes are deleted, with everything the rooms of every route stored. This cannot be undone. The build stops while the manifest still registers a route.</td></tr></tbody></table></div><p>A manifest that registers a route in a mode that says nothing of them does not build: the build names the mode and the routes. Stopping takes effect where the new code runs, not at the moment the deploy is answered: the new Gate refuses, and a room that has started on the new code closes the connections it holds. A room that is asleep keeps its connections until something wakes it.</p><p>The sample <code>examples/rooms</code> is the whole of it: rooms whose visitors see each other's words, a form that rings a room's bell, and a Client Island that connects again. The README has the full rules ("WebSocket routes").</p><h2>Limiting requests</h2><p>A public form or API needs a brake. A contact form must not let one client flood the owner's inbox, and a login form must not be tried without end. Hermet uses Cloudflare's Rate Limiting binding for this. Declare it in <code>cloudflare.rs</code>, under a typed name.</p><x-code class="doc-code" data-file><span class="doc-file">cloudflare.rs</span><pre class="highlight" data-lang="rust"><code class="language-rust"><span class="k">pub</span> <span class="k">const</span> <span class="no">BRAKE</span>: <span class="nc">RateLimit</span> <span class="o">=</span> <span class="n">RateLimit</span>::<span class="n">binding</span><span class="p">(</span><span class="s">&#34;BRAKE&#34;</span><span class="p">);</span>
 <span class="k">pub</span> <span class="k">const</span> <span class="no">LOGIN</span>: <span class="nc">RateLimit</span> <span class="o">=</span> <span class="n">RateLimit</span>::<span class="n">binding</span><span class="p">(</span><span class="s">&#34;LOGIN&#34;</span><span class="p">);</span>
 
 <span class="n">Worker</span>::<span class="n">new</span><span class="p">(</span><span class="s">&#34;my-site&#34;</span><span class="p">)</span>

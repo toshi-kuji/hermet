@@ -17,10 +17,10 @@ The Gate receives the request
   └─ At the same time, render the Server Island
   ↓
 The Gate sends the shared HTML, then the Server Island,
-to the browser in the same response</code></pre></x-code><div class="doc-note"><b>The Gate and the Renderer are two entrypoints of one Worker. Only the Gate can be reached from outside.</b><p>The Gate is the Worker's public entrypoint, which receives requests from browsers. The Renderer is called only by the Gate. It renders the shared HTML when the cache has no response it can use. No public URL reaches it directly.</p><p>In the Worker's configuration, the cache is off for the Gate (<code>exports.default</code>), which receives public requests, and on for the Renderer (<code>exports.Renderer</code>), which returns the shared responses. Hermet generates this configuration. It also generates the location of the file the Worker starts from (<code>main</code>) and, when needed, the location of the public directory.</p></div><p>A Server Island that finishes early still waits until the shared HTML has been sent. If the Renderer returns anything other than 200, such as 404, the Gate sends no Server Island HTML and returns the Renderer's response as it is.</p><h2>Four roles</h2><p>Hermet's work is split into four roles, by when and where each one runs.</p><div class="doc-table"><table>
+to the browser in the same response</code></pre></x-code><div class="doc-note"><b>The Gate and the Renderer are two entrypoints of one Worker. Only the Gate can be reached from outside.</b><p>The Gate is the Worker's public entrypoint, which receives requests from browsers. The Renderer is called only by the Gate. It renders the shared HTML when the cache has no response it can use. No public URL reaches it directly.</p><p>In the Worker's configuration, the cache is off for the Gate (<code>exports.default</code>), which receives public requests, and on for the Renderer (<code>exports.Renderer</code>), which returns the shared responses. Hermet generates this configuration. It also generates the location of the file the Worker starts from (<code>main</code>) and, when needed, the location of the public directory.</p></div><p>A Server Island that finishes early still waits until the shared HTML has been sent. If the Renderer returns anything other than 200, such as 404, the Gate sends no Server Island HTML and returns the Renderer's response as it is.</p><h2>Four roles</h2><p>Hermet's work is split into four roles, by when and where each one runs.</p><div class="doc-table" role="region" tabindex="0" aria-label="Four roles in Hermet"><table>
 <thead>
 <tr>
-<th>Role</th><th>Where and when it runs</th><th>What it does</th>
+<th scope="col">Role</th><th scope="col">Where and when it runs</th><th scope="col">What it does</th>
 </tr>
 </thead>
 <tbody>
@@ -45,10 +45,10 @@ to the browser in the same response</code></pre></x-code><div class="doc-note"><
 <td data-label="What it does">Puts the Server Island HTML that arrives later into its placeholder on the page (<code>data-island</code>).</td>
 </tr>
 </tbody>
-</table></div><p>This table compares the Gate and the Renderer.</p><div class="doc-table"><table>
+</table></div><p>This table compares the Gate and the Renderer.</p><div class="doc-table" role="region" tabindex="0" aria-label="Gate and Renderer comparison"><table>
 <thead>
 <tr>
-<th>Aspect</th><th>Gate</th><th>Renderer</th>
+<th scope="col">Aspect</th><th scope="col">Gate</th><th scope="col">Renderer</th>
 </tr>
 </thead>
 <tbody>

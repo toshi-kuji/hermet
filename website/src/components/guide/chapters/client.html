@@ -56,12 +56,12 @@ customElements.define("x-chart", class extends HTMLElement { /* … */ });
 </ul><h2 id="load">Loading the JS later</h2><p>A Client Island that a visitor may never use can wait. Add <code>load</code> to a <code>&lt;script&gt;</code> that names its element with <code>for</code>.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre class="highlight" data-lang="text"><code class="language-text">&lt;x-menu&gt; … &lt;/x-menu&gt;
 &lt;script type="module" for="x-menu" load="hover"&gt;
 customElements.define("x-menu", class extends HTMLElement { /* … */ });
-&lt;/script&gt;</code></pre></x-code><div class="doc-table"><table>
+&lt;/script&gt;</code></pre></x-code><div class="doc-table" role="region" tabindex="0" aria-label="Client Island load options"><table>
 <thead>
 <tr>
-<th><code>load</code></th>
-<th>When the file is loaded</th>
-<th>Use it for</th>
+<th scope="col"><code>load</code></th>
+<th scope="col">When the file is loaded</th>
+<th scope="col">Use it for</th>
 </tr>
 </thead>
 <tbody>
