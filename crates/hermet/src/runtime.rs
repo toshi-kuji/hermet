@@ -4899,9 +4899,9 @@ async fn invalid_response(
         return plain(500, "Internal Server Error");
     }
     let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
-    let cut = match hermet_syntax::check_rendered_html(&page.html, &registered, crate::head()) {
-        // As on a page from the Renderer: only the JS of the elements this page has (<script for="x-…">)
-        Ok(cut) => hermet_syntax::drop_unused_scripts(cut, crate::head(), app.generated.page_scripts),
+    let cut = match hermet_syntax::postprocess_rendered_html(&page.html, &registered, crate::head(), app.generated.page_scripts, None) {
+        // As on a page from the Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
+        Ok(cut) => cut,
         Err(problem) => {
             console_error!("POST {path}: the page shown for input that was not accepted: {problem}");
             return plain(500, "Internal Server Error");
@@ -5714,12 +5714,15 @@ pub async fn renderer(app: App, mut req: Request, env: Env, ctx: Context) -> Res
             // The canonical URL goes into <head> here, so the cached page carries it (it depends only on the path)
             // A page gets the JS of a Client Island that names its element (<script for="x-…">) only when it has
             // the element: the others are taken out of its head here, so the cached page is without them
-            let html = hermet_syntax::check_rendered_html(&html, &registered, crate::head()).map(|cut| hermet_syntax::drop_unused_scripts(cut, crate::head(), app.generated.page_scripts)).and_then(|page| match &canonical {
-                Some(url) => hermet_syntax::insert_canonical(&page, url),
-                None => Ok(page),
-            });
+            let html = hermet_syntax::postprocess_rendered_html(
+                &html,
+                &registered,
+                crate::head(),
+                app.generated.page_scripts,
+                canonical.as_deref(),
+            );
             let html = match html {
-                Ok(html) => html,
+                Ok(html) => html.into_owned(),
                 Err(problem) => {
                     console_error!("{path}: {problem}");
                     return renderer_response(500, "no-store", renderer_message("Something went wrong"), "");

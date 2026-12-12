@@ -234,23 +234,15 @@ fn write_html_with(out: &std::path::Path, generated: &crate::Generated, path: &s
         return Err(format!("generated URL {path:?} is duplicated (URLs that differ only by a trailing / can map to the same file)"));
     }
     // Same shape as rendering in the Worker: run the Renderer checks (no Server Island placeholders, placement of {hermet:head}),
-    // cut everything after the last </body>, and append the closing tags the Gate streams
-    let body = hermet_syntax::check_rendered_html(html, &[], crate::head()).map_err(|why| format!("{path}: {why}"))?;
-    // As the Renderer does: only the JS of the elements this page has (<script for="x-…">). Under static generation
-    // the page is not finished yet (the assemble step may put an element into it), so every script stays, and the
-    // list goes to the file static generation named: it takes the unused ones out after that step
-    let body = match scripts_list {
-        Some(file) => {
-            std::fs::write(file, hermet_syntax::page_scripts_list(generated.page_scripts)).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-            body.to_string()
-        }
-        None => hermet_syntax::drop_unused_scripts(body, crate::head(), generated.page_scripts),
-    };
-    // The canonical URL, as the Renderer writes it into a page it renders
-    let body = match canonical {
-        Some(url) => hermet_syntax::insert_canonical(&body, url).map_err(|why| format!("{path}: {why}"))?,
-        None => body,
-    };
+    // cut everything after the last </body>, prune unused ElementScript tags (unless static generation will do so after assemble),
+    // insert the canonical URL, and append the closing tags the Gate streams
+    let page_scripts = if scripts_list.is_some() { &[][..] } else { generated.page_scripts };
+    let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), page_scripts, canonical)
+        .map_err(|why| format!("{path}: {why}"))?;
+    if let Some(file) = scripts_list {
+        std::fs::write(file, hermet_syntax::page_scripts_list(generated.page_scripts))
+            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    }
     write_files(out, generated)?;
     let html = format!("{body}{TAIL}");
     let io = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
