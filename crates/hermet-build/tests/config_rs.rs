@@ -28,6 +28,8 @@ mod sample_login;
 mod sample_queue;
 #[path = "../../../examples/counter/cloudflare.rs"]
 mod sample_counter;
+#[path = "../../../examples/rooms/cloudflare.rs"]
+mod sample_rooms;
 // A test site, not a sample: one mode per state of the WebSocket routes
 #[path = "../../../examples/websocket-checks/cloudflare.rs"]
 mod websocket_checks;
@@ -201,7 +203,7 @@ fn an_r2_jurisdiction_reaches_the_upload_metadata() {
 /// bindings as the other modes, and has its own Worker name.
 mod samples {
     use super::through_the_config;
-    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact, sample_login as login, sample_queue as queue, sample_counter as counter};
+    use super::{sample_guide as guide, sample_law as law, sample_prerender_worker as prerender_worker, sample_shop as shop, sample_status as status, sample_min_form as min_form, sample_knowledge_base as knowledge_base, sample_contact as contact, sample_login as login, sample_queue as queue, sample_counter as counter, sample_rooms as rooms};
     use hermet_config::{check_same_bindings, evaluate, shared_worker_names, Ctx, Site};
 
     fn modes<const N: usize>(sample: &str, site: Site, env: [(&str, &str); N]) {
@@ -285,6 +287,16 @@ mod samples {
             let json = evaluate(&Ctx::with_env(mode, env), &queue::site()).unwrap().wrangler_json();
             assert!(json.contains(r#""queues":{"producers":[{"binding":"JOBS","queue":"hermet-queue-jobs"}],"consumers":[{"consumer":"RUN","queue":"hermet-queue-jobs","max_retries":2,"dead_letter_queue":"hermet-queue-dead"},{"consumer":"GIVEN_UP","queue":"hermet-queue-dead"}]}"#), "{mode}: {json}");
         }
+    }
+
+    #[test]
+    fn rooms() {
+        // The routes are on: Hermet's two classes and the bindings Hermet calls them through go into the upload
+        modes("rooms", rooms::site(), []);
+        let ctx = Ctx::with_env("default", []);
+        let metadata = through_the_config(&rooms::site(), &ctx, true).upload_metadata("index.js", None);
+        assert!(metadata.contains(r#"{"name":"HERMET_WEBSOCKET_ROOM","type":"durable_object_namespace","class_name":"HermetWebSocketRoom"},{"name":"HERMET_WEBSOCKET_REGISTRY","type":"durable_object_namespace","class_name":"HermetWebSocketRegistry"}"#), "{metadata}");
+        assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"HermetWebSocketRoom":{"storage":"sqlite","type":"durable-object"},"Renderer":"#), "{metadata}");
     }
 
     #[test]

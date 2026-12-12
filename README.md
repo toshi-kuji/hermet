@@ -12,7 +12,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
-- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, webhooks, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -2156,7 +2156,7 @@ async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> 
 
 ### Durable Objects (state in one place)
 
-A Durable Object is an instance of a class the site writes, found by a name, with storage of its own. Cloudflare runs one instance per name and hands it its requests in order, so the class reads and writes its state without a lock or a transaction: a counter that is exact, a room people post to, a document several people change at once. A site declares the class in `cloudflare.rs`, writes it in Rust, and calls it from its handlers. A connection that stays open (a WebSocket passed on to a class) is not in Hermet yet.
+A Durable Object is an instance of a class the site writes, found by a name, with storage of its own. Cloudflare runs one instance per name and hands it its requests in order, so the class reads and writes its state without a lock or a transaction: a counter that is exact, a room people post to, a document several people change at once. A site declares the class in `cloudflare.rs`, writes it in Rust, and calls it from its handlers. A connection that stays open is a [WebSocket route](#websocket-routes-rooms), whose rooms run on two classes of Hermet's.
 
 ```rust
 // cloudflare.rs
@@ -2227,7 +2227,153 @@ let count: u32 = reply.text().await?.parse().unwrap_or(0);
 - **An entry for a rename or a deletion can be taken out once it is done.** The next deploy says which (`Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object("Counter")`). Leaving it in does no harm.
 - **Locally the classes run in the same Worker, with their storage kept**: see [`hermet dev`](#development-workflow-with-or-without-wrangler).
 - **Two things are called `DurableObject`.** `hermet_config::DurableObject` (in `cloudflare.rs`) and `hermet::DurableObject` are the type of the binding's constant, as `D1` and `Kv` are; `worker::DurableObject` is the trait a class implements. A site's code names the constant (`bindings::COUNTER`) and rarely the type, so the two seldom meet. A file that imports both `hermet::*` and `worker::*` writes the one it means with its path.
-- **Not in Hermet yet**: a WebSocket passed on to a class, a class of another Worker, a transfer of a class between Workers, and Containers.
+- **Not in Hermet yet**: a WebSocket passed on to a class the site writes itself ([WebSocket routes](#websocket-routes-rooms) run on Hermet's classes), a class of another Worker, a transfer of a class between Workers, and Containers.
+
+### WebSocket routes (rooms)
+
+A WebSocket route is a path where the site accepts a connection that stays open: a room people post to, a page that shows a change as it happens. The Gate answers the handshake and decides who may connect, as it does for a form or an API, and passes the connection to a room. A room is a Durable Object that Hermet runs: Hermet's code in it holds the connections, and the site's code is told when one opens, sends a message or closes, and decides what is sent to whom. A handler can send to a room as well. The sample is `examples/rooms`.
+
+```rust
+// cloudflare.rs: the state of the site's WebSocket routes, per mode
+Worker::new("my-site").websockets(WebSockets::Enabled)
+```
+
+```rust
+// src/lib.rs, beside the Gate and the Renderer: Hermet's two Durable Object classes for the routes
+hermet::websocket_classes!(manifest::app());
+```
+
+```rust
+// The route's typed constant: its ID, and the types of what it receives from a browser, receives from a handler,
+// and sends to browsers
+pub const CHAT: WebSocketRoute<Post, Notice, Line> = WebSocketRoute::new("chat");
+
+// The manifest
+app.websocket(
+    hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", |_deps, _session, params| async move {
+        Ok(Room::named(params.require("room")?))      // which room, or a refusal: runs in the Gate
+    })
+    .opened(|room, connection| async move { Ok(connection.reply(&Line::hello(room.room()))?) })
+    .message(|room, connection, post: Post| async move { Ok(room.send_to_room(&Line::said(connection.id(), post))?) })
+    .closed(|room, connection| async move { Ok(room.send_to_room(&Line::left(connection.id()))?) })
+    .from_handler(|room, notice: Notice| async move { Ok(room.send_to_room(&Line::notice(notice))?) }),
+)
+
+// A form, an Api::post, a webhook, a queue's consumer or the scheduled job
+deps.room(routes::CHAT, "lobby").send(&Notice { .. }).await
+```
+
+```js
+// A Client Island opens the connection from the page (src/components/room.html in examples/rooms)
+const url = new URL("/rooms/lobby/ws", location.href);
+url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+const socket = new WebSocket(url);
+socket.addEventListener("message", (event) => show(JSON.parse(event.data)));
+socket.send(JSON.stringify({ text: "hello" }));
+```
+
+**Rooms and routes**
+
+- **A room is named by the route's ID and the room's name.** `chat` with `lobby` is one object; a room of the same name under another ID is another room. The function of the route names it with `Room::named(…)`, and a handler with `deps.room(routes::CHAT, "lobby")`. A room name is at most 512 bytes of UTF-8 (a longer one is answered 404 at the handshake and `RoomNameTooLong` to a handler).
+- **The ID is apart from the URL.** A route whose URL changes keeps its rooms and what they stored as long as the ID stays; a new ID on the same URL starts new rooms. An ID is 1 to 64 bytes of lowercase letters, digits, `_` and `-`, and begins with a lowercase letter (checked where the constant is written).
+- **A route is registered with `hermet::websocket_route!(…)`**, and in no other way: the macro gives the value for `App::websocket` and is how the build learns of the route (below). The constant is also what a handler names the route with, so a message of another type than the route's does not compile.
+- **The route's function chooses the room, in the Gate.** It receives what a GET handler receives (`GetDeps`, the session, the route's values) and answers with the room or a refusal (`Reject::Forbidden`, `Reject::NotFound`, …). **Who may enter which room is decided here, by the site**: a room named by a value of the path alone lets everyone who may connect to the route enter every room. A room per member, or a room the function first looks up in D1 to see that the member belongs to it, is written in this function.
+- **A route's URL is chosen with the pages**: among routes, GET APIs, pages and files that match a path, the one whose fixed segment comes first wins. Two of them with the same shape (a route at `/rooms/{room}/ws` and a GET API or another route at `/rooms/{name}/ws`) stop the manifest at startup, whichever is registered first.
+
+**The handshake**
+
+| A request at the route's URL | Answer |
+|---|---|
+| A handshake from a page of the site (`Origin` is the site's; `Sec-Fetch-Site`, if sent, agrees) | The route's function, then 101 |
+| From another origin, with no `Origin`, or with `Origin: null` | 403 |
+| A guest on a route with `only_for` | 401 |
+| A member of another type than `only_for` names | 403 |
+| Over the route's `limit` | 429 |
+| The route's function refuses | Its refusal (403, 404, …) |
+| A room name over 512 bytes | 404 |
+| Not a handshake (a plain GET) | 426 |
+| A mode whose routes are stopped | 503 |
+
+- **A handshake must come from a page of the site.** It is a GET that carries the visitor's cookies, and a browser lets any page open a WebSocket to any host, so the Gate requires an `Origin` that is the site's own. Unlike a form, a handshake with no `Origin` is refused.
+- **What a room learns about who connected comes from the Gate**: the connection's ID, the route's values, and for a member the user and the member type of the session. Nothing the browser sends is taken for it.
+- **The page's policy already allows the connection**: `connect-src 'self'` lets a page connect to its own host (seen in Chromium on `hermet dev`, where a page of another host name was refused).
+
+**The site's part in a room**
+
+- **Four callbacks**, each optional: `opened` (a connection was accepted), `message` (a message from a browser), `closed` (a connection closed), `from_handler` (a message from a handler). They run in the room's object.
+- **What a callback is given** is of two kinds. About the room, in every callback: `room.route_id()`, `room.room()`, `room.send_to_room(&line)` and `room.storage()`. About the connection, in `opened`, `message` and `closed`: `connection.id()`, `connection.param("room")` (the route's values at the handshake), `connection.user()` and `connection.member()` (`None` for a guest), and `connection.reply(&line)` to answer the sender. **None of them is given a socket**: a message leaves only through Hermet's send, which is what lets `only_for` hold however the callbacks are written.
+- **`room.send_to_room` reaches everyone in the room.** Nothing that belongs to one person goes there; what is for the sender alone goes with `connection.reply`.
+- **`room.storage()` is the room's own storage**, for the site's keys alone: `get`, `put`, `delete` and `list(prefix)`, with values stored as JSON. What Hermet keeps in the same object is not reached through it. A room that keeps what was said saves it first and sends after the save has succeeded.
+- **A callback that answers an error is logged, and the connection stays open.** An `opened` that fails closes that connection (1011).
+- **The room's alarm is Hermet's.** Timed work of the site's own in a room is not in Hermet yet; meanwhile the scheduled job can send to a room through `deps.room(…)`, to the minute.
+
+**Messages**
+
+- **Each route declares three types**: from a browser, from a handler, to browsers. On the wire a message is JSON, sent as UTF-8 text; Hermet turns the text into the type before it calls a callback, and a value into text when it sends. A `String` travels as a JSON string.
+- **A message is at most 65,536 bytes of JSON** (`WEBSOCKET_MESSAGE_MAX`), each way. From a browser it is the text as received that is measured.
+- **A message from a browser that does not fit closes the connection, and no callback is called.** The Close code says why:
+
+  | Received | Close code |
+  |---|---|
+  | A message over the largest size | 1009 |
+  | A binary message | 1003 |
+  | Text that is not JSON, or JSON that is not a value of the route's type | 1008 |
+
+  A refusal that comes after the value was read (an empty post, a member who may not do this) is the site's, in its callback.
+- **A message from the room that is over the largest size is sent to no one**: `send_to_room` and `reply` answer `RoomSendError::TooLarge` with both sizes, and the connections stay open.
+- **A handler's send** is on what a handler that may change something receives (`Deps`, `WebhookDeps`, `QueueDeps`, `CronDeps`), and not on `GetDeps`. It arrives at `from_handler`, apart from the messages of browsers. `Ok` says that the callback succeeded; it says nothing of how many connections the room has, and a room with none succeeds when its callback did. Otherwise it answers `WebSocketSendError`: `TooLarge { actual_bytes, max_bytes }`, `RoomNameTooLong`, `NotJson` and `NotRegistered` (the constant is no route of this manifest) before the room is called; `Stopped` (the routes are stopped in this mode), `NoCallback` (the route has no `from_handler`), `CallbackFailed` and `Unreachable` after.
+
+**Members**
+
+```rust
+hermet::websocket_route!(routes::CHAT, "/rooms/{room}/ws", room_of)
+    .only_for([PAID])                              // a guest: 401; a member of another type: 403
+    .limit(Limit::brake(BRAKE).per_route())        // over the limit: 429
+
+// A logout that says how the closing of the session's connections went
+let ended = deps.sessions().end_with_disconnect().await?;      // Ended { cookie, closing, retry }
+// … answer with ended.cookie; when ended.closing is Closing::Pending, keep ended.retry (text) for a retry:
+deps.sessions().retry_session_disconnect(&value).await?;       // Closing
+
+// A revocation, under an operation ID the site made and saved first
+let operation = OperationId::generate()?;
+deps.sessions().revoke_user_with_disconnect(&user, Some(&operation)).await   // Revoked { closing, operation }
+
+// One user out of one room: first update who may enter, then
+deps.room(routes::CHAT, "lobby").disconnect_member(&user, &operation).await  // Closing
+```
+
+- **`only_for` and `limit` are declared on the route and decided by the Gate**, as on a form, before the route's function runs.
+- **Every connection that comes with a session is that member's**, on a route without `only_for` as well: the callbacks read the user and the member type, and the connection ends with the session. A guest's connection is touched by none of this.
+- **`only_for` holds for the whole time a connection is open**, not for the handshake alone:
+  - at the time a session expires, the room closes its connections, and from that time nothing is sent to them and a message from them reaches no callback;
+  - once a session has been ended (a logout, a login that ends the earlier session, `revoke_user`), no new connection is permitted for it, also when the handshake and the end overlap, and the rooms are told to close its connections;
+  - once a closing has been answered `Closing::Complete`, no connection it covers is open, and none opens later.
+- **`end` and `revoke_user` answer as before**, and on a site with a route they hand the connections of the sessions they end to the closing. The calls that are added answer how it went: `Complete` (every room has confirmed), `Pending` (the session is ended, and a room has not confirmed yet) or `ExpiredUnconfirmed` (the sessions' expiry has passed without a room's confirmation: nothing is sent any more, and there is nothing left to do). The end of the session stands in every case: a logout answers with its cookie whatever the closing says.
+- **Hermet tries a `Pending` closing of an ended session again by itself** (after 5 seconds, then twice as long each time, up to an hour). The site can ask again as well: `retry_session_disconnect` with the value of `Ended::retry` (text, which can go into a queue's message and is no credential), or `revoke_user_with_disconnect` under the same operation ID. Running `revoke_user` a second time is not a retry: it would also end a session the member has started since.
+- **`disconnect_member` closes one user's connections in one room**, for every session of theirs. The session is not ended, and the user's connections in other rooms stay. **The site first updates who may enter, then calls it**, and the route's function decides a later handshake from that update, in a store that answers with what was written (D1; Workers KV can answer with the value of before for a while). On `Pending` or an error the site calls again under the same operation ID, which closes nothing permitted since. **Let the member in again only after `Complete` or `Pending` came back under that ID.**
+- **An operation ID** (`OperationId`) is a UUIDv7, good for 24 hours from the time in it; the site makes it (`OperationId::generate()`) and saves it before the first call, so that it can call again when the answer was lost. The same ID with another room or another kind of operation is refused (`OperationRefused::Conflict`), and so is one past its 24 hours.
+- **What the browser sees**: a connection closed for its member carries the Close code 4401 (the session ended or expired) or 4403 (taken out of the room); a handshake with a session that has ended is answered 401, and one the room refuses after `disconnect_member` 403.
+- **`revoke_user_with_disconnect` revokes nothing when the record of the user's connections cannot be reached** (it answers an error); `revoke_user` revokes all the same and says in the log that the connections were not told.
+
+**The state of the routes, per mode**
+
+`cloudflare.rs` says which state a mode is in, so that the day a route is taken out and the day the rooms' data is deleted are chosen apart. The line in `src/lib.rs` is the same in every mode.
+
+| Written on the Worker | At a deploy | With a route in the manifest, the build |
+|---|---|---|
+| `.websockets(WebSockets::Enabled)` | Hermet's two classes are declared; the routes accept connections and messages | Goes on |
+| `.websockets(WebSockets::DisabledKeepData)` | The two classes and their data stay; a handshake is answered 503 and a handler's send `Stopped` | Goes on, and names the routes that are stopped |
+| `.websockets(WebSockets::DeleteData)` | **The two classes are deleted, with everything the rooms of every route stored. This cannot be undone** | Stops before anything is sent: take the routes out, or keep the data |
+| Nothing | No class of Hermet's, and none of the routes' code in the Worker | Stops, names the mode and the routes, and says to write the state |
+
+- **Two classes for the whole site**: `HermetWebSocketRoom` (the rooms) and `HermetWebSocketRegistry` (the record of a member's connections). A route creates no class of its own. The two names are reserved, and the site's code cannot reach their bindings: only Hermet calls a room.
+- **The build reads the routes from the built Worker**, without running it: `hermet::websocket_route!` leaves the route's ID there, once for each place in the code that registers a route. One ID at two places stops the build; a constant that nothing registers is no route.
+- **Stopping takes effect where the new code runs**, not at the moment the deploy is answered: the new Gate refuses, and a room that has started on the new code closes the connections it holds. A room that is asleep keeps its connections until something wakes it.
+- **A deploy can close the connections of a room in use.** A page connects again, as the Client Island of `examples/rooms` does, and asks the room for what it missed (there, the room answers every new connection with what it kept).
+- **On `hermet dev`** the two classes run in the same local Worker as the site, the handshake and the refusals are the same, and what the rooms store is kept with the other local storage (`.hermet/dev/<mode>/state`; `--fresh` empties it).
+- **A site without a route** has none of this in its Worker, and its handlers answer as before.
+- **Not in Hermet yet**: messages in bytes (bytes can travel encoded as text), timed work of the site's own in a room, a WebSocket passed on to a class the site writes itself, and a connection out from the Worker to another server.
 
 ### Limiting requests
 
@@ -2664,6 +2810,20 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | The object's storage is kept between two runs of `hermet dev`, and `--fresh` empties it | `crates/hermet-cli/src/dev.rs` | `tests/kept.py` | CI, every push |
 | `hermet deploy` for this sample: the binding and the classes in the Worker upload; the lines for a class created, renamed and deleted, and for an entry that can be taken out, printed right after the upload (also when the next step, the cron triggers, fails); a class at Cloudflare that the file does not name stops the deploy with what to write; a declared class the built Worker does not export stops it before anything is sent | `crates/hermet-cli/src/deploy.rs` | `crates/hermet-cli/tests/deploy_mock.rs` | CI, every push (a mock of the API) |
 
+#### `examples/rooms`: rooms on a WebSocket route
+
+[examples/rooms/README.md](examples/rooms/README.md). Not deployed as a demo. The rules are tested in more depth on the test site `examples/websocket-checks` (the table of Hermet's own checks below); this sample is the code to read.
+
+| Feature | Code | Checked by | Where it is checked |
+|---|---|---|---|
+| The state of the routes (`WebSockets::Enabled`): Hermet's two classes and their bindings in the upload | `cloudflare.rs` | `crates/hermet-build/tests/config_rs.rs` | CI, every push |
+| The room names the site allows, the messages as JSON, and the words a room keeps | `src/rooms.rs` | `cargo test -p hermet-rooms` (3 tests) | CI, manual and PR |
+| The handshake: 101 from a page of the site, 403 from another site, the function's 404 for a name the site does not allow, 426 for a plain GET | `src/rooms.rs`, `src/manifest.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`, which runs Hermet's two classes in workerd) |
+| The callbacks and the two sends: a word reaches the room, sender included, and no other room; a visitor who comes later is answered with what the room kept (the room's storage); the room is told who came and who left | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
+| A message that is not of the route's type closes the connection (1008) and reaches no callback | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
+| A form's handler sends to a room (`deps.room(…).send(…)`): the bell reaches the room's connections and no other room; a POST from another site (403) rings none | `src/rooms.rs` | `tests/local.py` | CI, manual and PR (`hermet dev`) |
+| The Client Island: it connects under the page's policy (`connect-src 'self'`); two windows on one room show each other's words and a window on another room shows none; the form sent by the Island does not load the page again, and a form that fails (503, or the site not reached) is shown on the page; a connection that ends is opened again | `src/components/room.html` | `tests/browser.cjs` | CI, manual and PR (Chromium, `hermet dev`) |
+
 #### `examples/login`: logging in with a code sent by email
 
 [examples/login/README.md](examples/login/README.md). Not deployed as a demo: sending to any address needs Email Sending on the Workers Paid plan.
@@ -2716,7 +2876,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | `examples/offline` | The site's Service Worker (`Config::service_worker`): generated pages open offline with an external font, images and a Client Island loaded later; a failed installation keeps the version before; a new version waits for open tabs; another scope and `ServiceWorker::removed()` remove the earlier registration | `cloudflare.rs`, `src/pages/doc.rs`, `src/components/note.html` | `tests/offline.cjs` (Chromium, on `hermet dev`; six deploys) | CI, manual and PR; local |
 | `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
 | `examples/keep-checks` | Pages kept across deploys (`Page::keep_across_deploys`), without and with Server Islands: which cached responses a deploy ends and which it keeps, and `Purge::Page` on a kept page | `src/lib.rs` | `tests/local.cjs` (on `hermet dev`: every cached response under the key the Gate names, the placeholders of the kept page with Server Islands and their fragments, the purge); `tests/deploys.cjs` (deploys the site seven times to Cloudflare, each deploy changing one thing: Rust alone, the page's version, its seconds, a template, the layout of the page with Server Islands) | CI, manual and PR (`local.cjs`); on Cloudflare by hand (`deploys.cjs`) |
-| `examples/websocket-checks` | The WebSocket routes, with two routes and their rooms: which handshakes the Gate lets through (an `Origin` that is the site's) and what the others are answered; who in a room receives what, what a callback reads, the room's storage; the messages that do not fit (size, binary, not JSON, not the route's type) and the Close code of each; a handler's send to a room and what it is refused for; a mode whose routes are stopped. Members on a route: who a route with `only_for` lets in and what the others are answered (401 for a guest, 403 for another member type), a limit on handshakes (429), and what a callback reads of the member; the calls that end a session (a logout, a login that ends the earlier session, `revoke_user`) and `disconnect_member`, each closing the connections it covers and no others, with the Close code (4401 for a session that ended or expired, 4403 for a member taken out of a room); a session's expiry, at which the room's alarm closes the connection and after which nothing is sent to it; the end of a session that falls between the Gate's registration and the room accepting the connection; the answers `Complete`, `Pending` and `ExpiredUnconfirmed` of `end_with_disconnect`, `revoke_user_with_disconnect` and `disconnect_member`, and their retries, against a room that is made to lose its notices (the site turns on `hermet`'s `test-faults` feature, which is for Hermet's own tests). And the state a mode writes for the routes (`Worker::websockets`), one mode per state on one code: with the routes on or stopped the Worker exports Hermet's two Durable Object classes, and the build names the routes that are stopped; with their data deleted, or nothing said, the build stops while the code registers a route (it reads the routes from the built Worker, without running it), and without the routes the Worker exports neither class and carries none of their code. A route's ID registered at two places stops the build as well; a route's constant that nothing registers is no route. The README chapter and the guide are not written yet | `cloudflare.rs`, `src/lib.rs` | `tests/rooms.py` and `tests/members.py` (a WebSocket client on a plain socket, against `hermet dev`; `tests/ws.py` is what the two share); `tests/modes.py` (builds each mode, with the routes and without, and starts `hermet dev` on the builds); `websocket_classes_against_a_mock_api` in `crates/hermet-cli/tests/deploy_mock.rs` (the classes created, kept, refused when left out, deleted) | CI, manual and PR; local |
+| `examples/websocket-checks` | The WebSocket routes, with two routes and their rooms: which handshakes the Gate lets through (an `Origin` that is the site's) and what the others are answered; who in a room receives what, what a callback reads, the room's storage; the messages that do not fit (size, binary, not JSON, not the route's type) and the Close code of each; a handler's send to a room and what it is refused for; a mode whose routes are stopped. Members on a route: who a route with `only_for` lets in and what the others are answered (401 for a guest, 403 for another member type), a limit on handshakes (429), and what a callback reads of the member; the calls that end a session (a logout, a login that ends the earlier session, `revoke_user`) and `disconnect_member`, each closing the connections it covers and no others, with the Close code (4401 for a session that ended or expired, 4403 for a member taken out of a room); a session's expiry, at which the room's alarm closes the connection and after which nothing is sent to it; the end of a session that falls between the Gate's registration and the room accepting the connection; the answers `Complete`, `Pending` and `ExpiredUnconfirmed` of `end_with_disconnect`, `revoke_user_with_disconnect` and `disconnect_member`, and their retries, against a room that is made to lose its notices (the site turns on `hermet`'s `test-faults` feature, which is for Hermet's own tests). And the state a mode writes for the routes (`Worker::websockets`), one mode per state on one code: with the routes on or stopped the Worker exports Hermet's two Durable Object classes, and the build names the routes that are stopped; with their data deleted, or nothing said, the build stops while the code registers a route (it reads the routes from the built Worker, without running it), and without the routes the Worker exports neither class and carries none of their code. A route's ID registered at two places stops the build as well; a route's constant that nothing registers is no route | `cloudflare.rs`, `src/lib.rs` | `tests/rooms.py` and `tests/members.py` (a WebSocket client on a plain socket, against `hermet dev`; `tests/ws.py` is what the two share); `tests/modes.py` (builds each mode, with the routes and without, and starts `hermet dev` on the builds); `websocket_classes_against_a_mock_api` in `crates/hermet-cli/tests/deploy_mock.rs` (the classes created, kept, refused when left out, deleted) | CI, manual and PR; local |
 
 ### Local vs. production
 
@@ -3088,6 +3248,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
 | `examples/queue` | Background jobs with Cloudflare Queues: a form that queues jobs, a consumer that retries, and a second consumer on the dead letter queue |
 | `examples/counter` | A Durable Object that counts: a form's handler calls the class, and a Server Island shows the number |
+| `examples/rooms` | Rooms on a WebSocket route: the visitors of a room see each other's words, a form's handler sends to a room, and a Client Island opens the connection |
 | `examples/login` | Logging in with a one-time code sent by email, with no password stored (`EmailLogin`), and a page for members only |
 | `examples/status` | Demo on Cloudflare's public status data: static generation and pages rendered on request in one site, a weekly job writing the shared-data D1 and KV |
 | `examples/shared-kv-checks` | Test site for the shared-data KV's read and write boundary (`tests/shared-kv.cjs`; never deployed) |

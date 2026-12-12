@@ -1,0 +1,147 @@
+<x-room class="room" data-room="{room}">
+<p class="status" data-status role="status">This room connects from the page, which needs JavaScript.</p>
+<p class="bells" data-bells hidden></p>
+<ol class="lines" data-lines aria-live="polite"></ol>
+<template data-line><li></li></template>
+<p class="words">
+<button class="button tonal" type="button" data-word="hello" disabled>Hello</button>
+<button class="button tonal" type="button" data-word="yes" disabled>Yes</button>
+<button class="button tonal" type="button" data-word="no" disabled>No</button>
+<button class="button tonal" type="button" data-word="thanks" disabled>Thanks</button>
+<button class="button tonal" type="button" data-word="bye" disabled>Bye</button>
+</p>
+<form method="post" action="/bell">
+<input type="hidden" name="room" value="{room}">
+<p class="actions"><button class="button filled" type="submit">Ring the bell</button></p>
+<p class="failed" data-failed role="alert" hidden></p>
+</form>
+</x-room>
+<script type="module">
+// The room on the page. It opens a WebSocket to the route of this room (/rooms/<room>/ws), shows each message that
+// arrives, and sends a word when a button is pressed. A message is JSON text each way: {"word":"hello"} goes out,
+// and what arrives has its kind in `kind` (src/rooms.rs: Post and Line).
+customElements.define("x-room", class extends HTMLElement {
+  connectedCallback() {
+    this.status = this.querySelector("[data-status]");
+    this.bells = this.querySelector("[data-bells]");
+    this.lines = this.querySelector("[data-lines]");
+    this.line = this.querySelector("template[data-line]");
+    this.buttons = [...this.querySelectorAll("button[data-word]")];
+    this.failed = this.querySelector("[data-failed]");
+    this.wait = 1;
+    this.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-word]");
+      if (button && this.socket && this.socket.readyState === WebSocket.OPEN) {
+        this.socket.send(JSON.stringify({ word: button.dataset.word }));
+      }
+    });
+    // The bell is a form: its handler, on the server, sends to the room. Sent from here, the page stays as it is
+    // and the bell arrives over the connection, as it does for everyone else in the room
+    this.querySelector("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      this.ring(event.currentTarget);
+    });
+    // A page kept for Back and Forward holds no connection: it connects again when it is shown
+    addEventListener("pagehide", () => this.leave());
+    addEventListener("pageshow", (event) => event.persisted && this.connect());
+    this.connect();
+  }
+  disconnectedCallback() {
+    this.leave();
+  }
+  leave() {
+    this.left = true;
+    clearTimeout(this.timer);
+    if (this.socket) this.socket.close();
+  }
+  connect() {
+    this.left = false;
+    this.say("Connecting…");
+    const url = new URL("/rooms/" + encodeURIComponent(this.dataset.room) + "/ws", location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = (this.socket = new WebSocket(url));
+    socket.addEventListener("open", () => {
+      this.wait = 1;
+      this.say("Connected.");
+      this.enable(true);
+    });
+    socket.addEventListener("message", (event) => this.show(JSON.parse(event.data)));
+    socket.addEventListener("close", () => {
+      if (socket !== this.socket) return;
+      this.enable(false);
+      if (this.left) return;
+      // The connection can end at any time (a deploy restarts the room, the network drops): connect again, a
+      // little later each time
+      this.say("Not connected. Trying again in " + this.wait + " s.");
+      this.timer = setTimeout(() => this.connect(), this.wait * 1000);
+      this.wait = Math.min(this.wait * 2, 30);
+    });
+  }
+  // Sends the bell's form. The handler answers a success with a redirect to the room's page (303), which is not
+  // followed here: the page is already shown. Any other answer (503 while the routes are stopped, 403, 422) and a
+  // request that did not reach the site are shown, since no bell will arrive
+  async ring(form) {
+    let why = "";
+    try {
+      const answer = await fetch(form.action, { method: "POST", body: new URLSearchParams(new FormData(form)), redirect: "manual" });
+      if (answer.type !== "opaqueredirect" && !answer.ok) why = "the site answered " + answer.status;
+    } catch {
+      why = "the site could not be reached";
+    }
+    this.failed.textContent = why ? "The bell was not rung: " + why + "." : "";
+    this.failed.hidden = !why;
+  }
+  say(text) {
+    this.status.textContent = text;
+  }
+  enable(on) {
+    for (const button of this.buttons) button.disabled = !on;
+  }
+  label(word) {
+    const button = this.buttons.find((b) => b.dataset.word === word);
+    return button ? button.textContent : word;
+  }
+  rang(bells) {
+    this.bells.hidden = bells === 0;
+    this.bells.textContent = "The bell of this room has been rung " + bells + (bells === 1 ? " time." : " times.");
+  }
+  add(text) {
+    const item = this.line.content.firstElementChild.cloneNode(true);
+    item.textContent = text;
+    this.lines.append(item);
+    while (this.lines.children.length > 50) this.lines.firstElementChild.remove();
+  }
+  show(line) {
+    switch (line.kind) {
+      case "before":
+        // What the room kept, for a visitor who has just come (or come back)
+        this.lines.replaceChildren();
+        for (const said of line.said) this.add(said.who + ": " + this.label(said.word));
+        this.rang(line.bells);
+        break;
+      case "joined":
+        this.add(line.who + " came in");
+        break;
+      case "said":
+        this.add(line.who + ": " + this.label(line.word));
+        break;
+      case "left":
+        this.add(line.who + " left");
+        break;
+      case "bell":
+        this.add("The bell rang");
+        this.rang(line.bells);
+        break;
+    }
+  }
+});
+</script>
+<style>
+.room { display: block; margin: 0 0 24px; padding: 16px; border: 1px solid var(--md-outline-variant); border-radius: 12px; }
+.status, .bells { margin: 0 0 8px; color: var(--md-on-surface-variant); font-size: 14px; line-height: 20px; letter-spacing: 0.25px; }
+.lines { min-height: 120px; max-height: 320px; overflow-y: auto; margin: 0 0 16px; padding: 8px 12px; list-style: none; background: var(--md-surface-container); border-radius: 8px; }
+.lines li { padding: 2px 0; }
+.words { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.actions { margin: 0; }
+.failed { margin: 8px 0 0; color: var(--md-error); font-size: 14px; line-height: 20px; letter-spacing: 0.25px; }
+</style>

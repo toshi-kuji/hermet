@@ -1,0 +1,54 @@
+/* Material Design 3 (M3), written as CSS: the baseline color scheme (light and dark), its type scale and shapes, and the
+   components this site uses (small top app bar, a filled button, a filled tonal button).
+   No Material library and no font files: Roboto where the device has it, the system font otherwise. */
+:root {
+  color-scheme: light dark;
+  --md-primary: #6750a4;
+  --md-on-primary: #ffffff;
+  --md-surface: #fef7ff;
+  --md-on-surface: #1d1b20;
+  --md-on-surface-variant: #49454f;
+  --md-surface-container: #f3edf7;
+  --md-secondary-container: #e8def8;
+  --md-on-secondary-container: #4a4459;
+  --md-outline-variant: #cac4d0;
+  --md-error: #b3261e;
+  --md-font: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --md-primary: #d0bcff;
+    --md-on-primary: #381e72;
+    --md-surface: #141218;
+    --md-on-surface: #e6e0e9;
+    --md-on-surface-variant: #cac4d0;
+    --md-surface-container: #211f26;
+    --md-secondary-container: #4a4458;
+    --md-on-secondary-container: #e8def8;
+    --md-outline-variant: #49454f;
+    --md-error: #f2b8b5;
+  }
+}
+* { box-sizing: border-box; }
+/* Body large */
+body { margin: 0; background: var(--md-surface); color: var(--md-on-surface); font: 400 16px/24px var(--md-font); letter-spacing: 0.5px; }
+
+/* Small top app bar */
+.top-app-bar { height: 64px; display: flex; align-items: center; padding: 0 16px; background: var(--md-surface-container); }
+.top-app-bar h1 { margin: 0; font: 400 22px/28px var(--md-font); letter-spacing: 0; } /* Title large */
+
+main { max-width: 600px; margin: 0 auto; padding: 24px 16px 48px; }
+h2 { margin: 24px 0 8px; font: 400 24px/32px var(--md-font); letter-spacing: 0; } /* Headline small */
+.supporting { margin: 0 0 24px; color: var(--md-on-surface-variant); font-size: 14px; line-height: 20px; letter-spacing: 0.25px; } /* Body medium */
+
+/* The list of rooms */
+.rooms { margin: 0 0 24px; padding: 0 0 0 20px; }
+.rooms li { padding: 4px 0; }
+a { color: var(--md-primary); }
+
+/* Filled button, and filled tonal buttons for the words */
+.button { height: 40px; padding: 0 24px; border: 0; border-radius: 20px; font: 500 14px/20px var(--md-font); letter-spacing: 0.1px; cursor: pointer; }
+.button.filled { background: var(--md-primary); color: var(--md-on-primary); }
+.button:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+.button.tonal { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.button:disabled { opacity: 0.38; cursor: default; }

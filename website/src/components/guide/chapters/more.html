@@ -32,6 +32,10 @@
 <td data-label="When to read it">A Durable Object that counts. Read it when your site needs state in one place that many requests reach in order: the class written with workers-rs, its declaration and binding in <code>cloudflare.rs</code>, a form's handler that calls it, and a Server Island that shows its number on a cached page.</td>
 </tr>
 <tr>
+<td><code>examples/rooms</code></td>
+<td data-label="When to read it">Rooms on a WebSocket route. Read it when a page should show what others do as it happens: the route with the three types of its messages, the function that chooses the room, the callbacks that run in the room and keep its last words, a Client Island that opens the connection and opens it again when it ends, and a form whose handler sends to a room.</td>
+</tr>
+<tr>
 <td><code>examples/login</code></td>
 <td data-label="When to read it">Logging in with a one-time code sent by email, with no password stored. Read it when your site has members: the flow declared in the manifest (<code>EmailLogin</code>), the pages of its two forms, the function that makes a member the first time an address logs in, the tables it needs, and a page for members only.</td>
 </tr>
