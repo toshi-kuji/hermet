@@ -61,19 +61,19 @@ mod worker_entry {
     /// Gate: cache disabled.
     #[event(fetch)]
     async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::gate(manifest::app(), req, env, ctx).await
+        hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     /// Renderer: cache enabled.
     #[event(fetch, entrypoint = "Renderer")]
     async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-        hermet::renderer(manifest::app(), req, env, ctx).await
+        hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
     }
 
     /// The scheduled job: writes the shared-data KV (gate::cron).
     #[event(scheduled)]
     async fn scheduled(_event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
-        if let Err(e) = hermet::scheduled(manifest::app(), env, ctx).await {
+        if let Err(e) = hermet::scheduled(hermet::cached_app!(manifest::app), env, ctx).await {
             console_error!("scheduled: {e}");
         }
     }

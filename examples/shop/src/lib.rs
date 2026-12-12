@@ -18,13 +18,13 @@ mod session;
 /// Gate: cache disabled. Runs the middleware, authenticates, calls the Renderer, and streams the Server Islands.
 #[event(fetch)]
 async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::gate_with(middleware::middleware(), manifest::app(), req, env, ctx).await
+    hermet::gate_with(hermet::cached_middleware!(middleware::middleware), hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 
 /// Scheduled job: processes the purge queue (plan 7.4, D38).
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
-    if let Err(e) = hermet::scheduled(manifest::app(), env, ctx).await {
+    if let Err(e) = hermet::scheduled(hermet::cached_app!(manifest::app), env, ctx).await {
         console_error!("scheduled: {e}");
     }
 }
@@ -32,5 +32,5 @@ async fn scheduled(_event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
 /// Renderer: cache enabled. Returns only HTML that can be shared.
 #[event(fetch, entrypoint = "Renderer")]
 async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::renderer(manifest::app(), req, env, ctx).await
+    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
