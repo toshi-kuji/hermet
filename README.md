@@ -12,7 +12,7 @@ A page's HTML is the same for every visitor and is cached at the edge. The parts
 
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
-- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -370,7 +370,7 @@ Files served by Static Assets (images and fonts in `static/`, Client Island JS, 
 | Cache | Off: runs every time | On: on a HIT its code does not run |
 | Receives | Cookies, the session, the query string, form and API input | The path only: the Gate rebuilds the request without the query, cookies or headers. In the props of the call (`ctx.props`), what the response is cached under: the Worker's version (for a page kept across deploys, what its HTML was made of in place of it), and for a page with HTML per member type the member type name; for a file that is the same for everyone (`Download::public_file`), a single `Range` |
 
-**Order within a page response.** Server Islands start when the Gate requests the page from the Renderer (they do not wait for it). A fragment that finishes early is held until the shared HTML has been sent, then fragments follow in the order they finish. If the Renderer returns anything other than 200, the Gate returns that response and sends no fragments. An Island registered twice on one page is caught by the Gate after the access decision and before the Renderer request or any Island starts (that page returns 500).
+**Order within a page response.** Server Islands do not wait for the Renderer. On a page that needs the session to decide what to serve (`only_for`, `redirect_with`, HTML per member type), the session is read first and the Islands start when the Gate requests the page from the Renderer. On any other page the Gate requests the page and reads the session at the same time, and the Islands start when the session has been read. A fragment that finishes early is held until the shared HTML has been sent, then fragments follow in the order they finish. If the Renderer returns anything other than 200, the Gate returns that response and sends no fragments. An Island registered twice on one page is caught by the Gate after the access decision and before the Renderer request or any Island starts (that page returns 500).
 
 **Why a small script (`hermet-patch`) instead of no JS.** Each way of avoiding JS gives something up:
 
@@ -463,14 +463,16 @@ You write two entrypoints, the manifest, and the Rust and HTML for each page and
 // src/lib.rs
 #[event(fetch)]
 async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::gate(manifest::app(), req, env, ctx).await
+    hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 
 #[event(fetch, entrypoint = "Renderer")]
 async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
-    hermet::renderer(manifest::app(), req, env, ctx).await
+    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
 }
 ```
+
+`hermet::cached_app!(manifest::app)` builds the manifest once in a Worker isolate (one running copy of the Worker) and gives the same one to the requests that follow. It takes the function, not its result. `hermet::cached_middleware!(middleware::middleware)` does the same for the middleware given to `gate_with`. An entry point that calls `manifest::app()` itself, as a site made before 0.11.0 does, still compiles and builds the manifest on every request: `hermet update` does not change a site's code, so change those lines by hand.
 
 ```rust
 // src/manifest.rs
@@ -1055,7 +1057,8 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - Generations of the same site run one at a time. A second run waits for the first (up to 30 minutes).
     - `previous`, `rebuild-stamp`, `prerender.lock`, and `prerender-manifest` under `.hermet/` are Hermet's working files for this. Do not touch them.
   - `_headers` is limited to 100 rules (a Cloudflare Static Assets limit). Static generation writes one rule per page, so a site with around 100 pages hits it. Only when the total exceeds 100, rules for pages that share a parent folder and have identical headers are collapsed into a single `/parent-folder/:p/` rule. At 100 or fewer, nothing is collapsed and responses are unchanged.
-    - Only rules for pages whose URL ends with `/`, carrying just the four headers Hermet adds to pages (and the version header of the site's [Service Worker](#offline-pages-a-service-worker), when it has one), are collapsed. Pages that overlap with rules you added to `_headers` or `_redirects` are not.
+    - Only rules for pages whose URL ends with `/`, carrying just the four headers Hermet adds to pages, are collapsed. Pages that overlap with rules you added to `_headers` or `_redirects` are not.
+    - A page stored by the site's [Service Worker](#offline-pages-a-service-worker) is not collapsed: its rule carries that page's own `hermet-sw-version`, so no two rules are identical. A site whose Service Worker stores more pages than the limit leaves room for stops here ([#280](https://github.com/toshi-kuji/hermet/issues/280)).
     - **Collapsing changes exactly one thing**: the 307 redirect from a differently percent-encoded URL for a page (`/x/%61/`) to the canonical URL (`/x/a/`) also carries the four page headers.
     - If the total still exceeds 100, generation stops and reports the rule count and the limit (nothing is applied), and then, for each folder whose page rules were left as they were, what stood in the way: the pages that differ from the others and the header they differ in (`/search/ differs from the other pages in content-security-policy`), a page with a header Hermet does not add or with no rule, the rule of yours that also matches a page, or the source in `_redirects`. When nothing was collapsed because of `assets.not_found_handling` (see below) it says that instead, and a page whose header lines are in another order than the others is named with that. The folder with the most page rules comes first; up to three pages are named for a reason and the rest are counted. Move the named page to another folder, or give it the headers of the others, and the folder becomes one rule.
   - The exact rules of the checks, how restore works, the details of collapsing, and the production verification records are in [docs/verification.md](docs/verification.md).
@@ -1316,9 +1319,9 @@ Wire it in the declaration of the template that holds its placeholder (`data-isl
 - Writes to D1 and KV are not blocked by types. **Recording that a page was opened (view history and the like) is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.**
 - A helper called from both POST and GET handlers should take the part it uses (for example `&Bindings` from `deps.bindings()`), not `&Deps`.
 
-Islands start running at the same moment the Gate requests the page from the Renderer entrypoint (they do not wait for it, so a cache miss does not delay them). As a result they also start when the page turns out to be a 404. Their output is discarded in that case, but any writes they perform still happen, so an Island that writes must check for itself that its target exists.
+Islands do not wait for the Renderer entrypoint, so a cache miss does not delay them: they start as soon as the session has been read, which the Gate does before it requests the page (a page with `only_for`, `redirect_with` or HTML per member type) or while it requests it (any other page). As a result they can also start when the page turns out to be a 404. Their output is discarded in that case, but any writes they perform still happen, so an Island that writes must check for itself that its target exists. (On a page that reads the session while it requests the page, a response other than 200 that arrives before the session has been read starts no Island.)
 
-When an Island returns an error or does not finish in time, "Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual. The timeout is 5 seconds from when the Gate starts that Island. You can change it for the whole app:
+When an Island returns an error or does not finish in time, "Could not load." is shown in its place. The other Islands and the rest of the page are delivered as usual. When the session cannot be read on a page that reads it while it requests the page, the page is delivered and every Island of it shows "Could not load.". The timeout is 5 seconds from when the Gate starts that Island. You can change it for the whole app:
 
 ```rust
 App::new(hermet::generated!()).island_timeout(std::time::Duration::from_secs(3))
@@ -1612,7 +1615,7 @@ let cookie = deps.sessions().end().await?;
 
 A session's first values go in `start`, not in a `sessions().set(…)` after it in the same request. `start` has just written the session, and KV takes one write a second to a key: the second write would be refused in production (429) with the session already stored, while the local KV of `hermet dev` would let it pass. So `set` after `start` is refused everywhere: the handler answers 500, and the log says to give the values to `start`. In a later request `set` works as usual.
 
-`Member` is a snapshot taken at login. When a user's member type changes or their contract ends, revoke all of that user's sessions. (This stores a revocation marker for the user meaning "sessions older than this time are invalid." It adds one KV read to every request from a signed-in user.)
+`Member` is a snapshot taken at login. When a user's member type changes or their contract ends, revoke all of that user's sessions. (This stores a revocation marker for the user meaning "sessions older than this time are invalid." It adds one KV read to every request from a signed-in user that reads the session: a public page without Server Islands, and a `HEAD` of a public page, read no session.)
 
 ```rust
 deps.sessions().revoke_user(&User { id }).await?;
@@ -2166,7 +2169,7 @@ pub async fn notify(job: Notify, deps: QueueDeps) -> Result<(), Retry> {
 // src/lib.rs: Cloudflare hands each batch here
 #[event(queue)]
 async fn queue(batch: hermet::QueueBatch, env: Env, ctx: Context) -> Result<()> {
-    hermet::queue(manifest::app(), batch, env, ctx).await
+    hermet::queue(hermet::cached_app!(manifest::app), batch, env, ctx).await
 }
 ```
 
@@ -2585,7 +2588,7 @@ Middleware runs first in the Gate, before the App. A site works without any. It 
 
 ```rust
 // src/lib.rs
-hermet::gate_with(middleware::middleware(), manifest::app(), req, env, ctx).await
+hermet::gate_with(hermet::cached_middleware!(middleware::middleware), hermet::cached_app!(manifest::app), req, env, ctx).await
 
 // src/middleware.rs
 pub fn middleware() -> Middleware {
@@ -2657,7 +2660,7 @@ With `App::purge_queue` declared, a purge that is rate-limited goes into a queue
 // src/lib.rs
 #[event(scheduled)]
 async fn scheduled(_event: ScheduledEvent, env: Env, ctx: ScheduleContext) {
-    if let Err(e) = hermet::scheduled(manifest::app(), env, ctx).await { console_error!("{e}"); }
+    if let Err(e) = hermet::scheduled(hermet::cached_app!(manifest::app), env, ctx).await { console_error!("{e}"); }
 }
 
 // src/manifest.rs
@@ -2710,7 +2713,7 @@ The build fails on mistakes like these:
 - A binding or var named `HERMET_WORKER_VERSION`: it is the binding Hermet adds to every Worker (the Worker reads its version from it). `hermet secret put` refuses the name too, and so does `hermet dev` for a line of `.dev.vars`
 - With Client Island bundling enabled (`experimental-island-bundle`): a Client Island that does not parse as an ES module, `import`/`export` declarations, `import.meta`, or a leading `#!` line
 
-The following mistakes stop the Worker when the manifest is built. (If, like the shop, the entrypoint builds `manifest::app()` on every request, every request returns 500 and the reason is logged.)
+The following mistakes stop the Worker when the manifest is built. (The request that builds the manifest returns 500 and the reason is logged. A manifest that stopped is not kept, so the next request builds it again.)
 
 - The same route shape declared twice (`/products/{id}` and `/products/{slug}` have the same shape; forms and APIs are both POST, so they are checked together)
 - A page, form, or API under `/assets/` or `/__hermet/` (paths reserved by Hermet)
