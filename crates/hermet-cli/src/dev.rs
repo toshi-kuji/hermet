@@ -559,9 +559,16 @@ static CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0
 static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The workerd whose id was kept for the stop signal has ended or is about to be waited for: its id is not used again.
-fn forget_child() {
+/// Returns `true` on Unix if a child id was still registered (meaning the signal handler has not already sent it SIGTERM).
+fn forget_child() -> bool {
     #[cfg(unix)]
-    CHILD.store(0, std::sync::atomic::Ordering::SeqCst);
+    {
+        CHILD.swap(0, std::sync::atomic::Ordering::SeqCst) > 0
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
 }
 
 /// Whether this process was told to stop (Unix: SIGTERM, SIGHUP or SIGINT arrived).
@@ -585,7 +592,7 @@ fn stop_with_this_process(child: u32) {
     const SIGTERM: std::os::raw::c_int = 15;
     extern "C" fn forward(_: std::os::raw::c_int) {
         STOPPING.store(true, Ordering::SeqCst);
-        let pid = CHILD.load(Ordering::SeqCst);
+        let pid = CHILD.swap(0, Ordering::SeqCst);
         if pid > 0 {
             // SAFETY: kill is async-signal-safe; the pid is the child this process started and still waits for
             unsafe {
@@ -924,7 +931,7 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     // Without watching: until workerd ends, or until this process is told to stop (SIGTERM, then SIGKILL after STOP_WAIT)
     if !watching {
         let Some(mut only) = live else { return Ok(ExitCode::from(1)) };
-        return wait_until_stopped(&mut only.child, STOP_WAIT, stopping);
+        return wait_until_stopped(&mut only.child, STOP_WAIT, stopping, forget_child);
     }
     // Watching: a change in the site folder (or under --watch) is built while the version from before is still served;
     // a build that passes takes its place, one that fails leaves it
@@ -1032,20 +1039,13 @@ struct Live {
 /// How long a stopping workerd is given after SIGTERM before SIGKILL.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
-/// Tells a child to stop and waits until it has (on Unix SIGTERM first, and a kill if it has not ended within `grace`).
-fn stop_child(child: &mut Child, grace: Duration) {
+/// Waits up to `grace` for an already-signaled child to end, then escalates to SIGKILL.
+fn wait_or_kill(child: &mut Child, grace: Duration) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
     #[cfg(unix)]
     {
-        extern "C" {
-            fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
-        }
-        // SAFETY: the pid is a child this process started and has not waited for yet
-        unsafe {
-            kill(child.id() as std::os::raw::c_int, 15);
-        }
         let began = Instant::now();
         while began.elapsed() < grace {
             if matches!(child.try_wait(), Ok(Some(_))) {
@@ -1060,17 +1060,39 @@ fn stop_child(child: &mut Child, grace: Duration) {
     let _ = child.wait();
 }
 
+/// Tells a child to stop and waits until it has (on Unix SIGTERM first, and a kill if it has not ended within `grace`).
+fn stop_child(child: &mut Child, grace: Duration) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: std::os::raw::c_int, sig: std::os::raw::c_int) -> std::os::raw::c_int;
+        }
+        // SAFETY: the pid is a child this process started and has not waited for yet
+        unsafe {
+            kill(child.id() as std::os::raw::c_int, 15);
+        }
+    }
+    wait_or_kill(child, grace);
+}
+
 /// Waits for `child` without watching: if it exits on its own, returns its status; if `is_stopping` becomes true,
-/// stops it with SIGTERM and escalates to SIGKILL after `grace`.
-fn wait_until_stopped(child: &mut Child, grace: Duration, is_stopping: impl Fn() -> bool) -> Result<ExitCode, String> {
+/// waits up to `grace` and escalates to SIGKILL (sending SIGTERM first only if `send_term()` returns `true`, so a
+/// signal already forwarded by the signal handler is not sent twice).
+fn wait_until_stopped(child: &mut Child, grace: Duration, is_stopping: impl Fn() -> bool, send_term: impl Fn() -> bool) -> Result<ExitCode, String> {
     loop {
         if let Some(status) = child.try_wait().map_err(|e| format!("cannot wait for workerd ({e})"))? {
             forget_child();
             return Ok(if is_stopping() || status.success() { ExitCode::SUCCESS } else { ExitCode::from(1) });
         }
         if is_stopping() {
-            forget_child();
-            stop_child(child, grace);
+            if send_term() {
+                stop_child(child, grace);
+            } else {
+                wait_or_kill(child, grace);
+            }
             return Ok(ExitCode::SUCCESS);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -1080,8 +1102,11 @@ fn wait_until_stopped(child: &mut Child, grace: Duration, is_stopping: impl Fn()
 impl Live {
     /// Tells workerd to stop and waits until it has (on Unix SIGTERM first, and a kill if it has not ended in 5 seconds).
     fn stop(mut self) {
-        forget_child();
-        stop_child(&mut self.child, STOP_WAIT);
+        if forget_child() {
+            stop_child(&mut self.child, STOP_WAIT);
+        } else {
+            wait_or_kill(&mut self.child, STOP_WAIT);
+        }
     }
 }
 
@@ -1961,11 +1986,11 @@ mod tests {
     #[test]
     fn wait_until_stopped_returns_child_exit_status() {
         let mut ok_child = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
-        let ok = wait_until_stopped(&mut ok_child, Duration::from_millis(200), || false).unwrap();
+        let ok = wait_until_stopped(&mut ok_child, Duration::from_millis(200), || false, || true).unwrap();
         assert_eq!(format!("{ok:?}"), format!("{:?}", ExitCode::SUCCESS));
 
         let mut fail_child = std::process::Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap();
-        let fail = wait_until_stopped(&mut fail_child, Duration::from_millis(200), || false).unwrap();
+        let fail = wait_until_stopped(&mut fail_child, Duration::from_millis(200), || false, || true).unwrap();
         assert_eq!(format!("{fail:?}"), format!("{:?}", ExitCode::from(1)));
     }
 
@@ -1993,7 +2018,7 @@ mod tests {
         });
 
         let began = Instant::now();
-        let code = wait_until_stopped(&mut child, Duration::from_secs(5), || flag.load(Ordering::SeqCst)).unwrap();
+        let code = wait_until_stopped(&mut child, Duration::from_secs(5), || flag.load(Ordering::SeqCst), || true).unwrap();
         handle.join().unwrap();
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
         assert!(began.elapsed() < Duration::from_secs(2), "should exit promptly on SIGTERM, took {:?}", began.elapsed());
@@ -2025,11 +2050,37 @@ mod tests {
 
         let grace = Duration::from_millis(200);
         let began = Instant::now();
-        let code = wait_until_stopped(&mut child, grace, || flag.load(Ordering::SeqCst)).unwrap();
+        let code = wait_until_stopped(&mut child, grace, || flag.load(Ordering::SeqCst), || true).unwrap();
         handle.join().unwrap();
         assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
         assert!(began.elapsed() >= grace, "should wait at least the grace period before SIGKILL, took {:?}", began.elapsed());
         assert!(began.elapsed() < Duration::from_secs(2), "should escalate to SIGKILL promptly after grace, took {:?}", began.elapsed());
         assert!(matches!(child.try_wait(), Ok(Some(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_until_stopped_skips_duplicate_sigterm_when_already_forwarded() {
+        use std::{
+            io::Read,
+            process::{Command, Stdio},
+        };
+        let log = std::env::temp_dir().join(format!("hermet-dev-sigterm-count-{}", std::process::id()));
+        let _ = fs::remove_file(&log);
+        let script = format!("trap 'echo TERM >> {:?}' TERM; printf ready; while :; do sleep 1; done", log.to_string_lossy());
+        let mut child = Command::new("sh").args(["-c", &script]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut buf = [0u8; 5];
+        child.stdout.take().unwrap().read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"ready");
+
+        let grace = Duration::from_millis(200);
+        let began = Instant::now();
+        let code = wait_until_stopped(&mut child, grace, || true, || false).unwrap();
+        assert_eq!(format!("{code:?}"), format!("{:?}", ExitCode::SUCCESS));
+        assert!(began.elapsed() >= grace, "should wait at least the grace period before SIGKILL, took {:?}", began.elapsed());
+        assert!(matches!(child.try_wait(), Ok(Some(_))));
+        let count = fs::read_to_string(&log).unwrap_or_default().lines().count();
+        let _ = fs::remove_file(&log);
+        assert_eq!(count, 0, "wait_or_kill must not send an extra SIGTERM when already forwarded");
     }
 }
