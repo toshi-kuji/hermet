@@ -277,6 +277,22 @@ with Dev("default") as dev:
     check("limit: the handshakes over the route's limit are answered 429", codes[:3] == [101, 101, 101] and codes[3:] == [429, 429], codes)
 
     # --- A member who only listens, and loses access -------------------------------------------------------------
+    # A mismatched tag cannot authenticate. Logout still retires the stored owner's connection.
+    own, other = login("tag-own"), login("tag-other")
+    mine, _ = member("crossed", own)
+    theirs, _ = member("crossed", other)
+    name, value = own.split("=", 1)
+    other_tag = other.split("=", 1)[1].split(".", 1)[0]
+    crossed = f"{name}={other_tag}.{value.split('.', 1)[1]}"
+    check("a cookie with a different owner's tag is refused", whoami(crossed) == '"guest"')
+    out = logout(crossed)
+    ok, got = closed_with(mine, 4401, wait=5.0)
+    check("logout with a mismatched tag closes the stored owner's connection",
+          ok and out.get("closing") == "complete", (out, got))
+    ok, got = hears(theirs, "crossed", "still connected")
+    check("the owner of the supplied tag stays connected", ok, got)
+    theirs.close()
+
     u2 = login("u2")
     a2, _ = member("a", u2)
     b1, _ = member("b", u1)
