@@ -1017,7 +1017,7 @@ pub fn scan(html: &str) -> Vec<Element> {
 }
 
 /// Decodes character references in attribute values (numeric ones and commonly used named ones). Unknown names are left as is.
-fn decode_refs(v: &str) -> String {
+pub(crate) fn decode_refs(v: &str) -> String {
     if !v.contains('&') {
         return v.to_string();
     }

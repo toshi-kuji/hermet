@@ -18,6 +18,7 @@
 //     Island returns the chart gets the JS ahead of the Island's fragment, and the chart is drawn
 const { chromium } = require("playwright");
 const crypto = require("crypto");
+const http = require("http");
 const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
 (async () => {
   const browser = await chromium.launch();
@@ -118,16 +119,24 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
     .replace("import(u)", "imp(u)");
   check("the loader's text is the one this check knows", stubbed.includes('["x-b","/a.js"]') && stubbed.includes('["x-w","/v.js"]') && stubbed.includes("imp(u)") && !stubbed.includes("import("), loaderText.slice(0, 200));
   const el = (localName, children = [], shadowRoot = null) => ({ nodeType: 1, localName, children, shadowRoot, isConnected: true });
-  const start = (html) => {
-    const t = { calls: [], handlers: {}, fail: false, observed: new Set(), roots: [], stopped: [], media: {} };
-    class IO { constructor(fn, options) { t.io = fn; t.ioOptions = options; } observe(n) { t.observed.add(n); } disconnect() { t.stopped.push("io"); } }
+  const start = (html, opts = {}) => {
+    const t = { calls: [], handlers: {}, fail: false, observed: new Set(), unobserved: [], ioCount: 0, roots: [], stopped: [], media: {}, selectors: [] };
+    const code = opts.stubbed || stubbed;
+    class IO { constructor(fn, options) { t.ioCount++; t.io = fn; t.ioOptions = options; } observe(n) { t.observed.add(n); } unobserve(n) { t.unobserved.push(n); t.observed.delete(n); } disconnect() { t.stopped.push("io"); } }
     class MO { constructor(fn) { t.mo = fn; } observe(root) { t.roots.push(root); } disconnect() { t.stopped.push("mo"); } }
-    const matchMedia = (query) => (t.media[query] = t.media[query] || { matches: false, listeners: [], addEventListener(type, fn) { this.listeners.push(fn); } });
+    const matchMedia = (query) => (t.media[query] = t.media[query] || {
+      matches: false, listeners: [], removed: 0,
+      addEventListener(type, fn) { if (type === "change") this.listeners.push(fn); },
+      removeEventListener(type, fn) { if (type === "change") { const i = this.listeners.indexOf(fn); if (i >= 0) { this.listeners.splice(i, 1); this.removed++; } } },
+    });
+    const docObj = { children: [html], documentElement: html };
+    if ("readyState" in opts) docObj.readyState = opts.readyState;
+    if ("querySelector" in opts) docObj.querySelector = (sel) => { t.selectors.push(sel); return opts.querySelector(sel); };
     // A function of the page that the loader must leave as it is (see below)
     t.Element = function () {};
     t.attachShadow = t.Element.prototype.attachShadow = function () { return (this.shadowRoot = { children: [] }); };
-    new Function("addEventListener", "imp", "IntersectionObserver", "MutationObserver", "matchMedia", "document", "Element", stubbed)(
-      (type, fn) => { t.handlers[type] = fn; }, (u) => { t.calls.push(u); return t.fail ? Promise.reject(new Error("offline")) : Promise.resolve({}); }, IO, MO, matchMedia, { children: [html], documentElement: html }, t.Element);
+    new Function("addEventListener", "imp", "IntersectionObserver", "MutationObserver", "matchMedia", "document", "Element", code)(
+      (type, fn) => { t.handlers[type] = fn; }, (u) => { t.calls.push(u); if (opts.onImport) opts.onImport(u, t); return t.fail ? Promise.reject(new Error("offline")) : Promise.resolve({}); }, IO, MO, matchMedia, docObj, t.Element);
     t.over = (type, ...names) => t.handlers[type]({ composedPath: () => [...names.map((localName) => ({ localName })), {}, {}] });
     return t;
   };
@@ -170,32 +179,133 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   check("an element that is not near the screen loads nothing", see.calls.length === 0, see.calls.join(" "));
   see.io([{ isIntersecting: true, target: xv }, { isIntersecting: true, target: added }]);
   await settled();
+  check("after a failed visible import, elements remain observed and io stays active", see.observed.size === 3 && see.unobserved.length === 0 && see.stopped.length === 0, `${see.observed.size} ${see.unobserved.length} ${see.stopped}`);
   see.fail = false;
   see.io([{ isIntersecting: true, target: inShadow }]);
   await settled();
   see.io([{ isIntersecting: true, target: xv }]);
-  check("an element near the screen loads its file once; after a failed import, the next one tries again", see.calls.join(" ") === "/v.js /v.js" && see.stopped.length === 0, see.calls.join(" ") + " " + see.stopped);
+  check("an element near the screen loads its file once; after a failed import, the next one tries again, unobserves all its elements, and disconnects io while mo stays active",
+    see.calls.join(" ") === "/v.js /v.js" && see.observed.size === 0 && see.unobserved.length === 3 && see.unobserved.includes(xv) && see.unobserved.includes(added) && see.unobserved.includes(inShadow) && see.stopped.join(" ") === "io",
+    `${see.calls.join(" ")} | obs=${see.observed.size} unobs=${see.unobserved.length} stopped=${see.stopped}`);
   query.listeners[0]();
   check("a media query that does not match loads nothing", see.calls.length === 2, see.calls.join(" "));
+  see.fail = true;
   query.matches = true;
+  query.listeners[0]();
+  await settled();
+  check("after a failed media import, the matchMedia listener stays attached for retry", see.calls.join(" ") === "/v.js /v.js /m.js" && query.listeners.length === 1 && query.removed === 0 && see.stopped.join(" ") === "io", `${see.calls.join(" ")} | listeners=${query.listeners.length} removed=${query.removed} stopped=${see.stopped}`);
+  see.fail = false;
   query.listeners[0]();
   query.listeners[0]();
   await settled();
-  check("when the query starts to match, the file is loaded once; with nothing left to load, the loader stops watching", see.calls.join(" ") === "/v.js /v.js /m.js" && see.stopped.sort().join(" ") === "io mo", see.calls.join(" ") + " | " + see.stopped);
-  // After it has stopped, the loader watches nothing again when the document has been parsed
+  check("when the query starts to match, the file is loaded once, the matchMedia listener is removed, and with nothing left to load the loader stops watching",
+    see.calls.join(" ") === "/v.js /v.js /m.js /m.js" && query.listeners.length === 0 && query.removed === 1 && see.stopped.sort().join(" ") === "io mo",
+    `${see.calls.join(" ")} | listeners=${query.listeners.length} removed=${query.removed} stopped=${see.stopped}`);
+  // After it has stopped, calling mo again does nothing
   const rootsAtStop = see.roots.length;
-  doc.children.push(el("div", [], { children: [el("x-v")] }));
-  see.handlers.DOMContentLoaded();
-  check("once stopped, the end of parsing starts no watching again", see.roots.length === rootsAtStop && see.observed.size === 3, `${see.roots.length} ${rootsAtStop} ${see.observed.size}`);
-  // A page without the elements when the loader starts, and a shadow root that a script attaches while the page is parsed
-  const hostFirst = el("div"), rootLater = start(el("html", [el("body", [hostFirst])]));
-  check("before the document has been parsed, nothing is found in a page without the elements", rootLater.observed.size === 0 && rootLater.roots.length === 1, `${rootLater.observed.size} ${rootLater.roots.length}`);
+  see.mo([{ addedNodes: [el("div", [], { children: [el("x-v")] })] }]);
+  check("once stopped, mutations start no watching again", see.roots.length === rootsAtStop && see.observed.size === 0, `${see.roots.length} ${rootsAtStop} ${see.observed.size}`);
+  // A page while loading (readyState === "loading"): defers initial scan until DOMContentLoaded, runs one pass, and finds shadow roots attached during parsing
+  const hostFirst = el("div"), rootLater = start(el("html", [el("body", [hostFirst])]), { readyState: "loading" });
+  check("while the document is loading, no scan runs and no observers are attached yet", rootLater.observed.size === 0 && rootLater.roots.length === 0 && rootLater.ioCount === 0, `${rootLater.observed.size} ${rootLater.roots.length} ${rootLater.ioCount}`);
   check("the loader replaces no function of the page (attachShadow is the page's own)", rootLater.Element.prototype.attachShadow === rootLater.attachShadow && see.Element.prototype.attachShadow === see.attachShadow && !/attachShadow|prototype/.test(loaderText));
   const inLater = el("x-v");
   rootLater.attachShadow.call(hostFirst).children.push(inLater);
-  check("a shadow root attached to an element already in the page is not told to the loader", rootLater.roots.length === 1 && rootLater.observed.size === 0, `${rootLater.roots.length} ${rootLater.observed.size}`);
+  check("a shadow root attached while parsing waits for DOMContentLoaded", rootLater.roots.length === 0 && rootLater.observed.size === 0, `${rootLater.roots.length} ${rootLater.observed.size}`);
   rootLater.handlers.DOMContentLoaded();
-  check("while there is something to load, the end of parsing reads the document once more, with the shadow roots attached until then", rootLater.roots.includes(hostFirst.shadowRoot) && rootLater.observed.has(inLater), `${rootLater.roots.length} ${rootLater.observed.size}`);
+  check("at DOMContentLoaded the loader runs its initial scan, including shadow roots attached during parsing", rootLater.roots.includes(hostFirst.shadowRoot) && rootLater.observed.has(inLater) && rootLater.ioCount === 1, `${rootLater.roots.length} ${rootLater.observed.size} ${rootLater.ioCount}`);
+  // WeakSet deduplication: seeing the same shadow root again does not re-observe or re-scan it
+  const rootsBeforeDup = rootLater.roots.length;
+  let shadowChildVisits = 0;
+  const trackedShadowChild = { get nodeType() { shadowChildVisits++; return 1; }, localName: "span", children: [], shadowRoot: null, isConnected: true };
+  hostFirst.shadowRoot.children.push(trackedShadowChild);
+  rootLater.mo([{ addedNodes: [hostFirst] }]);
+  check("a shadow root already observed is not observed or rescanned a second time (WeakSet)", rootLater.roots.length === rootsBeforeDup && shadowChildVisits === 0, `${rootLater.roots.length} ${rootsBeforeDup} visits=${shadowChildVisits}`);
+  // One startup DOM pass: N elements are visited exactly once when readyState === "loading" -> DOMContentLoaded
+  let visits = 0;
+  const mkTracked = (localName, children = []) => ({ get nodeType() { visits++; return 1; }, localName, children, shadowRoot: null, isConnected: true });
+  const nItems = Array.from({ length: 50 }, () => mkTracked("span"));
+  const nDoc = mkTracked("html", [mkTracked("body", nItems)]);
+  const onePass = start(nDoc, { readyState: "loading" });
+  const visitsBeforeDcl = visits;
+  onePass.handlers.DOMContentLoaded();
+  check("startup scans an N-element DOM in exactly one pass after DOMContentLoaded", visitsBeforeDcl === 0 && visits === 52 && onePass.ioCount === 0, `before=${visitsBeforeDcl} after=${visits} io=${onePass.ioCount}`);
+  // Static page (no [data-island], no script[type="module"], no load="hover"): zero mo.observe() calls and lazy IO
+  const staticShadow = { children: [el("p")] };
+  const staticDoc = el("html", [el("body", [el("div", [], staticShadow)])]);
+  const staticRun = start(staticDoc, { readyState: "loading", querySelector: () => null });
+  staticRun.handlers.DOMContentLoaded();
+  check("a static page attaches zero MutationObservers and creates zero IntersectionObservers", staticRun.roots.length === 0 && staticRun.ioCount === 0 && staticRun.selectors.length === 1 && staticRun.selectors[0].includes("[data-island]") && staticRun.selectors[0].includes('script[type="module"]') && staticRun.selectors[0].includes("x-a"), `roots=${staticRun.roots.length} io=${staticRun.ioCount} sel=${staticRun.selectors[0]}`);
+  // Nested lazy islands: only a visible parent on the initial page (no [data-island], no module script, no hover);
+  // loading parent.js inserts a lazy child into the light DOM, so mo must start observing before parent.js executes
+  const nestedStub = stubbed
+    .replace('const v=new Map([["x-v","/v.js"],["x-w","/v.js"]]),q=new Map([["x-m","/m.js"]]),Q={"x-m":"(max-width: 1px)"}', 'const v=new Map([["x-parent","/parent.js"],["x-child","/child.js"]]),q=new Map([]),Q={}');
+  const xParent = el("x-parent"), xChild = el("x-child");
+  let moActiveAtParentImport = false;
+  const nested = start(el("html", [el("body", [xParent])]), {
+    stubbed: nestedStub,
+    readyState: "loading",
+    querySelector: () => null,
+    onImport(u, t) {
+      if (u === "/parent.js") {
+        moActiveAtParentImport = t.roots.length === 1;
+        // Simulate parent.js cloning x-child from a template into the light DOM
+        t.mo([{ addedNodes: [xChild] }]);
+      }
+    },
+  });
+  nested.handlers.DOMContentLoaded();
+  const rootsBeforeParentIntersect = nested.roots.length;
+  nested.io([{ isIntersecting: true, target: xParent }]);
+  await settled();
+  const childObservedAfterParent = nested.observed.has(xChild);
+  nested.io([{ isIntersecting: true, target: xChild }]);
+  await settled();
+  check("nested lazy island: a visible parent on a page with no other scripts/islands attaches mo before importing and loads a dynamically inserted lazy child",
+    rootsBeforeParentIntersect === 0 && moActiveAtParentImport && childObservedAfterParent && nested.calls.join(" ") === "/parent.js /child.js" && nested.stopped.sort().join(" ") === "io mo",
+    `before=${rootsBeforeParentIntersect} moAtImp=${moActiveAtParentImport} childObs=${childObservedAfterParent} calls=${nested.calls.join(" ")} stopped=${nested.stopped}`);
+  // Nested lazy island inside an open shadow root present at initial scan
+  const nestedShadowParent = el("x-parent"), nestedShadowChild = el("x-child");
+  const nestedShadowRoot = { children: [nestedShadowParent] };
+  const nestedShadow = start(el("html", [el("body", [el("div", [], nestedShadowRoot)])]), {
+    stubbed: nestedStub,
+    readyState: "loading",
+    querySelector: () => null,
+    onImport(u, t) {
+      if (u === "/parent.js") t.mo([{ addedNodes: [nestedShadowChild] }]);
+    },
+  });
+  nestedShadow.handlers.DOMContentLoaded();
+  nestedShadow.io([{ isIntersecting: true, target: nestedShadowParent }]);
+  await settled();
+  nestedShadow.io([{ isIntersecting: true, target: nestedShadowChild }]);
+  await settled();
+  check("nested lazy island inside an existing shadow root: mo observes both document and shadow root when the parent imports",
+    nestedShadow.roots.includes(nestedShadowRoot) && nestedShadow.calls.join(" ") === "/parent.js /child.js" && nestedShadow.stopped.sort().join(" ") === "io mo",
+    `roots=${nestedShadow.roots.length} calls=${nestedShadow.calls.join(" ")} stopped=${nestedShadow.stopped}`);
+  // Per-asset io.unobserve() keeps io connected while another visible asset remains, and disconnects io once all visible assets resolve
+  const twoVisStub = stubbed.replace('const v=new Map([["x-v","/v.js"],["x-w","/v.js"]])', 'const v=new Map([["x-v","/v.js"],["x-w","/w.js"]])');
+  const xv1 = el("x-v"), xv2 = el("x-w");
+  const twoVis = start(el("html", [el("body", [xv1, xv2])]), { stubbed: twoVisStub });
+  twoVis.io([{ isIntersecting: true, target: xv1 }]);
+  await settled();
+  check("resolving one visible asset unobserves its elements while keeping io connected for remaining visible assets",
+    twoVis.unobserved.length === 1 && twoVis.unobserved[0] === xv1 && twoVis.observed.has(xv2) && twoVis.stopped.length === 0,
+    `unobs=${twoVis.unobserved.length} hasW=${twoVis.observed.has(xv2)} stopped=${twoVis.stopped}`);
+  twoVis.io([{ isIntersecting: true, target: xv2 }]);
+  await settled();
+  check("resolving the last visible asset unobserves its elements and disconnects io immediately even while media assets remain",
+    twoVis.unobserved.length === 2 && twoVis.observed.size === 0 && twoVis.stopped.join(" ") === "io",
+    `unobs=${twoVis.unobserved.length} obs=${twoVis.observed.size} stopped=${twoVis.stopped}`);
+  // Early return in mo callback when v and q are both empty (e.g., while imports are in-flight)
+  let inFlightVisits = 0;
+  const pendingDoc = start(el("html", [el("body", [el("x-v")])]));
+  pendingDoc.media["(max-width: 1px)"] = { matches: true, listeners: [], removed: 0, addEventListener(type, fn) { this.listeners.push(fn); }, removeEventListener() {} };
+  pendingDoc.mo([{ addedNodes: [el("x-m")] }]);
+  pendingDoc.io([{ isIntersecting: true, target: el("x-v") }]);
+  // Both v and q are now empty (imports pending, S still 0); mo callback must return early without scanning addedNodes
+  pendingDoc.mo([{ addedNodes: [{ get nodeType() { inFlightVisits++; return 1; }, localName: "div", children: [] }] }]);
+  check("mo callback returns early when both v and q are empty", inFlightVisits === 0, `visits=${inFlightVisits}`);
   // An element of load="media" that was removed before the query matched does not load its file
   const gone = el("x-m"), goneDoc = start(el("html", [gone]));
   const goneQuery = goneDoc.media["(max-width: 1px)"];
@@ -204,13 +314,15 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   goneQuery.listeners[0]();
   check("when the query starts to match after the element was removed, nothing is loaded", goneDoc.calls.length === 0, goneDoc.calls.join(" "));
   goneDoc.mo([{ addedNodes: [el("x-m")] }]);
-  check("an element that arrives after that loads the file, and the query is still asked once", goneDoc.calls.join(" ") === "/m.js" && goneQuery.listeners.length === 1, goneDoc.calls.join(" ") + " " + goneQuery.listeners.length);
+  await settled();
+  check("an element that arrives after that loads the file, and the query is asked once and then cleaned up", goneDoc.calls.join(" ") === "/m.js" && goneQuery.listeners.length === 0 && goneQuery.removed === 1, goneDoc.calls.join(" ") + " " + goneQuery.listeners.length + " " + goneQuery.removed);
   const matching = start(el("html", [el("x-a"), el("p")]));
-  check("a page without the element does not ask the media query", Object.keys(matching.media).length === 0 && matching.calls.length === 0, Object.keys(matching.media).join(" "));
+  check("a page without the element does not ask the media query or create an IntersectionObserver", Object.keys(matching.media).length === 0 && matching.calls.length === 0 && matching.ioCount === 0, Object.keys(matching.media).join(" ") + " io=" + matching.ioCount);
   const lateMedia = start(el("html"));
-  lateMedia.media["(max-width: 1px)"] = { matches: true, listeners: [], addEventListener(type, fn) { this.listeners.push(fn); } };
+  lateMedia.media["(max-width: 1px)"] = { matches: true, listeners: [], removed: 0, addEventListener(type, fn) { this.listeners.push(fn); }, removeEventListener(type, fn) { const i = this.listeners.indexOf(fn); if (i >= 0) { this.listeners.splice(i, 1); this.removed++; } } };
   lateMedia.mo([{ addedNodes: [el("x-m")] }]);
-  check("an element that arrives while the query matches loads its file at once", lateMedia.calls.join(" ") === "/m.js", lateMedia.calls.join(" "));
+  await settled();
+  check("an element that arrives while the query matches loads its file at once and removes its listener", lateMedia.calls.join(" ") === "/m.js" && lateMedia.media["(max-width: 1px)"].listeners.length === 0, lateMedia.calls.join(" "));
 
   // 3. for="x-chart"
   const chartTag = /<script type="module" src="\/assets\/chart\.[0-9a-f]{16}\.js" integrity="sha256-[^"]+"><\/script>/;
@@ -304,6 +416,73 @@ const B = (process.argv[2] || "http://127.0.0.1:8793").replace(/\/$/, "");
   await fresh.page.evaluate(() => { document.querySelector("main").append(document.createElement("x-narrow")); });
   await fresh.page.waitForSelector('x-narrow[data-state="ready"]', { timeout: 10000 }).catch(() => {});
   check("an element added while the screen is narrow fetches it, and the browser reported nothing", narrowJs(fresh).length === 1 && fresh.errors.length === 0, narrowJs(fresh).join(" ") + fresh.errors.join(" / "));
+
+  // 6. Scoped observer counts in Chromium: static page (/generated/plain/) attaches zero MutationObservers and zero IntersectionObservers
+  const measureObservers = async (path) => {
+    const ctx = await browser.newContext();
+    await ctx.addInitScript(() => {
+      window.__obs = { moObserve: 0, ioConstruct: 0 };
+      const origObserve = MutationObserver.prototype.observe;
+      MutationObserver.prototype.observe = function (...args) {
+        window.__obs.moObserve++;
+        return origObserve.apply(this, args);
+      };
+      const OrigIO = window.IntersectionObserver;
+      window.IntersectionObserver = class extends OrigIO {
+        constructor(...args) {
+          window.__obs.ioConstruct++;
+          super(...args);
+        }
+      };
+    });
+    const page = await ctx.newPage();
+    await page.goto(B + path);
+    await page.waitForLoadState("networkidle");
+    const counts = await page.evaluate(() => window.__obs);
+    await ctx.close();
+    return counts;
+  };
+  const plainObs = await measureObservers("/generated/plain/");
+  check("/generated/plain/ (static page): zero MutationObserver.observe calls and zero IntersectionObserver instances", plainObs.moObserve === 0 && plainObs.ioConstruct === 0, JSON.stringify(plainObs));
+  const chartObs = await measureObservers("/chart");
+  check("/chart (module script, no visible islands): zero IntersectionObserver instances on load and one MutationObserver.observe call", chartObs.ioConstruct === 0 && chartObs.moObserve === 1, JSON.stringify(chartObs));
+
+  // 7. Streamed Server Island timing: an above-the-fold load="visible" island starts loading before a slow streamed fragment finishes
+  let releaseStream, streamClosed = false, seenRequestedBeforeClose = false;
+  const streamHeld = new Promise((resolve) => { releaseStream = resolve; });
+  const streamServer = http.createServer(async (req, res) => {
+    if (req.url === "/stream") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": home.csp });
+      res.write(headOf(home.html) + '</head><body><main><h1>Streamed</h1><x-seen class="seen"><p>Above the fold</p></x-seen><div data-island="slow"><p>Loading…</p></div></main>');
+      await Promise.race([streamHeld, new Promise((r) => setTimeout(r, 5000))]);
+      res.end("<p>Slow fragment finished</p></body></html>");
+      streamClosed = true;
+    } else if (req.url.startsWith("/assets/")) {
+      if (req.url.startsWith("/assets/seen.") && !streamClosed) seenRequestedBeforeClose = true;
+      const upstream = await fetch(B + req.url);
+      res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") || "application/javascript" });
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+    } else {
+      res.writeHead(404);
+      res.end();
+    }
+  });
+  await new Promise((resolve) => streamServer.listen(0, "127.0.0.1", resolve));
+  const streamPort = streamServer.address().port;
+  const streamCtx = await browser.newContext();
+  const streamPage = await streamCtx.newPage();
+  const streamErrors = [];
+  streamPage.on("console", (m) => { if (m.type() === "error") streamErrors.push(m.text()); });
+  streamPage.on("pageerror", (e) => streamErrors.push(String(e)));
+  await streamPage.goto(`http://127.0.0.1:${streamPort}/stream`, { waitUntil: "commit" });
+  const readyBeforeClose = await streamPage.waitForSelector('x-seen[data-state="ready"]', { timeout: 3000 }).then(() => !streamClosed, () => false);
+  releaseStream();
+  await streamPage.waitForLoadState("load").catch(() => {});
+  await streamCtx.close();
+  await new Promise((resolve) => streamServer.close(resolve));
+  check("streamed page: an above-the-fold load=\"visible\" island starts loading before a held-open Server Island response finishes",
+    seenRequestedBeforeClose && readyBeforeClose && streamErrors.length === 0,
+    `requestedBeforeClose=${seenRequestedBeforeClose} readyBeforeClose=${readyBeforeClose} errors=${streamErrors.join(" / ")}`);
 
   await browser.close();
   console.log(ng === 0 ? "All checks passed" : `${ng} check(s) failed`);

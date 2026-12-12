@@ -4970,9 +4970,9 @@ async fn invalid_response(
         return plain(500, "Internal Server Error");
     }
     let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
-    let cut = match hermet_syntax::check_rendered_html(&page.html, &registered, crate::head()) {
-        // As on a page from the Renderer: only the JS of the elements this page has (<script for="x-…">)
-        Ok(cut) => hermet_syntax::drop_unused_scripts(cut, crate::head(), app.generated.page_scripts),
+    let mut body = match postprocess_owned_html(page.html, &registered, crate::head(), app.generated.page_scripts, None) {
+        // As on a page from the Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
+        Ok(body) => body,
         Err(problem) => {
             console_error!("POST {path}: the page shown for input that was not accepted: {problem}");
             return plain(500, "Internal Server Error");
@@ -5016,8 +5016,8 @@ async fn invalid_response(
         }
     }))
     .await;
-    let mut body = String::with_capacity(cut.len() + 256);
-    body.push_str(&cut);
+    let extra = fragments.iter().map(String::len).sum::<usize>() + TAIL.len();
+    body.reserve(extra);
     for fragment in &fragments {
         body.push_str(fragment);
     }
@@ -5789,11 +5789,13 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
             // The canonical URL goes into <head> here, so the cached page carries it (it depends only on the path)
             // A page gets the JS of a Client Island that names its element (<script for="x-…">) only when it has
             // the element: the others are taken out of its head here, so the cached page is without them
-            let html = hermet_syntax::check_rendered_html(&html, &registered, crate::head()).map(|cut| hermet_syntax::drop_unused_scripts(cut, crate::head(), app.generated.page_scripts)).and_then(|page| match &canonical {
-                Some(url) => hermet_syntax::insert_canonical(&page, url),
-                None => Ok(page),
-            });
-            let html = match html {
+            let html = match postprocess_owned_html(
+                html,
+                &registered,
+                crate::head(),
+                app.generated.page_scripts,
+                canonical.as_deref(),
+            ) {
                 Ok(html) => html,
                 Err(problem) => {
                     console_error!("{path}: {problem}");
@@ -5813,6 +5815,31 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
             renderer_response(500, "no-store", renderer_message("Something went wrong"), "")
         }
     }
+}
+
+/// Runs [`hermet_syntax::postprocess_rendered_html`] on an owned HTML buffer, reusing its allocation
+/// via [`String::truncate`] when no edits apply (`Cow::Borrowed`) and passing `Cow::Owned` through as-is.
+fn postprocess_owned_html(
+    mut html: String,
+    registered: &[&str],
+    head: &str,
+    scripts: &[hermet_syntax::ElementScript],
+    canonical: Option<&str>,
+) -> std::result::Result<String, String> {
+    let owned_or_len = match hermet_syntax::postprocess_rendered_html(&html, registered, head, scripts, canonical)? {
+        std::borrow::Cow::Borrowed(borrowed) => {
+            debug_assert_eq!(borrowed.as_ptr(), html.as_ptr());
+            Err(borrowed.len())
+        }
+        std::borrow::Cow::Owned(owned) => Ok(owned),
+    };
+    Ok(match owned_or_len {
+        Ok(owned) => owned,
+        Err(len) => {
+            html.truncate(len);
+            html
+        }
+    })
 }
 
 fn renderer_message(message: &str) -> String {
@@ -6327,6 +6354,28 @@ mod tests {
             let _ = queue(app_rc, batch, env, ctx);
         }
         let _ = check_signatures;
+    }
+
+    #[test]
+    fn postprocess_owned_html_reuses_buffer_on_fast_path() {
+        let head = r#"<link rel="stylesheet" href="/_hermet/site.css">"#;
+        let original = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
+        let original_ptr = original.as_ptr();
+        let out = postprocess_owned_html(original, &[], head, &[], None).unwrap();
+        assert_eq!(out, format!("<!doctype html><html><head>{head}</head><body><p>Hello</p>"));
+        assert_eq!(out.as_ptr(), original_ptr, "expected Cow::Borrowed fast path to reuse original String buffer");
+
+        // When an edit applies (e.g. canonical insertion), Cow::Owned is returned as-is
+        let with_canon = format!("<!doctype html><html><head>{head}</head><body><p>Hello</p></body></html>");
+        let out = postprocess_owned_html(with_canon, &[], head, &[], Some("https://example.com/")).unwrap();
+        assert_eq!(
+            out,
+            format!("<!doctype html><html><head>{head}<link rel=\"canonical\" href=\"https://example.com/\"></head><body><p>Hello</p>")
+        );
+
+        // Validation errors are propagated
+        let missing_head = "<!doctype html><html><head></head><body><p>Hello</p></body></html>".to_string();
+        assert!(postprocess_owned_html(missing_head, &[], head, &[], None).is_err());
     }
 
 }
