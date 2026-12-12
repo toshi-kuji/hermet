@@ -2257,10 +2257,11 @@ pub(crate) fn plain(status: u16, message: &str) -> Result<Response> {
 type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 type LoadFn<V> = Box<dyn Fn(Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<V>>>>;
 /// `None`: the Island leaves its placeholder as the Renderer rendered it (only an Island that takes the query can)
-type IslandFn = Box<dyn Fn(GetDeps, Option<Session>, RouteParams, Query) -> Boxed<Result<Option<String>>>>;
+type IslandFn = std::rc::Rc<dyn Fn(GetDeps, Option<Session>, RouteParams, Query) -> Boxed<Result<Option<String>>>>;
 
 /// A Server Island. Runs in the Gate and streams after the Renderer. Wired by the template that has its placeholder
 /// (`hermet::template!(…, islands { … })`), when its page is put together (`.layout`, `.map`, `Page::at`).
+#[derive(Clone)]
 struct Island {
     name: &'static str,
     /// The names of the page's query this Island declared (`with query(…)`): it receives those and no others. Empty for
@@ -2369,7 +2370,7 @@ impl IslandRegistry {
         self.islands.push(Island {
             name,
             query_keys: query,
-            render: Box::new(move |deps, session, params, query| {
+            render: std::rc::Rc::new(move |deps, session, params, query| {
                 let fut = render(deps, session, params, query);
                 Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
             }),
@@ -2394,7 +2395,7 @@ where
     Fut: Future<Output = Result<T>> + 'static,
     T: Template,
 {
-    Box::new(move |deps, session, params, _query| {
+    std::rc::Rc::new(move |deps, session, params, _query| {
         let fut = render(deps, session, params);
         Box::pin(async move { Ok(Some(fut.await?.to_html())) })
     })
@@ -4534,6 +4535,250 @@ fn renderer_with(ctx: &Context, props: &serde_json::Value) -> Result<Fetcher> {
     Ok(Fetcher::unchecked_from_js(ctx.exports().get_with_props("Renderer", props)?))
 }
 
+/// Whether and when a page request needs to load the visitor's session from KV.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageSessionNeed {
+    /// Session is needed before calling the Renderer (`only_for`, `redirect_with`, or `per_member`).
+    BeforeRenderer,
+    /// Public GET page with Server Islands: start the Renderer fetch and session lookup concurrently.
+    ForIslands,
+    /// Public page without Server Islands, or a public HEAD request: skip session KV reads completely.
+    None,
+}
+
+fn page_session_need(page: &Page, is_head: bool) -> PageSessionNeed {
+    if page.only_for.is_some() || page.redirect.is_some() || page.body.per_member {
+        PageSessionNeed::BeforeRenderer
+    } else if !is_head && !page.body.islands.is_empty() {
+        PageSessionNeed::ForIslands
+    } else {
+        PageSessionNeed::None
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_islands(
+    islands: &[Island],
+    bindings: Bindings,
+    cookie_header: Option<String>,
+    login_url: Option<Url>,
+    session: Option<Session>,
+    params: RouteParams,
+    raw_query: Option<&str>,
+    timeout: std::time::Duration,
+    page_scripts: &'static [hermet_syntax::ElementScript<'static>],
+    t0: u64,
+) -> FuturesUnordered<Boxed<Result<Vec<u8>>>> {
+    let fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> = FuturesUnordered::new();
+    for island in islands {
+        let name = island.name;
+        let fut = (island.render)(
+            GetDeps { bindings: bindings.clone(), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
+            session.clone(),
+            params.clone(),
+            // Only the names this Island declared, from the page's query (the Renderer gets none of it)
+            Query(crate::island_query(if island.query_keys.is_empty() { "" } else { raw_query.unwrap_or("") }, island.query_keys)),
+        );
+        fragments.push(Box::pin(async move {
+            let started = now_ms().saturating_sub(t0);
+            // The time is counted from when the Gate starts processing this Island (plan 8.1). On timeout, the Island's Future is dropped
+            let html = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
+                futures_util::future::Either::Left((Ok(Some(html)), _)) => html,
+                // The Island keeps its placeholder as the Renderer rendered it: nothing is sent for it (the empty result is
+                // dropped below, before the body is put together: not a byte is added to the response)
+                futures_util::future::Either::Left((Ok(None), _)) => return Ok(Vec::new()),
+                futures_util::future::Either::Left((Err(e), _)) => {
+                    console_error!("island {name}: {e}");
+                    ISLAND_FAILED.to_string()
+                }
+                futures_util::future::Either::Right(_) => {
+                    console_warn!("island {name}: timed out after {} ms (App::island_timeout)", timeout.as_millis());
+                    ISLAND_FAILED.to_string()
+                }
+            };
+            // Measurement (V12): when this Island started and finished, relative to receiving the request (milliseconds)
+            let ended = now_ms().saturating_sub(t0);
+            // The JS of a Client Island that names its element (<script for="x-…">) goes ahead of a fragment that has
+            // the element: the page's head was written without knowing what this Island would return
+            let scripts = hermet_syntax::fragment_scripts(&html, page_scripts);
+            Ok(format!(
+                "{scripts}<hermet-patch for=\"{name}\" data-ms=\"{started}-{ended}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n"
+            )
+            .into_bytes())
+        }));
+    }
+    fragments
+}
+
+/// Fallback patches emitted before `TAIL` when an overlapped session KV read fails on a `200` page.
+fn failed_island_patches(islands: &[Island], page_scripts: &[hermet_syntax::ElementScript], elapsed: u64) -> Vec<Result<Vec<u8>>> {
+    let scripts = hermet_syntax::fragment_scripts(ISLAND_FAILED, page_scripts);
+    islands
+        .iter()
+        .map(|island| {
+            Ok(format!(
+                "{scripts}<hermet-patch for=\"{}\" data-ms=\"{elapsed}-{elapsed}\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n",
+                island.name
+            )
+            .into_bytes())
+        })
+        .collect()
+}
+
+/// How the session lookup duration is reported in the `Server-Timing` header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionTiming {
+    /// Session lookup completed (or was skipped on a page that does not need one), duration in milliseconds.
+    Measured(u64),
+    /// Session lookup is still in flight because the Renderer finished first and HTML headers are sent immediately.
+    Pending,
+}
+
+fn format_server_timing(session: SessionTiming, renderer_dur: u64, renderer_cache: Option<&str>) -> String {
+    let cache = renderer_cache.unwrap_or("-");
+    match session {
+        SessionTiming::Measured(dur) => format!("hermet-session;dur={dur}, hermet-renderer;dur={renderer_dur};desc=\"{cache}\""),
+        SessionTiming::Pending => format!("hermet-session;desc=\"pending\", hermet-renderer;dur={renderer_dur};desc=\"{cache}\""),
+    }
+}
+
+type PatchStream = Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>>>>>;
+
+/// Result of racing the Renderer fetch against an overlapped session lookup for a public GET page with Server Islands.
+struct OverlappedPage<R> {
+    session_timing: SessionTiming,
+    renderer_dur: u64,
+    renderer_res: R,
+    patches: PatchStream,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn overlap_renderer_and_session<R, RFut, StatusFn, SpawnFn, FailFn, ClockFn>(
+    renderer_fut: RFut,
+    session_fut: Boxed<Result<Option<Session>>>,
+    status_of: StatusFn,
+    spawn: SpawnFn,
+    on_session_error: FailFn,
+    now: ClockFn,
+    t0: u64,
+    t_session_start: u64,
+    t_renderer_start: u64,
+) -> Result<OverlappedPage<R>>
+where
+    RFut: Future<Output = Result<R>>,
+    StatusFn: Fn(&R) -> u16,
+    SpawnFn: FnOnce(Option<Session>) -> FuturesUnordered<Boxed<Result<Vec<u8>>>> + 'static,
+    FailFn: FnOnce(Error, u64) -> Vec<Result<Vec<u8>>> + 'static,
+    ClockFn: Fn() -> u64 + 'static,
+{
+    let renderer_fut = Box::pin(renderer_fut);
+    match futures_util::future::select(renderer_fut, session_fut).await {
+        futures_util::future::Either::Right((session_res, mut renderer_fut)) => {
+            let t_session = now();
+            let session_timing = SessionTiming::Measured(t_session.saturating_sub(t_session_start));
+            match session_res {
+                Ok(session) => {
+                    let mut fragments = spawn(session);
+                    let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
+                    let renderer_res = loop {
+                        if fragments.is_empty() {
+                            break renderer_fut.await?;
+                        }
+                        match futures_util::future::select(renderer_fut, fragments.next()).await {
+                            futures_util::future::Either::Left((res, _)) => break res?,
+                            futures_util::future::Either::Right((fragment, rest)) => {
+                                ready.extend(fragment.filter(sends_something));
+                                renderer_fut = rest;
+                            }
+                        }
+                    };
+                    let t_renderer = now();
+                    let patches: PatchStream = if status_of(&renderer_res) == 200 {
+                        Box::pin(stream::iter(ready).chain(fragments.filter(|f| std::future::ready(sends_something(f)))))
+                    } else {
+                        Box::pin(stream::empty())
+                    };
+                    Ok(OverlappedPage {
+                        session_timing,
+                        renderer_dur: t_renderer.saturating_sub(t_renderer_start),
+                        renderer_res,
+                        patches,
+                    })
+                }
+                Err(e) => {
+                    // Preserve the public page regardless of whether KV failed before or after the Renderer finished:
+                    // await the Renderer, keep its status, and emit ISLAND_FAILED patches before TAIL only for 200.
+                    let renderer_res = renderer_fut.await?;
+                    let t_renderer = now();
+                    let patches: PatchStream = if status_of(&renderer_res) == 200 {
+                        let failed = on_session_error(e, t_session.saturating_sub(t0));
+                        Box::pin(stream::iter(failed))
+                    } else {
+                        Box::pin(stream::empty())
+                    };
+                    Ok(OverlappedPage {
+                        session_timing,
+                        renderer_dur: t_renderer.saturating_sub(t_renderer_start),
+                        renderer_res,
+                        patches,
+                    })
+                }
+            }
+        }
+        futures_util::future::Either::Left((renderer_res, session_fut)) => {
+            let t_renderer = now();
+            let renderer_res = renderer_res?;
+            let patches: PatchStream = if status_of(&renderer_res) != 200 {
+                drop(session_fut);
+                Box::pin(stream::empty())
+            } else {
+                // Cached HTML flushes immediately; once the in-flight session lookup finishes, Islands run and stream patches before TAIL.
+                Box::pin(
+                    stream::once(async move {
+                        match session_fut.await {
+                            Ok(session) => {
+                                let fragments = spawn(session);
+                                futures_util::future::Either::Left(fragments.filter(|f| std::future::ready(sends_something(f))))
+                            }
+                            Err(e) => {
+                                let failed = on_session_error(e, now().saturating_sub(t0));
+                                futures_util::future::Either::Right(stream::iter(failed))
+                            }
+                        }
+                    })
+                    .flatten(),
+                )
+            };
+            Ok(OverlappedPage {
+                session_timing: SessionTiming::Pending,
+                renderer_dur: t_renderer.saturating_sub(t_renderer_start),
+                renderer_res,
+                patches,
+            })
+        }
+    }
+}
+
+fn page_response_headers(app: &App, renderer_res: &Response, session_timing: SessionTiming, renderer_dur: u64) -> Result<Headers> {
+    let headers = Headers::new();
+    headers.set("content-type", "text/html; charset=utf-8")?;
+    headers.set("cache-control", "private, no-store")?;
+    headers.set("content-security-policy", app.generated.csp)?;
+    headers.set("x-content-type-options", "nosniff")?;
+    headers.set("referrer-policy", "strict-origin-when-cross-origin")?;
+    let renderer_cache = renderer_res.headers().get("cf-cache-status")?;
+    if let Some(cache) = &renderer_cache {
+        headers.set("x-hermet-renderer-cache", cache)?;
+    }
+    // Time inside the Gate (milliseconds): reading the session, and the arrival of the Renderer response headers. Island times go on hermet-patch in the body
+    headers.set("server-timing", &format_server_timing(session_timing, renderer_dur, renderer_cache.as_deref()))?;
+    // For inspection: the Cache-Control the Renderer set for Workers Cache (the browser one is reset above)
+    if let Some(cc) = renderer_res.headers().get("cache-control")? {
+        headers.set("x-hermet-renderer-cache-control", &cc)?;
+    }
+    Ok(headers)
+}
+
 async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Response> {
     // Measurement (Server-Timing; V12): the time the request was received
     let t0 = now_ms();
@@ -4600,184 +4845,234 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Resp
     if page.prerender.is_some() {
         return plain(404, "Not Found");
     }
-    let cookie_header = req.headers().get("cookie")?;
-    let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
-    let t_session = now_ms();
+    // HEAD sends no body, so Islands are not started. The only_for, redirect_with, and Renderer status checks still run the same as for GET
+    let is_head = req.method() == Method::Head;
+    let session_need = page_session_need(page, is_head);
 
-    // Whether to serve the page is decided before calling the Renderer (plan 7.3). Those not allowed get the same answer whether or not the page exists.
-    // The current page (path and query). Used to send a guest to the login page and for an Island's deps.login_url()
-    let next = match url.query() {
-        Some(q) => format!("{path}?{q}"),
-        None => path.clone(),
-    };
-    let login_url = app.login_link(&path, &next);
-    if let Some(mistake) = only_for_mistake_response(app, &path, page.only_for.as_deref())? {
-        return Ok(mistake);
-    }
-    match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
-        Access::Allow => {}
-        Access::Login => {
-            let Some(login) = &app.login else {
-                return plain(401, "Unauthorized");
+    let (session_timing, renderer_dur, mut renderer_res, mut ready, mut fragments) = match session_need {
+        PageSessionNeed::BeforeRenderer => {
+            let cookie_header = req.headers().get("cookie")?;
+            let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+            let t_session = now_ms();
+
+            // Whether to serve the page is decided before calling the Renderer (plan 7.3). Those not allowed get the same answer whether or not the page exists.
+            // The current page (path and query). Used to send a guest to the login page and for an Island's deps.login_url()
+            let next = match url.query() {
+                Some(q) => format!("{path}?{q}"),
+                None => path.clone(),
             };
-            // The login page itself asks for a login: the redirect would lead back here, with a longer `next` each time,
-            // until the browser gives up. A manifest that cannot work answers 500 with the reason, like `only_for_mistake`
-            if crate::page_path(&path) == crate::page_path(login.as_str()) {
-                console_error!("{path}: this is the login page (App::guest_redirect) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
+            let login_url = app.login_link(&path, &next);
+            if let Some(mistake) = only_for_mistake_response(app, &path, page.only_for.as_deref())? {
+                return Ok(mistake);
+            }
+            match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
+                Access::Allow => {}
+                Access::Login => {
+                    let Some(login) = &app.login else {
+                        return plain(401, "Unauthorized");
+                    };
+                    // The login page itself asks for a login: the redirect would lead back here, with a longer `next` each time,
+                    // until the browser gives up. A manifest that cannot work answers 500 with the reason, like `only_for_mistake`
+                    if crate::page_path(&path) == crate::page_path(login.as_str()) {
+                        console_error!("{path}: this is the login page (App::guest_redirect) and it has only_for, so a guest can never reach it; 500. Take only_for off the login page");
+                        return plain(500, "Internal Server Error");
+                    }
+                    let headers = write_headers()?;
+                    headers.set("location", &login_location(login, &next))?;
+                    return Ok(Response::empty()?.with_status(302).with_headers(headers));
+                }
+                Access::Forbidden => {
+                    if let Some(s) = &session {
+                        console_warn!("{path}: {} is not allowed", s.member.name());
+                    }
+                    return plain(403, "Forbidden");
+                }
+            }
+
+            // Redirect based on user settings (plan 5.7, D30). The 302 gets no caching (a settings change takes effect on the next request)
+            if let Some(f) = page.redirect {
+                let member = session.as_ref().map(|s| s.member);
+                let first = f(session.as_ref(), &params);
+                let resolved = crate::resolve_redirect(&path, first, |to| match app.find(to) {
+                    Some((next, p)) if decide(next.only_for.as_deref(), member) == Access::Allow => {
+                        next.redirect.map_or(Go::Stay, |g| g(session.as_ref(), &p))
+                    }
+                    _ => Go::Stay,
+                });
+                match resolved {
+                    Resolved::Stay => {}
+                    Resolved::To(to) => {
+                        let headers = write_headers()?;
+                        headers.set("location", &to)?;
+                        return Ok(Response::empty()?.with_status(302).with_headers(headers));
+                    }
+                    Resolved::Loop(hops) => console_warn!("{path}: redirect_with loops: {}", hops.join(" -> ")),
+                    Resolved::Invalid(to) => console_warn!("{path}: redirect_with returned an invalid target: {to:?}"),
+                }
+            }
+
+            // One name, one Island (2026-11-26): a name registered twice on this page would run its render function twice. Templates
+            // wire their own Islands, and .layout stops a page and its layout with the same name at build time, but two documents
+            // composed one after the other (.map(first).map(second)) each add theirs, so the same name can still come twice. Checked after the access decision and redirect_with (a guest still
+            // gets the login page, a member not allowed 403), and before the Renderer is called and any Island starts: only someone who
+            // may open this page gets 500, an Island that writes (such as one that records a view) writes nothing, and the other pages
+            // are served
+            if let Some(twice) = registered_twice(&page.body.islands) {
+                console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
                 return plain(500, "Internal Server Error");
             }
-            let headers = write_headers()?;
-            headers.set("location", &login_location(login, &next))?;
-            return Ok(Response::empty()?.with_status(302).with_headers(headers));
-        }
-        Access::Forbidden => {
-            if let Some(s) = &session {
-                console_warn!("{path}: {} is not allowed", s.member.name());
-            }
-            return plain(403, "Forbidden");
-        }
-    }
-
-    // Redirect based on user settings (plan 5.7, D30). The 302 gets no caching (a settings change takes effect on the next request)
-    if let Some(f) = page.redirect {
-        let member = session.as_ref().map(|s| s.member);
-        let first = f(session.as_ref(), &params);
-        let resolved = crate::resolve_redirect(&path, first, |to| match app.find(to) {
-            Some((next, p)) if decide(next.only_for.as_deref(), member) == Access::Allow => {
-                next.redirect.map_or(Go::Stay, |g| g(session.as_ref(), &p))
-            }
-            _ => Go::Stay,
-        });
-        match resolved {
-            Resolved::Stay => {}
-            Resolved::To(to) => {
-                let headers = write_headers()?;
-                headers.set("location", &to)?;
-                return Ok(Response::empty()?.with_status(302).with_headers(headers));
-            }
-            Resolved::Loop(hops) => console_warn!("{path}: redirect_with loops: {}", hops.join(" -> ")),
-            Resolved::Invalid(to) => console_warn!("{path}: redirect_with returned an invalid target: {to:?}"),
-        }
-    }
-
-    // One name, one Island (2026-11-26): a name registered twice on this page would run its render function twice. Templates
-    // wire their own Islands, and .layout stops a page and its layout with the same name at build time, but two documents
-    // composed one after the other (.map(first).map(second)) each add theirs, so the same name can still come twice. Checked after the access decision and redirect_with (a guest still
-    // gets the login page, a member not allowed 403), and before the Renderer is called and any Island starts: only someone who
-    // may open this page gets 500, an Island that writes (such as one that records a view) writes nothing, and the other pages
-    // are served
-    if let Some(twice) = registered_twice(&page.body.islands) {
-        console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
-        return plain(500, "Internal Server Error");
-    }
-    // The Request passed to the Renderer is rebuilt. It holds only the method and path: no query, no cookies, no headers.
-    // Site code cannot touch it (plan 5.2).
-    let mut init = RequestInit::new();
-    init.with_method(Method::Get);
-    let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-    // What the page is cached under goes in ctx.props, which is part of the cache key (crate::cache::renderer_props):
-    // - the Worker's version, so that a deploy starts from an empty cache;
-    // - for a page with a Renderer per member type, the member type name too, so the cache splits per member type.
-    //   User is not passed (plan 7.3);
-    // - for a page kept across deploys, what its HTML was made of in place of the version, so a later deploy finds it
-    let Some(version) = worker_version(&env) else {
-        return version_missing(&path);
-    };
-    let member_name = match (&session, page.body.per_member) {
-        (Some(s), true) => Some(s.member.name()),
-        _ => None,
-    };
-    let kept = page.kept_key(app.generated.html_key);
-    let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, member_name, kept.as_deref()))?;
-    // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
-    // Islands start at the same time the Renderer is called (V12. Starting them after waiting for the Renderer delayed everything by the Renderer's time on a cache miss).
-    // The order sent does not change (after the Renderer). If the Renderer is not 200, the results are discarded.
-    // So an Island may start running even when the page is a 404. An Island that writes must check for itself that its target exists
-    let mut fragments: FuturesUnordered<Boxed<Result<Vec<u8>>>> = FuturesUnordered::new();
-    // HEAD sends no body, so Islands are not started. The only_for, redirect_with, and Renderer status checks have already been done the same as for GET
-    let is_head = req.method() == Method::Head;
-    for island in page.body.islands.iter().filter(|_| !is_head) {
-        let name = island.name;
-        let fut = (island.render)(
-            GetDeps { bindings: app.bindings(&env), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
-            session.clone(),
-            params.clone(),
-            // Only the names this Island declared, from the page's query (the Renderer above gets none of it)
-            Query(crate::island_query(if island.query_keys.is_empty() { "" } else { url.query().unwrap_or("") }, island.query_keys)),
-        );
-        let timeout = app.island_timeout;
-        let page_scripts = app.generated.page_scripts;
-        fragments.push(Box::pin(async move {
-            let started = now_ms() - t0;
-            // The time is counted from when the Gate starts processing this Island (plan 8.1). On timeout, the Island's Future is dropped
-            let html = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
-                futures_util::future::Either::Left((Ok(Some(html)), _)) => html,
-                // The Island keeps its placeholder as the Renderer rendered it: nothing is sent for it (the empty result is
-                // dropped below, before the body is put together: not a byte is added to the response)
-                futures_util::future::Either::Left((Ok(None), _)) => return Ok(Vec::new()),
-                futures_util::future::Either::Left((Err(e), _)) => {
-                    console_error!("island {name}: {e}");
-                    ISLAND_FAILED.to_string()
+            // The Request passed to the Renderer is rebuilt. It holds only the method and path: no query, no cookies, no headers.
+            // Site code cannot touch it (plan 5.2).
+            let mut init = RequestInit::new();
+            init.with_method(Method::Get);
+            let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+            // What the page is cached under goes in ctx.props, which is part of the cache key (crate::cache::renderer_props):
+            // - the Worker's version, so that a deploy starts from an empty cache;
+            // - for a page with a Renderer per member type, the member type name too, so the cache splits per member type.
+            //   User is not passed (plan 7.3);
+            // - for a page kept across deploys, what its HTML was made of in place of the version, so a later deploy finds it
+            let Some(version) = worker_version(&env) else {
+                return version_missing(&path);
+            };
+            let member_name = match (&session, page.body.per_member) {
+                (Some(s), true) => Some(s.member.name()),
+                _ => None,
+            };
+            let kept = page.kept_key(app.generated.html_key);
+            let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, member_name, kept.as_deref()))?;
+            // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
+            // Islands start at the same time the Renderer is called (V12. Starting them after waiting for the Renderer delayed everything by the Renderer's time on a cache miss).
+            // The order sent does not change (after the Renderer). If the Renderer is not 200, the results are discarded.
+            // So an Island may start running even when the page is a 404. An Island that writes must check for itself that its target exists
+            let mut fragments = if is_head {
+                FuturesUnordered::new()
+            } else {
+                spawn_islands(
+                    &page.body.islands,
+                    app.bindings(&env),
+                    cookie_header,
+                    login_url,
+                    session,
+                    params,
+                    url.query(),
+                    app.island_timeout,
+                    app.generated.page_scripts,
+                    t0,
+                )
+            };
+            // Keep advancing Islands while waiting for the Renderer response. Fragments that finish first are buffered
+            let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
+            let t_renderer_start = now_ms();
+            let mut renderer_fut = Box::pin(target.fetch_request(renderer_req));
+            let renderer_res = loop {
+                if fragments.is_empty() {
+                    break renderer_fut.await?;
                 }
-                futures_util::future::Either::Right(_) => {
-                    console_warn!("island {name}: timed out after {} ms (App::island_timeout)", timeout.as_millis());
-                    ISLAND_FAILED.to_string()
+                match futures_util::future::select(renderer_fut, fragments.next()).await {
+                    futures_util::future::Either::Left((res, _)) => break res?,
+                    futures_util::future::Either::Right((fragment, rest)) => {
+                        ready.extend(fragment.filter(sends_something));
+                        renderer_fut = rest;
+                    }
                 }
             };
-            // Measurement (V12): when this Island started and finished, relative to receiving the request (milliseconds)
-            let ended = now_ms() - t0;
-            // The JS of a Client Island that names its element (<script for="x-…">) goes ahead of a fragment that has
-            // the element: the page's head was written without knowing what this Island would return
-            let scripts = hermet_syntax::fragment_scripts(&html, page_scripts);
-            Ok(format!(
-                "{scripts}<hermet-patch for=\"{name}\" data-ms=\"{started}-{ended}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n"
-            )
-            .into_bytes())
-        }));
-    }
-    // Keep advancing Islands while waiting for the Renderer response. Fragments that finish first are buffered
-    let mut ready: Vec<Result<Vec<u8>>> = Vec::new();
-    let mut renderer_fut = Box::pin(target.fetch_request(renderer_req));
-    let mut renderer_res = loop {
-        if fragments.is_empty() {
-            break renderer_fut.await?;
+            let t_renderer = now_ms();
+            (SessionTiming::Measured(t_session.saturating_sub(t0)), t_renderer.saturating_sub(t_renderer_start), renderer_res, ready, fragments)
         }
-        match futures_util::future::select(renderer_fut, fragments.next()).await {
-            futures_util::future::Either::Left((res, _)) => break res?,
-            futures_util::future::Either::Right((fragment, rest)) => {
-                ready.extend(fragment.filter(sends_something));
-                renderer_fut = rest;
+        PageSessionNeed::None => {
+            if let Some(twice) = registered_twice(&page.body.islands) {
+                console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
+                return plain(500, "Internal Server Error");
             }
+            let Some(version) = worker_version(&env) else {
+                return version_missing(&path);
+            };
+            let mut init = RequestInit::new();
+            init.with_method(Method::Get);
+            let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+            let kept = page.kept_key(app.generated.html_key);
+            let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, None, kept.as_deref()))?;
+            let t_renderer_start = now_ms();
+            let renderer_res = target.fetch_request(renderer_req).await?;
+            let t_renderer = now_ms();
+            (SessionTiming::Measured(0), t_renderer.saturating_sub(t_renderer_start), renderer_res, Vec::new(), FuturesUnordered::new())
+        }
+        PageSessionNeed::ForIslands => {
+            if let Some(twice) = registered_twice(&page.body.islands) {
+                console_error!("{path}: the Server Island \"{twice}\" is registered twice on this page (two of the templates put together for it wire the same name, such as .map(first).map(second)). Rename one placeholder");
+                return plain(500, "Internal Server Error");
+            }
+            let Some(version) = worker_version(&env) else {
+                return version_missing(&path);
+            };
+            let mut init = RequestInit::new();
+            init.with_method(Method::Get);
+            let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
+            let kept = page.kept_key(app.generated.html_key);
+            let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, None, kept.as_deref()))?;
+
+            let cookie_header = req.headers().get("cookie")?;
+            let query_str = url.query().map(str::to_string);
+            let next = match query_str.as_deref() {
+                Some(q) => format!("{path}?{q}"),
+                None => path.clone(),
+            };
+            let login_url = app.login_link(&path, &next);
+            let bindings = app.bindings(&env);
+            let islands = page.body.islands.clone();
+            let islands_for_err = islands.clone();
+            let timeout = app.island_timeout;
+            let page_scripts = app.generated.page_scripts;
+
+            let sessions_cfg = app.sessions.clone();
+            let session_env = env.clone();
+            let session_cookie = cookie_header.clone();
+            let t_session_start = now_ms();
+            let session_fut: Boxed<Result<Option<Session>>> = Box::pin(async move {
+                let (_, session) = load_session(sessions_cfg.as_deref(), &session_env, session_cookie.as_deref()).await?;
+                Ok(session)
+            });
+
+            let t_renderer_start = now_ms();
+            let overlapped = overlap_renderer_and_session(
+                target.fetch_request(renderer_req),
+                session_fut,
+                Response::status_code,
+                move |session| {
+                    spawn_islands(
+                        &islands,
+                        bindings,
+                        cookie_header,
+                        login_url,
+                        session,
+                        params,
+                        query_str.as_deref(),
+                        timeout,
+                        page_scripts,
+                        t0,
+                    )
+                },
+                move |e, elapsed| {
+                    console_error!("session: {e}");
+                    failed_island_patches(&islands_for_err, page_scripts, elapsed)
+                },
+                now_ms,
+                t0,
+                t_session_start,
+                t_renderer_start,
+            )
+            .await?;
+            let mut renderer_res = overlapped.renderer_res;
+            let status = renderer_res.status_code();
+            let headers = page_response_headers(app, &renderer_res, overlapped.session_timing, overlapped.renderer_dur)?;
+            let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
+            let body = renderer_res.stream()?.chain(overlapped.patches).chain(tail);
+            return Ok(Response::from_stream(body)?.with_status(status).with_headers(headers));
         }
     };
-    let t_renderer = now_ms();
+
     let status = renderer_res.status_code();
-
-    let headers = Headers::new();
-    headers.set("content-type", "text/html; charset=utf-8")?;
-    headers.set("cache-control", "private, no-store")?;
-    headers.set("content-security-policy", app.generated.csp)?;
-    headers.set("x-content-type-options", "nosniff")?;
-    headers.set("referrer-policy", "strict-origin-when-cross-origin")?;
-    let renderer_cache = renderer_res.headers().get("cf-cache-status")?;
-    if let Some(cache) = &renderer_cache {
-        headers.set("x-hermet-renderer-cache", cache)?;
-    }
-    // Time inside the Gate (milliseconds): reading the session, and the arrival of the Renderer response headers. Island times go on hermet-patch in the body
-    headers.set(
-        "server-timing",
-        &format!(
-            "hermet-session;dur={}, hermet-renderer;dur={};desc=\"{}\"",
-            t_session - t0,
-            t_renderer - t_session,
-            renderer_cache.as_deref().unwrap_or("-")
-        ),
-    )?;
-    // For inspection: the Cache-Control the Renderer set for Workers Cache (the browser one is reset above)
-    if let Some(cc) = renderer_res.headers().get("cache-control")? {
-        headers.set("x-hermet-renderer-cache-control", &cc)?;
-    }
-
+    let headers = page_response_headers(app, &renderer_res, session_timing, renderer_dur)?;
     let tail = stream::once(async { Ok::<Vec<u8>, Error>(TAIL.as_bytes().to_vec()) });
     if status != 200 {
         ready.clear();
@@ -6354,6 +6649,282 @@ mod tests {
         // Validation errors are propagated
         let missing_head = "<!doctype html><html><head></head><body><p>Hello</p></body></html>".to_string();
         assert!(postprocess_owned_html(missing_head, &[], head, &[], None).is_err());
+    }
+
+    #[test]
+    fn page_session_need_classifies_public_island_head_and_protected_pages() {
+        const REGULAR: Member = Member::new("regular");
+
+        struct IslandFrag;
+        impl crate::Islands for IslandFrag {}
+        impl crate::Template for IslandFrag {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<p>ok</p>");
+            }
+        }
+        impl crate::EmbeddableTemplate for IslandFrag {}
+        async fn island_handler(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> crate::Result<IslandFrag> {
+            Ok(IslandFrag)
+        }
+
+        struct DocWithIsland;
+        impl crate::Template for DocWithIsland {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<!doctype html><html><head></head><body><div data-island=\"cart\"></div></body></html>");
+            }
+        }
+        impl crate::DocumentTemplate for DocWithIsland {}
+        impl crate::Islands for DocWithIsland {
+            fn wire(islands: &mut IslandRegistry) {
+                islands.add("cart", island_handler);
+            }
+        }
+        async fn island_page_load() -> crate::Result<DocWithIsland> {
+            Ok(DocWithIsland)
+        }
+        async fn per_member_load(_params: RouteParams, _member: Member) -> crate::Result<Option<LoginDoc>> {
+            Ok(Some(LoginDoc))
+        }
+        fn prefer_other(_session: Option<&Session>, _params: &RouteParams) -> Go {
+            Go::Stay
+        }
+
+        // Public page without Server Islands: never needs a session lookup (GET or HEAD)
+        let public_no_islands = Page::at("/about", login_load).until_deploy();
+        assert_eq!(page_session_need(&public_no_islands, false), PageSessionNeed::None);
+        assert_eq!(page_session_need(&public_no_islands, true), PageSessionNeed::None);
+
+        // Public page with Server Islands: overlaps session lookup on GET, skips on HEAD
+        let public_with_islands = Page::at("/products/{id}", island_page_load).until_deploy();
+        assert_eq!(page_session_need(&public_with_islands, false), PageSessionNeed::ForIslands);
+        assert_eq!(page_session_need(&public_with_islands, true), PageSessionNeed::None);
+
+        // Protected page (only_for): always needs session before Renderer (GET and HEAD)
+        let only_for_page = Page::at("/members", login_load).until_deploy().only_for([REGULAR]);
+        assert_eq!(page_session_need(&only_for_page, false), PageSessionNeed::BeforeRenderer);
+        assert_eq!(page_session_need(&only_for_page, true), PageSessionNeed::BeforeRenderer);
+
+        // Public page with redirect_with: always needs session before Renderer (GET and HEAD)
+        let redirect_page = Page::at("/products", login_load).until_deploy().redirect_with(prefer_other);
+        assert_eq!(page_session_need(&redirect_page, false), PageSessionNeed::BeforeRenderer);
+        assert_eq!(page_session_need(&redirect_page, true), PageSessionNeed::BeforeRenderer);
+
+        // per_member page: always needs session before Renderer (GET and HEAD)
+        let per_member_page = Page::at("/offers", PageBody::per_member_bundled(per_member_load)).only_for([REGULAR]).until_deploy();
+        assert_eq!(page_session_need(&per_member_page, false), PageSessionNeed::BeforeRenderer);
+        assert_eq!(page_session_need(&per_member_page, true), PageSessionNeed::BeforeRenderer);
+
+        // Defensive check: per_member alone (even if only_for were None) still requires BeforeRenderer
+        let mut per_member_only = Page::at("/offers-defensive", PageBody::per_member_bundled(per_member_load)).only_for([REGULAR]).until_deploy();
+        per_member_only.only_for = None;
+        assert_eq!(page_session_need(&per_member_only, false), PageSessionNeed::BeforeRenderer);
+        assert_eq!(page_session_need(&per_member_only, true), PageSessionNeed::BeforeRenderer);
+    }
+
+    #[test]
+    fn failed_island_patches_emit_island_failed_for_each_island() {
+        struct Frag;
+        impl crate::Islands for Frag {}
+        impl crate::Template for Frag {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<p>ok</p>");
+            }
+        }
+        impl crate::EmbeddableTemplate for Frag {}
+        async fn handler(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> crate::Result<Frag> {
+            Ok(Frag)
+        }
+
+        let mut registry = IslandRegistry { islands: Vec::new() };
+        registry.add("cart", handler);
+        registry.add("recent", handler);
+
+        let patches = failed_island_patches(&registry.islands, &[], 42);
+        assert_eq!(patches.len(), 2);
+        let first = String::from_utf8(patches[0].as_ref().unwrap().clone()).unwrap();
+        let second = String::from_utf8(patches[1].as_ref().unwrap().clone()).unwrap();
+        assert_eq!(first, format!("<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n"));
+        assert_eq!(second, format!("<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n"));
+    }
+
+    #[test]
+    fn format_server_timing_distinguishes_pending_from_skipped_and_measured() {
+        assert_eq!(
+            format_server_timing(SessionTiming::Measured(0), 12, Some("HIT")),
+            r#"hermet-session;dur=0, hermet-renderer;dur=12;desc="HIT""#
+        );
+        assert_eq!(
+            format_server_timing(SessionTiming::Measured(35), 12, Some("MISS")),
+            r#"hermet-session;dur=35, hermet-renderer;dur=12;desc="MISS""#
+        );
+        assert_eq!(
+            format_server_timing(SessionTiming::Pending, 4, Some("HIT")),
+            r#"hermet-session;desc="pending", hermet-renderer;dur=4;desc="HIT""#
+        );
+        assert_eq!(
+            format_server_timing(SessionTiming::Pending, 4, None),
+            r#"hermet-session;desc="pending", hermet-renderer;dur=4;desc="-""#
+        );
+    }
+
+    #[test]
+    fn overlap_renderer_and_session_handles_kv_failure_identically_in_both_completion_orders() {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+            task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+        };
+
+        fn noop_waker() -> Waker {
+            unsafe fn clone(_: *const ()) -> RawWaker {
+                RawWaker::new(std::ptr::null(), &VTABLE)
+            }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+        }
+
+        fn drive<F: Future>(fut: F) -> F::Output {
+            let waker = noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            let mut fut = Box::pin(fut);
+            for _ in 0..32 {
+                if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+                    return out;
+                }
+            }
+            panic!("test future did not complete within 32 polls");
+        }
+
+        struct YieldThen<T> {
+            remaining_pending: usize,
+            value: Option<T>,
+        }
+        impl<T> Unpin for YieldThen<T> {}
+        impl<T> Future for YieldThen<T> {
+            type Output = T;
+            fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<T> {
+                if self.remaining_pending > 0 {
+                    self.remaining_pending -= 1;
+                    Poll::Pending
+                } else {
+                    Poll::Ready(self.value.take().expect("YieldThen polled after Ready"))
+                }
+            }
+        }
+
+        #[derive(Clone)]
+        struct FakeResponse {
+            status: u16,
+            html: &'static str,
+        }
+
+        struct Frag;
+        impl crate::Islands for Frag {}
+        impl crate::Template for Frag {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<p>ok</p>");
+            }
+        }
+        impl crate::EmbeddableTemplate for Frag {}
+        async fn handler(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> crate::Result<Frag> {
+            Ok(Frag)
+        }
+
+        let mut registry = IslandRegistry { islands: Vec::new() };
+        registry.add("cart", handler);
+        registry.add("recent", handler);
+        let islands = registry.islands;
+
+        let run_case = |renderer_pending: usize, session_pending: usize, response: FakeResponse| -> (u16, SessionTiming, String, Vec<String>) {
+            let islands_for_err = islands.clone();
+            let logged = Rc::new(RefCell::new(Vec::<String>::new()));
+            let logged_for_err = logged.clone();
+            let tick = Rc::new(Cell::new(100u64));
+            let tick_for_clock = tick.clone();
+            let clock = move || {
+                let next = tick_for_clock.get() + 10;
+                tick_for_clock.set(next);
+                next
+            };
+
+            let renderer_fut = YieldThen {
+                remaining_pending: renderer_pending,
+                value: Some(Ok(response)),
+            };
+            let session_fut: Boxed<Result<Option<Session>>> = Box::pin(YieldThen {
+                remaining_pending: session_pending,
+                value: Some(Err(Error::RustError("kv read failed".into()))),
+            });
+
+            let overlapped = drive(overlap_renderer_and_session(
+                renderer_fut,
+                session_fut,
+                |r: &FakeResponse| r.status,
+                |_session| panic!("spawn should not be called when session lookup fails"),
+                move |e, elapsed| {
+                    logged_for_err.borrow_mut().push(e.to_string());
+                    failed_island_patches(&islands_for_err, &[], elapsed)
+                },
+                clock,
+                100,
+                100,
+                100,
+            ))
+            .expect("KV failure on ForIslands page must not abort the public page");
+
+            let status = overlapped.renderer_res.status;
+            let timing = overlapped.session_timing;
+            let mut body = overlapped.renderer_res.html.to_string();
+            let chunks: Vec<Vec<u8>> = drive(async move {
+                let mut stream = overlapped.patches;
+                let mut out = Vec::new();
+                while let Some(chunk) = stream.next().await {
+                    out.push(chunk.expect("patch stream chunk must be Ok"));
+                }
+                out
+            });
+            for chunk in chunks {
+                body.push_str(&String::from_utf8(chunk).unwrap());
+            }
+            body.push_str(TAIL);
+            let errors = logged.borrow().clone();
+            (status, timing, body, errors)
+        };
+
+        // 200 response + KV error: both completion orders keep status 200, intact HTML, and ISLAND_FAILED patches before TAIL.
+        let ok_response = FakeResponse { status: 200, html: "<!doctype html><html><body>public" };
+        let (early_status, early_timing, early_body, early_errors) = run_case(1, 0, ok_response.clone());
+        let (late_status, late_timing, late_body, late_errors) = run_case(0, 1, ok_response);
+
+        assert_eq!(early_status, 200);
+        assert_eq!(late_status, 200);
+        assert!(matches!(early_timing, SessionTiming::Measured(10)));
+        assert_eq!(late_timing, SessionTiming::Pending);
+        assert_eq!(early_errors, vec!["kv read failed"]);
+        assert_eq!(late_errors, vec!["kv read failed"]);
+
+        let expected_cart = format!("<hermet-patch for=\"cart\" data-ms=\"10-10\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
+        let expected_recent = format!("<hermet-patch for=\"recent\" data-ms=\"10-10\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(early_body, format!("<!doctype html><html><body>public{expected_cart}{expected_recent}{TAIL}"));
+
+        let expected_cart_late = format!("<hermet-patch for=\"cart\" data-ms=\"20-20\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
+        let expected_recent_late = format!("<hermet-patch for=\"recent\" data-ms=\"20-20\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(late_body, format!("<!doctype html><html><body>public{expected_cart_late}{expected_recent_late}{TAIL}"));
+
+        // Non-200 response + KV error: both completion orders preserve the Renderer's status and emit no failure patches before TAIL.
+        let not_found = FakeResponse { status: 404, html: "<!doctype html><html><body>not found" };
+        let (early_404_status, early_404_timing, early_404_body, early_404_errors) = run_case(1, 0, not_found.clone());
+        let (late_404_status, late_404_timing, late_404_body, late_404_errors) = run_case(0, 1, not_found);
+
+        assert_eq!(early_404_status, 404);
+        assert_eq!(late_404_status, 404);
+        assert!(matches!(early_404_timing, SessionTiming::Measured(10)));
+        assert_eq!(late_404_timing, SessionTiming::Pending);
+        assert!(early_404_errors.is_empty());
+        assert!(late_404_errors.is_empty());
+        assert_eq!(early_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
+        assert_eq!(late_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
     }
 
 }
