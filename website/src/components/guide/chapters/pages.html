@@ -3,12 +3,12 @@
 <li>Create an HTML template and a Rust type with the fields that you pass to it.</li>
 <li>Write a function that prepares the values to show. This guide calls this function <strong>Load</strong>.</li>
 <li>Include the new page's Rust file from <code>src/pages/mod.rs</code>, and register the URL and the page in <code>src/manifest.rs</code>. This pairing of a URL and what handles it is called a <strong>route</strong>.</li>
-</ol><p>A page whose HTML takes no value, such as an about page, needs only the first step, without the type: see <a href="#html-page">A page made of an HTML file alone</a>.</p><h2>Where files go</h2><p>The folder that you put a file in gives the file its role. File names are plain, such as <code>product.rs</code> and <code>product.html</code> (names in lowercase letters and <code>_</code> are recommended).</p><div class="doc-table"><table>
+</ol><p>A page whose HTML takes no value, such as an about page, needs only the first step, without the type: see <a href="#html-page">A page made of an HTML file alone</a>.</p><h2>Where files go</h2><p>The folder that you put a file in gives the file its role. File names are plain, such as <code>product.rs</code> and <code>product.html</code> (names in lowercase letters and <code>_</code> are recommended).</p><div class="doc-table" role="region" tabindex="0" aria-label="Page and component folders"><table>
 <thead>
 <tr>
-<th>Folder</th>
-<th>What goes there</th>
-<th><code>&lt;script&gt;</code></th>
+<th scope="col">Folder</th>
+<th scope="col">What goes there</th>
+<th scope="col"><code>&lt;script&gt;</code></th>
 </tr>
 </thead>
 <tbody>
@@ -56,11 +56,11 @@ pub async fn load(shared: Shared, params: RouteParams) -&gt; Result&lt;Option&lt
 <li>Looking directly inside <code>pages/</code> then shows the pages of the site, and nothing else.</li>
 <li>A file under <code>src/pages/</code> cannot have a <code>&lt;script&gt;</code>. A part that needs one is a Client Island, and goes in <code>src/components/</code>.</li>
 <li>When a second page needs the part, move it to <code>src/components/</code>: that is the next chapter, <a href="/guide/components">Writing a component</a>.</li>
-</ul><p>The other kinds of parts come in their own chapters: a part that several pages use (<a href="/guide/components">Writing a component</a>), a part per user (<a href="/guide/server">Showing per-user content</a>), and a part that runs in the browser (<a href="/guide/client">Components that run in the browser</a>). <a href="/guide/parts">The kinds of parts, side by side</a> puts them in one table.</p><h2>Three layers</h2><div class="doc-table"><table>
+</ul><p>The other kinds of parts come in their own chapters: a part that several pages use (<a href="/guide/components">Writing a component</a>), a part per user (<a href="/guide/server">Showing per-user content</a>), and a part that runs in the browser (<a href="/guide/client">Components that run in the browser</a>). <a href="/guide/parts">The kinds of parts, side by side</a> puts them in one table.</p><h2>Three layers</h2><div class="doc-table" role="region" tabindex="0" aria-label="Three layers of a page"><table>
 <thead>
 <tr>
-<th>Where</th>
-<th>What you write</th>
+<th scope="col">Where</th>
+<th scope="col">What you write</th>
 </tr>
 </thead>
 <tbody>
@@ -97,11 +97,11 @@ pub async fn load(shared: Shared, params: RouteParams) -&gt; Result&lt;Option&lt
 <li><strong>A whole document</strong>: you can pass the <code>load</code> function to <code>Page::at</code> as it is (for example, <code>.page(Page::at("/about", about::load).until_deploy())</code>). If the page has a Server Island, write it in the template's <code>islands { … }</code>, and it comes along (the shape of the product page above). <code>load</code> can take only <code>Shared</code>, <code>RouteParams</code> and <code>Member</code>, in this order, and each one is optional. It returns <code>Result&lt;View&gt;</code> or <code>Result&lt;Option&lt;View&gt;&gt;</code>, where <code>None</code> is a 404.</li>
 <li><strong>A fragment with only the main content</strong>: put it in the shared layout on the page side with <code>.layout(layout)</code> (the shape of both pages of your first site; the samples' <code>framed(…)</code>). The Islands of both the page and the layout are wired. If you pass the fragment to <code>Page::at</code> as it is, compilation stops.</li>
 <li><strong>Load returns a plain struct (data that is not a template)</strong>: in <code>PageBody::new(load).map(f)</code>, <code>f</code> turns it into a whole-document template. The Islands that are wired are those of the document template that <code>f</code> returns.</li>
-</ul></div><h2>Choosing the cache</h2><p>For a page whose HTML is made when it is requested, state on the route how long an old response may be reused. For a page that uses static generation, write <code>.prerender()</code> instead (or <code>.prerender_each(paths)</code> for a path with a <code>&#123;…}</code>: see <a href="/guide/static">Static files and static generation</a>).</p><div class="doc-table"><table>
+</ul></div><h2>Choosing the cache</h2><p>For a page whose HTML is made when it is requested, state on the route how long an old response may be reused. For a page that uses static generation, write <code>.prerender()</code> instead (or <code>.prerender_each(paths)</code> for a path with a <code>&#123;…}</code>: see <a href="/guide/static">Static files and static generation</a>).</p><div class="doc-table" role="region" tabindex="0" aria-label="Cache settings"><table>
 <thead>
 <tr>
-<th>Setting</th>
-<th>When to use it</th>
+<th scope="col">Setting</th>
+<th scope="col">When to use it</th>
 </tr>
 </thead>
 <tbody>
@@ -140,11 +140,11 @@ pub async fn load(shared: Shared, params: RouteParams) -&gt; Result&lt;Option&lt
 <li><strong>The page's seconds are the same</strong> (<code>Cache::Ttl</code> and <code>not_found_ttl</code>). After a deploy that changes one hour to five minutes, the HTML that was cached under the hour is not used.</li>
 <li><strong>The page's Server Islands have the same names.</strong> The cached HTML has the placeholders of the Islands, and the build that answers fills them. So the HTML is used only by a build that has placeholders of the same names, in the page and in its layout. After a deploy that changes the names (you add, remove or rename an Island, or you put the page in a layout whose Islands have other names), the page is made again. You do not raise the version for this. Hermet compares the names only. If you move the page to another layout that the site already had, and the Islands have the same names, the cached HTML is still used, and visitors see the older layout until the seconds pass. Raise the version for this change: see the table below.</li>
 <li><strong>The seconds have not passed, and nothing purged the page.</strong> <code>Purge</code> removes the cached HTML, whichever deploy made it.</li>
-</ul><div class="doc-table"><table>
+</ul><div class="doc-table" role="region" tabindex="0" aria-label="Page version changes across deploys"><table>
 <thead>
 <tr>
-<th>The deploy changes</th>
-<th>The page's version</th>
+<th scope="col">The deploy changes</th>
+<th scope="col">The page's version</th>
 </tr>
 </thead>
 <tbody>

@@ -82,8 +82,8 @@ In a chapter's file:
 - a placeholder shown as text is written with a character reference, `&#123;name}`: left as `{name}`, the template
   reads it as a field;
 - a note is `<div class="doc-note">` (`data-kind="warn"` or `data-kind="example"` for the two special kinds), a table
-  is inside `<div class="doc-table">` with `data-label` on the cells after the first (a narrow screen shows each row
-  as a card), numbered steps are `<ol class="doc-steps">`.
+  is inside `<div class="doc-table" role="region" tabindex="0" aria-label="…">` with `<th scope="col">` on column
+  headers (native table markup scrolls horizontally on narrow screens), numbered steps are `<ol class="doc-steps">`.
 
 The guide names the version of Hermet it is written for; the top of `.github/workflows/release.yml` lists the places.
 

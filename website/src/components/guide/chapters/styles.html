@@ -1,10 +1,10 @@
 <!-- Getting started: Styles (CSS) (/guide/styles). The chapter title is the page's <h1>; headings here start at <h2>. -->
-<p><strong>The CSS that you write in a component or a page is scoped to that file.</strong> You write a <code>&lt;style&gt;</code> in the HTML file, with plain class names, and the build makes those classes apply to that file only. What is scoped is the class names: it is not the isolation of Shadow DOM. You do not write anything to ask for it, and there is no naming convention to follow. CSS for the whole site goes in one file, <code>src/global.css</code>.</p><p>This chapter covers where CSS goes, what &quot;scoped&quot; means here, which rule wins, how to style a state, and what the build stops.</p><h2 id="where">Where CSS goes</h2><div class="doc-table"><table>
+<p><strong>The CSS that you write in a component or a page is scoped to that file.</strong> You write a <code>&lt;style&gt;</code> in the HTML file, with plain class names, and the build makes those classes apply to that file only. What is scoped is the class names: it is not the isolation of Shadow DOM. You do not write anything to ask for it, and there is no naming convention to follow. CSS for the whole site goes in one file, <code>src/global.css</code>.</p><p>This chapter covers where CSS goes, what &quot;scoped&quot; means here, which rule wins, how to style a state, and what the build stops.</p><h2 id="where">Where CSS goes</h2><div class="doc-table" role="region" tabindex="0" aria-label="Where CSS goes"><table>
 <thead>
 <tr>
-<th>CSS</th>
-<th>Where</th>
-<th>Class names</th>
+<th scope="col">CSS</th>
+<th scope="col">Where</th>
+<th scope="col">Class names</th>
 </tr>
 </thead>
 <tbody>
@@ -53,11 +53,11 @@
 <li><strong>The first part of each selector has a local class.</strong> The first part is what comes before the first space or <code>&gt;</code>. <code>.note b { … }</code>, <code>p.note { … }</code> and <code>.note[data-kind=&quot;warn&quot;] { … }</code> are accepted. <code>b { … }</code>, <code>p .note { … }</code> and <code>[data-kind=&quot;warn&quot;] { … }</code> on its own are not: each could match elements of other files. Element rules go in <code>global.css</code>.</li>
 <li><strong>The element after <code>+</code> or <code>~</code> has a local class too.</strong> An element inside <code>.note</code> is in this file, or in a component this file holds. The element beside <code>.note</code> can belong to the template around the component. So <code>.row + .row { … }</code> is accepted, and <code>.note + p { … }</code> is not.</li>
 <li><strong>A rule can reach inside a component that is rendered inside.</strong> <code>.card p { … }</code> in <code>card.html</code> also applies to a <code>&lt;p&gt;</code> of another component that the card holds. To style only the card's own elements, give them a class (<code>.card-text</code>), or select a child with <code>&gt;</code>.</li>
-</ul><h2 id="order">Which rule wins</h2><p>The stylesheet has four layers, in this order: <code>global</code>, <code>layout</code>, <code>components</code>, <code>pages</code>. When normal declarations (without <code>!important</code>) set the same property on the same element, the one in the later layer wins, whatever the selectors are.</p><div class="doc-table"><table>
+</ul><h2 id="order">Which rule wins</h2><p>The stylesheet has four layers, in this order: <code>global</code>, <code>layout</code>, <code>components</code>, <code>pages</code>. When normal declarations (without <code>!important</code>) set the same property on the same element, the one in the later layer wins, whatever the selectors are.</p><div class="doc-table" role="region" tabindex="0" aria-label="CSS cascade layers"><table>
 <thead>
 <tr>
-<th>Layer</th>
-<th>Files</th>
+<th scope="col">Layer</th>
+<th scope="col">Files</th>
 </tr>
 </thead>
 <tbody>
@@ -127,11 +127,11 @@
 <li>A local class cannot have the name of a class in <code>global.css</code>. Rename one of them, or take the rule out of the file if you meant the class of <code>global.css</code>.</li>
 <li>Quote the <code>class</code> attribute (<code>class=&quot;note&quot;</code>). The build does not rename an unquoted one, so it stops.</li>
 <li><code>global.css</code> is not checked this way: it can have any selector and any other at-rule (<code>@font-face</code>, <code>@property</code>). <code>@import</code>, <code>@charset</code> and <code>@namespace</code> are allowed nowhere. A <code>url(…)</code> in <code>global.css</code> is a file in <code>static/</code> too: a font inside <code>@font-face</code>, an image anywhere else.</li>
-</ul><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> finds all of these without compiling the site. The messages below are for a file <code>src/pages/home.html</code>.</p><div class="doc-table"><table>
+</ul><h2 id="mistakes">Mistakes the build stops</h2><p><code>hermet check</code> finds all of these without compiling the site. The messages below are for a file <code>src/pages/home.html</code>.</p><div class="doc-table" role="region" tabindex="0" aria-label="CSS build errors"><table>
 <thead>
 <tr>
-<th>Mistake</th>
-<th>Message</th>
+<th scope="col">Mistake</th>
+<th scope="col">Message</th>
 </tr>
 </thead>
 <tbody>
