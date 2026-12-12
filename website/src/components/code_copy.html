@@ -1,35 +1,67 @@
 <script type="module">
-// <x-code> (written around each code sample of the guide): adds a "Copy" button that copies the sample's text. Without
-// JS the sample is shown as it is, with no button. Where the clipboard cannot be written, the text is selected instead.
+// <x-code> (written around each code sample of the guide): adds a "Copy" button that copies the sample's text and
+// makes horizontally overflowing samples focusable by keyboard. Without JS the sample is shown as it is, with no
+// button. Where the clipboard cannot be written, the text is selected instead.
 customElements.define("x-code", class extends HTMLElement {
+  #observer = null;
+
   connectedCallback() {
-    if (this.dataset.ready) return;
-    this.dataset.ready = "1";
     const pre = this.querySelector("pre");
     if (!pre) return;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Copy";
-    // The word stays 1.5 seconds from the last click: a click before that takes the earlier timer away, which
-    // would otherwise put "Copy" back early (a second click after 1 second showed "Copied" for half a second)
-    let timer;
-    const say = (text) => {
-      button.textContent = text;
-      clearTimeout(timer);
-      timer = setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    if (!this.dataset.ready) {
+      this.dataset.ready = "1";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Copy";
+      // The word stays 1.5 seconds from the last click: a click before that takes the earlier timer away, which
+      // would otherwise put "Copy" back early (a second click after 1 second showed "Copied" for half a second)
+      let timer;
+      const say = (text) => {
+        button.textContent = text;
+        clearTimeout(timer);
+        timer = setTimeout(() => { button.textContent = "Copy"; }, 1500);
+      };
+      const select = () => {
+        const range = document.createRange();
+        range.selectNodeContents(pre);
+        const selection = getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        say("Selected");
+      };
+      button.addEventListener("click", () => {
+        try { navigator.clipboard.writeText(pre.textContent).then(() => say("Copied"), select); } catch { select(); }
+      });
+      this.append(button);
+    }
+    const file = this.querySelector(".doc-file")?.textContent?.trim();
+    const lang = pre.dataset.lang?.trim();
+    const label = file ? `${file} code sample` : lang ? `${lang} code sample` : "Code sample";
+    const sync = () => {
+      if (pre.scrollWidth > pre.clientWidth) {
+        pre.setAttribute("tabindex", "0");
+        pre.setAttribute("role", "group");
+        pre.setAttribute("aria-label", label);
+        pre.setAttribute("data-scrollable", "");
+      } else {
+        pre.removeAttribute("tabindex");
+        pre.removeAttribute("role");
+        pre.removeAttribute("aria-label");
+        pre.removeAttribute("data-scrollable");
+      }
     };
-    const select = () => {
-      const range = document.createRange();
-      range.selectNodeContents(pre);
-      const selection = getSelection();
-      selection.removeAllRanges();
-      selection.addRange(range);
-      say("Selected");
-    };
-    button.addEventListener("click", () => {
-      try { navigator.clipboard.writeText(pre.textContent).then(() => say("Copied"), select); } catch { select(); }
-    });
-    this.append(button);
+    sync();
+    if (typeof ResizeObserver !== "undefined") {
+      this.#observer?.disconnect();
+      this.#observer = new ResizeObserver(sync);
+      this.#observer.observe(pre);
+    }
+    document.fonts?.ready?.then(() => { if (this.isConnected) sync(); });
+  }
+
+  disconnectedCallback() {
+    this.#observer?.disconnect();
+    this.#observer = null;
   }
 });
 </script>
