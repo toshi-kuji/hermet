@@ -2244,7 +2244,8 @@ pub fn collect_site_css(root: &Path) -> Result<SiteCss, String> {
             // Previously only the remainder after splitting was checked by site_css, so an unclosed ( inside @font-face passed only when external)
             hermet_syntax::css::check_global(&g).map_err(|e| format!("global.css: {e}"))?;
             let (fonts, rest) = hermet_syntax::css::split_font_faces(&g);
-            (Some(normalize_newlines(&fonts)).filter(|f| !f.trim().is_empty()), Some(rest))
+            let fonts = hermet_syntax::css::minify(&normalize_newlines(&fonts));
+            (Some(fonts).filter(|f| !f.is_empty()), Some(rest))
         }
         g => (None, g),
     };
@@ -3462,6 +3463,28 @@ binding = "HERMET_WORKER_VERSION"
         fs::remove_file(root.join("src/components/menu.html")).unwrap();
         let (none, files, _) = parts(Site::Worker);
         assert!(none.contains("head: \"\"") && none.contains("style-src 'none'") && files.is_empty(), "{none}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn separated_font_css_is_minified() {
+        let root = std::env::temp_dir().join(format!("hermet-font-minify-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join("static/fonts")).unwrap();
+        fs::write(root.join("static/fonts/a.woff2"), b"woff2").unwrap();
+        fs::write(root.join("Cargo.toml"), "[package]\nname = \"x\"\n[package.metadata.hermet]\nfont_css = \"external\"\n").unwrap();
+        fs::write(
+            root.join("src/global.css"),
+            "/* font comment */\n@font-face {\n  font-family: \"A\";\n  src: url(\"fonts/a.woff2\") format(\"woff2\");\n}\nbody {\n  margin: 0;\n}\n",
+        )
+        .unwrap();
+        let site = collect_site_css(&root).unwrap();
+        let font_css = site.font_css.expect("separated font CSS");
+        assert!(!font_css.contains("/*"), "{font_css}");
+        assert!(!font_css.contains('\n'), "{font_css}");
+        assert!(font_css.starts_with("@font-face{font-family:\"A\";src:url(\"/static/fonts/a."), "{font_css}");
+        assert!(font_css.ends_with("format(\"woff2\")}"), "{font_css}");
         let _ = fs::remove_dir_all(&root);
     }
 

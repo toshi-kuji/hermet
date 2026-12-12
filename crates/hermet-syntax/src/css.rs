@@ -127,7 +127,10 @@ pub fn site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<Stri
     }
     let mut out = String::from("@layer global, layout, components, pages;\n");
     if let Some(g) = global {
-        out.push_str(&format!("@layer global {{\n{g}\n}}\n"));
+        let g = minify(g);
+        if !g.is_empty() {
+            out.push_str(&format!("@layer global {{\n{g}\n}}\n"));
+        }
     }
     for layer in ["layout", "components", "pages"] {
         let mut list: Vec<&(String, Scoped)> = files.iter().filter(|(rel, s)| layer_of(rel) == layer && !s.css.is_empty()).collect();
@@ -135,13 +138,171 @@ pub fn site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<Stri
         if list.is_empty() {
             continue;
         }
-        out.push_str(&format!("@layer {layer} {{\n"));
-        for (rel, s) in list {
-            out.push_str(&format!("/* {rel} */\n{}\n", s.css.trim()));
+        let body: String = list.iter().map(|(_, s)| minify(&s.css)).filter(|s| !s.is_empty()).collect();
+        if body.is_empty() {
+            continue;
         }
-        out.push_str("}\n");
+        out.push_str(&format!("@layer {layer} {{\n{body}\n}}\n"));
     }
     Ok(out)
+}
+
+/// Minifies CSS without external dependencies: strips `/* ... */` comments (preserving token boundaries),
+/// collapses ASCII whitespace runs, trims redundant whitespace around `{`, `}`, `;`, `,`, `>`, and after `:`,
+/// and removes redundant `;` immediately before `}`.
+///
+/// Semantics preserved:
+/// - Quoted string literals (`"..."`, `'...'`) and backslash escape sequences are kept verbatim.
+/// - Whitespace before `:` is preserved so descendant combinators before pseudo-classes (`.a :focus-visible`) remain intact.
+/// - Whitespace around `+`, `-`, `*`, `/`, `(`, `)`, `~` is preserved so `calc()`/`min()`/`max()`/`clamp()`, media queries (`and (`),
+///   and sibling combinators stay valid.
+/// - Custom property values keep internal spaces and whitespace-only values (`--x: ;`).
+pub fn minify(css: &str) -> String {
+    let b = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut i = 0;
+    let mut pending_space = false;
+    let mut last_escaped = false;
+
+    let is_trim_both = |c: u8| matches!(c, b'{' | b'}' | b';' | b',' | b'>');
+    let is_prev_token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '%' | ')' | ']' | '"' | '\'') || !c.is_ascii();
+    let is_next_token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '(' | '"' | '\'') || !c.is_ascii();
+    let after_custom_prop_colon = |s: &str| -> bool {
+        let Some(before_colon) = s.strip_suffix(':') else { return false };
+        let delim = before_colon
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_') || !c.is_ascii()));
+        let ident_start = delim.map_or(0, |(pos, ch)| pos + ch.len_utf8());
+        let ident = &before_colon[ident_start..];
+        if !ident.starts_with("--") {
+            return false;
+        }
+        match delim {
+            None => true,
+            Some((_, ch)) => matches!(ch, '{' | ';'),
+        }
+    };
+
+    while i < b.len() {
+        // Comments: strip, preserving a space only if adjacent tokens would merge
+        if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            i = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+            if !pending_space {
+                let next_ch = css[i..].chars().next();
+                if out.chars().last().is_some_and(is_prev_token) && next_ch.is_some_and(is_next_token) {
+                    pending_space = true;
+                }
+            }
+            continue;
+        }
+
+        // ASCII whitespace: record a pending single space
+        if b[i].is_ascii_whitespace() {
+            while i < b.len() && b[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+
+        // Quoted strings: copy verbatim including backslash escapes
+        if matches!(b[i], b'"' | b'\'') {
+            if pending_space {
+                let last = out.as_bytes().last().copied();
+                if last.is_some_and(|c| !is_trim_both(c) && c != b':') || last_escaped {
+                    out.push(' ');
+                }
+                pending_space = false;
+            }
+            let quote = b[i];
+            out.push(quote as char);
+            i += 1;
+            while i < b.len() {
+                if b[i] == b'\\' {
+                    out.push('\\');
+                    i += 1;
+                    if i < b.len() {
+                        let ch = css[i..].chars().next().unwrap();
+                        out.push(ch);
+                        i += ch.len_utf8();
+                    }
+                    continue;
+                }
+                if b[i] == quote {
+                    out.push(quote as char);
+                    i += 1;
+                    break;
+                }
+                let ch = css[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            last_escaped = false;
+            continue;
+        }
+
+        // Backslash escape outside string: copy escape sequence verbatim
+        if b[i] == b'\\' {
+            if pending_space {
+                let last = out.as_bytes().last().copied();
+                if last.is_some_and(|c| !is_trim_both(c) && c != b':') || last_escaped {
+                    out.push(' ');
+                }
+                pending_space = false;
+            }
+            out.push('\\');
+            i += 1;
+            if i < b.len() {
+                let ch = css[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            last_escaped = true;
+            continue;
+        }
+
+        let cur = b[i];
+
+        // Remove redundant trailing ';' immediately before '}'
+        if cur == b'}' {
+            while !last_escaped && out.ends_with(';') {
+                out.pop();
+            }
+            if pending_space && !last_escaped && after_custom_prop_colon(&out) {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push('}');
+            last_escaped = false;
+            i += 1;
+            continue;
+        }
+
+        if pending_space {
+            let keep_space = if cur == b';' && !last_escaped && after_custom_prop_colon(&out) {
+                true
+            } else if is_trim_both(cur) {
+                false
+            } else {
+                let last = out.as_bytes().last().copied();
+                last_escaped || last.is_some_and(|c| !is_trim_both(c) && c != b':')
+            };
+            if keep_space {
+                out.push(' ');
+            }
+            pending_space = false;
+        }
+
+        let ch = css[i..].chars().next().unwrap();
+        out.push(ch);
+        last_escaped = false;
+        i += ch.len_utf8();
+    }
+
+    out
 }
 
 /// Minimal checks on `global.css` (2026-11-18, added after review feedback). `global.css` is wrapped in `@layer global { … }`
@@ -1896,5 +2057,73 @@ mod tests {
             assert!(ok.css.contains(&want), "{want}: {}", ok.css);
         }
         assert!(scope_file("components/Menu.html", "<style>.a ~ p{a:b}</style><p class=\"a\">").is_err());
+    }
+
+    #[test]
+    fn minify_strips_comments_and_preserves_css_semantics() {
+        // Comments stripped without merging adjacent identifiers
+        assert_eq!(minify("/* header */\nbody { /* inner */ margin: 0; }"), "body{margin:0}");
+        assert_eq!(minify("p { padding: 10px/*c*/20px; }"), "p{padding:10px 20px}");
+        assert_eq!(minify("p { border: 1px solid/*c*/#fff; }"), "p{border:1px solid#fff}");
+        assert_eq!(minify(".card/**/#featured { color: red; }"), ".card#featured{color:red}");
+        assert_eq!(minify(".card /**/ #featured { color: red; }"), ".card #featured{color:red}");
+        assert_eq!(minify(".card/**/ #featured { color: red; }"), ".card #featured{color:red}");
+        assert_eq!(minify(".card /**/#featured { color: red; }"), ".card #featured{color:red}");
+        assert_eq!(minify(":is(.a)/**/#featured { color: red; }"), ":is(.a)#featured{color:red}");
+        assert_eq!(minify(".card/**/:hover { color: red; }"), ".card:hover{color:red}");
+        assert_eq!(minify("a/*c*/.b { color: red; }"), "a.b{color:red}");
+        assert_eq!(minify("@media screen and/*c*/(min-width: 720px) { body { margin: 0; } }"), "@media screen and (min-width:720px){body{margin:0}}");
+
+        // Quoted strings and escape sequences stay intact
+        assert_eq!(
+            minify(r#"a::before { content: "a  /* not a comment */  ; } \" "; font-family: 'IBM Plex Mono', monospace; }"#),
+            r#"a::before{content:"a  /* not a comment */  ; } \" ";font-family:'IBM Plex Mono',monospace}"#
+        );
+        assert_eq!(minify(r".w-\[1px\] { width: 1px; }"), r".w-\[1px\]{width:1px}");
+
+        // Whitespace collapsing, trimming around { } : ; , >, and trailing ; removal
+        assert_eq!(minify("h1,  h2 > span {\n  color:  red;\n  margin:  0;;\n}"), "h1,h2>span{color:red;margin:0}");
+        // Descendant combinator before pseudo-class is preserved
+        assert_eq!(minify(".hm-on-accent :focus-visible { outline-color: var(--on-accent); }"), ".hm-on-accent :focus-visible{outline-color:var(--on-accent)}");
+
+        // calc(), min(), max(), clamp() operator spacing preserved
+        assert_eq!(
+            minify(".x { width: calc(100% + 4px - 2rem); padding: max(var(--gutter), env(safe-area-inset-left, 0px)); font-size: clamp(32px, 4.6vw, 56px); height: min(100vh - 20px, 500px); }"),
+            ".x{width:calc(100% + 4px - 2rem);padding:max(var(--gutter),env(safe-area-inset-left,0px));font-size:clamp(32px,4.6vw,56px);height:min(100vh - 20px,500px)}"
+        );
+
+        // Media query conditions keep required spacing
+        assert_eq!(
+            minify("@media (prefers-color-scheme: light) and (min-width: 720px) {\n  :root:not([data-theme=\"dark\"]) { color-scheme: light; }\n}"),
+            "@media (prefers-color-scheme:light) and (min-width:720px){:root:not([data-theme=\"dark\"]){color-scheme:light}}"
+        );
+
+        // Custom property values (multi-token, whitespace-only toggle, and non-ASCII names) preserved
+        assert_eq!(
+            minify(":root { --empty: ; --last:  ; --shadow: 0 2px 8px rgba(0, 0, 0, 0.2); }"),
+            ":root{--empty: ;--last: ;--shadow:0 2px 8px rgba(0,0,0,0.2)}"
+        );
+        assert_eq!(minify(":root { --only:  }"), ":root{--only: }");
+        assert_eq!(minify(":root { --色: ; }"), ":root{--色: }");
+        assert_eq!(minify(":root { --色:  }"), ":root{--色: }");
+        assert_eq!(minify(":root { --a: 1; --色-bg: ; --accent: blue; }"), ":root{--a:1;--色-bg: ;--accent:blue}");
+    }
+
+    #[test]
+    fn site_css_minifies_and_omits_file_comments() {
+        let f = |rel: &str, src: &str| (rel.to_string(), scope_file(rel, src).unwrap());
+        let files = vec![
+            f("components/Layout.html", "<style>/* layout comment */\n.frame { max-width: calc(100% - 2rem); }\n</style><div class=\"frame\">"),
+            f("pages/Home.html", "<style>.hero > h1 {\n  color: var(--accent);\n}\n</style><div class=\"hero\"><h1>Hi</h1></div>"),
+        ];
+        let global = "/* global comment */\n@font-face {\n  font-family: \"Geist\";\n  src: url(\"/static/fonts/geist.0123456789abcdef.woff2\") format(\"woff2\");\n}\n.hm-on-accent :focus-visible {\n  outline-color: var(--on-accent);\n}\n";
+        let css = site_css(&files, Some(global)).unwrap();
+        assert!(!css.contains("/*"), "no comments remain: {css}");
+        assert!(!css.contains("components/Layout.html"), "no file header comments remain: {css}");
+        assert!(css.starts_with("@layer global, layout, components, pages;"), "{css}");
+        assert!(css.contains("url(\"/static/fonts/geist.0123456789abcdef.woff2\") format(\"woff2\")"), "{css}");
+        assert!(css.contains(".hm-on-accent :focus-visible{outline-color:var(--on-accent)}"), "{css}");
+        assert!(css.contains("max-width:calc(100% - 2rem)"), "{css}");
+        assert!(css.contains(">h1{color:var(--accent)}"), "{css}");
     }
 }
