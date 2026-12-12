@@ -178,6 +178,9 @@ pub struct Bindings {
     webhook_secrets: std::rc::Rc<Vec<&'static str>>,
     /// Names of the secrets of login flows (`EmailLogin::secret`). Only Hermet reads them, in the flow's two forms
     login_secrets: std::rc::Rc<Vec<&'static str>>,
+    /// The WebSocket routes of the manifest these were made from (`App::websockets`): a handler names a room of one
+    /// of these, and of no route that another manifest registered
+    websockets: u64,
 }
 
 impl Bindings {
@@ -895,7 +898,7 @@ impl Deps {
     ///
     /// Sending is a side effect, so it is here and on `WebhookDeps`, `QueueDeps` and `CronDeps`, and not on `GetDeps`.
     pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
-        crate::websocket::room_call(&self.bindings.env, route, room)
+        crate::websocket::room_call(&self.bindings.env, self.bindings.websockets, route, room)
     }
 
     /// Starts and ends sessions and changes settings (plan 7.3, D9, D28).
@@ -1263,7 +1266,7 @@ impl CronDeps {
 
     /// A room of a WebSocket route, to send to (see [`Deps::room`]).
     pub fn room<B: 'static, H: 'static, S: 'static>(&self, route: crate::WebSocketRoute<B, H, S>, room: &str) -> crate::RoomCall<H> {
-        crate::websocket::room_call(&self.bindings.env, route, room)
+        crate::websocket::room_call(&self.bindings.env, self.bindings.websockets, route, room)
     }
 
     /// The binding that sends email (Cloudflare Email Service), declared in `cloudflare.rs` with `bindings::send_email()`.
@@ -3928,7 +3931,7 @@ impl App {
 
     pub(crate) fn bindings(&self, env: &Env) -> Bindings {
         let webhook_secrets = self.webhooks.iter().flat_map(|w| w.verify.secrets.iter().copied()).collect();
-        Bindings { env: env.clone(), shared: self.shared.clone(), sessions_kv: self.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.login_secrets.clone()) }
+        Bindings { env: env.clone(), shared: self.shared.clone(), sessions_kv: self.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.login_secrets.clone()), websockets: self.websockets }
     }
 
     /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
@@ -3969,15 +3972,16 @@ impl App {
     /// (`.websockets(WebSockets::Enabled)`) and the site's `lib.rs` writes with `hermet::websocket_classes!(…)`. In a
     /// mode whose routes are stopped (`WebSockets::DisabledKeepData`) a handshake gets 503.
     ///
-    /// Stops at startup if something that answers GET (a page, a GET API, a file) has the same shape, whichever of
-    /// the two the manifest registers first, or if a route with the same ID is there already.
+    /// Stops at startup if something that answers GET (a page, a GET API, a file) or another WebSocket route has
+    /// the same shape, whichever of the two the manifest registers first, or if a route with the same ID is there
+    /// already.
     pub fn websocket<B, H, S>(mut self, route: crate::WebSocketAt<B, H, S>) -> Self
     where
         B: serde::de::DeserializeOwned + 'static,
         H: serde::de::DeserializeOwned + 'static,
         S: 'static,
     {
-        check_route("WebSocket route", route.pattern(), self.get_routes(), self.generated.fixed_files);
+        self.check_get("WebSocket route", route.pattern());
         let (routes, hooks) = crate::websocket::register(self.websockets, route);
         (self.websockets, self.websocket_hooks) = (routes, Some(hooks));
         self

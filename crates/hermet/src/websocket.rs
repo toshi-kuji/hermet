@@ -1048,10 +1048,16 @@ pub struct RoomCall<FromHandler> {
 }
 
 /// The room `room` of `route`, for a handler: what `Deps::room` and its like on the other handlers' types answer.
-pub(crate) fn room_call<B: 'static, H: 'static, S: 'static>(env: &Env, route: WebSocketRoute<B, H, S>, room: &str) -> RoomCall<H> {
+/// `own`: the routes of the handler's manifest (`App::websockets`). A route that only another manifest of this Worker
+/// instance registered is not registered here.
+pub(crate) fn room_call<B: 'static, H: 'static, S: 'static>(env: &Env, own: u64, route: WebSocketRoute<B, H, S>, room: &str) -> RoomCall<H> {
+    room_call_with(env.clone(), own, route, room)
+}
+
+fn room_call_with<B: 'static, H: 'static, S: 'static>(env: Env, own: u64, route: WebSocketRoute<B, H, S>, room: &str) -> RoomCall<H> {
     let types = TypeId::of::<WebSocketRoute<B, H, S>>();
-    let registered = ROUTES.with(|all| all.borrow().iter().any(|e| e.id == route.id && e.types == types));
-    RoomCall { env: env.clone(), route_id: route.id, registered, room: room.to_string(), types: PhantomData }
+    let registered = ROUTES.with(|all| all.borrow().iter().enumerate().any(|(i, e)| own & (1 << i) != 0 && e.id == route.id && e.types == types));
+    RoomCall { env, route_id: route.id, registered, room: room.to_string(), types: PhantomData }
 }
 
 impl<H: Serialize> RoomCall<H> {
@@ -1635,6 +1641,58 @@ mod tests {
         let _ = app().api(crate::Api::get("/rooms/list/ws", api)).websocket(route("/rooms/{room}/ws"));
         // The same ID twice in one manifest
         assert!(stopped(|| app().websocket(route("/a/ws")).websocket(route("/b/ws"))).contains("the WebSocket route ID \"same\" is registered twice"));
+
+        // Two routes with one shape and IDs of their own: they match the same paths, so one would never be selected.
+        // In either order
+        const CHAT: WebSocketRoute<String, String, String> = WebSocketRoute::new("chat");
+        const NOTICE: WebSocketRoute<String, String, String> = WebSocketRoute::new("notice");
+        fn chat(pattern: &str) -> WebSocketAt<String, String, String> {
+            crate::websocket_route!(CHAT, pattern, |_deps, _session, _params| async { Ok(Room::named("lobby")) })
+        }
+        fn notice(pattern: &str) -> WebSocketAt<String, String, String> {
+            crate::websocket_route!(NOTICE, pattern, |_deps, _session, _params| async { Ok(Room::named("lobby")) })
+        }
+        assert_eq!(
+            stopped(|| app().websocket(chat("/rooms/{room}/ws")).websocket(notice("/rooms/{name}/ws"))),
+            "WebSocket route path /rooms/{name}/ws has the same shape as the WebSocket route /rooms/{room}/ws, declared earlier (one of the two would never be selected)"
+        );
+        assert_eq!(
+            stopped(|| app().websocket(notice("/rooms/{name}/ws")).websocket(chat("/rooms/{room}/ws"))),
+            "WebSocket route path /rooms/{room}/ws has the same shape as the WebSocket route /rooms/{name}/ws, declared earlier (one of the two would never be selected)"
+        );
+        // Another shape: both are routes of the manifest
+        let _ = app().websocket(chat("/rooms/{room}/ws")).websocket(notice("/rooms/{room}/notices/ws"));
+    }
+
+    /// A handler names a room of a route of its own manifest. A route that another manifest registered on the same
+    /// thread is not registered for it: `send` and `disconnect_member` answer so before anything is called (a call
+    /// to a Durable Object would stop this test, which has no Cloudflare under it).
+    #[test]
+    fn a_handlers_call_is_for_a_route_of_its_own_manifest() {
+        use futures_util::FutureExt;
+        use worker::wasm_bindgen::JsCast;
+        const ONLY_IN_A: WebSocketRoute<String, String, String> = WebSocketRoute::new("only-in-a");
+        const ONLY_IN_B: WebSocketRoute<String, String, String> = WebSocketRoute::new("only-in-b");
+        const OTHER_TYPES: WebSocketRoute<String, u8, String> = WebSocketRoute::new("only-in-a");
+        let a = App::new(&GENERATED).websocket(crate::websocket_route!(ONLY_IN_A, "/a/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }));
+        let b = App::new(&GENERATED).websocket(crate::websocket_route!(ONLY_IN_B, "/b/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }));
+        let none = App::new(&GENERATED);
+        let env = || worker::wasm_bindgen::JsValue::NULL.unchecked_into::<Env>();
+        let operation = OperationId::parse("01940000-0000-7000-8000-000000000000").unwrap();
+        let user = crate::User { id: "u1".into() };
+
+        for own in [b.websockets, none.websockets] {
+            let call = room_call_with(env(), own, ONLY_IN_A, "lobby");
+            assert!(matches!(call.send(&"hello".to_string()).now_or_never(), Some(Err(WebSocketSendError::NotRegistered))));
+            assert!(matches!(call.disconnect_member(&user, &operation).now_or_never(), Some(Err(DisconnectError::NotRegistered))));
+        }
+        // Each manifest's own route is registered for it, and A's is not B's
+        assert!(room_call_with(env(), a.websockets, ONLY_IN_A, "lobby").registered);
+        assert!(room_call_with(env(), b.websockets, ONLY_IN_B, "lobby").registered);
+        assert!(!room_call_with(env(), a.websockets, ONLY_IN_B, "lobby").registered);
+        // A constant with the route's ID and other types is not the route
+        let call = room_call_with(env(), a.websockets, OTHER_TYPES, "lobby");
+        assert!(matches!(call.send(&1).now_or_never(), Some(Err(WebSocketSendError::NotRegistered))));
     }
 
     #[test]
