@@ -4256,30 +4256,6 @@ impl App {
             || self.webhooks.iter().any(|w| w.pattern.matches(path).is_some());
         crate::allow_header(get, post)
     }
-
-    /// Finds a file that is the same for everyone. Returned only when the result chosen together with pages by `find_get` is such a file.
-    fn find_public_file(&self, path: &str) -> Option<(&PublicFile, RouteParams)> {
-        match self.find_get(path)? {
-            (GetRoute::PublicFile(file), params) => Some((file, params)),
-            _ => None,
-        }
-    }
-
-    /// Finds a per-user file. Returned only when the result chosen together with pages by `find_get` is a per-user file.
-    fn find_file(&self, path: &str) -> Option<(&PrivateDownload, RouteParams)> {
-        match self.find_get(path)? {
-            (GetRoute::File(file), params) => Some((file, params)),
-            _ => None,
-        }
-    }
-
-    /// Finds public text. Returned only when the result chosen together with pages by `find_get` is public text.
-    fn find_download(&self, path: &str) -> Option<(&Download, RouteParams)> {
-        match self.find_get(path)? {
-            (GetRoute::Download(download), params) => Some((download, params)),
-            _ => None,
-        }
-    }
 }
 
 /// The request middleware can read (plan 5.6). Read-only; there is no way to change it.
@@ -4597,29 +4573,27 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Resp
         headers.set("location", to.as_str())?;
         return Ok(Response::empty()?.with_status(308).with_headers(headers));
     }
-    // Public text (chosen together with pages; the one whose fixed segment comes first wins. The Renderer chooses with the same function)
-    if app.find_download(&path).is_some() {
-        return download(&req, &env, &ctx, &path).await;
-    }
-    // Files that are the same for everyone (cached through the Renderer; the cache handles Range)
-    if app.find_public_file(&path).is_some() {
-        return public_file(&req, &env, &ctx, &path).await;
-    }
-    // Per-user files (returned by the Gate alone; the Renderer is not called)
-    if let Some((file, params)) = app.find_file(&path) {
-        return serve_file(app, &req, env, &url, &path, file, params).await;
-    }
-    let Some((page, params)) = app.find(&path) else {
-        // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
-        if app.forms.iter().any(|f| f.pattern.matches(&path).is_some())
-            || app.apis.iter().any(|a| a.pattern.matches(&path).is_some())
-            || app.webhooks.iter().any(|w| w.pattern.matches(&path).is_some())
-        {
-            let res = plain(405, "Method Not Allowed")?;
-            res.headers().set("allow", "POST")?;
-            return Ok(res);
+    // Chosen together across pages, public text, public files, and per-user files; the one whose fixed segment comes first wins. The Renderer chooses with the same function
+    let (page, params) = match app.find_get(&path) {
+        // Public text
+        Some((GetRoute::Download(_), _)) => return download(&req, &env, &ctx, &path).await,
+        // Files that are the same for everyone (cached through the Renderer; the cache handles Range)
+        Some((GetRoute::PublicFile(_), _)) => return public_file(&req, &env, &ctx, &path).await,
+        // Per-user files (returned by the Gate alone; the Renderer is not called)
+        Some((GetRoute::File(file), params)) => return serve_file(app, &req, env, &url, &path, file, params).await,
+        Some((GetRoute::Page(page), params)) => (page, params),
+        None => {
+            // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
+            if app.forms.iter().any(|f| f.pattern.matches(&path).is_some())
+                || app.apis.iter().any(|a| a.pattern.matches(&path).is_some())
+                || app.webhooks.iter().any(|w| w.pattern.matches(&path).is_some())
+            {
+                let res = plain(405, "Method Not Allowed")?;
+                res.headers().set("allow", "POST")?;
+                return Ok(res);
+            }
+            return plain(404, "Not Found");
         }
-        return plain(404, "Not Found");
     };
     // Static generation pages (Page::prerender, Page::prerender_each): Static Assets returns the finished HTML, so what reaches the Gate is a URL that was not generated.
     // 404 without calling Load (no path back to dynamic rendering; the pages are rendered at build time by the site's own program)
@@ -5696,68 +5670,72 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
         console_error!("{path}: the Renderer was called with props that do not name this response's cache entry ({props:?}); 500, nothing stored");
         renderer_typed_response(500, "no-store", "text/plain; charset=utf-8", "Internal Server Error".into(), "")
     };
-    // A file that is the same for everyone. Returns the whole file with 200 (the cache handles Range)
-    if let Some((file, params)) = app.find_public_file(&path) {
-        if !keyed(None, None) {
-            return not_keyed();
-        }
-        let tags = cache_tag_header(&path, &(file.tags)(&params));
-        const PLAIN: &str = "text/plain; charset=utf-8";
-        let not_found = || renderer_typed_response(404, &format!("public, max-age={}", file.not_found_ttl), PLAIN, "Not Found".into(), &tags);
-        let found = match (file.load)(app.shared(&env), params).await {
-            Ok(Some(found)) => found,
-            Ok(None) => return not_found(),
-            Err(e) => {
-                console_error!("public file {path}: {e}");
-                return renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
+    let (page, params) = match app.find_get(&path) {
+        // A file that is the same for everyone. Returns the whole file with 200 (the cache handles Range)
+        Some((GetRoute::PublicFile(file), params)) => {
+            if !keyed(None, None) {
+                return not_keyed();
             }
-        };
-        let headers = Headers::new();
-        headers.set("content-type", found.kind.content_type())?;
-        headers.set("cache-control", &file.cache.cache_control())?;
-        // The creation time. It stays when served from the cache, so the Gate can compute the cache's remaining time
-        headers.set(RENDERER_MADE_AT, &now_ms().to_string())?;
-        headers.set("content-disposition", &crate::content_disposition(found.inline, found.filename.as_deref()))?;
-        if !tags.is_empty() {
-            headers.set("cache-tag", &tags)?;
-        }
-        return match found.source {
-            FileSource::Bytes(body) => {
-                headers.set("content-length", &body.len().to_string())?;
-                Ok(Response::from_bytes(body)?.with_headers(headers))
-            }
-            FileSource::R2 { bucket, key } => {
-                // The public entry point can read only locations declared with App::shared_r2 (keeps members-only files out of the public cache)
-                if !crate::shared_r2_allows(&app.shared_r2, &bucket, &key) {
-                    console_error!("public file {path}: {key:?} in R2 bucket {bucket} is outside the locations declared with App::shared_r2. Not returned");
+            let tags = cache_tag_header(&path, &(file.tags)(&params));
+            const PLAIN: &str = "text/plain; charset=utf-8";
+            let not_found = || renderer_typed_response(404, &format!("public, max-age={}", file.not_found_ttl), PLAIN, "Not Found".into(), &tags);
+            let found = match (file.load)(app.shared(&env), params).await {
+                Ok(Some(found)) => found,
+                Ok(None) => return not_found(),
+                Err(e) => {
+                    console_error!("public file {path}: {e}");
                     return renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
                 }
-                let Some(object) = env.bucket(&bucket)?.get(key).execute().await? else { return not_found() };
-                let size = object.size();
-                let Some(body) = object.body() else { return not_found() };
-                headers.set("content-length", &size.to_string())?;
-                Ok(fixed_length(body.stream()?, size)?.with_headers(headers))
+            };
+            let headers = Headers::new();
+            headers.set("content-type", found.kind.content_type())?;
+            headers.set("cache-control", &file.cache.cache_control())?;
+            // The creation time. It stays when served from the cache, so the Gate can compute the cache's remaining time
+            headers.set(RENDERER_MADE_AT, &now_ms().to_string())?;
+            headers.set("content-disposition", &crate::content_disposition(found.inline, found.filename.as_deref()))?;
+            if !tags.is_empty() {
+                headers.set("cache-tag", &tags)?;
             }
-        };
-    }
-    // Public text. Chosen together with pages by the same function as the Gate (find_get)
-    if let Some((download, params)) = app.find_download(&path) {
-        if !keyed(None, None) {
-            return not_keyed();
+            return match found.source {
+                FileSource::Bytes(body) => {
+                    headers.set("content-length", &body.len().to_string())?;
+                    Ok(Response::from_bytes(body)?.with_headers(headers))
+                }
+                FileSource::R2 { bucket, key } => {
+                    // The public entry point can read only locations declared with App::shared_r2 (keeps members-only files out of the public cache)
+                    if !crate::shared_r2_allows(&app.shared_r2, &bucket, &key) {
+                        console_error!("public file {path}: {key:?} in R2 bucket {bucket} is outside the locations declared with App::shared_r2. Not returned");
+                        return renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
+                    }
+                    let Some(object) = env.bucket(&bucket)?.get(key).execute().await? else { return not_found() };
+                    let size = object.size();
+                    let Some(body) = object.body() else { return not_found() };
+                    headers.set("content-length", &size.to_string())?;
+                    Ok(fixed_length(body.stream()?, size)?.with_headers(headers))
+                }
+            };
         }
-        let tags = cache_tag_header(&path, &(download.tags)(&params));
-        const PLAIN: &str = "text/plain; charset=utf-8";
-        return match (download.load)(app.shared(&env), params).await {
-            Ok(Some(text)) => renderer_typed_response(200, &download.cache.cache_control(), text.kind().content_type(), text.body, &tags),
-            Ok(None) => renderer_typed_response(404, &format!("public, max-age={}", download.not_found_ttl), PLAIN, "Not Found".into(), &tags),
-            Err(e) => {
-                console_error!("download {path}: {e}");
-                renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "")
+        // Public text. Chosen together with pages by the same function as the Gate (find_get)
+        Some((GetRoute::Download(download), params)) => {
+            if !keyed(None, None) {
+                return not_keyed();
             }
-        };
-    }
-    let Some((page, params)) = app.find(&path) else {
-        return renderer_response(404, "no-store", renderer_message("Not found"), "");
+            let tags = cache_tag_header(&path, &(download.tags)(&params));
+            const PLAIN: &str = "text/plain; charset=utf-8";
+            return match (download.load)(app.shared(&env), params).await {
+                Ok(Some(text)) => renderer_typed_response(200, &download.cache.cache_control(), text.kind().content_type(), text.body, &tags),
+                Ok(None) => renderer_typed_response(404, &format!("public, max-age={}", download.not_found_ttl), PLAIN, "Not Found".into(), &tags),
+                Err(e) => {
+                    console_error!("download {path}: {e}");
+                    renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "")
+                }
+            };
+        }
+        Some((GetRoute::Page(page), params)) => (page, params),
+        // Per-user files are served by the Gate alone and never rendered here
+        Some((GetRoute::File(_), _)) | None => {
+            return renderer_response(404, "no-store", renderer_message("Not found"), "");
+        }
     };
     // Renderer per member type: look up the name the Gate put in ctx.props among this page's only_for.
     // If not found, do not render (the Gate has already checked, so only a programming error lands here)
