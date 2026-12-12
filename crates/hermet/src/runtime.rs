@@ -1461,8 +1461,8 @@ async fn scheduled_inner(app: &App, env: Env, ctx: ScheduleContext) -> Result<()
         }
     }
     // The first form removes them too, when the next code is asked for. On a site where that is rare, this run is
-    // what bounds how long the address of a request that is over stays in D1. A failure is logged and stops nothing:
-    // the next run, or the next code, removes them
+    // what removes the address of a request that is over from D1: it stays until the next run whose removal
+    // succeeds. A failure is logged and stops nothing: the next run, or the next code, removes them
     for db in &app.login_dbs {
         if let Err(e) = sweep_logins(&env, *db).await {
             console_error!("scheduled: the login requests that are over could not be removed from {}: {e}", db.name());
