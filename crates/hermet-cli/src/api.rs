@@ -74,6 +74,20 @@ impl Reply {
             format!("HTTP {}: {}", self.status, messages.join(", "))
         }
     }
+
+    /// Description of the failure of a request that carried a secret value (for humans): the HTTP status and the
+    /// API's numeric error codes, and nothing of the answer's text. It goes to the terminal, and from there into the
+    /// log of a CI run, so it must not hold the value. An answer can repeat the value in more than one way (as it was
+    /// sent, with a backslash before a quote, as `\u` escapes), so no text of the answer is compared with the value:
+    /// neither a message nor the body is used. [`Reply::describe`] is for requests that carry no secret.
+    pub(crate) fn describe_codes(&self) -> String {
+        let codes: Vec<String> = self.codes().iter().map(i64::to_string).collect();
+        match codes.len() {
+            0 => format!("HTTP {}", self.status),
+            1 => format!("HTTP {}, error code {}", self.status, codes[0]),
+            _ => format!("HTTP {}, error codes {}", self.status, codes.join(", ")),
+        }
+    }
 }
 
 /// Value of an environment variable (trimmed; empty counts as unset).
@@ -324,6 +338,28 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+
+    #[test]
+    fn a_failure_that_carried_a_secret_is_described_by_its_status_and_codes_only() {
+        let reply = |status: u16, raw: &str| Reply { status, json: Json::parse(raw), raw: raw.to_string() };
+        let api = |message: &str| format!("{{\"success\":false,\"errors\":[{{\"code\":10053,\"message\":\"{message}\"}},{{\"code\":7003,\"message\":\"second\"}}],\"result\":null}}");
+        let codes = "HTTP 400, error codes 10053, 7003";
+        // The same value in an answer three ways: with a backslash before each quote, as `\u` escapes for every
+        // character, and a mix. `describe()` reads all three as the same message and would print the value
+        let escaped: String = "p4ss \"word\"".encode_utf16().map(|u| format!("\\u{u:04x}")).collect();
+        for message in ["not accepted: p4ss \\\"word\\\"".to_string(), format!("not accepted: {escaped}"), "not accepted: p4ss \\u0022word\\u0022".to_string()] {
+            let echoed = reply(400, &api(&message));
+            assert_eq!(echoed.describe(), "HTTP 400: not accepted: p4ss \"word\" (10053), second (7003)", "the case this guards: {message}");
+            assert_eq!(echoed.describe_codes(), codes, "{message}");
+        }
+        // An answer without the value reads the same: the text is not shown whether or not it holds the value
+        assert_eq!(reply(400, &api("the name is not accepted")).describe_codes(), codes);
+        assert_eq!(reply(400, "{\"success\":false,\"errors\":[{\"code\":10021,\"message\":\"m\"}]}").describe_codes(), "HTTP 400, error code 10021");
+        // An answer that is not the API's JSON: the status only, none of the body
+        for raw in ["bad gateway: p4ss \"word\"", "bad gateway", ""] {
+            assert_eq!(reply(502, raw).describe_codes(), "HTTP 502", "{raw}");
+        }
+    }
 
     /// Local HTTP/1.1 keep-alive server that serves `expected` sequential requests,
     /// counts accepted TCP connections, and records `(request_line, authorization_header)`.

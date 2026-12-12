@@ -422,7 +422,8 @@ jobs:
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/search.cjs
       # Logging in with a code sent by email (examples/login): the email's text and the migrations, the build, and the
       # whole flow against hermet dev (tests/local.py): the code read from the email kept as a file, the session, a
-      # code used once, the counts of wrong codes and of codes per address, and that the database holds no code.
+      # code used once, the counts of wrong codes and of codes per address, that the database holds no code, and that
+      # the scheduled run (hermet dev cron) removes a request that expired and keeps one that is open.
       # Then in Chromium (tests/next.cjs): a guest sent to the login page from a members-only page is back on that
       # page after logging in, also when the first form was shown again (422).
       # Mode local: a sender that exists nowhere and local storage; nothing is sent
