@@ -12,8 +12,8 @@
 //! heard of it. KV gives no upper bound on how long a write takes to be seen at another location, so this check
 //! gives none either: it is made every minute at most, and it sees what KV shows the room's location then.
 //!
-//! A room that sleeps sends nothing, so nothing wakes it for this: the check is made when the room is about to
-//! send.
+//! A room that sleeps neither sends nor receives, so nothing wakes it for this: the check is made when the room is
+//! about to send to a member's connection, or has received a message from one.
 
 use std::{
     cell::RefCell,
@@ -36,7 +36,17 @@ pub(crate) const CHECK_EVERY_MS: u64 = 60_000;
 const CHECK_WITHIN_MS: u64 = 3_000;
 
 /// After a check in which a read failed, the room does not read again for this long: each send would otherwise
-/// wait for KV anew while KV does not answer. The connections that could not be checked receive nothing meanwhile.
+/// hold the room's events back for up to [`CHECK_WITHIN_MS`] anew while KV does not answer.
+///
+/// The wait is one for the room, not one for each connection or key. What it covers: during it no connection of
+/// the room is checked. A connection confirmed less than [`CHECK_EVERY_MS`] ago goes on receiving. A connection
+/// that is due receives nothing, and nothing from it is passed on: the ones whose markers could not be read, and
+/// also one that becomes due during the wait, whose markers nobody has tried to read. So one user's marker that
+/// cannot be read can hold other members of the room back, for these 10 seconds at most after each failed read
+/// (they are checked with the room's next read). One wait for the room, because one check reads the keys of all the
+/// connections that are due in the same operations, a KV that fails one of them is likely to fail the next, and a
+/// wait for each key would bring back what this constant is for: a room that waits for KV at each send. The
+/// time is kept in the object's memory: an object that was evicted reads at its next send.
 pub(crate) const CHECK_AGAIN_MS: u64 = 10_000;
 
 /// KV reads up to 100 keys in one operation.
@@ -110,7 +120,21 @@ pub(crate) fn read_of(found: &HashMap<String, Read>, key: &str) -> Read {
 /// No other event of the room's object is delivered while this runs (`blockConcurrencyWhile`): a message that
 /// arrives meanwhile is dealt with after the send this check belongs to, so the room's sends keep the order of
 /// what caused them, and a callback is not interleaved with another at its send.
-pub(crate) async fn read_markers(state: &State, kv: Option<KvStore>, keys: Vec<String>) -> HashMap<String, Read> {
+///
+/// What that costs the room: everything that reaches it waits for this read: members' messages, handshakes, a
+/// handler's send, the record's notices of a closing, the room's alarm. The wait is the time KV takes, and
+/// [`CHECK_WITHIN_MS`] at most for one check however many keys it has: the operations are all begun at once and
+/// share the one limit, so a check of 250 keys (three operations) is given the same 3 seconds as one of 2. (An
+/// invocation has at most six connections waiting for their answer at once, and a seventh waits until one of
+/// them is answered: Cloudflare's limit, 2026-12. If a bulk read counts as one of them, an operation from the
+/// seventh on, which is more than 600 keys in one check, begins when an earlier one has answered, still within the
+/// same limit. Keys not read by the limit are read at a later check.) After a check in which a read failed, the
+/// room does not read for [`CHECK_AGAIN_MS`], so a KV that does not answer holds a room back for 3 seconds in
+/// every 13 at most. A notice of a closing waits 10 seconds for a room (`members.rs`), so one that arrives during
+/// a check is still confirmed.
+///
+/// `never_answers`: for Hermet's own tests (`stall-reads`): each operation is one that never answers.
+pub(crate) async fn read_markers(state: &State, kv: Option<KvStore>, keys: Vec<String>, never_answers: bool) -> HashMap<String, Read> {
     let Some(kv) = kv else {
         return HashMap::new();
     };
@@ -121,6 +145,9 @@ pub(crate) async fn read_markers(state: &State, kv: Option<KvStore>, keys: Vec<S
             .map(|chunk| {
                 let (kv, found, chunk) = (kv.clone(), found.clone(), chunk.to_vec());
                 Box::pin(async move {
+                    if never_answers {
+                        return std::future::pending().await;
+                    }
                     match kv.get_bulk(&chunk).text().await {
                         Ok(values) => {
                             let mut found = found.borrow_mut();

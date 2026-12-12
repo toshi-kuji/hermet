@@ -227,16 +227,29 @@ mod gate {
     pub struct Logout {
         /// With the call that answers the state of the closing; without, the call of before
         with: bool,
+        /// A marker that fails to be written in this request (`hermet`'s feature `test-faults`): `ended-ref`, the
+        /// one a room reads, or `ended`, the logout marker
+        marker_fault: Option<String>,
     }
 
     /// `POST /logout` → ends the session of the request's cookie.
     pub async fn logout(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Logout = body.json()?;
+        if let Some(fault) = &ask.marker_fault {
+            deps.sessions().test_marker_fault(fault);
+        }
         if !ask.with {
             return Ok(Json::new(Closed::default()).set_cookie(deps.sessions().end().await?));
         }
         let ended = deps.sessions().end_with_disconnect().await?;
         Ok(Json::new(Closed { closing: state(ended.closing), retry: ended.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(ended.cookie))
+    }
+
+    /// `POST /forget` → deletes the stored session of the request's cookie and nothing else (`hermet`'s feature
+    /// `test-faults`): the next request comes with an ID the session KV does not show.
+    pub async fn forget(deps: Deps, _session: Option<Session>, _body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        deps.sessions().test_forget_session().await?;
+        Ok(Json::new("forgotten"))
     }
 
     #[derive(Deserialize)]
@@ -424,6 +437,7 @@ mod manifest {
             .api(Api::get("/operation", gate::operation))
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))
+            .api(Api::post("/forget", gate::forget))
             .api(Api::post("/retry", gate::retry))
             .api(Api::post("/revoke", gate::revoke))
             .api(Api::post("/disconnect", gate::disconnect))

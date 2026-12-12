@@ -361,14 +361,21 @@ async fn test_fault_of(state: &State) -> String {
 async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
     let now = runtime::now_ms();
     // For Hermet's own tests: every connection is due at every send (`check-every-send`), and no marker can be
-    // read (`fail-checks`), or the revocation marker of one user cannot (`fail-checks-of:<user ID>`)
+    // read (`fail-checks`), or the revocation marker of one user cannot (`fail-checks-of:<user ID>`). The same two
+    // failures at the room's real interval, where the wait after a failed read applies: `fail-reads`,
+    // `fail-reads-of:<user ID>`. `stall-reads`: KV never answers, also at the real interval
     #[cfg(feature = "test-faults")]
-    let (every, unread, unread_of) = {
+    let (every, unread, unread_of, stalled) = {
         let fault = if sockets.is_empty() { String::new() } else { test_fault_of(&room.state).await };
-        (fault == "check-every-send" || fault.starts_with("fail-checks"), fault == "fail-checks", fault.strip_prefix("fail-checks-of:").map(crate::user_tag))
+        (
+            fault == "check-every-send" || fault.starts_with("fail-checks"),
+            fault == "fail-checks" || fault == "fail-reads",
+            fault.strip_prefix("fail-checks-of:").or_else(|| fault.strip_prefix("fail-reads-of:")).map(crate::user_tag),
+            fault == "stall-reads",
+        )
     };
     #[cfg(not(feature = "test-faults"))]
-    let (every, unread, unread_of) = (false, false, None::<String>);
+    let (every, unread, unread_of, stalled) = (false, false, None::<String>, false);
     let since = if every { now } else { room_check::checked_since(now) };
     let due: Vec<(&WebSocket, Rc<Kept>)> = sockets
         .iter()
@@ -381,7 +388,9 @@ async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
     if due.is_empty() {
         return since;
     }
-    // KV did not answer a moment ago: it is not asked again yet, and the connections that are due receive nothing
+    // A read of this room failed less than `CHECK_AGAIN_MS` ago: KV is not asked again yet. The wait is the
+    // room's, not a connection's: every connection that is due receives nothing until the room reads again, also
+    // one that became due after the failure and whose markers nobody has tried to read (`CHECK_AGAIN_MS` says why)
     if !every && now.saturating_sub(room.check_failed.get()) < room_check::CHECK_AGAIN_MS {
         return since;
     }
@@ -396,7 +405,7 @@ async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
     }
     let mut found = match room.sessions_kv {
         _ if unread => Default::default(),
-        Some(binding) => room_check::read_markers(&room.state, room.env.kv(binding).ok(), keys).await,
+        Some(binding) => room_check::read_markers(&room.state, room.env.kv(binding).ok(), keys, stalled).await,
         None => Default::default(),
     };
     if let Some(tag) = unread_of {
