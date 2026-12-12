@@ -187,12 +187,26 @@ pub fn cookie_value<'a>(cookie_header: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// Set-Cookie. Defaults to `Path=/; HttpOnly; Secure; SameSite=Lax`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `{:?}` does not print the value (the session cookie's is the session's ID), so a debug line in a log does not
+/// hold it. The value is in [`Cookie::header_value`].
+#[derive(Clone, PartialEq, Eq)]
 pub struct Cookie {
     name: String,
     value: String,
     max_age: Option<u32>,
 }
+
+impl std::fmt::Debug for Cookie {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // An empty value (the cookie that deletes one) says nothing, and is told from one that has a value
+        let value = if self.value.is_empty() { "" } else { NOT_SHOWN };
+        f.debug_struct("Cookie").field("name", &self.name).field("value", &value).field("max_age", &self.max_age).finish()
+    }
+}
+
+/// What `{:?}` prints in place of a value that must not reach a log (a cookie's value, a login code, its email).
+pub(crate) const NOT_SHOWN: &str = "(not shown)";
 
 impl Cookie {
     /// The name and value may contain only characters that can be written in a cookie as is (RFC 6265). Otherwise `None`.
@@ -434,5 +448,17 @@ mod tests {
         for (name, value) in [("", "x"), ("a b", "x"), ("a", "x;y"), ("a", "x y"), ("a", "\"x\""), ("a", "あ")] {
             assert!(Cookie::new(name, value).is_none(), "{name:?} {value:?}");
         }
+    }
+
+    #[test]
+    fn debug_does_not_print_a_cookie_s_value() {
+        let cookie = Cookie::new("__Host-hermet-session", "ab12cd34.BAAAAAAAAAAAAAAAAAAAAA").unwrap().max_age(3600);
+        let shown = format!("{cookie:?} {:#?} {:?}", cookie, Some(&cookie));
+        assert!(!shown.contains("BAAAAAAAAAAAAAAAAAAAAA") && !shown.contains("ab12cd34"), "{shown}");
+        assert_eq!(format!("{cookie:?}"), r#"Cookie { name: "__Host-hermet-session", value: "(not shown)", max_age: Some(3600) }"#);
+        // The cookie that deletes one has no value to hide, and is told from one that has
+        assert_eq!(format!("{:?}", Cookie::new("__Host-hermet-session", "").unwrap().max_age(0)), r#"Cookie { name: "__Host-hermet-session", value: "", max_age: Some(0) }"#);
+        // The header is unchanged
+        assert_eq!(cookie.header_value(), "__Host-hermet-session=ab12cd34.BAAAAAAAAAAAAAAAAAAAAA; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=3600");
     }
 }
