@@ -435,8 +435,7 @@ pub struct SessionCtl {
     /// KV key, KV takes one write a second to a key, and a second `start`, or `end` after `start`, would write it again
     /// and be refused (429) with the first half of its work done.
     cookie_retired: std::rc::Rc<std::cell::Cell<bool>>,
-    /// For Hermet's own tests: which marker of a logout fails to be written in this request (see
-    /// `test_marker_fault`). 0: none
+    /// For Hermet's own tests: which write of a logout fails in this request (see `test_marker_fault`). 0: none
     #[cfg(feature = "test-faults")]
     marker_fault: std::rc::Rc<std::cell::Cell<u8>>,
 }
@@ -494,14 +493,16 @@ impl SessionCtl {
         crate::members::test_fault(&self.env, &user.id, fault).await.map_err(Reject::Internal)
     }
 
-    /// For Hermet's own tests: makes a marker of a logout fail to be written, for the rest of this request, as a KV
-    /// write that fails does. `ended-ref`: the marker a room reads (`ended_ref_key`); `ended`: the logout marker.
+    /// For Hermet's own tests: makes one write of a logout fail, for the rest of this request, as a KV write that
+    /// fails does. `ended-ref`: the marker a room reads (`ended_ref_key`); `ended`: the logout marker; `delete`: the
+    /// deletion of the stored session.
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub fn test_marker_fault(&self, fault: &str) {
         self.marker_fault.set(match fault {
             "ended-ref" => 1,
             "ended" => 2,
+            "delete" => 3,
             _ => 0,
         });
     }
@@ -654,11 +655,20 @@ impl SessionCtl {
             return Err(Reject::Internal(Error::RustError("test fault: the logout marker is not written".into())));
         }
         kv.put(&crate::ended_key(id), "1").map_err(kv_err)?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(kv_err)?;
-        if let Err(e) = kv.delete(&crate::session_key(id)).await {
+        if let Err(e) = self.delete_stored(id).await {
             // The ID is not logged: it is the credential
-            console_warn!("session: the logout marker is placed, but the stored session could not be deleted ({e}); it stays until it expires and is not accepted");
+            console_warn!("session: the logout marker is placed, but the stored session could not be deleted ({}); it stays until it expires and is not accepted", why_not_deleted(&e));
         }
         Ok(())
+    }
+
+    /// Deletes the stored session of an ID.
+    async fn delete_stored(&self, id: &str) -> std::result::Result<(), Reject> {
+        #[cfg(feature = "test-faults")]
+        if self.marker_fault.get() == 3 {
+            return Err(Reject::Internal(Error::RustError("test fault: the stored session is not deleted".into())));
+        }
+        self.kv()?.delete(&crate::session_key(id)).await.map_err(kv_err)
     }
 
     /// Call on logout. Ends the cookie's ID and returns a Set-Cookie that deletes the cookie.
@@ -673,8 +683,11 @@ impl SessionCtl {
     ///   `Sec-Fetch-Site`, as from curl), and a marker for each would be a KV key kept 400 days at no cost to the sender.
     ///   A deletion leaves nothing. It does cost one KV delete each time, from the delete allowance (not the write
     ///   allowance a login uses), and a logout needs no sign-in: where a site's login asks for a password, this is the
-    ///   KV operation anyone can cause. Such requests can use the allowance up: so a deletion that fails does not fail
-    ///   the logout. It is logged, the cookie is still deleted, and the unseen session, if there was one, is not ended.
+    ///   KV operation anyone can cause. Such requests can use the allowance up. A deletion that fails fails the logout
+    ///   (2026-12-12; from 2026-11-29 it was logged and the logout succeeded, with the cookie deleted for a session
+    ///   that, if there was one, was not ended): the deletion is the one thing that ends such a session, and `Ok`
+    ///   says that the session has ended. While the allowance is used up, a logout with an ID KV does not show
+    ///   fails; a session KV shows is ended by its marker, and a login is not affected.
     ///   On a site with Hermet's two WebSocket classes, the record of the user's WebSocket connections is told of
     ///   the end first (2026-12-12; see `closing_of`): a handshake of that session that comes after the logout, at
     ///   a location where KV still shows the session, is then refused. The record keeps the end for the limit of a
@@ -700,9 +713,21 @@ impl SessionCtl {
     ///   that one case, could not be written either; or the record already keeps as many ends of sessions KV did
     ///   not show as it keeps for one user (429). The end would then be written nowhere that closes or refuses a
     ///   connection of the session. Nothing was changed in KV: the key is deleted after the record has the end.
+    /// - For an ID KV does not show, on every site: the key could not be deleted. A session created elsewhere a
+    ///   moment ago would still be accepted where KV shows it, so the logout is not confirmed. On a site without
+    ///   the two classes nothing was changed. On a site with them, what was done before the deletion stays, and
+    ///   which of these it was is not in the error:
+    ///   - the record answered (`Complete` or `Pending`, had the call succeeded): it has the end, gives the session
+    ///     no new connection and has told its rooms; a room's confirmation can still be missing;
+    ///   - the record did not answer (`Unrecorded`): the marker for the rooms is in KV, so a room's own check closes
+    ///     the session's connections, and the record is not known to have the end.
+    ///   So the session can lose its WebSocket connections while the Gate still accepts it. The value for
+    ///   `retry_session_disconnect` is not given with an `Err`: the logout sent again tells the record again, then
+    ///   deletes the key (or writes the markers, where KV shows the session by then).
     ///
-    /// What does not fail it: a deletion of the stored session that fails (above), and a record that does not
-    /// answer while the marker for the rooms is written (`Unrecorded`, below).
+    /// What does not fail it: a deletion of the stored session that fails after the marker of a session KV showed
+    /// is written (`retire`), and a record that does not answer while the marker for the rooms is written
+    /// (`Unrecorded`, below).
     ///
     /// On a site with a WebSocket route, the session's connections are closed as well: the end is told to the record
     /// of the user's connections, which gives no new permission for the session and tells the rooms. This call
@@ -754,8 +779,9 @@ impl SessionCtl {
                 None => self.closing_of(cookie).await?,
             },
             Some(cookie) => {
-                // An ID KV does not show. The record is told first, and the stored key is deleted last: a logout
-                // that fails has then changed nothing in KV, and can be sent again
+                // An ID KV does not show. The record is told first, and the stored key is deleted last. A logout
+                // that fails before the deletion has changed nothing in KV; one that fails at the deletion can have
+                // left the marker for the rooms (below). Either can be sent again
                 let told = self.closing_of(cookie).await?;
                 // No marker for an ID KV does not show (anyone can send one). The one case with a marker for the
                 // rooms: the record did not answer. That is not decided by what a request carries, and without the
@@ -768,8 +794,22 @@ impl SessionCtl {
                         return Err(e);
                     }
                 }
-                if let Err(e) = self.kv()?.delete(&crate::session_key(&cookie.id)).await {
-                    console_warn!("session: logout with an ID KV does not show here: its key could not be deleted ({e}); a session created elsewhere a moment ago would not be ended");
+                // The deletion is the one thing that ends a session KV does not show here: no logout marker is
+                // stored for such an ID. If it fails, a session created elsewhere a moment ago is still accepted
+                // where KV shows it, and answering that it has ended would be wrong: the logout fails, the cookie is
+                // kept, and the logout can be sent again (2026-12-12; before, it was logged and the logout
+                // succeeded). What was done above is not undone, and the caller is not told which it was: the
+                // record may have the end (a room's confirmation can be missing, as with `Pending`), or, when the
+                // record did not answer, the marker for the rooms is in KV and the record is not known to have the
+                // end. So the session's connections can be closed while the session is still accepted. The logout
+                // sent again tells the record again and deletes the key
+                if let Err(e) = self.delete_stored(&cookie.id).await {
+                    // The ID is not logged: it may be a credential
+                    console_error!(
+                        "session: logout with an ID KV does not show here: its key could not be deleted ({}). A session created elsewhere a moment ago would still be accepted, so the logout fails and the cookie is kept: send the logout again. On a site with WebSocket routes, the session's connections may be closed already",
+                        why_not_deleted(&e)
+                    );
+                    return Err(e);
                 }
                 told
             }
@@ -964,6 +1004,14 @@ impl From<RevokeError> for Reject {
             RevokeError::Operation(refused) => Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: {refused}"))),
             RevokeError::Failed(reject) => reject,
         }
+    }
+}
+
+/// Why a deletion in the session store failed, for the log, from what `kv_err` made of the failure.
+fn why_not_deleted(e: &Reject) -> String {
+    match e {
+        Reject::Internal(e) => e.to_string(),
+        _ => "KV refused it for its rate: 429".to_string(),
     }
 }
 
