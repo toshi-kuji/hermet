@@ -20,6 +20,7 @@ pub(crate) struct Api {
     /// API base URL. Normally Cloudflare. For testing, the HERMET_TEST_API_BASE environment variable can point it at a local
     /// mock API (http://127.0.0.1:<port>; local addresses only, so the token is never sent anywhere else)
     base: String,
+    client: Client,
 }
 
 /// Request body.
@@ -134,24 +135,32 @@ impl Credentials {
     ///
     /// `in_config` is how that first source is named in messages ([`IN_CLOUDFLARE_RS`]).
     pub(crate) fn account(self, config: Option<&str>, in_config: &str) -> Result<(Api, AccountSource), String> {
+        let mut client = None;
         let (account, source) = if let Some(id) = config {
             (id.to_string(), AccountSource::Config)
         } else if let Some(id) = env_value("CLOUDFLARE_ACCOUNT_ID") {
             (id, AccountSource::Env)
         } else {
-            (self.only_visible_account(in_config)?, AccountSource::OnlyVisible)
+            let c = build_client(&self.base)?;
+            let id = self.only_visible_account(&c, in_config)?;
+            client = Some(c);
+            (id, AccountSource::OnlyVisible)
         };
         if !account_id_ok(&account) {
             return Err(format!("invalid account ID from {} (alphanumeric characters only)", source.label(in_config)));
         }
-        Ok((Api { token: self.token, account, base: self.base }, source))
+        let client = match client {
+            Some(c) => c,
+            None => build_client(&self.base)?,
+        };
+        Ok((Api { token: self.token, account, base: self.base, client }, source))
     }
 
     /// The ID of the account visible to the token, if there is only one.
-    fn only_visible_account(&self, in_config: &str) -> Result<String, String> {
+    fn only_visible_account(&self, client: &Client, in_config: &str) -> Result<String, String> {
         let hint = format!("Set {in_config} or the CLOUDFLARE_ACCOUNT_ID environment variable. GitHub Actions Variables become environment variables only when listed under env: in the workflow (for example CLOUDFLARE_ACCOUNT_ID: ${{{{ vars.CLOUDFLARE_ACCOUNT_ID }}}})");
-        let accounts = self.list("/accounts", &["id"]).map_err(|e| format!("cannot determine the account: neither {in_config} nor CLOUDFLARE_ACCOUNT_ID is set, and the list of accounts visible to the token could not be read ({}). {hint}", e.text()))?;
-        let usable: Vec<String> = match self.list("/memberships", &["account", "id"]) {
+        let accounts = self.list(client, "/accounts", &["id"]).map_err(|e| format!("cannot determine the account: neither {in_config} nor CLOUDFLARE_ACCOUNT_ID is set, and the list of accounts visible to the token could not be read ({}). {hint}", e.text()))?;
+        let usable: Vec<String> = match self.list(client, "/memberships", &["account", "id"]) {
             Ok(members) => accounts.into_iter().filter(|a| members.contains(a)).collect(),
             // A token that cannot read /memberships (error code 9106 or 10000): decide from /accounts alone (same as Wrangler 4.172.1.
             // Fixed in review on 2026-11-22. Before, any failure, including a transient 500, skipped the cross-check)
@@ -174,11 +183,11 @@ impl Credentials {
     /// (nested keys in order) from each item. Whether more pages remain is decided by `page × per_page < total_count`, as in Wrangler 4.172.1's
     /// hasMorePages (fixed in review on 2026-11-22. Before, it looked only at total_pages, and a response without it was taken as "one" without reading page 2).
     /// If it is not finished by the limit (20 pages), it fails instead of deciding from a partial list.
-    fn list(&self, path: &str, key: &[&str]) -> Result<Vec<String>, ListError> {
+    fn list(&self, client: &Client, path: &str, key: &[&str]) -> Result<Vec<String>, ListError> {
         const PAGES: u32 = 20;
         let mut out = Vec::new();
         for page in 1..=PAGES {
-            let reply = send(&self.base, &self.token, "GET", &format!("{path}?page={page}&per_page=50"), &[], Body::None).map_err(ListError::Network)?;
+            let reply = send(client, &self.base, &self.token, "GET", &format!("{path}?page={page}&per_page=50"), &[], Body::None).map_err(ListError::Network)?;
             if !reply.ok() {
                 return Err(ListError::Api { codes: reply.codes(), text: reply.describe() });
             }
@@ -235,52 +244,54 @@ impl Api {
     /// Same as [`Api::call`], but authenticates with `bearer` (instead of the account token). Public file uploads are
     /// sent with the JWT received when the upload session starts (same as Wrangler).
     pub(crate) fn call_as(&self, bearer: &str, method: &str, path: &str, headers: &[&str], body: Body) -> Result<Reply, String> {
-        send(&self.base, bearer, method, &format!("/accounts/{}{path}", self.account), headers, body)
+        send(&self.client, &self.base, bearer, method, &format!("/accounts/{}{path}", self.account), headers, body)
     }
 }
 
-/// Sends one request. `path` is what follows the API base (`/client/v4`).
-fn send(base: &str, bearer: &str, method: &str, path: &str, headers: &[&str], body: Body) -> Result<Reply, String> {
-    {
-        let mut builder = Client::builder().timeout(Duration::from_secs(300)).user_agent("hermet-cli");
-        if base != BASE {
-            // Never send requests to the local mock API through the proxy
-            builder = builder.no_proxy();
-        }
-        let client = builder.build().map_err(|e| format!("failed to set up the HTTP client: {}", chain(&e)))?;
-        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| format!("unknown method: {method}"))?;
-        let mut request = client.request(method, format!("{base}{path}")).bearer_auth(bearer);
-        for h in headers {
-            let (name, value) = h.split_once(':').ok_or_else(|| format!("malformed header: {h}"))?;
-            request = request.header(name.trim(), value.trim());
-        }
-        request = match body {
-            Body::None => request,
-            Body::Json(json) => request.header("Content-Type", "application/json").body(json.to_string()),
-            Body::Form { metadata, modules } => {
-                let part = |p: multipart::Part, mime: &str| p.mime_str(mime).map_err(|e| format!("invalid content type ({mime}): {e}"));
-                let mut form = multipart::Form::new().part("metadata", part(multipart::Part::text(metadata.to_string()), "application/json")?);
-                // The contents are the caller's, read once (the bytes that were checked are the bytes sent); nothing is read here
-                for (name, bytes, mime) in modules {
-                    form = form.part(name.clone(), part(multipart::Part::bytes(bytes.to_vec()).file_name(name.clone()), mime)?);
-                }
-                request.multipart(form)
-            }
-            Body::Assets(parts) => {
-                let mut form = multipart::Form::new();
-                for (hash, base64, kind) in parts {
-                    let part = multipart::Part::text(base64.clone()).file_name(hash.clone()).mime_str(kind).map_err(|e| format!("invalid content type ({kind}): {e}"))?;
-                    form = form.part(hash.clone(), part);
-                }
-                request.multipart(form)
-            }
-            Body::Bytes { bytes, content_type } => request.header("Content-Type", content_type).body(bytes),
-        };
-        let response = request.send().map_err(|e| format!("request failed: {}", chain(&e)))?;
-        let status = response.status().as_u16();
-        let raw = response.text().map_err(|e| format!("cannot read the response: {}", chain(&e)))?;
-        Ok(Reply { status, json: Json::parse(&raw), raw })
+/// Builds a reusable HTTP client for Cloudflare API requests.
+fn build_client(base: &str) -> Result<Client, String> {
+    let mut builder = Client::builder().timeout(Duration::from_secs(300)).user_agent("hermet-cli");
+    if base != BASE {
+        // Never send requests to the local mock API through the proxy
+        builder = builder.no_proxy();
     }
+    builder.build().map_err(|e| format!("failed to set up the HTTP client: {}", chain(&e)))
+}
+
+/// Sends one request. `path` is what follows the API base (`/client/v4`).
+fn send(client: &Client, base: &str, bearer: &str, method: &str, path: &str, headers: &[&str], body: Body) -> Result<Reply, String> {
+    let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| format!("unknown method: {method}"))?;
+    let mut request = client.request(method, format!("{base}{path}")).bearer_auth(bearer);
+    for h in headers {
+        let (name, value) = h.split_once(':').ok_or_else(|| format!("malformed header: {h}"))?;
+        request = request.header(name.trim(), value.trim());
+    }
+    request = match body {
+        Body::None => request,
+        Body::Json(json) => request.header("Content-Type", "application/json").body(json.to_string()),
+        Body::Form { metadata, modules } => {
+            let part = |p: multipart::Part, mime: &str| p.mime_str(mime).map_err(|e| format!("invalid content type ({mime}): {e}"));
+            let mut form = multipart::Form::new().part("metadata", part(multipart::Part::text(metadata.to_string()), "application/json")?);
+            // The contents are the caller's, read once (the bytes that were checked are the bytes sent); nothing is read here
+            for (name, bytes, mime) in modules {
+                form = form.part(name.clone(), part(multipart::Part::bytes(bytes.to_vec()).file_name(name.clone()), mime)?);
+            }
+            request.multipart(form)
+        }
+        Body::Assets(parts) => {
+            let mut form = multipart::Form::new();
+            for (hash, base64, kind) in parts {
+                let part = multipart::Part::text(base64.clone()).file_name(hash.clone()).mime_str(kind).map_err(|e| format!("invalid content type ({kind}): {e}"))?;
+                form = form.part(hash.clone(), part);
+            }
+            request.multipart(form)
+        }
+        Body::Bytes { bytes, content_type } => request.header("Content-Type", content_type).body(bytes),
+    };
+    let response = request.send().map_err(|e| format!("request failed: {}", chain(&e)))?;
+    let status = response.status().as_u16();
+    let raw = response.text().map_err(|e| format!("cannot read the response: {}", chain(&e)))?;
+    Ok(Reply { status, json: Json::parse(&raw), raw })
 }
 
 /// Flattens an error and its causes into one line ("error sending request" alone does not tell proxy from certificate problems).
@@ -293,4 +304,158 @@ pub(crate) fn chain(e: &dyn std::error::Error) -> String {
         source = s.source();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
+    use std::thread;
+    use std::time::Instant;
+
+    use super::*;
+
+    /// Local HTTP/1.1 keep-alive server that serves `expected` sequential requests,
+    /// counts accepted TCP connections, and records `(request_line, authorization_header)`.
+    fn start_keep_alive_server(
+        expected: usize,
+        respond: impl Fn(&str) -> String + Send + 'static,
+    ) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<(String, Option<String>)>>>, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local keep-alive listener");
+        let port = listener.local_addr().unwrap().port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let accepted_srv = Arc::clone(&accepted);
+        let recorded_srv = Arc::clone(&recorded);
+
+        let handle = thread::spawn(move || {
+            let mut served = 0;
+            while served < expected {
+                let (mut stream, _) = listener.accept().expect("accept connection");
+                accepted_srv.fetch_add(1, Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+
+                while served < expected {
+                    let mut request_line = String::new();
+                    let n = reader.read_line(&mut request_line).expect("read request line");
+                    if n == 0 {
+                        // Peer closed the connection.
+                        break;
+                    }
+                    let request_line = request_line.trim_end_matches(['\r', '\n']).to_string();
+
+                    let mut content_length = 0usize;
+                    let mut auth = None;
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line).expect("read header line");
+                        let trimmed = line.trim_end_matches(['\r', '\n']);
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        if let Some((name, value)) = trimmed.split_once(':') {
+                            if name.eq_ignore_ascii_case("content-length") {
+                                content_length = value.trim().parse().unwrap_or(0);
+                            } else if name.eq_ignore_ascii_case("authorization") {
+                                auth = Some(value.trim().to_string());
+                            }
+                        }
+                    }
+                    if content_length > 0 {
+                        let mut body = vec![0u8; content_length];
+                        reader.read_exact(&mut body).expect("read request body");
+                    }
+
+                    let resp_body = respond(&request_line);
+                    recorded_srv.lock().unwrap().push((request_line, auth));
+
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                        resp_body.len(),
+                        resp_body
+                    );
+                    stream.write_all(response.as_bytes()).expect("write response");
+                    stream.flush().expect("flush response");
+                    served += 1;
+                }
+            }
+        });
+
+        (format!("http://127.0.0.1:{port}"), accepted, recorded, handle)
+    }
+
+    #[test]
+    fn sequential_api_calls_reuse_one_tcp_connection() {
+        const BATCH: usize = 20;
+        let (base, accepted, recorded, server) = start_keep_alive_server(BATCH, |_| r#"{"success":true,"result":{"ok":true}}"#.to_string());
+
+        let creds = Credentials { token: "acct-token".to_string(), base };
+        let (api, source) = creds.account(Some("acc123"), IN_CLOUDFLARE_RS).expect("account");
+        assert_eq!(source, AccountSource::Config);
+
+        let start = Instant::now();
+        for i in 0..BATCH {
+            let reply = if i % 2 == 0 {
+                api.call("GET", &format!("/workers/scripts/s{i}"), &[], Body::None)
+            } else {
+                api.call_as("upload-jwt", "POST", &format!("/workers/assets/upload/{i}"), &[], Body::Json(r#"{"a":1}"#))
+            }
+            .expect("api call succeeds");
+            assert!(reply.ok());
+        }
+        let elapsed = start.elapsed();
+        drop(api);
+        server.join().expect("server thread finished");
+
+        let conns = accepted.load(Ordering::SeqCst);
+        eprintln!("batch of {BATCH} requests: {conns} TCP connection(s) in {elapsed:?}");
+
+        let log = recorded.lock().unwrap();
+        assert_eq!(log.len(), BATCH);
+        assert_eq!(log[0].1.as_deref(), Some("Bearer acct-token"));
+        assert_eq!(log[1].1.as_deref(), Some("Bearer upload-jwt"));
+        assert_eq!(conns, 1, "expected all sequential Api::call and Api::call_as requests to reuse 1 TCP connection, got {conns}");
+    }
+
+    #[test]
+    fn only_visible_account_and_api_calls_reuse_one_tcp_connection() {
+        let (base, accepted, recorded, server) = start_keep_alive_server(3, |req| {
+            if req.starts_with("GET /accounts?") {
+                r#"{"success":true,"result":[{"id":"acc999"}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string()
+            } else if req.starts_with("GET /memberships?") {
+                r#"{"success":true,"result":[{"account":{"id":"acc999"}}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string()
+            } else {
+                r#"{"success":true,"result":{"ok":true}}"#.to_string()
+            }
+        });
+
+        let creds = Credentials { token: "acct-token".to_string(), base };
+        let (api, source) = if env_value("CLOUDFLARE_ACCOUNT_ID").is_none() {
+            creds.account(None, IN_CLOUDFLARE_RS).expect("account lookup")
+        } else {
+            let client = build_client(&creds.base).expect("build client");
+            let account = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).expect("only visible account");
+            (Api { token: creds.token, account, base: creds.base, client }, AccountSource::OnlyVisible)
+        };
+        assert_eq!(source, AccountSource::OnlyVisible);
+        assert_eq!(api.account, "acc999");
+
+        let reply = api.call("GET", "/workers/scripts", &[], Body::None).expect("api call succeeds");
+        assert!(reply.ok());
+
+        drop(api);
+        server.join().expect("server thread finished");
+
+        let conns = accepted.load(Ordering::SeqCst);
+        let log = recorded.lock().unwrap();
+        assert_eq!(log.len(), 3);
+        assert!(log[0].0.starts_with("GET /accounts?"));
+        assert!(log[1].0.starts_with("GET /memberships?"));
+        assert!(log[2].0.starts_with("GET /accounts/acc999/workers/scripts "));
+        assert_eq!(conns, 1, "expected account lookup and subsequent Api::call to reuse 1 TCP connection, got {conns}");
+    }
 }
