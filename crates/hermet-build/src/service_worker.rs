@@ -417,6 +417,113 @@ pub fn apply(out: &Path, public: &Path, declared: &ServiceWorker) -> Result<Appl
     Ok(Applied::Stores { scope: scope.clone(), version, pages: stored.pages.len(), files: stored.hashed.len() + stored.fixed.len(), bytes })
 }
 
+/// What [`share_one_version`] wrote.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Shared {
+    /// `_headers` of the output, with the one version in the rule of every stored page
+    pub headers: String,
+    /// `/sw.js` with the one version for every stored page: what is published in place of the file in the output
+    pub script: String,
+    /// The version of that `/sw.js`
+    pub version: String,
+    /// The version every stored page carries
+    pub pages_version: String,
+    /// How many pages carry it
+    pub pages: usize,
+}
+
+impl Shared {
+    pub fn line(&self) -> String {
+        format!(
+            "Service Worker: _headers has more rules than it may, so the {} stored pages carry one version ({}) in place of a version each, and their rules are folded like those of other pages. /sw.js is now version {}. When one stored page changes, a browser fetches all of them again at the next installation",
+            self.pages, self.pages_version, self.version
+        )
+    }
+}
+
+/// Gives the pages the Service Worker in `out` stores one version between them, in place of a version each
+/// ([`apply`]), so that their `_headers` rules can be folded: a rule that carries a page's own version is like no other
+/// rule. The publication calls this only when `_headers` has more rules than it may and folding the rules as they are
+/// did not bring them under the limit (Issue #280). `headers` is the output's `_headers` as [`apply`] left it (rules
+/// added to it since are kept).
+///
+/// Nothing is written here. The two texts are given back, and the publication writes them where it publishes, once the
+/// checks have passed: the output stays as [`apply`] left it, so a publication that stops on a check can be run again
+/// on the same output (a `/sw.js` written here, with `_headers` still as it was, would no longer agree with it).
+///
+/// What the Service Worker stores is read from the `/sw.js` that [`apply`] wrote, so this needs nothing passed on from
+/// [`apply`]: a caller that uses [`apply`] and the publication by themselves gets the same as `hermet build`.
+///
+/// - The one version is made from every stored page's own version (its URL, its HTML and the rules that match it), so
+///   it changes when one page's HTML or policy does, and stays when only another file changes.
+/// - The Service Worker's version is another one than [`apply`] gave: a build that goes from a version each to one
+///   version, or back, is a new version to the browser even when nothing else changed, and no page stored the other
+///   way is taken for a page of this one (a stored copy is reused by the header it carries).
+///
+/// `None` when `out` has no `/sw.js` that [`apply`] wrote with pages to store (no Service
+/// Worker, the one that removes itself, a file of the site's own), or when `headers` does not have each stored page's
+/// version in that page's rule.
+pub(crate) fn share_one_version(out: &Path, headers: &str) -> Option<Shared> {
+    let Ok(js) = fs::read_to_string(out.join(SCRIPT_FILE)) else { return None };
+    // Only the file apply wrote: it starts as the Service Worker's code does, and has the two lines as worker_js fills them
+    if js.lines().next() != WORKER_JS.lines().next() {
+        return None;
+    }
+    let (version_line, pages_line) = ("const VERSION = ", "const PAGES = new Map(");
+    let value = |start: &str, end: &str| js.lines().find_map(|l| l.strip_prefix(start)?.strip_suffix(end)).and_then(Json::parse);
+    let (Some(version), Some(listed)) = (value(version_line, ";"), value(pages_line, ");")) else { return None };
+    let Some(version) = version.str() else { return None };
+    let pages: Vec<(String, String)> = listed
+        .list()
+        .iter()
+        .filter_map(|pair| match pair.list() {
+            [url, version] => Some((url.str()?.to_string(), version.str()?.to_string())),
+            _ => None,
+        })
+        .collect();
+    if pages.is_empty() || pages.len() != listed.list().len() {
+        return None;
+    }
+    let all: String = pages.iter().map(|(url, version)| format!("{url} {version}\n")).collect();
+    let pages_version = hex(&sha256(format!("one version for the pages\n{all}").as_bytes()))[..16].to_string();
+    let version = hex(&sha256(format!("{version}\none version for the pages\n{pages_version}").as_bytes()))[..16].to_string();
+    // The version line of each stored page's rule, as with_version_header wrote it
+    let mut own: Option<String> = None;
+    let mut changed = 0;
+    let mut with_one = String::new();
+    for line in headers.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        if let Some(url) = rule_url(body) {
+            own = pages.iter().find(|(page, _)| page == url).map(|(_, version)| format!("{VERSION_HEADER}: {version}"));
+        } else if own.as_deref() == Some(body.trim()) {
+            let indent = &body[..body.len() - body.trim_start().len()];
+            with_one.push_str(&format!("{indent}{VERSION_HEADER}: {pages_version}{}", &line[body.len()..]));
+            own = None;
+            changed += 1;
+            continue;
+        }
+        with_one.push_str(line);
+    }
+    if changed != pages.len() {
+        return None;
+    }
+    let shared: Vec<(String, String)> = pages.iter().map(|(url, _)| (url.clone(), pages_version.clone())).collect();
+    let script: String = js
+        .split_inclusive('\n')
+        .map(|line| {
+            let end = &line[line.trim_end_matches(['\n', '\r']).len()..];
+            if line.starts_with(version_line) {
+                format!("{version_line}{};{end}", json_string(&version))
+            } else if line.starts_with(pages_line) {
+                format!("{pages_line}{});{end}", pairs_js(&shared))
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    Some(Shared { headers: with_one, script, version, pages_version, pages: pages.len() })
+}
+
 /// The `_headers` rule of `/sw.js`: looked up again at every check for an update (so a new version and the removal
 /// reach the browser), never taken for another type, and allowed to fetch from its own site only.
 pub fn script_rule() -> String {
@@ -430,9 +537,14 @@ fn push_rule(headers: &mut String, rule: &str) {
     headers.push_str(rule);
 }
 
+/// A list of pairs as `/sw.js` has it: `[["/a/","…"],["/b/","…"]]`.
+fn pairs_js(items: &[(String, String)]) -> String {
+    format!("[{}]", items.iter().map(|(url, sum)| format!("[{},{}]", json_string(url), json_string(sum))).collect::<Vec<_>>().join(","))
+}
+
 /// The Service Worker's code for one build. `scope` is `None` for the one that removes itself.
 fn worker_js(version: &str, headers_version: &str, scope: Option<&str>, stored: &Stored) -> String {
-    let pairs = |items: &[(String, String)]| format!("[{}]", items.iter().map(|(url, sum)| format!("[{},{}]", json_string(url), json_string(sum))).collect::<Vec<_>>().join(","));
+    let pairs = pairs_js;
     let filled = [
         ("\"__HERMET_SW_VERSION__\"", json_string(version)),
         ("\"__HERMET_SW_HEADERS_VERSION__\"", json_string(headers_version)),

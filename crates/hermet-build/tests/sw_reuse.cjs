@@ -20,6 +20,11 @@
 //     stores headers X rather than stale headers Y.
 //  9. Fetch failure during install aborts remaining workers, deletes only the new partial cache, and keeps prior caches.
 // 10. The fetch handler works with PAGES as a Map (PAGES.has(path)).
+// 11. One version for all stored pages (what the build writes when the pages' _headers rules have to be folded,
+//     Issue #280): going from a version each to one version fetches every page and reuses the other files; with one
+//     version, a deploy that changes no page reuses every page, and a deploy that changes one page fetches all of
+//     them; going back to a version each fetches every page. A page answered with another version than the one
+//     expected is not stored.
 const assert = require("assert");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -548,6 +553,84 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     await assert.rejects(() => swFail.runEvent("install"), /not stored \(status 500\)/);
     assert.deepStrictEqual(await caches.keys(), ["hermet-sw / deploy0000000001"]);
     console.log("OK  fetch failure deletes only the new partial cache and keeps prior complete cache intact");
+  }
+
+  // --- Scenario 11: one version for all stored pages, and going between that and a version each ---
+  {
+    const caches = new MockCaches();
+    const font = { body: "font-bytes" };
+    const logo = (text) => ({ body: `<svg>${text}</svg>` });
+    const files = (logoText) => ({
+      hashed: [["/static/font.abcdef0123456789.woff2", sha256Hex(font.body)]],
+      fixed: [["/logo.svg", sha256Hex(logo(logoText).body)]],
+    });
+    // What the server answers: each page with the version header of the rule that matches it
+    const site = (versions, logoText, bodies = {}) => {
+      const map = { "/static/font.abcdef0123456789.woff2": font, "/logo.svg": logo(logoText) };
+      for (const [path, version] of versions) map[path] = { body: bodies[path] || `<h1>${path}</h1>`, headers: { "hermet-sw-version": version } };
+      return async (url) => {
+        const item = map[new URL(url).pathname];
+        return item ? makeResponse(item.body, { headers: item.headers || {} }) : makeResponse("not found", { status: 404 });
+      };
+    };
+    const paths = ["/", "/a/", "/b/"];
+    const each = paths.map((p, i) => [p, `page-own-${i}`]);
+    const one = (version) => paths.map((p) => [p, version]);
+    const pagesFetched = (sw) => sw.fetchCalls.filter((c) => paths.includes(c.pathname));
+    // Each version becomes active after its installation, as in a browser once the pages of the version before are
+    // closed: the caches of the versions before are deleted then
+    const stored = async (name, p) => (await (await caches.open(name)).match(`${ORIGIN}${p}`)).headers.get("hermet-sw-version");
+
+    // Deploy 1: a version each
+    const sw1 = loadSw({ version: "deploy00000000a1", headersVersion: "headers00000000a", pages: each, ...files("1") }, { caches, fetchImpl: site(each, "1") });
+    await sw1.runEvent("install");
+    await sw1.runEvent("activate");
+    assert.strictEqual(sw1.fetchCalls.length, 5);
+
+    // Deploy 2: one version. No stored copy carries it, so every page is fetched (revalidated); the files are reused
+    const sw2 = loadSw({ version: "deploy00000000a2", headersVersion: "headers00000000a", pages: one("pages-one-1"), ...files("1") }, { caches, fetchImpl: site(one("pages-one-1"), "1") });
+    await sw2.runEvent("install");
+    await sw2.runEvent("activate");
+    assert.deepStrictEqual(sw2.fetchCalls.map((c) => c.pathname).sort(), ["/", "/a/", "/b/"], JSON.stringify(sw2.fetchCalls));
+    assert.ok(pagesFetched(sw2).every((c) => c.cache === "no-cache"), JSON.stringify(sw2.fetchCalls));
+    for (const p of paths) assert.strictEqual(await stored("hermet-sw / deploy00000000a2", p), "pages-one-1");
+
+    // Deploy 3: one version, no page changed, another file changed: no page is fetched
+    const sw3 = loadSw({ version: "deploy00000000a3", headersVersion: "headers00000000a", pages: one("pages-one-1"), ...files("2") }, { caches, fetchImpl: site(one("pages-one-1"), "2") });
+    await sw3.runEvent("install");
+    await sw3.runEvent("activate");
+    assert.deepStrictEqual(sw3.fetchCalls.map((c) => c.pathname), ["/logo.svg"], JSON.stringify(sw3.fetchCalls));
+    for (const p of paths) assert.strictEqual(await stored("hermet-sw / deploy00000000a3", p), "pages-one-1");
+
+    // Deploy 4: one version, the HTML or the policy of one page changed: the one version is another, and every page is
+    // fetched again, the changed one with its new contents
+    const sw4 = loadSw({ version: "deploy00000000a4", headersVersion: "headers00000000a", pages: one("pages-one-2"), ...files("2") }, { caches, fetchImpl: site(one("pages-one-2"), "2", { "/a/": "<h1>/a/ edited</h1>" }) });
+    await sw4.runEvent("install");
+    await sw4.runEvent("activate");
+    assert.deepStrictEqual(sw4.fetchCalls.map((c) => c.pathname).sort(), ["/", "/a/", "/b/"], JSON.stringify(sw4.fetchCalls));
+    const edited = await (await caches.open("hermet-sw / deploy00000000a4")).match(`${ORIGIN}/a/`);
+    assert.strictEqual(await edited.text(), "<h1>/a/ edited</h1>");
+
+    // A page still answered with the version of before (the deploy has not reached it yet) is not stored, and the
+    // version is not installed: the caches of before stay
+    const before = await caches.keys();
+    const swLate = loadSw({ version: "deploy00000000a5", headersVersion: "headers00000000a", pages: one("pages-one-3"), ...files("2") }, { caches, fetchImpl: site(one("pages-one-2"), "2") });
+    await assert.rejects(() => swLate.runEvent("install"), /not of version pages-one-3/);
+    assert.deepStrictEqual(await caches.keys(), before);
+
+    // Deploy 6: back to a version each. The stored copies carry the one version, so every page is fetched
+    const sw6 = loadSw({ version: "deploy00000000a6", headersVersion: "headers00000000a", pages: each, ...files("2") }, { caches, fetchImpl: site(each, "2") });
+    await sw6.runEvent("install");
+    await sw6.runEvent("activate");
+    assert.deepStrictEqual(sw6.fetchCalls.map((c) => c.pathname).sort(), ["/", "/a/", "/b/"], JSON.stringify(sw6.fetchCalls));
+    for (const [p, version] of each) assert.strictEqual(await stored("hermet-sw / deploy00000000a6", p), version);
+    // And from there, a deploy that changes one page fetches that page alone
+    const changed = each.map(([p, v]) => [p, p === "/b/" ? "page-own-b2" : v]);
+    const sw7 = loadSw({ version: "deploy00000000a7", headersVersion: "headers00000000a", pages: changed, ...files("2") }, { caches, fetchImpl: site(changed, "2") });
+    await sw7.runEvent("install");
+    await sw7.runEvent("activate");
+    assert.deepStrictEqual(sw7.fetchCalls.map((c) => c.pathname), ["/b/"], JSON.stringify(sw7.fetchCalls));
+    console.log("OK  one version for all stored pages: reuse while no page changes, every page fetched when one does, and both ways between that and a version each");
   }
 
   console.log("\nAll sw_reuse checks passed");
