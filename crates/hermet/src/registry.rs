@@ -381,11 +381,12 @@ impl Record {
     /// void, and every room in which one was used is to close its connections. Called again for the same session,
     /// it fixes nothing new and answers with what is still to confirm.
     ///
-    /// `expires_ms`: the last time at which the session could be used, for a session the record has not seen. The
-    /// record keeps the end until then.
+    /// Keep the end through the latest expiry reported by a handshake or a known logout. A retry
+    /// can extend that retention without changing the rooms or registrations the closing covers.
     pub fn end_session(&mut self, now_ms: u64, session: &str, expires_ms: u64) -> Fixed {
         let origin = Origin::Session(session.to_string());
         let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms: 0, expires_ms, ended: false, rooms: Vec::new(), unseen: false });
+        known.expires_ms = known.expires_ms.max(expires_ms);
         if known.ended {
             return self.fixed(&origin);
         }
@@ -418,8 +419,9 @@ impl Record {
     /// - [`EndRefused::Full`] when that entry would be one more than [`UNSEEN_ENDS_MAX`]. Nothing is changed: the
     ///   caller must not answer that the session has ended.
     pub fn end_unseen_session(&mut self, now_ms: u64, session: &str, until_ms: u64) -> Result<Fixed, EndRefused> {
-        if self.sessions.contains_key(session) {
-            return Ok(self.end_session(now_ms, session, until_ms));
+        if let Some(known) = self.sessions.get(session) {
+            // The fallback for an unknown session tells us nothing about this one's lifetime.
+            return Ok(self.end_session(now_ms, session, known.expires_ms));
         }
         // What a prune would drop does not count (the record is pruned when it is saved, not when it is read)
         if self.sessions.values().filter(|s| s.unseen && now_ms <= s.expires_ms).count() >= UNSEEN_ENDS_MAX {
@@ -655,6 +657,30 @@ mod tests {
         let fixed = record.end_session(T0 + HOUR + 2, "s", T0 + 3 * HOUR);
         assert_eq!(fixed.state, Closing::Pending);
         assert!(fixed.notices.iter().any(|notice| notice.room == room("1")));
+    }
+
+    #[test]
+    fn a_known_logout_can_extend_retention_without_retargeting_the_closing() {
+        let mut record = Record::default();
+        connected(&mut record, T0, "s", "a");
+        let fixed = record.end_session(T0 + 1, "s", T0 + 72 * HOUR);
+        assert_eq!(fixed.state, Closing::Pending);
+        assert_eq!(record.sessions["s"].expires_ms, T0 + 72 * HOUR);
+        // Neither a shorter known expiry nor the conservative fallback changes this deadline.
+        assert_eq!(record.end_session(T0 + 2, "s", T0 + HOUR), fixed);
+        assert_eq!(record.end_unseen_session(T0 + 3, "s", T0 + 400 * 24 * HOUR).unwrap(), fixed);
+        assert_eq!(record.sessions["s"].expires_ms, T0 + 72 * HOUR);
+        record.confirmed(fixed.notices[0].closing);
+        record.prune(T0 + 25 * HOUR, 400 * 24 * HOUR);
+        assert_eq!(record.register(T0 + 25 * HOUR, "s", T0 - 1000, T0 + 72 * HOUR, "chat"), Err(Refused::SessionEnded));
+
+        // A repeated end with a later known expiry keeps the end without reopening a notice.
+        let later = record.end_session(T0 + 26 * HOUR, "s", T0 + 96 * HOUR);
+        assert_eq!(later, Fixed { state: Closing::Complete, notices: vec![] });
+        record.prune(T0 + 73 * HOUR, 400 * 24 * HOUR);
+        assert!(record.sessions["s"].ended);
+        record.prune(T0 + 96 * HOUR + 1, 400 * 24 * HOUR);
+        assert!(!record.sessions.contains_key("s"));
     }
 
     #[test]
