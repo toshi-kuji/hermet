@@ -21,13 +21,23 @@ customElements.define("x-copy-code", class extends HTMLElement {
     if (!this.dataset.ready) {
       this.dataset.ready = "1";
       const code = this.querySelector("[data-code]"), said = this.querySelector("[data-said]");
-      let timer, frame;
+      let timer, announce;
       const say = (text) => {
         clearTimeout(timer);
-        cancelAnimationFrame(frame);
-        said.textContent = "";
-        frame = requestAnimationFrame(() => { said.textContent = text; });
-        timer = setTimeout(() => { said.textContent = ""; }, 1500);
+        const pending = Boolean(said.textContent || announce);
+        clearTimeout(announce);
+        announce = 0;
+        if (pending) {
+          said.textContent = "";
+          announce = setTimeout(() => { announce = 0; said.textContent = text; }, 100);
+        } else {
+          said.textContent = text;
+        }
+        timer = setTimeout(() => {
+          clearTimeout(announce);
+          announce = 0;
+          said.textContent = "";
+        }, 1500);
       };
       this.querySelector("button").addEventListener("click", async () => {
         try {

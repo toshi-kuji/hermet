@@ -12,7 +12,11 @@ customElements.define("x-code", class extends HTMLElement {
       this.dataset.ready = "1";
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = "Copy";
+      button.setAttribute("aria-label", "Copy");
+      const buttonText = document.createElement("span");
+      buttonText.setAttribute("aria-hidden", "true");
+      buttonText.textContent = "Copy";
+      button.append(buttonText);
       const status = document.createElement("span");
       status.className = "sr";
       status.setAttribute("role", "status");
@@ -20,16 +24,26 @@ customElements.define("x-code", class extends HTMLElement {
       status.setAttribute("aria-atomic", "true");
       // The word stays 1.5 seconds from the last click: a click before that takes the earlier timer away, which
       // would otherwise put "Copy" back early (a second click after 1 second showed "Copied" for half a second).
-      // Clearing the live region before writing on the next animation frame makes repeat clicks announce again.
-      let timer, frame;
+      // Keeping aria-label="Copy" with an aria-hidden visual label avoids mutating the focused button in the
+      // accessibility tree alongside the live region, and clearing before rewriting after a short delay gives
+      // assistive tech a distinct DOM update on repeat clicks.
+      let timer, announce;
       const say = (text) => {
-        button.textContent = text;
+        buttonText.textContent = text;
         clearTimeout(timer);
-        cancelAnimationFrame(frame);
-        status.textContent = "";
-        frame = requestAnimationFrame(() => { status.textContent = text; });
+        const pending = Boolean(status.textContent || announce);
+        clearTimeout(announce);
+        announce = 0;
+        if (pending) {
+          status.textContent = "";
+          announce = setTimeout(() => { announce = 0; status.textContent = text; }, 100);
+        } else {
+          status.textContent = text;
+        }
         timer = setTimeout(() => {
-          button.textContent = "Copy";
+          buttonText.textContent = "Copy";
+          clearTimeout(announce);
+          announce = 0;
           status.textContent = "";
         }, 1500);
       };
