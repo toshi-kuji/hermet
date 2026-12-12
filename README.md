@@ -2894,6 +2894,7 @@ No README; `render/src/main.rs` and `docs/ci-examples/deploy-guide.yml` serve as
 | A code is used once; without the request's cookie, with a wrong code or from another site nobody is logged in; `next` takes a same-site path only | `src/manifest.rs` | `tests/local.py` | CI, every push |
 | The counts: 5 answers to a request, 10 wrong codes an hour for a client, 5 codes an hour to an address (then 429 with `Retry-After`) | `src/manifest.rs`, `db/migrations/DB/` | `tests/local.py` | CI, every push |
 | A member and a new address get the same answer from the first form; the local database holds no code | `src/manifest.rs` | `tests/local.py` | CI, every push |
+| The scheduled run removes the requests that expired, with their addresses, and keeps one that can still be answered | `src/lib.rs`, `cloudflare.rs` | `tests/local.py` (it runs `hermet dev cron`) | CI, every push |
 
 #### `examples/status`: a Hermet demo on Cloudflare's public status data
 
