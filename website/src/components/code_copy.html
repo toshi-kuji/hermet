@@ -13,13 +13,25 @@ customElements.define("x-code", class extends HTMLElement {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = "Copy";
+      const status = document.createElement("span");
+      status.className = "sr";
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-live", "polite");
+      status.setAttribute("aria-atomic", "true");
       // The word stays 1.5 seconds from the last click: a click before that takes the earlier timer away, which
-      // would otherwise put "Copy" back early (a second click after 1 second showed "Copied" for half a second)
-      let timer;
+      // would otherwise put "Copy" back early (a second click after 1 second showed "Copied" for half a second).
+      // Clearing the live region before writing on the next animation frame makes repeat clicks announce again.
+      let timer, frame;
       const say = (text) => {
         button.textContent = text;
         clearTimeout(timer);
-        timer = setTimeout(() => { button.textContent = "Copy"; }, 1500);
+        cancelAnimationFrame(frame);
+        status.textContent = "";
+        frame = requestAnimationFrame(() => { status.textContent = text; });
+        timer = setTimeout(() => {
+          button.textContent = "Copy";
+          status.textContent = "";
+        }, 1500);
       };
       const select = () => {
         const range = document.createRange();
@@ -32,7 +44,7 @@ customElements.define("x-code", class extends HTMLElement {
       button.addEventListener("click", () => {
         try { navigator.clipboard.writeText(pre.textContent).then(() => say("Copied"), select); } catch { select(); }
       });
-      this.append(button);
+      this.append(button, status);
     }
     const file = this.querySelector(".doc-file")?.textContent?.trim();
     const lang = pre.dataset.lang?.trim();
