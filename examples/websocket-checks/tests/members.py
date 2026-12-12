@@ -22,6 +22,8 @@
 #  - a logout with an ID the session KV does not show: a handshake of that session that comes after it, or
 #    overlaps it, opens no connection; a session made by logging in again connects; and how many such ends a
 #    user's record keeps (logouts with made-up cookies)
+#  - a logout form as a site writes it: a logout that fails sends the browser to the site's own page and deletes
+#    no cookie
 #  - a mode whose routes are stopped: no connection is accepted, and the end of a session still reaches the record
 #    and the rooms (the stopped mode is started on the storage the default mode left), also on a build whose
 #    manifest registers no route any more
@@ -58,6 +60,14 @@ def logout_with(cookie, marker=None, with_state=True):
     except ValueError:
         answer = text
     return int(head.split()[1]), answer, (found.group(1) if found else None)
+def logout_form(cookie, marker=None):
+    """The logout as a site's form writes it (POST /logout-form). Returns the status, where the answer sends the
+    browser, and the cookie the answer sets."""
+    head = curl("-X", "POST", B + "/logout-form", "-D", "-", "-o", os.devnull, "-H", f"Origin: {B}", "-H", "content-type: application/x-www-form-urlencoded", "-H", f"Cookie: {cookie}",
+                "--data", f"marker_fault={marker}" if marker else "")
+    found = re.search(r"(?im)^set-cookie:\s*([^\r\n]*)", head)
+    to = re.search(r"(?im)^location:\s*([^\r\n]*)", head)
+    return int(head.split()[1]), (to.group(1) if to else None), (found.group(1) if found else None)
 def forget(cookie):
     """Deletes the stored session of a cookie and nothing else: the session KV no longer shows it, as it does not
     show a session created elsewhere a moment ago."""
@@ -807,7 +817,18 @@ with Dev("default") as dev:
     status, out, cleared = logout_with(n3b)
     check("... a logout of the user's with an ID the session KV does not show is answered 429 then, and the cookie is kept (the end is not recorded, so it is not answered as ended)",
           status == 429 and cleared is None, (status, out, cleared))
+    # The same logout from a site's form (the example of the README and the guide): what the visitor is told
+    status, to, cleared = logout_form(n3b)
+    check("... the site's form answers it with its own page: 303 to the page that says the logout did not complete, and no cookie is deleted",
+          status == 303 and to == "/logout-failed" and cleared is None, (status, to, cleared))
     remember(n3b)
+    status, to, cleared = logout_form(n3b, "ended-ref")
+    check("... the same for a logout whose marker cannot be written: 303 to that page, no cookie deleted, and the session is still accepted",
+          status == 303 and to == "/logout-failed" and cleared is None and whoami(n3b) == '"n3 (paid)"', (status, to, cleared, whoami(n3b)))
+    n3c = login("n3")
+    status, to, cleared = logout_form(n3c)
+    check("... and a logout that succeeds: 303 to the top page with the cookie deleted (Max-Age=0), and the session is no longer accepted",
+          status == 303 and to == "/" and cleared is not None and "Max-Age=0" in cleared and whoami(n3c) == '"guest"', (status, to, cleared, whoami(n3c)))
     status, out, cleared = logout_with(n3b)
     check("... sent again once the session KV shows the session, the logout succeeds: the end of a session KV shows is always recorded",
           status == 200 and cleared is not None and whoami(n3b) == '"guest"', (status, out, cleared, whoami(n3b)))

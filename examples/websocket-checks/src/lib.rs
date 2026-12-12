@@ -169,7 +169,7 @@ mod rooms {
 }
 
 mod gate {
-    use hermet::{ApiBody, Closing, Deps, GetDeps, Json, Member, OperationId, Query, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
+    use hermet::{ApiBody, Closing, Deps, FormData, GetDeps, Json, LocalUrl, Member, OperationId, Query, Redirect, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
     use serde::{Deserialize, Serialize};
 
     use crate::routes::{self, Notice};
@@ -243,6 +243,24 @@ mod gate {
         }
         let ended = deps.sessions().end_with_disconnect().await?;
         Ok(Json::new(Closed { closing: state(ended.closing), retry: ended.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(ended.cookie))
+    }
+
+    /// `POST /logout-form` → the logout as a site's form writes it (the example of the README and the guide). A
+    /// logout that fails has not ended the session: no cookie is deleted, and the browser is sent to a page of the
+    /// site that says so and has the logout button again. `marker_fault` as in `Logout`.
+    pub async fn logout_form(deps: Deps, _session: Option<Session>, form: FormData) -> Result<Redirect, Reject> {
+        if let Some(fault) = form.get("marker_fault") {
+            deps.sessions().test_marker_fault(fault);
+        }
+        match deps.sessions().end().await {
+            // The session has ended: the answer deletes the cookie
+            Ok(cookie) => Ok(Redirect::to(LocalUrl::new("/").ok_or(Reject::BadRequest)?).set_cookie(cookie)),
+            // The session has not ended, and the visitor is still signed in: no cookie is deleted
+            Err(reject) => {
+                worker::console_error!("logout: {reject:?}");
+                Ok(Redirect::to(LocalUrl::new("/logout-failed").ok_or(Reject::BadRequest)?))
+            }
+        }
     }
 
     /// `POST /forget` → takes the stored session of the request's cookie out of the session KV and changes nothing
@@ -433,7 +451,7 @@ mod gate {
 }
 
 mod manifest {
-    use hermet::{Api, App, Limit, Room, Sessions};
+    use hermet::{Api, App, Form, Limit, Room, Sessions};
 
     use crate::{bindings::{BRAKE, SESSIONS}, gate, rooms, routes};
 
@@ -444,6 +462,7 @@ mod manifest {
             .api(Api::get("/operation", gate::operation))
             .api(Api::post("/login", gate::login))
             .api(Api::post("/logout", gate::logout))
+            .form(Form::at("/logout-form", gate::logout_form))
             .api(Api::post("/forget", gate::forget))
             .api(Api::post("/remember", gate::remember))
             .api(Api::post("/retry", gate::retry))
