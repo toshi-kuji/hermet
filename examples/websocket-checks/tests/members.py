@@ -366,6 +366,18 @@ with Dev("default") as dev:
         check(f"overlap, {how}: ... and the connection is not accepted; 401", c.status() == 401, c.client and c.client.head)
         fault("slow-room", "")
 
+    # An error alone reports a departure. The close that follows must not repeat it.
+    watcher, _ = member("terminal", login("watcher"))
+    leaving, hello = member("terminal", login("leaving"))
+    fault("terminal", "connection-error:" + hello["connection"])
+    departed = watcher.line()
+    ok, got = closed_with(leaving, 1011)
+    more = lines_for(watcher, 0.5)
+    check("a connection error followed by close reports a single departure",
+          ok and isinstance(departed, dict) and departed.get("kind") == "left" and
+          departed.get("connection") == hello["connection"] and not more, (departed, got, more))
+    watcher.close()
+
     # --- A user taken out of one room -----------------------------------------------------------------------------
     u7, u7b, u8 = login("u7"), login("u7"), login("u8")
     a7, _ = member("a", u7)
