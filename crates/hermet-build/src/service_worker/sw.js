@@ -63,6 +63,7 @@ async function store() {
     if (!mark) continue;
     prior.push({ cache: old, headersMatch: mark.headers.get(HEADERS_HEADER) === HEADERS_VERSION });
   }
+  const headersUnchanged = prior.some((p) => p.headersMatch);
   const cache = await caches.open(CACHE);
   const wanted = [
     ...[...PAGES].map(([path, version]) => ["page", path, version]),
@@ -78,7 +79,7 @@ async function store() {
     try {
       while (next < wanted.length && !stop.signal.aborted) {
         const [kind, path, expected] = wanted[next++];
-        await keep(cache, prior, kind, path, expected, stop.signal);
+        await keep(cache, prior, headersUnchanged, kind, path, expected, stop.signal);
       }
     } catch (error) {
       if (failure === null) failure = error;
@@ -105,7 +106,7 @@ function checkResponse(response, path) {
   if (/(^|[\s,])(private|no-store)($|[\s,=])/i.test(response.headers.get("cache-control") || "")) throw new Error(`${path}: not stored (private or no-store)`);
 }
 
-async function keep(cache, prior, kind, path, expected, signal) {
+async function keep(cache, prior, headersUnchanged, kind, path, expected, signal) {
   const url = href(path);
   for (const { cache: old, headersMatch } of prior) {
     if (signal.aborted) throw new Error(`${path}: not stored (another file failed)`);
@@ -119,7 +120,7 @@ async function keep(cache, prior, kind, path, expected, signal) {
     } else if (headersMatch) {
       const cached = await old.match(url);
       if (!cached) continue;
-      if (kind === "hashed" || hex(await crypto.subtle.digest("SHA-256", await cached.clone().arrayBuffer())) === expected) {
+      if (hex(await crypto.subtle.digest("SHA-256", await cached.clone().arrayBuffer())) === expected) {
         if (signal.aborted) throw new Error(`${path}: not stored (another file failed)`);
         await cache.put(url, cached);
         return;
@@ -127,7 +128,7 @@ async function keep(cache, prior, kind, path, expected, signal) {
     }
   }
   let response;
-  if (kind === "hashed") {
+  if (kind === "hashed" && headersUnchanged) {
     response = await fetch(url, { signal });
     checkResponse(response, path);
     if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {

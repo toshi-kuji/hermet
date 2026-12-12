@@ -3,16 +3,20 @@
 //
 // Executes the real sw.js template inside a vm context with mocked Cache Storage, fetch, and crypto.subtle.digest
 // to verify:
-//  1. First deploy fetches all entries and writes COMPLETE with hermet-sw-headers.
+//  1. First deploy fetches all entries (with cache: "no-cache") and writes COMPLETE with hermet-sw-headers.
 //  2. Second deploy with 1 changed page, 1 changed HASHED asset, and 1 changed FIXED asset performs O(changed)
-//     fetches and zero SHA-256 hashes on reused HASHED assets.
-//  3. Missing HASHED asset fetches without cache: "no-cache", and retries once with cache: "no-cache" on SHA-256
-//     mismatch (succeeding if retry matches, failing if retry also mismatches).
-//  4. Upgrade from an older Hermet cache (no hermet-sw-headers on COMPLETE, global VERSION on pages) safely re-fetches.
-//  5. Incomplete prior caches (no COMPLETE marker) are ignored during reuse.
-//  6. Changing HEADERS_VERSION triggers full re-fetch of HASHED and FIXED assets while still reusing unchanged pages.
-//  7. Fetch failure during install aborts remaining workers, deletes only the new partial cache, and keeps prior caches.
-//  8. The fetch handler works with PAGES as a Map (PAGES.has(path)).
+//     fetches, hashes reused HASHED and FIXED assets locally to verify SHA-256, and omits cache: "no-cache" on
+//     new HASHED assets when a prior cache has the same HEADERS_VERSION.
+//  3. Corrupt HASHED entry in a prior complete cache fails SHA-256 and is re-fetched from the network.
+//  4. Missing HASHED asset (with matching prior HEADERS_VERSION) fetches without cache: "no-cache", and retries
+//     once with cache: "no-cache" on SHA-256 mismatch.
+//  5. Upgrade from an older Hermet cache (no hermet-sw-headers on COMPLETE, global VERSION on pages) safely re-fetches
+//     with cache: "no-cache".
+//  6. Incomplete prior caches (no COMPLETE marker) are ignored during reuse.
+//  7. Changing HEADERS_VERSION triggers full re-fetch of HASHED and FIXED assets with cache: "no-cache" while still
+//     reusing unchanged pages.
+//  8. Fetch failure during install aborts remaining workers, deletes only the new partial cache, and keeps prior caches.
+//  9. The fetch handler works with PAGES as a Map (PAGES.has(path)).
 const assert = require("assert");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -194,11 +198,11 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
 
     // First deploy fetches all 6 entries
     assert.strictEqual(sw1.fetchCalls.length, 6, `expected 6 fetches on v1, got ${JSON.stringify(sw1.fetchCalls)}`);
-    // HASHED fetches omit cache: "no-cache"
+    // First deploy has no prior complete cache with matching HEADERS_VERSION, so every fetch revalidates
     const hashedFetchesV1 = sw1.fetchCalls.filter((c) => c.pathname.startsWith("/assets/") || c.pathname.startsWith("/static/"));
     assert.strictEqual(hashedFetchesV1.length, 2);
     for (const c of hashedFetchesV1) {
-      assert.strictEqual(c.cache, undefined, `HASHED fetch should omit cache: "no-cache", got ${JSON.stringify(c)}`);
+      assert.strictEqual(c.cache, "no-cache", `first-deploy HASHED fetch must revalidate with cache: "no-cache", got ${JSON.stringify(c)}`);
     }
     // COMPLETE marker stores hermet-sw-headers
     const cache1 = await caches.open("hermet-sw / deploy0000000001");
@@ -240,20 +244,23 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
       ["/", "/assets/app.1111111111111111.js", "/logo.svg"],
       `expected O(changed) fetches only, got ${JSON.stringify(fetchedPathsV2)}`,
     );
+    // New HASHED fetch on v2 omits cache: "no-cache" because a prior cache has the same HEADERS_VERSION
+    const hashedFetchV2 = sw2.fetchCalls.find((c) => c.pathname === "/assets/app.1111111111111111.js");
+    assert.strictEqual(hashedFetchV2.cache, undefined, `new HASHED fetch with unchanged headers should omit cache: "no-cache", got ${JSON.stringify(hashedFetchV2)}`);
     // Digests on v2:
-    //  - 0 for reused HASHED (/static/font.abcdef0123456789.woff2)
+    //  - 1 for reused HASHED (/static/font.abcdef0123456789.woff2)
     //  - 1 for fetched HASHED (/assets/app.1111111111111111.js)
     //  - 1 for reused FIXED (/favicon.ico)
     //  - 2 for changed FIXED (/logo.svg: 1 check of prior cache mismatch + 1 check of fetched v2)
-    // Total = 4 digests (none for font-bytes-v1!)
+    // Total = 5 digests
     assert.strictEqual(
       sw2.digestCalls.filter((d) => d.text === "font-bytes-v1").length,
-      0,
-      "reused HASHED asset must not be hashed again",
+      1,
+      "reused HASHED asset must be verified with SHA-256",
     );
     assert.deepStrictEqual(
       sw2.digestCalls.map((d) => d.text).sort(),
-      ["<svg>v1</svg>", "<svg>v2</svg>", "console.log('app2');", "ico-v1"],
+      ["<svg>v1</svg>", "<svg>v2</svg>", "console.log('app2');", "font-bytes-v1", "ico-v1"],
       `unexpected digest calls: ${JSON.stringify(sw2.digestCalls)}`,
     );
 
@@ -288,12 +295,42 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
       request: { method: "GET", url: `${ORIGIN}/about/`, headers: new Headers() },
     });
     assert.strictEqual(await offlinePage.text(), "<h1>about v1</h1>");
-    console.log("OK  consecutive deploys reuse unchanged entries with O(changed) fetches and 0 hashes on reused HASHED");
+    console.log("OK  consecutive deploys reuse unchanged entries with O(changed) fetches and SHA-256 verification on reused HASHED");
+  }
+
+  // --- Scenario 2b: Corrupt HASHED entry in prior cache fails SHA-256 and is re-fetched ---
+  {
+    const caches = new MockCaches();
+    const prior = await caches.open("hermet-sw / deploy0000000001");
+    await prior.put(`${ORIGIN}/assets/corrupt.0123456789abcdef.js`, makeResponse("tampered-bytes"));
+    await prior.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy0000000001", { headers: { "hermet-sw-headers": "headers000000001" } }));
+
+    const swCorrupt = loadSw(
+      {
+        version: "deploy0000000002",
+        headersVersion: "headers000000001",
+        pages: [],
+        hashed: [["/assets/corrupt.0123456789abcdef.js", sha256Hex("good-bytes")]],
+        fixed: [],
+      },
+      {
+        caches,
+        fetchImpl: async () => makeResponse("good-bytes"),
+      },
+    );
+    await swCorrupt.runEvent("install");
+    assert.strictEqual(swCorrupt.fetchCalls.length, 1, "corrupt HASHED entry in prior cache must be re-fetched");
+    const cache2 = await caches.open("hermet-sw / deploy0000000002");
+    assert.strictEqual(await (await cache2.match(`${ORIGIN}/assets/corrupt.0123456789abcdef.js`)).text(), "good-bytes");
+    console.log("OK  corrupt HASHED entry in prior cache is rejected by SHA-256 and re-fetched");
   }
 
   // --- Scenario 3: Missing HASHED asset retries once with cache: "no-cache" on SHA-256 mismatch ---
   {
     const caches = new MockCaches();
+    // Seed a prior complete cache with matching HEADERS_VERSION so HTTP cache is allowed on the first fetch
+    const prior = await caches.open("hermet-sw / deploy0000000001");
+    await prior.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy0000000001", { headers: { "hermet-sw-headers": "headers000000001" } }));
     let attempts = 0;
     const swRetry = loadSw(
       {
@@ -417,10 +454,17 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     await swHdrChange.runEvent("install");
     const fetched = swHdrChange.fetchCalls.map((c) => c.pathname).sort();
     assert.deepStrictEqual(fetched, ["/assets/a.0123456789abcdef.js", "/logo.svg"]);
+    for (const call of swHdrChange.fetchCalls) {
+      assert.strictEqual(
+        call.cache,
+        "no-cache",
+        `when HEADERS_VERSION changed, ${call.pathname} must revalidate with cache: "no-cache", got ${JSON.stringify(call)}`,
+      );
+    }
     const cache6 = await caches.open("hermet-sw / deploy0000000006");
     assert.strictEqual((await cache6.match(`${ORIGIN}/assets/a.0123456789abcdef.js`)).headers.get("x-new"), "1");
     assert.strictEqual((await cache6.match(`${ORIGIN}/logo.svg`)).headers.get("x-new"), "1");
-    console.log("OK  HEADERS_VERSION change triggers full asset re-fetch while reusing unchanged pages");
+    console.log("OK  HEADERS_VERSION change re-fetches HASHED and FIXED assets with cache: 'no-cache' while reusing unchanged pages");
   }
 
   // --- Scenario 7: Fetch failure deletes only new partial cache and keeps prior cache intact ---
