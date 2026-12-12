@@ -18,7 +18,9 @@
 # 11. Ten wrong codes from one client in an hour; the next wrong code removes the code it was typed for
 # 12. Logging out ends the session
 # 13. The local database holds no code
-import glob, http.client, json, os, re, sys, time
+# 14. The scheduled run (hermet dev cron) removes the requests that are over, with their addresses, and keeps one that
+#     can still be answered. Needs the hermet executable (HERMET, default: hermet on PATH), as the script above does
+import glob, http.client, json, os, re, subprocess, sys, time
 from urllib.parse import urlencode, urlsplit
 B = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8801").rstrip("/")
 HOST = urlsplit(B).netloc
@@ -207,6 +209,32 @@ check("the local storage was read", len(codes) >= 10 and b"hermet_logins" in sto
 # A six-digit number can be in a database file by chance (a timestamp holds some): all of them there would not be chance
 found = [c for c in codes if c.encode() in stored]
 check("the codes are not in the database", len(found) <= 1, f"{len(found)} of {len(codes)} found")
+
+# 14. The scheduled run. Two requests are written into the local D1 as the first form writes them: one that ended a
+# second ago, one that ends in ten minutes. No code is asked for after that, so only the scheduled run can remove one
+HERMET = os.environ.get("HERMET", "hermet")
+def dev(*args):
+    """One `hermet dev …` command against the running site. Returns its exit status and what it printed."""
+    r = subprocess.run([HERMET, "dev", *args, "--mode", "local"], cwd=os.path.join(HERE, ".."), capture_output=True, text=True, timeout=180)
+    return r.returncode, r.stdout + r.stderr
+def kept(table, column):
+    """Which of the two requests the table still holds"""
+    code, out = dev("d1", "DB", f"SELECT {column} AS id FROM {table} WHERE {column} IN ('over', 'open') ORDER BY {column}")
+    return sorted(set(re.findall(r'"id"\s*:\s*"(over|open)"', out))) if code == 0 else [f"exit {code}: {out[-200:]}"]
+now = int(time.time())
+code, out = dev("d1", "DB",
+    f"INSERT INTO hermet_logins (id, address, expires, tries, next) VALUES ('over', 'over@example.com', {now - 1}, 0, NULL), ('open', 'open@example.com', {now + 600}, 0, NULL);"
+    " INSERT INTO hermet_login_answers (login, kind, mac) VALUES ('over', 'code', 'x'), ('open', 'code', 'x')")
+written = code == 0 and kept("hermet_logins", "id") == ["open", "over"] and kept("hermet_login_answers", "login") == ["open", "over"]
+check("two requests written into the local D1", written, "" if written else out[-300:])
+code, out = dev("cron")
+check("the scheduled run ran", code == 0 and "Done" in out, "" if code == 0 and "Done" in out else out[-300:])
+check("the request that is over is gone, with its address; the open one stays", kept("hermet_logins", "id") == ["open"], str(kept("hermet_logins", "id")))
+check("so is what answered it", kept("hermet_login_answers", "login") == ["open"], str(kept("hermet_login_answers", "login")))
+code, out = dev("d1", "DB", "SELECT COUNT(*) AS n FROM hermet_logins WHERE address = 'over@example.com'")
+none = code == 0 and re.search(r'"n"\s*:\s*0\b', out) is not None
+check("no row holds the address of the request that is over", none, "" if none else out[-200:])
+dev("d1", "DB", "DELETE FROM hermet_logins WHERE id = 'open'; DELETE FROM hermet_login_answers WHERE login = 'open'")
 
 print("NG:", ng)
 sys.exit(1 if ng else 0)

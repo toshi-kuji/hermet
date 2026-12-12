@@ -40,9 +40,11 @@ pub const LOGIN_KIND_CODE: &str = "code";
 /// The tables of login requests, for the site's migrations (`db/migrations/<BINDING>/`). The database also needs the
 /// table of the exact limit (`hermet::LIMITS_TABLE_SQL`).
 ///
-/// - `hermet_logins`: one row per request that can still be answered. `id` is the SHA-256 of the ID in the cookie,
-///   `address` the address the code was sent to, `expires` the Unix second it ends, `tries` the answers counted,
-///   `next` where to go after logging in when the form named a place.
+/// - `hermet_logins`: one row per request, from the moment its code is sent until the code is used or wrong codes use
+///   the request up. A request that expired cannot be answered, and its row stays until it is removed: by the first
+///   form when the next code is asked for, and by the scheduled entry point at each run. `id` is the SHA-256 of the
+///   ID in the cookie, `address` the address the code was sent to, `expires` the Unix second it ends, `tries` the
+///   answers counted, `next` where to go after logging in when the form named a place.
 /// - `hermet_login_answers`: what answers a request, one row per way (`kind`; a code today). `mac` is the HMAC-SHA256
 ///   of the answer under the Worker's secret. Removing the request ends every way to answer it.
 pub const LOGIN_TABLES_SQL: &str = "CREATE TABLE hermet_logins (
@@ -60,7 +62,8 @@ CREATE TABLE hermet_login_answers (
 );
 ";
 
-/// Removes the answers of requests that are over. ?1 now (Unix seconds). Run before [`LOGIN_SWEEP_SQL`].
+/// Removes the answers of requests that are over. ?1 now (Unix seconds). Run before [`LOGIN_SWEEP_SQL`]. The two run
+/// where a code is asked for and in the scheduled entry point (`hermet::scheduled`).
 pub const LOGIN_SWEEP_ANSWERS_SQL: &str = "DELETE FROM hermet_login_answers WHERE login IN (SELECT id FROM hermet_logins WHERE expires <= ?1)";
 /// Removes the requests that are over. ?1 now (Unix seconds).
 pub const LOGIN_SWEEP_SQL: &str = "DELETE FROM hermet_logins WHERE expires <= ?1";

@@ -1447,7 +1447,8 @@ impl CronDeps {
 }
 
 /// The scheduled entry point (plan chapter 13, D31, D38). Called from the site's `#[event(scheduled)]`.
-/// Runs the site's jobs (`App::cron`), then processes the purge queue.
+/// Runs the site's jobs (`App::cron`), removes the login requests that are over (`App::email_login`), then processes
+/// the purge queue.
 pub async fn scheduled(app: impl std::borrow::Borrow<App>, env: Env, ctx: ScheduleContext) -> Result<()> {
     scheduled_inner(app.borrow(), env, ctx).await
 }
@@ -1459,11 +1460,27 @@ async fn scheduled_inner(app: &App, env: Env, ctx: ScheduleContext) -> Result<()
             console_error!("cron: the site job failed: {e}");
         }
     }
+    // The first form removes them too, when the next code is asked for. On a site where that is rare, this run is
+    // what removes the address of a request that is over from D1: it stays until the next run whose removal
+    // succeeds. A failure is logged and stops nothing: the next run, or the next code, removes them
+    for db in &app.login_dbs {
+        if let Err(e) = sweep_logins(&env, *db).await {
+            console_error!("scheduled: the login requests that are over could not be removed from {}: {e}", db.name());
+        }
+    }
     if let Some(db) = app.purge_queue {
         let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
         let report = drain_queue(&env, db, &renderer).await?;
         console_log!("{report}");
     }
+    Ok(())
+}
+
+/// Removes the login requests that are over, and what answers them, from one database.
+async fn sweep_logins(env: &Env, db: crate::D1) -> Result<()> {
+    let now = JsValue::from(now_secs() as f64);
+    let db = env.d1(db.name())?;
+    db.batch(vec![db.prepare(crate::LOGIN_SWEEP_ANSWERS_SQL).bind(&[now.clone()])?, db.prepare(crate::LOGIN_SWEEP_SQL).bind(&[now])?]).await?;
     Ok(())
 }
 
@@ -3832,6 +3849,8 @@ pub struct App {
     own_sitemap: bool,
     /// The secrets of the login flows (`App::email_login`): `Bindings` refuses them to the site's code
     login_secrets: Vec<&'static str>,
+    /// The databases of the login flows, each once: the scheduled run removes their requests that are over
+    login_dbs: Vec<crate::D1>,
     /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
     pub(crate) websockets: u64,
     /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
@@ -3846,7 +3865,7 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0) }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0) }
     }
 
     /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
@@ -4274,6 +4293,9 @@ impl App {
         let (ask_path, code_path) = (ask_page.pattern.source(), code_page.pattern.source());
         let secret = flow.secret.expect("checked above");
         self.login_secrets.push(secret);
+        if !self.login_dbs.contains(&flow.db) {
+            self.login_dbs.push(flow.db);
+        }
         let run = std::rc::Rc::new(LoginFlow {
             db: flow.db,
             mail: flow.mail,
@@ -6445,6 +6467,11 @@ mod tests {
         let forms: Vec<String> = app.forms.iter().map(|f| f.pattern.source()).collect();
         assert_eq!(forms, ["/", "/login/code"]);
         assert_eq!(app.login_secrets, ["LOGIN_KEY"]);
+        // The database the scheduled run removes the requests that are over from, once for two flows on it
+        assert_eq!(app.login_dbs.len(), 1);
+        let two = app.email_login(login_flow().ask(login_page("/in"), ask_refused).code(login_page("/in/code"), code_refused));
+        assert_eq!(two.login_dbs.len(), 1);
+        assert!(App::new(&GENERATED).login_dbs.is_empty());
     }
 
     #[test]
