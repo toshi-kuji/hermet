@@ -14,8 +14,22 @@ shift 3
 log="${RUNNER_TEMP:-/tmp}/hermet-dev-$port.log"
 "${HERMET:-hermet}" dev --no-build --fresh --mode "$mode" --port "$port" >"$log" 2>&1 &
 pid=$!
-# workerd stops with hermet dev (on Linux it is told to when its parent ends)
-stop() { kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }
+# workerd stops with hermet dev (on Linux it is told to when its parent ends).
+# Give hermet dev up to 10 seconds after SIGTERM (it waits up to 5 seconds before SIGKILLing workerd), then SIGKILL.
+stop() {
+  if kill -TERM "$pid" 2>/dev/null; then
+    waited=0
+    while kill -0 "$pid" 2>/dev/null; do
+      if [ "$waited" -ge 10 ]; then
+        kill -KILL "$pid" 2>/dev/null
+        break
+      fi
+      sleep 1
+      waited=$((waited + 1))
+    done
+  fi
+  wait "$pid" 2>/dev/null
+}
 tries=0
 # Ready first: hermet dev answers 503 until its migrations are applied, and the probe is not sent before it says so
 until grep -q '^Ready' "$log" && [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port$probe")" = "200" ]; do
