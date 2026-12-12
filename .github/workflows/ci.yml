@@ -138,6 +138,9 @@ jobs:
       # module that tries to create a policy of that name is refused, with and without navigator.serviceWorker
       - name: The Service Worker's Trusted Types policy cannot be taken by a script of the site (Chromium)
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/sw_policy_browser.cjs
+      # The Service Worker reuses unchanged pages and files from earlier complete caches of the same scope during install
+      - name: The Service Worker reuses unchanged entries from prior complete caches (Node)
+        run: node crates/hermet-build/tests/sw_reuse.cjs
       - name: Fuzzing of the trusted HTML check (D29) and differential tests against a browser
         run: |
           HERMET_TRUSTED_CASES=60000 HERMET_TRUSTED_OUT="$RUNNER_TEMP/trusted.jsonl" cargo test --locked -p hermet-syntax --test trusted_fuzz -- --nocapture

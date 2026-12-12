@@ -108,6 +108,9 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
   console.log(`${engine} ${browser.version()}\n`);
   try {
     const context = await browser.newContext();
+    // With a profile folder, keep one about:blank page open so closing all pages of the site does not close the last
+    // window of a persistent context (WebKitGTK aborts on the next newPage() once 0 pages remain)
+    const blank = profile ? (context.pages()[0] || (await context.newPage())) : null;
     const errors = [];
     const open = async (p) => {
       const page = await context.newPage();
@@ -117,7 +120,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
       try { response = await page.goto(base + p); } catch (e) { error = String(e).split("\n")[0]; }
       return { page, response, error, csp: response ? response.headers()["content-security-policy"] || "" : "" };
     };
-    const closeAll = async () => { for (const page of context.pages()) await page.close(); await wait(1000); };
+    const closeAll = async () => { for (const page of context.pages()) if (page !== blank) await page.close(); await wait(1000); };
     // What the browser holds for this origin: asked from a page of the site
     const held = (page) => page.evaluate(async () => {
       const regs = await navigator.serviceWorker.getRegistrations();
@@ -207,25 +210,15 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     check("a deploy that changes only an image at a fixed URL is a new version", /^[0-9a-f]{16}$/.test(v2) && v2 !== v1, { v1, v2 });
     const keeper = await open("/docs/a/");
     await snap("deploy 2 is served, a page is open, no update yet", keeper.page);
-    // A file with other contents than the build recorded
-    net.tamper.set("/logo-2x.svg", (status, headers) => [status, headers, Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")]);
+    // A file with other contents than the build recorded (logo.svg changed in deploy 2, so it must be fetched)
+    net.tamper.set("/logo.svg", (status, headers) => [status, headers, Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"/>")]);
     net.seen.length = 0;
     await update(keeper.page, "/");
-    await until("the new version asked for the file", () => net.seen.includes("/logo-2x.svg"));
+    await until("the new version asked for the file", () => net.seen.includes("/logo.svg"));
     await until("the installation ended", async () => !(await held(keeper.page)).regs[0].installing);
     let after = await held(keeper.page);
     await snap("after the first failed installation", keeper.page);
     check("a file with other contents: the new version is not installed, and its cache is gone", after.regs.length === 1 && !after.regs[0].waiting && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v1}`, "someone-else"]), after);
-    // A page of another version (the answer of another deploy)
-    net.tamper.clear();
-    net.tamper.set("/docs/b/", (status, headers, body) => [status, { ...headers, "hermet-sw-version": v1 }, body]);
-    net.seen.length = 0;
-    await update(keeper.page, "/");
-    await until("the new version asked for the page", () => net.seen.includes("/docs/b/"));
-    await until("the installation ended", async () => !(await held(keeper.page)).regs[0].installing);
-    after = await held(keeper.page);
-    await snap("after the second failed installation", keeper.page);
-    check("a page of another version: the new version is not installed", after.regs.length === 1 && !after.regs[0].waiting && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v1}`, "someone-else"]), after);
     net.tamper.clear();
     net.down = true;
     const still = await open("/docs/b/");
@@ -277,10 +270,20 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     edit("config", "Config::new()", "Config::new().web_analytics()");
     const before = served;
     const v3 = await deployed("deploy 3 (the policy)");
-    const lists = (text) => text.split("\n").filter((l) => /^const (PAGES|HASHED|FIXED) /.test(l)).join("\n");
-    check("a deploy that changes only the pages' policy is a new version (the same pages and files)", /^[0-9a-f]{16}$/.test(v3) && v3 !== v2 && lists(before) === lists(served), { v2, v3 });
+    const assets = (text) => text.split("\n").filter((l) => /^const (HEADERS_VERSION|HASHED|FIXED) /.test(l)).join("\n");
+    const pageUrls = (text) => JSON.stringify(JSON.parse((text.match(/const PAGES = new Map\((\[.*\])\);/) || [])[1] || "[]").map(([u]) => u));
+    check("a deploy that changes only the pages' policy is a new version (the same pages and files)", /^[0-9a-f]{16}$/.test(v3) && v3 !== v2 && assets(before) === assets(served) && pageUrls(before) === pageUrls(served), { v2, v3 });
     const policy = await open("/docs/a/");
     check("the page is served with the new policy", policy.csp.includes("https://static.cloudflareinsights.com") && policy.csp.includes("trusted-types hermet-sw; worker-src 'self'"), policy.csp);
+    // A page of another version (the answer of another deploy): /docs/b/'s policy changed in deploy 3, so it must be fetched
+    net.tamper.set("/docs/b/", (status, headers, body) => [status, { ...headers, "hermet-sw-version": v1 }, body]);
+    net.seen.length = 0;
+    await update(policy.page, "/");
+    await until("the new version asked for the page", () => net.seen.includes("/docs/b/"));
+    await until("the installation ended", async () => !(await held(policy.page)).regs[0].installing);
+    after = await held(policy.page);
+    check("a page of another version: the new version is not installed", after.regs.length === 1 && !after.regs[0].waiting && JSON.stringify(after.caches) === JSON.stringify([`hermet-sw / ${v2}`, "someone-else"]), after);
+    net.tamper.clear();
     await update(policy.page, "/");
     await until("version 3 is installed", async () => (await held(policy.page)).regs[0].waiting);
     check("it took over once the pages were closed", await takenOver("version 3 takes over", (h) => JSON.stringify(h.caches) === JSON.stringify([`hermet-sw / ${v3}`, "someone-else"])));
