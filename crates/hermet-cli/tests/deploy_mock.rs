@@ -1244,11 +1244,11 @@ fn websocket_classes_against_a_mock_api() {
     assert!(sent.contains(CLASSES) && !sent.contains("durable_object_namespace"), "{sent}");
     assert!(!out.contains("Durable Object"), "{out}");
     // The stop is written, so the deploy goes on, and it names the routes that are stopped
-    assert!(out.contains("Stopped in mode stopped (WebSockets::DisabledKeepData): the WebSocket routes rooms, text. "), "{out}");
+    assert!(out.contains("Stopped in mode stopped (WebSockets::DisabledKeepData): the WebSocket routes limited, members, rooms, text. "), "{out}");
 
     // 3. The site's code registers routes, and the mode says nothing of WebSocket routes, or deletes their data: the
     // deploy stops after the build, before anything is sent. The routes are read from the built Worker
-    const ROUTES: &str = "error [build.websocket_route] cloudflare.rs: the site's code registers WebSocket routes (rooms, text), and mode ";
+    const ROUTES: &str = "error [build.websocket_route] cloudflare.rs: the site's code registers WebSocket routes (limited, members, rooms, text), and mode ";
     for (mode, why) in [("unsaid", "unsaid says nothing of WebSocket routes. Write the state on the mode's Worker"), ("deleted", "deleted deletes what their rooms stored (WebSockets::DeleteData). Take the routes out of the manifest")] {
         let before = mock.routes().len();
         let (ok, out) = deploy(&site, Some(mode), &mock);

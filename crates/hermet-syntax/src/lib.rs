@@ -1531,6 +1531,10 @@ pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
 /// under the same name for a mode whose routes are on, and for no other; a test of `hermet-build` compares the two.
 pub const WEBSOCKET_ROOM_BINDING: &str = "HERMET_WEBSOCKET_ROOM";
 
+/// The binding the Gate, the rooms and the handlers reach the record of a member's WebSocket connections through.
+/// Written by `hermet-config` as the room's is; a test of `hermet-build` compares the two.
+pub const WEBSOCKET_REGISTRY_BINDING: &str = "HERMET_WEBSOCKET_REGISTRY";
+
 /// What the names of Hermet's bindings to its two classes for WebSocket routes begin with: the site's code is given
 /// neither.
 pub const WEBSOCKET_BINDING_PREFIX: &str = "HERMET_WEBSOCKET_";

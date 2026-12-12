@@ -83,7 +83,7 @@ SAID = {
     "deleted": "  WebSocket routes: their data is deleted at a deploy (WebSockets::DeleteData). ",
     "unsaid": None,
 }
-STOPPED = "Stopped in mode stopped (WebSockets::DisabledKeepData): the WebSocket routes rooms, text. "
+STOPPED = "Stopped in mode stopped (WebSockets::DisabledKeepData): the WebSocket routes limited, members, rooms, text. "
 sizes = {}
 # The routes are in the code in the two modes that keep the classes; the other two are built without them
 for mode, has_classes in [("default", True), ("stopped", True), ("deleted", False), ("unsaid", False)]:
@@ -104,7 +104,7 @@ check("deleted: the Worker is the size of a site that says nothing of WebSocket 
 check("the two classes are code of their own: a Worker without them is smaller", sizes["unsaid"] < sizes["default"], sizes)
 
 # --- The routes in the code against the mode's state: the build stops before a record is written ---------------------
-ROUTES = "the site's code registers WebSocket routes (rooms, text), and "
+ROUTES = "the site's code registers WebSocket routes (limited, members, rooms, text), and "
 stops("unsaid, with the routes in the code", "unsaid", None, ROUTES + "mode unsaid says nothing of WebSocket routes. Write the state on the mode's Worker")
 stops("deleted, with the routes in the code", "deleted", None, ROUTES + "mode deleted deletes what their rooms stored (WebSockets::DeleteData). Take the routes out of the manifest")
 # --- An ID at two places in the code -----------------------------------------------------------------------------

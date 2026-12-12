@@ -3,14 +3,20 @@
 //!
 //! The code is one, with `hermet::websocket_classes!(…)` written once. `cloudflare.rs` has four modes, one per state
 //! (on, stopped with the data kept, data deleted, nothing said). `tests/modes.py` builds each and looks at what the
-//! build says and what the Worker exports; `tests/rooms.py` connects to the rooms of the two routes below, on
-//! `hermet dev`.
+//! build says and what the Worker exports; `tests/rooms.py` connects to the rooms of the first two routes below, on
+//! `hermet dev`; `tests/members.py` signs in and connects to the route for members, and ends the session, revokes the
+//! user and takes the user out of a room while connected.
 //!
 //! `tests/modes.py` also builds the code in three other shapes, chosen by the environment variable `WEBSOCKET_CHECKS`
 //! (`build.rs` turns it into `cfg(checks = "…")`): `no-routes` (the manifest registers no route),
 //! `same-constant-twice` (one constant is registered at two places) and `same-id-twice` (two constants with one ID are
 //! registered).
 #![cfg_attr(checks = "no-routes", allow(dead_code, unused_imports))]
+
+/// The typed binding names of cloudflare.rs
+mod bindings {
+    hermet::bindings!();
+}
 
 /// The routes' typed constants and the types of their messages.
 mod routes {
@@ -21,6 +27,10 @@ mod routes {
     pub const ROOMS: WebSocketRoute<Post, Notice, Line> = WebSocketRoute::new("rooms");
     /// A route whose messages are a `String` each way: on the wire a JSON string.
     pub const TEXT: WebSocketRoute<String, String, String> = WebSocketRoute::new("text");
+    /// Rooms for members of the type "paid" only.
+    pub const MEMBERS: WebSocketRoute<Post, Notice, Line> = WebSocketRoute::new("members");
+    /// A route with a limit on its handshakes.
+    pub const LIMITED: WebSocketRoute<String, String, String> = WebSocketRoute::new("limited");
     /// A constant no route is registered with: a handler's send with it is refused.
     pub const NOWHERE: WebSocketRoute<String, String, String> = WebSocketRoute::new("nowhere");
     /// A second constant with the ID of `ROOMS`, for the build that registers both.
@@ -44,13 +54,13 @@ mod routes {
     #[serde(tag = "kind", rename_all = "lowercase")]
     pub enum Line {
         /// To a connection that opened: what its callbacks read
-        Hello { route: String, room: String, connection: String, room_param: Option<String>, kept: Option<String> },
+        Hello { route: String, room: String, connection: String, room_param: Option<String>, kept: Option<String>, user: Option<String>, member: Option<String> },
         /// What a connection said, to the room
         Said { from: String, text: String },
         /// What a handler sent, to the room
         Notice { text: String, saved: usize },
         /// A connection closed, to the room
-        Left { connection: String },
+        Left { connection: String, user: Option<String> },
         /// What a send of the room was refused for, to the sender
         Refused { why: String },
         /// The room's count, to the sender
@@ -74,6 +84,16 @@ mod rooms {
         }
     }
 
+    /// The room named by the path, for members. A room named `slow-<milliseconds>-…` is answered after that long: a
+    /// function that takes its time, so that a test can end the session meanwhile.
+    pub async fn for_members(_deps: GetDeps, _session: Option<Session>, params: RouteParams) -> std::result::Result<Room, Reject> {
+        let room = params.require("room")?;
+        if let Some(ms) = room.strip_prefix("slow-").and_then(|rest| rest.split('-').next()).and_then(|ms| ms.parse::<u64>().ok()) {
+            worker::Delay::from(std::time::Duration::from_millis(ms)).await;
+        }
+        Ok(Room::named(room))
+    }
+
     pub async fn opened(room: RoomDeps<Line>, connection: Connection<Line>) -> Result<()> {
         connection.reply(&Line::Hello {
             route: room.route_id().to_string(),
@@ -82,6 +102,9 @@ mod rooms {
             room_param: connection.param("room").map(str::to_string),
             // Not a value of the route: a browser that sends one under this name does not set it
             kept: connection.param("kept").map(str::to_string),
+            // Who connected, as the Gate read it from the session
+            user: connection.user().map(str::to_string),
+            member: connection.member().map(|member| member.name().to_string()),
         })?;
         Ok(())
     }
@@ -123,7 +146,7 @@ mod rooms {
     }
 
     pub async fn closed(room: RoomDeps<Line>, connection: ClosedConnection) -> Result<()> {
-        room.send_to_room(&Line::Left { connection: connection.id().to_string() })?;
+        room.send_to_room(&Line::Left { connection: connection.id().to_string(), user: connection.user().map(str::to_string) })?;
         Ok(())
     }
 
@@ -145,10 +168,154 @@ mod rooms {
 }
 
 mod gate {
-    use hermet::{ApiBody, Deps, GetDeps, Json, Query, Reject, Session, WebSocketSendError};
+    use hermet::{ApiBody, Closing, Deps, DisconnectError, GetDeps, Json, Member, OperationId, Query, Reject, RevokeError, Session, SessionDisconnect, User, WebSocketSendError};
     use serde::{Deserialize, Serialize};
 
     use crate::routes::{self, Notice};
+
+    pub const PAID: Member = Member::new("paid");
+    pub const FREE: Member = Member::new("free");
+
+    /// `GET /whoami` → the user of the request's session, or "guest".
+    pub async fn whoami(_deps: GetDeps, session: Option<Session>, _query: Query) -> Result<String, Reject> {
+        Ok(session.map_or("guest".to_string(), |session| format!("{} ({})", session.user.id, session.member.name())))
+    }
+
+    #[derive(Deserialize)]
+    pub struct Login {
+        user: String,
+        /// "free" for the member type that the members' route does not let in
+        member: Option<String>,
+        /// A session that expires in this many seconds
+        seconds: Option<u64>,
+    }
+
+    /// `POST /login` → starts a session (which ends the one of the request's cookie).
+    pub async fn login(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        let ask: Login = body.json()?;
+        let member = if ask.member.as_deref() == Some("free") { FREE } else { PAID };
+        let user = User { id: ask.user };
+        let cookie = match ask.seconds {
+            Some(seconds) => deps.sessions().start_expiring_in(user, member, &[], seconds).await?,
+            None => deps.sessions().start(user, member, &[]).await?,
+        };
+        Ok(Json::new("in").set_cookie(cookie))
+    }
+
+    /// What a call answered of the closing of connections.
+    #[derive(Serialize, Default)]
+    pub struct Closed {
+        closing: Option<&'static str>,
+        /// The value that goes on with the closing of a session's connections
+        retry: Option<String>,
+        /// The operation ID a revocation ran under
+        operation: Option<String>,
+        error: Option<String>,
+    }
+
+    fn state(closing: Closing) -> Option<&'static str> {
+        Some(match closing {
+            Closing::Complete => "complete",
+            Closing::Pending => "pending",
+            Closing::ExpiredUnconfirmed => "expired unconfirmed",
+        })
+    }
+
+    #[derive(Deserialize)]
+    pub struct Logout {
+        /// With the call that answers the state of the closing; without, the call of before
+        with: bool,
+    }
+
+    /// `POST /logout` → ends the session of the request's cookie.
+    pub async fn logout(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+        let ask: Logout = body.json()?;
+        if !ask.with {
+            return Ok(Json::new(Closed::default()).set_cookie(deps.sessions().end().await?));
+        }
+        let ended = deps.sessions().end_with_disconnect().await?;
+        Ok(Json::new(Closed { closing: state(ended.closing), retry: ended.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(ended.cookie))
+    }
+
+    #[derive(Deserialize)]
+    pub struct Retry {
+        value: String,
+    }
+
+    /// `POST /retry` → goes on with the closing of an ended session's connections.
+    pub async fn retry(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+        let ask: Retry = body.json()?;
+        Ok(Json::new(match deps.sessions().retry_session_disconnect(&SessionDisconnect::from_text(ask.value)).await {
+            Ok(closing) => Closed { closing: state(closing), ..Closed::default() },
+            Err(_) => Closed { error: Some("not a value".to_string()), ..Closed::default() },
+        }))
+    }
+
+    #[derive(Deserialize)]
+    pub struct Revoke {
+        user: String,
+        with: bool,
+        /// The operation ID; without one, Hermet makes it
+        operation: Option<String>,
+    }
+
+    /// `POST /revoke` → revokes a user's sessions.
+    pub async fn revoke(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+        let ask: Revoke = body.json()?;
+        let user = User { id: ask.user };
+        if !ask.with {
+            deps.sessions().revoke_user(&user).await?;
+            return Ok(Json::new(Closed::default()));
+        }
+        let operation = match ask.operation.as_deref().map(OperationId::parse) {
+            Some(None) => return Ok(Json::new(Closed { error: Some("not an operation ID".to_string()), ..Closed::default() })),
+            Some(operation) => operation,
+            None => None,
+        };
+        Ok(Json::new(match deps.sessions().revoke_user_with_disconnect(&user, operation.as_ref()).await {
+            Ok(revoked) => Closed { closing: state(revoked.closing), operation: Some(revoked.operation.to_string()), ..Closed::default() },
+            Err(RevokeError::Operation(refused)) => Closed { error: Some(refused.to_string()), ..Closed::default() },
+            Err(RevokeError::Failed(reject)) => return Err(reject),
+        }))
+    }
+
+    #[derive(Deserialize)]
+    pub struct Disconnect {
+        room: String,
+        user: String,
+        operation: String,
+    }
+
+    /// `POST /disconnect` → takes a user out of a room of the members' route.
+    pub async fn disconnect(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
+        let ask: Disconnect = body.json()?;
+        let Some(operation) = OperationId::parse(&ask.operation) else {
+            return Ok(Json::new(Closed { error: Some("not an operation ID".to_string()), ..Closed::default() }));
+        };
+        Ok(Json::new(match deps.room(routes::MEMBERS, &ask.room).disconnect_member(&User { id: ask.user }, &operation).await {
+            Ok(closing) => Closed { closing: state(closing), ..Closed::default() },
+            Err(DisconnectError::Stopped) => Closed { error: Some("stopped".to_string()), ..Closed::default() },
+            Err(e) => Closed { error: Some(e.to_string()), ..Closed::default() },
+        }))
+    }
+
+    /// `GET /operation` → a new operation ID.
+    pub async fn operation(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<String, Reject> {
+        Ok(OperationId::generate()?.to_string())
+    }
+
+    #[derive(Deserialize)]
+    pub struct Fault {
+        room: String,
+        fault: String,
+    }
+
+    /// `POST /fault` → makes a room of the members' route fail in a chosen way (`hermet`'s feature `test-faults`).
+    pub async fn fault(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<&'static str>, Reject> {
+        let ask: Fault = body.json()?;
+        deps.room(routes::MEMBERS, &ask.room).test_fault(&ask.fault).await?;
+        Ok(Json::new("set"))
+    }
 
     /// `GET /classes` → whether this build has Hermet's two classes in the site's code.
     pub async fn classes(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<&'static str, Reject> {
@@ -192,6 +359,7 @@ mod gate {
         };
         let sent = match ask.route.as_str() {
             "rooms" => deps.room(routes::ROOMS, &ask.room).send(&Notice { text }).await,
+            "members" => deps.room(routes::MEMBERS, &ask.room).send(&Notice { text }).await,
             "text" => deps.room(routes::TEXT, &ask.room).send(&text).await,
             _ => deps.room(routes::NOWHERE, &ask.room).send(&text).await,
         };
@@ -211,12 +379,21 @@ mod gate {
 }
 
 mod manifest {
-    use hermet::{Api, App, Room};
+    use hermet::{Api, App, Limit, Room, Sessions};
 
-    use crate::{gate, rooms, routes};
+    use crate::{bindings::{BRAKE, SESSIONS}, gate, rooms, routes};
 
     pub fn app() -> App {
         let app = App::new(hermet::generated!())
+            .sessions(Sessions::kv(SESSIONS).ttl_days(1).members([gate::PAID, gate::FREE]))
+            .api(Api::get("/whoami", gate::whoami))
+            .api(Api::get("/operation", gate::operation))
+            .api(Api::post("/login", gate::login))
+            .api(Api::post("/logout", gate::logout))
+            .api(Api::post("/retry", gate::retry))
+            .api(Api::post("/revoke", gate::revoke))
+            .api(Api::post("/disconnect", gate::disconnect))
+            .api(Api::post("/fault", gate::fault))
             .api(Api::get("/classes", gate::classes))
             .api(Api::get("/bindings", gate::bindings))
             .api(Api::post("/notify", gate::notify))
@@ -235,7 +412,18 @@ mod manifest {
             .websocket(hermet::websocket_route!(routes::TEXT, "/text/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }).message(|_room, connection, text: String| async move {
                 connection.reply(&format!("you said: {text}"))?;
                 Ok(())
-            }));
+            }))
+            // For members of one type: the callbacks are the first route's
+            .websocket(
+                hermet::websocket_route!(routes::MEMBERS, "/members/{room}/ws", rooms::for_members)
+                    .only_for([gate::PAID])
+                    .opened(rooms::opened)
+                    .message(rooms::message)
+                    .closed(rooms::closed)
+                    .from_handler(rooms::from_handler),
+            )
+            // Three handshakes a minute for the route (cloudflare.rs)
+            .websocket(hermet::websocket_route!(routes::LIMITED, "/limited/ws", |_deps, _session, _params| async { Ok(Room::named("lobby")) }).limit(Limit::brake(BRAKE).per_route()));
         // An ID at two places in the code: the build stops on each of the two
         #[cfg(checks = "same-constant-twice")]
         let app = app.websocket(hermet::websocket_route!(routes::ROOMS, "/again/ws", rooms::by_path));

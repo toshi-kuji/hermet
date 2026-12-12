@@ -4,12 +4,18 @@
 // do not build: the test builds them without the routes too.
 use hermet_config::*;
 
+/// The sessions of the members' route (tests/members.py). Only Hermet reads and writes it
+pub const SESSIONS: Kv = Kv::binding("SESSIONS");
+/// The limit of the route /limited/ws: 3 handshakes a minute for the route
+pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");
+
 pub fn site() -> Site {
     Site::new(default).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid)
 }
 
 fn worker(name: &str) -> Worker {
-    Worker::new(name).compatibility_date("2026-11-13")
+    // The storage exists only locally: this site is never deployed
+    Worker::new(name).compatibility_date("2026-11-13").env(SESSIONS, bindings::kv().id("local-sessions")).env(BRAKE, bindings::rate_limit().namespace("1004").simple(3, 60))
 }
 
 /// The routes are on: the Worker exports Hermet's two classes

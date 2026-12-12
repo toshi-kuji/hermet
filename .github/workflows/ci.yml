@@ -314,6 +314,15 @@ jobs:
       - name: WebSocket routes - the handshake, the rooms, the messages and a handler's send (tests/rooms.py)
         working-directory: examples/websocket-checks
         run: python3 tests/rooms.py
+      # Members on a route, in the same test site: tests/members.py logs in through the site's APIs and connects with
+      # the same client. Who a route with only_for lets in, and a limit on handshakes; what a callback reads of the
+      # member; a logout, a login that ends the earlier session, revoke_user and disconnect_member closing the
+      # connections they cover and no others, with the Close code of each; a session's expiry; the answers Complete,
+      # Pending and ExpiredUnconfirmed and the retries, with a room made to lose its notices (the test site turns on
+      # hermet's `test-faults` feature for that); a mode whose routes are stopped
+      - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/members.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind
