@@ -8,119 +8,119 @@
 </thead>
 <tbody>
 <tr>
-<td>Gate</td>
+<td data-label="Term">Gate</td>
 <td data-label="Meaning">The Worker's public entry point. It receives the requests that reach the Worker, checks login and so on, and then passes them on to the code for pages, forms and so on.</td>
 </tr>
 <tr>
-<td>Renderer</td>
+<td data-label="Term">Renderer</td>
 <td data-label="Meaning">A part of the Worker that only the Gate calls. It renders the shared HTML. When the response cannot come from the cache, the page's code runs here. No outside URL can call it directly.</td>
 </tr>
 <tr>
-<td>hermet-patch</td>
+<td data-label="Term">hermet-patch</td>
 <td data-label="Meaning">About 1 KB of JavaScript that runs in the browser. It puts the Server Island HTML that arrives later into the placeholders on the page.</td>
 </tr>
 <tr>
-<td>SSR</td>
+<td data-label="Term">SSR</td>
 <td data-label="Meaning">Short for server-side rendering. When a request comes in, the server renders the HTML and sends it.</td>
 </tr>
 <tr>
-<td>Server Island</td>
+<td data-label="Term">Server Island</td>
 <td data-label="Meaning">A component that shows per-user content. The Gate renders it and sends it in the same response, after the shared HTML.</td>
 </tr>
 <tr>
-<td>Client Island</td>
+<td data-label="Term">Client Island</td>
 <td data-label="Meaning">A component that runs in the browser. You write it as Custom Elements (HTML tags of your own).</td>
 </tr>
 <tr>
-<td>manifest</td>
+<td data-label="Term">manifest</td>
 <td data-label="Meaning">The list of pages, forms and APIs, written in <code>src/manifest.rs</code>. It sets how each URL is handled and when it is cached.</td>
 </tr>
 <tr>
-<td>Load</td>
+<td data-label="Term">Load</td>
 <td data-label="Meaning">A function that prepares the data for a page. It receives values from the URL path. Depending on the kind of page, it can also use shared data and the member type.</td>
 </tr>
 <tr>
-<td>Shared</td>
+<td data-label="Term">Shared</td>
 <td data-label="Meaning">A type for reading data that is the same for all users, such as the product list.</td>
 </tr>
 <tr>
-<td>PageBody</td>
+<td data-label="Term">PageBody</td>
 <td data-label="Meaning">A type that groups the code that makes a page's content, such as Load and Server Islands.</td>
 </tr>
 <tr>
-<td>Template</td>
+<td data-label="Term">Template</td>
 <td data-label="Meaning">An HTML file with places like <code>&#123;name}</code> where you can put values. <code>hermet::template!</code> connects it to a Rust type.</td>
 </tr>
 <tr>
-<td>Component</td>
+<td data-label="Term">Component</td>
 <td data-label="Meaning">HTML other than pages, placed in <code>src/components/</code>. There are plain components, Server Islands and Client Islands.</td>
 </tr>
 <tr>
-<td>Placeholder</td>
+<td data-label="Term">Placeholder</td>
 <td data-label="Meaning">A marker in the HTML that shows where a Server Island goes. It is an element with <code>data-island="name"</code>. When the Island arrives, the element's content is replaced.</td>
 </tr>
 <tr>
-<td>Workers Cache</td>
+<td data-label="Term">Workers Cache</td>
 <td data-label="Meaning">The cache in each Cloudflare data center. It stores the shared HTML that can be cached.</td>
 </tr>
 <tr>
-<td>Shared HTML</td>
+<td data-label="Term">Shared HTML</td>
 <td data-label="Meaning">The HTML that is the same for everyone who views the same page. On a statute page, it includes the outer frame, the table of contents and the articles.</td>
 </tr>
 <tr>
-<td>Static generation</td>
+<td data-label="Term">Static generation</td>
 <td data-label="Meaning">A way to make HTML files in the build before you deploy, and serve them from Static Assets.</td>
 </tr>
 <tr>
-<td>HIT / MISS</td>
+<td data-label="Term">HIT / MISS</td>
 <td data-label="Meaning">If the cache has a response that can be reused, it is a HIT. If not, it is a MISS.</td>
 </tr>
 <tr>
-<td>Static Assets</td>
+<td data-label="Term">Static Assets</td>
 <td data-label="Meaning">The Cloudflare feature that serves public files directly.</td>
 </tr>
 <tr>
-<td>Worker</td>
+<td data-label="Term">Worker</td>
 <td data-label="Meaning">A program that runs on Cloudflare Workers. In a Hermet site, one Worker defines both the Gate and the Renderer.</td>
 </tr>
 <tr>
-<td>workers.dev</td>
+<td data-label="Term">workers.dev</td>
 <td data-label="Meaning">The public URL for Workers that Cloudflare provides. If you enable it in a Worker's settings, you can open that Worker at a URL on this domain.</td>
 </tr>
 <tr>
-<td>D1 / KV / R2</td>
+<td data-label="Term">D1 / KV / R2</td>
 <td data-label="Meaning">Cloudflare's storage services. D1 is for data you work with in SQL. KV is for pairs of a name and a value. R2 is for storing files.</td>
 </tr>
 <tr>
-<td>Binding</td>
+<td data-label="Term">Binding</td>
 <td data-label="Meaning">The name that a Worker uses to reach storage. For example, the name <code>SESSIONS</code> connects the Worker to the KV for sessions.</td>
 </tr>
 <tr>
-<td>CSP</td>
+<td data-label="Term">CSP</td>
 <td data-label="Meaning">Short for Content Security Policy. It tells the browser what the page may run, such as which scripts. Hermet creates it automatically.</td>
 </tr>
 <tr>
-<td>Wrangler</td>
+<td data-label="Term">Wrangler</td>
 <td data-label="Meaning">Cloudflare's official command-line tool. You can create a Hermet site, check it locally and deploy it without Wrangler. You need it, together with Node.js, only when you want to run the site locally with <code>wrangler dev</code>.</td>
 </tr>
 <tr>
-<td>workerd</td>
+<td data-label="Term">workerd</td>
 <td data-label="Meaning">The runtime that Cloudflare runs Workers on. It is one executable, and <code>hermet dev</code> runs your Worker locally with it alone.</td>
 </tr>
 <tr>
-<td>worker-build</td>
+<td data-label="Term">worker-build</td>
 <td data-label="Meaning">A tool that turns Rust code into WebAssembly (Wasm) that runs in a Worker.</td>
 </tr>
 <tr>
-<td>hermet CLI</td>
+<td data-label="Term">hermet CLI</td>
 <td data-label="Meaning">The <code>hermet</code> command that you use in a terminal. With <code>new</code>, <code>check</code>, <code>check-public</code>, <code>build</code>, <code>dev</code>, <code>deploy</code>, <code>secret put</code> and <code>d1 migrate</code>, it covers everything from creating a site to checking it locally, deploying it and preparing D1 tables.</td>
 </tr>
 <tr>
-<td>cloudflare.rs</td>
+<td data-label="Term">cloudflare.rs</td>
 <td data-label="Meaning">The configuration file where you set, in Rust, the Worker's name, storage, environment variables, scheduled jobs and so on.</td>
 </tr>
 <tr>
-<td>mode</td>
+<td data-label="Term">mode</td>
 <td data-label="Meaning">A set of settings that you can switch to (production, development and so on). You write one function per mode in <code>cloudflare.rs</code> and choose one with <code>--mode &lt;name&gt;</code>. If you leave it out when you build or deploy, <code>default</code> is used.</td>
 </tr>
 </tbody>

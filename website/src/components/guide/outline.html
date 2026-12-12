@@ -1,0 +1,42 @@
+<x-outline class="outline">
+  <nav class="hm-on-this-page" aria-labelledby="outline-title">
+    <h2 class="hm-on-this-page__title" id="outline-title">On this page</h2>
+    <ul>{links}</ul>
+  </nav>
+</x-outline>
+<style>
+.outline { display: none; }
+@media (min-width: 1200px) {
+  .outline { display: block; grid-column: 3; grid-row: 1; position: sticky; top: var(--space-24); align-self: start; max-height: calc(100vh - var(--space-48)); overflow-y: auto; padding: var(--space-4); scrollbar-width: thin; overflow-wrap: anywhere; }
+}
+</style>
+<script type="module" for="x-outline">
+customElements.define("x-outline", class extends HTMLElement {
+  connectedCallback() {
+    const links = [...this.querySelectorAll("a")];
+    const headings = links.map(link => document.getElementById(link.hash.slice(1)));
+    let current;
+    const update = () => {
+      if (!this.offsetWidth) return;
+      const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 1;
+      const index = atEnd ? headings.length - 1 : headings.findLastIndex(heading => heading.getBoundingClientRect().top <= 48);
+      const next = links[index];
+      if (current === next) return;
+      current?.removeAttribute("aria-current");
+      current = next;
+      if (!current) return;
+      current.setAttribute("aria-current", "location");
+      const box = current.getBoundingClientRect(), panel = this.getBoundingClientRect();
+      if (box.top < panel.top || box.bottom > panel.bottom) this.scrollTop += box.top - panel.top - panel.height / 2;
+    };
+    update();
+    window.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    this.cleanup = () => {
+      window.removeEventListener("scroll", update);
+      window.removeEventListener("resize", update);
+    };
+  }
+  disconnectedCallback() { this.cleanup(); }
+});
+</script>

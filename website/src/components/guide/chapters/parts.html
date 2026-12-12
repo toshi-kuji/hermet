@@ -9,27 +9,27 @@
 </thead>
 <tbody>
 <tr>
-<td><a href="/guide/pages#small-parts">A part of one page</a></td>
+<td data-label="Kind"><a href="/guide/pages#small-parts">A part of one page</a></td>
 <td data-label="What it is for">A row or a message that only one page shows</td>
 <td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in the page's Load</td>
 </tr>
 <tr>
-<td><a href="/guide/components">A plain component</a></td>
+<td data-label="Kind"><a href="/guide/components">A plain component</a></td>
 <td data-label="What it is for">A badge or a card that several pages or components show</td>
 <td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in whatever uses it</td>
 </tr>
 <tr>
-<td><a href="/guide/server">A Server Island</a></td>
+<td data-label="Kind"><a href="/guide/server">A Server Island</a></td>
 <td data-label="What it is for">Content per user: a cart, a signed-in name</td>
 <td data-label="How it gets into the page">A placeholder (<code>data-island</code>) in the template of a page or a layout, wired in <code>islands { … }</code></td>
 </tr>
 <tr>
-<td><a href="/guide/client">A Client Island</a></td>
+<td data-label="Kind"><a href="/guide/client">A Client Island</a></td>
 <td data-label="What it is for">Behavior in the browser: a button that changes a quantity</td>
 <td data-label="How it gets into the page"><code>Markup::of</code> in whatever uses it; it is not registered anywhere</td>
 </tr>
 <tr>
-<td><a href="/guide/server#files">A part of one component</a></td>
+<td data-label="Kind"><a href="/guide/server#files">A part of one component</a></td>
 <td data-label="What it is for">A row or a message that only one component shows</td>
 <td data-label="How it gets into the page"><code>Markup::of</code> or <code>Markup::each</code> in that component's code</td>
 </tr>
@@ -45,31 +45,31 @@
 </thead>
 <tbody>
 <tr>
-<td><a href="/guide/pages#small-parts">A part of one page</a></td>
+<td data-label="Kind"><a href="/guide/pages#small-parts">A part of one page</a></td>
 <td data-label="Its HTML"><code>src/pages/&lt;page&gt;/</code></td>
 <td data-label="Its type and hermet::template!">The page's <code>.rs</code></td>
 <td data-label="&lt;script&gt;">Not allowed</td>
 </tr>
 <tr>
-<td><a href="/guide/components">A plain component</a></td>
+<td data-label="Kind"><a href="/guide/components">A plain component</a></td>
 <td data-label="Its HTML">Directly in <code>src/components/</code></td>
 <td data-label="Its type and hermet::template!"><code>src/components/mod.rs</code></td>
 <td data-label="&lt;script&gt;">None</td>
 </tr>
 <tr>
-<td><a href="/guide/server">A Server Island</a></td>
+<td data-label="Kind"><a href="/guide/server">A Server Island</a></td>
 <td data-label="Its HTML">Directly in <code>src/components/</code></td>
 <td data-label="Its type and hermet::template!">A <code>.rs</code> of its own, beside the HTML, with its <code>render</code> function</td>
 <td data-label="&lt;script&gt;">At most one</td>
 </tr>
 <tr>
-<td><a href="/guide/client">A Client Island</a></td>
+<td data-label="Kind"><a href="/guide/client">A Client Island</a></td>
 <td data-label="Its HTML">Directly in <code>src/components/</code></td>
 <td data-label="Its type and hermet::template!"><code>src/components/mod.rs</code></td>
 <td data-label="&lt;script&gt;">One</td>
 </tr>
 <tr>
-<td><a href="/guide/server#files">A part of one component</a></td>
+<td data-label="Kind"><a href="/guide/server#files">A part of one component</a></td>
 <td data-label="Its HTML"><code>src/components/&lt;component&gt;/</code></td>
 <td data-label="Its type and hermet::template!">That component's <code>.rs</code></td>
 <td data-label="&lt;script&gt;">At most one</td>

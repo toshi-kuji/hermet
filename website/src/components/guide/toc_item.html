@@ -1,13 +1,4 @@
 <!-- One chapter in the guide's contents. aria-current is "page" on the chapter being read, "false" on the others.
      The chapter being read is marked as the landing page marks a phrase of its headline: the brush stroke under the
      words (the stroke is in every item and shown only there). -->
-<li><a class="item" href="{href}" aria-current="{current}"><span class="label">{title}<svg class="stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/></svg></span></a></li>
-<style>
-.item { display: flex; align-items: center; min-height: var(--control-compact); padding: var(--space-4) 0; border-radius: var(--space-4); color: var(--muted); font-size: 14px; line-height: 1.5; text-decoration: none; }
-.item:hover { color: var(--text); }
-.item:focus-visible { outline: var(--focus-ring-width) solid var(--accent-ink); outline-offset: var(--focus-ring-width); }
-.item[aria-current="page"] { color: var(--text); font-weight: 600; }
-.label { position: relative; isolation: isolate; }
-.stroke { display: none; position: absolute; z-index: -1; left: -2px; right: -2px; bottom: -.12em; width: calc(100% + 4px); height: .5em; color: var(--accent); opacity: var(--highlight-strength); }
-.item[aria-current="page"] .stroke { display: block; }
-</style>
+<li><a class="hm-nav-item" href="{href}" aria-current="{current}"><span class="hm-nav-item__label">{title}<svg class="hm-nav-item__stroke" viewBox="0 0 200 20" preserveAspectRatio="none" aria-hidden="true"><path fill="currentColor" d="M3 8.6C22 6.4 44 7.6 70 6.6S128 5.2 156 6.2 190 5.4 197.5 7.6C199 10 198.6 12.4 196.6 13.6 170 15.2 142 14 112 15.2S52 15.6 30 16.4 8 16.6 2.6 14.8C1 12.6 1.4 10.2 3 8.6Z"/><path fill="none" stroke="currentColor" stroke-opacity=".68" stroke-width="1.1" stroke-linecap="round" d="M9 18.2C48 17.4 96 18.4 138 17.4S180 17.2 191 16.6"/></svg></span></a></li>

@@ -47,28 +47,27 @@
 </html>
 <style>
 .hero { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: var(--space-48); align-items: center; padding-top: var(--space-64); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); }
-.eyebrow { font: 600 11px/1.4 var(--font-sans); letter-spacing: .22em; text-transform: uppercase; color: var(--muted); }
-.title { font: 700 clamp(40px, 7vw, 64px)/1.1 var(--font-sans); letter-spacing: -.03em; margin: var(--space-16) 0 var(--space-24); color: var(--accent-ink); text-wrap: balance; }
-.lead { max-width: 34em; font-size: 20px; line-height: 1.6; color: var(--muted); }
+.eyebrow { font: var(--text-tagline); letter-spacing: .22em; text-transform: uppercase; color: var(--muted); }
+.title { font: var(--text-headline); font-size: var(--fluid-headline); letter-spacing: -.03em; margin: var(--space-16) 0 var(--space-24); color: var(--text); text-wrap: balance; }
+.lead { max-width: 34em; font: var(--text-lede); color: var(--muted); }
 .begin { margin-top: var(--space-32); }
-.parts-lead { margin-bottom: var(--space-16); font-size: 15px; line-height: 1.7; color: var(--muted); }
-.parts { margin: 0; list-style: none; display: grid; gap: var(--space-8); padding: var(--space-8) 0; background: var(--surface); border: 1px solid var(--divider); border-radius: 12px; }
-.part { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: var(--space-16); align-items: start; min-width: 0; padding: 12px var(--space-24); }
-/* The three swatches differ in shape and lightness, not in hue alone: an outline, an orange disc, a square in the text color */
+.parts-lead { margin-bottom: var(--space-16); font: var(--text-body); color: var(--muted); }
+.parts { margin: 0; list-style: none; display: grid; gap: var(--space-8); padding: var(--space-8) 0; background: var(--surface); border: 1px solid var(--divider); border-radius: var(--radius-panel); }
+.part { display: grid; grid-template-columns: 12px minmax(0, 1fr); gap: var(--space-16); align-items: start; min-width: 0; padding: var(--space-12) var(--space-24); }
+/* Shared HTML is a neutral plane. Server Islands are filled and Client Islands outlined. */
 .part i { display: block; box-sizing: border-box; width: 12px; height: 12px; margin-top: 7px; border-radius: 3px; }
-.part:nth-child(1) i { border: 2px solid var(--muted); }
-.part:nth-child(2) i { border-radius: 50%; background: var(--accent-ink); }
-.part:nth-child(3) i { background: var(--text); }
-.part b { display: block; font: 600 17px/1.5 var(--font-sans); }
-.part small { display: block; font-size: 14px; line-height: 1.7; color: var(--muted); }
+.part:nth-child(1) i { border: 1px solid var(--window-edge); background: var(--window-body); }
+.part:nth-child(2) i { background: var(--island-live); }
+.part:nth-child(3) i { border: 2px solid var(--island-live-ink); }
+.part b { display: block; font: var(--text-label); }
+.part small { display: block; font: var(--text-nav); color: var(--muted); }
 .contents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-48); align-items: start; padding-top: var(--space-48); padding-bottom: var(--space-96); border-top: 1px solid var(--divider); }
-.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font-size: 13px; }
+.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font: var(--text-nav); }
 @media (max-width: 920px) {
   .hero { grid-template-columns: minmax(0, 1fr); gap: var(--space-32); padding-top: var(--space-48); }
   .contents { grid-template-columns: minmax(0, 1fr); gap: var(--space-32); }
 }
 @media (max-width: 640px) {
-  .lead { font-size: 18px; }
-  .part { padding: 12px var(--space-16); }
+  .part { padding: var(--space-12) var(--space-16); }
 }
 </style>
