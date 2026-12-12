@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hermet rooms sample</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+{hermet:head}
+</head>
+<body>
+<header class="top-app-bar"><h1>Hermet rooms sample</h1></header>
+<main>
+<h2>Rooms on a WebSocket route</h2>
+<p class="supporting">Open a room in two windows: a word sent in one appears in the other as it is sent. The visitors of another room see none of it. Each room is one Durable Object (Cloudflare Durable Objects), which holds the connections of its visitors.</p>
+<ul class="rooms">
+<li><a href="/rooms/lobby">The lobby</a></li>
+<li><a href="/rooms/garden">The garden</a></li>
+</ul>
+<p class="supporting">Nothing you type is stored or shown to others: a visitor sends one of five words, with a button.</p>
+</main>
+</body>
+</html>

@@ -430,6 +430,20 @@ jobs:
           hermet build --mode local
           hermet-check-public
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8801 / local sh -c 'python3 tests/local.py && node tests/next.cjs http://127.0.0.1:8801'
+      # Rooms on a WebSocket route (examples/rooms): the room names and the messages as JSON, the build, and the site
+      # against hermet dev, which runs Hermet's two classes for the routes in the same local Worker. With a WebSocket
+      # client on a plain socket (tests/local.py): the handshake and what the Gate refuses, a word that reaches the
+      # room and no other room, a message that is not of the route's type, the form whose handler sends to a room,
+      # and what a room keeps for a visitor who comes later. Then in Chromium (tests/browser.cjs): the Client Island
+      # connects under the page's policy (connect-src 'self'), two windows on one room see each other's words and a
+      # window on another room sees none, and a connection that ends is opened again. Nothing reaches Cloudflare
+      - name: Rooms - tests, hermet build, and a WebSocket route in a running Worker and in Chromium (tests/local.py, tests/browser.cjs)
+        working-directory: examples/rooms
+        run: |
+          cargo test --locked -p hermet-rooms
+          hermet build
+          hermet-check-public
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8807 / default sh -c 'python3 tests/local.py && node tests/browser.cjs http://127.0.0.1:8807'
 
   generator:
     name: The static generator, and hermet dev's stand-ins for Cloudflare's services (public files, R2, D1, KV, Rate Limiting)

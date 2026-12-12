@@ -394,6 +394,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-rooms"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "serde",
+ "serde_json",
+ "worker",
+]
+
+[[package]]
 name = "hermet-search"
 version = "0.0.0"
 dependencies = [
