@@ -27,7 +27,7 @@ pub use cache::{cache_tag_header, page_path, path_tag, purge_batches, purge_body
 pub use data::{binding_refusal, is_shared, read_only_sql, shared_kv_conflict, shared_r2_allows};
 pub use download::{content_disposition, parse_range, range_request, RangeRequest, RANGE_NUMBER_MAX, public_file_browser_cache, range_for_method, renderer_age_secs, single_range, usable_range, PUBLIC_FILE_BROWSER_MAX_AGE, ByteRange, FileKind, Text, TextKind, TEXT_CSP};
 pub use flow::{allowed_header, owned_header, ExtraHeaders, Flow, HeaderRefused, Status};
-pub use http::{names_status_429, allow_header, cookie_value, island_query, origin_allowed, same_origin_request, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX, ISLAND_QUERY_VALUE_MAX};
+pub use http::{names_status_429, allow_header, cookie_value, island_query, origin_allowed, same_origin_request, websocket_origin_allowed, Cookie, FormData, BODY_LIMIT, ISLAND_QUERY_MAX, ISLAND_QUERY_VALUE_MAX};
 pub use session::{set_target, SetRefused, ended_key, marker_ttl_secs, session_version_ok, SESSION_FORMAT_VERSION, SESSION_TTL_MAX_DAYS, parse_session_cookie, revoked_by, revoked_key, session_cookie_value, session_expired, session_id_from, session_key, user_tag, session_values_ok, valid_session_id, SESSION_COOKIE, SESSION_VALUES_LIMIT};
 pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,7 +35,10 @@ pub use prerender::{render_main, write_prerendered, write_sitemap, write_sitemap
 pub use prerender::PrerenderUrl;
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
-pub use websocket::{WebSocketRegistryObject, WebSocketRoomObject};
+pub use websocket::{
+    read_websocket_message, websocket_message_size, websocket_object_name, websocket_route_id_ok, MessageTooLarge, RoomNameTooLong, WebSocketClose,
+    WebSocketRegistryObject, WebSocketRoomObject, WEBSOCKET_MESSAGE_MAX, WEBSOCKET_ROOM_NAME_MAX, WEBSOCKET_ROUTE_ID_MAX,
+};
 pub use webhook::{constant_time_eq, hmac_sha256, verify_hmac, verify_stripe, VerifyError, WEBHOOK_BODY_LIMIT, WEBHOOK_TOLERANCE_SECS};
 pub use value::{escape_attr, escape_text, shared_placeholder_name, AttrValue, Closed, DocumentTemplate, Islands, EmbeddableTemplate, PageMarkup, placeholder_content, PlaceholderContent, ExternalUrl, LocalUrl, Markup, Template, TextValue, TrustedHtml, Url};
 

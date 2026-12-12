@@ -53,6 +53,20 @@ pub fn same_origin_request(sec_fetch_site: Option<&str>, origin: Option<&str>, s
     }
 }
 
+/// Whether a WebSocket handshake comes from a page of the site itself.
+///
+/// The handshake is a GET that carries the visitor's cookies, and a browser lets a page of any site open a WebSocket to
+/// any host, so the handshake is checked as a state-changing request is. One condition is the handshake's own: **it
+/// must carry an `Origin`, and the `Origin` must be the site's**. Forms and APIs let a request with neither header
+/// pass ([`same_origin_request`]); a handshake with no `Origin` is refused, and so is `Origin: null`.
+///
+/// A browser may send no `Sec-Fetch-Site` with a handshake (Chromium 158 sends none): the `Origin` then decides. Where
+/// one is sent, it has to agree, as for a form.
+pub fn websocket_origin_allowed(sec_fetch_site: Option<&str>, origin: Option<&str>, self_origin: &str) -> bool {
+    let Some(origin) = origin else { return false };
+    origin.trim().eq_ignore_ascii_case(self_origin) && same_origin_request(sec_fetch_site, Some(origin), self_origin)
+}
+
 fn hex_value(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -365,6 +379,32 @@ mod tests {
             (None, None, true),
         ] {
             assert_eq!(same_origin_request(site, origin, ME), want, "{site:?} {origin:?}");
+        }
+    }
+
+    #[test]
+    fn a_websocket_handshake_needs_the_sites_origin() {
+        // (Sec-Fetch-Site, Origin, passes?)
+        for &(site, origin, want) in &[
+            // What Chromium sends: an Origin and no Sec-Fetch-Site
+            (None, Some(ME), true),
+            (None, Some("https://SHOP.example"), true),
+            (None, Some("https://evil.example"), false),
+            (None, Some("http://shop.example"), false),
+            (None, Some("https://shop.example:8443"), false),
+            // What a form lets pass and a handshake does not: no Origin
+            (None, None, false),
+            (Some("same-origin"), None, false),
+            (Some("none"), None, false),
+            (None, Some("null"), false),
+            (None, Some(""), false),
+            // A Sec-Fetch-Site that is sent has to agree
+            (Some("same-origin"), Some(ME), true),
+            (Some("same-site"), Some(ME), false),
+            (Some("cross-site"), Some(ME), false),
+            (Some("cross-site"), Some("https://evil.example"), false),
+        ] {
+            assert_eq!(websocket_origin_allowed(site, origin, ME), want, "{site:?} {origin:?}");
         }
     }
 
