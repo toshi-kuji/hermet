@@ -515,7 +515,19 @@ mod tests {
     }
 
     #[test]
+    fn get_route_lookup_over_50_and_200_routes() {
+        check_route_lookups(false);
+    }
+
+    /// Times best_match alone. The number of lookups a request saves depends on the route kind.
+    /// Run with cargo test --locked --release -p hermet --lib get_route_lookup_timing -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual best_match benchmark"]
     fn get_route_lookup_timing_over_50_to_200_routes() {
+        check_route_lookups(true);
+    }
+
+    fn check_route_lookups(time_lookups: bool) {
         use std::hint::black_box;
         use std::time::Instant;
 
@@ -551,6 +563,9 @@ mod tests {
             assert_eq!(file_params.get("name"), Some("report v1.pdf"));
             assert_eq!(best_match(routes.iter().map(|(p, id)| (p, *id)), queries[4]), None);
 
+            if !time_lookups {
+                continue;
+            }
             let iterations = 2_000usize;
             let start = Instant::now();
             let mut matched = 0usize;
