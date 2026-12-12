@@ -246,6 +246,12 @@ impl Api {
     pub(crate) fn call_as(&self, bearer: &str, method: &str, path: &str, headers: &[&str], body: Body) -> Result<Reply, String> {
         send(&self.client, &self.base, bearer, method, &format!("/accounts/{}{path}", self.account), headers, body)
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(base: String, account: &str, token: &str) -> Self {
+        let client = build_client(&base).expect("build test HTTP client");
+        Self { token: token.to_string(), account: account.to_string(), base, client }
+    }
 }
 
 /// Builds a reusable HTTP client for Cloudflare API requests.
