@@ -362,6 +362,10 @@ impl Mock {
     fn upload_status(&self, status: u16) {
         self.upload_status.store(status, std::sync::atomic::Ordering::SeqCst);
     }
+    /// The Worker has these secrets from now on (it exists)
+    fn set_secrets(&self, worker: &str, names: &[&str]) {
+        self.secrets.lock().unwrap().insert(worker.to_string(), names.iter().map(|n| n.to_string()).collect());
+    }
     /// The names of the secrets of a Worker, or `None` when it does not exist
     fn secrets(&self, worker: &str) -> Option<Vec<String>> {
         self.secrets.lock().unwrap().get(worker).cloned()
@@ -1268,9 +1272,18 @@ fn durable_objects_against_a_mock_api() {
     // site). Cloudflare refuses the upload and changes nothing. The deploy says which class, and what to write in
     // cloudflare.rs for each of the two ways out; it does not say to run the same command again, and no later step is sent
     let mock = Mock::start_classes(&["Old"]);
+    // A Worker last deployed by 0.11.0 or earlier has no session key, so this upload carries one: the refusal is said
+    // without Cloudflare's text, the class is not named (it is not one cloudflare.rs declares), and the deploy says how
+    // to see the message
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
-    let sent = metadata(&uploads(&mock)[0]);
+    assert!(out.contains("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published\n  - a class whose name is not shown\n  Cloudflare's message is not shown, because this upload carried the Worker's new session key\n  to see Cloudflare's message: hermet session-key add gives the Worker its first session key without a deploy"), "{out}");
+    assert!(!out.contains("Old"), "{out}");
+    // With a session key, the upload carries none, and Cloudflare's sentence is quoted
+    mock.set_secrets("hermet-counter", &["HERMET_SESSION_KEY_1"]);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let sent = metadata(&uploads(&mock)[1]);
     assert!(sent.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Counter"}"#), "{sent}");
     assert!(sent.contains(r#""exports":{"Counter":{"storage":"sqlite","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{sent}");
     assert!(!sent.contains("migrations"), "{sent}");
@@ -1390,7 +1403,10 @@ fn websocket_classes_against_a_mock_api() {
     const NO_ROUTES: &[(&str, &str)] = &[("WEBSOCKET_CHECKS", "no-routes")];
 
     // 4. A mode that says nothing of WebSocket routes, on a Worker that has the two classes with their data:
-    // Cloudflare refuses the upload and changes nothing. The deploy says what to write for each way out
+    // Cloudflare refuses the upload and changes nothing. The deploy says what to write for each way out. The Worker
+    // has a session key (the mock keeps one list of classes for every Worker, so it is given one by hand), so the
+    // upload carries none and Cloudflare's sentence is quoted
+    mock.set_secrets("hermet-websocket-checks-unsaid", &["HERMET_SESSION_KEY_1"]);
     let (ok, out) = deploy_in(&site, Some("unsaid"), &[], NO_ROUTES, &mock);
     assert!(!ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-unsaid")[0]);
