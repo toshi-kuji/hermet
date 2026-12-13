@@ -316,7 +316,8 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .hm-arrival__bar[data-at="90"] { width: 90%; }
 .hm-arrival--island .hm-arrival__bar { background: var(--island-live); }
 
-/* IslandIllustration: shared HTML with three islands landing once */
+/* IslandIllustration: shared HTML with three islands landing once. The easing of a landing is on the island, not in the
+   keyframes: Chromium does not read var() in a keyframe's animation-timing-function, and uses the default (ease) instead */
 .hm-island-illustration { min-width: 0; }
 .hm-island-illustration svg { display: block; width: 100%; height: auto; }
 .hm-island-illustration__sheet { fill: var(--surface); stroke: var(--divider); }
@@ -330,13 +331,13 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .hm-island-illustration__slot { fill: none; stroke: var(--muted); stroke-dasharray: 5 5; }
 .hm-island-illustration__fill { fill: var(--island-live); }
 .hm-island-illustration__ink { fill: var(--on-accent); opacity: .32; }
-.hm-island-illustration__island { transform-box: fill-box; animation: var(--motion-sequence) 1 forwards; }
+.hm-island-illustration__island { transform-box: fill-box; animation: var(--motion-sequence) var(--ease-arrive) 1 forwards; }
 .hm-island-illustration__island--first { animation-name: hm-island-land-first; }
 .hm-island-illustration__island--second { animation-name: hm-island-land-second; }
 .hm-island-illustration__island--third { animation-name: hm-island-land-third; }
-@keyframes hm-island-land-first { 0%, 6% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: var(--ease-arrive); } 14%, 100% { opacity: 1; transform: none; } }
-@keyframes hm-island-land-second { 0%, 15% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: var(--ease-arrive); } 23%, 100% { opacity: 1; transform: none; } }
-@keyframes hm-island-land-third { 0%, 24% { opacity: 0; transform: translate(70px, -90px); animation-timing-function: var(--ease-arrive); } 32%, 100% { opacity: 1; transform: none; } }
+@keyframes hm-island-land-first { 0%, 6% { opacity: 0; transform: translate(70px, -90px); } 14%, 100% { opacity: 1; transform: none; } }
+@keyframes hm-island-land-second { 0%, 15% { opacity: 0; transform: translate(70px, -90px); } 23%, 100% { opacity: 1; transform: none; } }
+@keyframes hm-island-land-third { 0%, 24% { opacity: 0; transform: translate(70px, -90px); } 32%, 100% { opacity: 1; transform: none; } }
 
 /* Workflow: data-current marks the step */
 .hm-workflow { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-24); font-family: var(--font-sans); }
