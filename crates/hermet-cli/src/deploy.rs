@@ -576,7 +576,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let known_classes: Vec<String> = me.durable_object_classes().into_iter().map(|class| class.name).chain(target::WEBSOCKET_OBJECTS.iter().map(|(_, name)| name.to_string())).collect();
     let key_hint = |flag: &str| {
         if worker_exists {
-            format!("  to see Cloudflare's message: hermet session-key add{flag} gives the Worker its first session key without a deploy; the next deploy then carries no key, and the message is shown")
+            format!("  to see the full error on the next deploy, run hermet session-key add{flag} first. This adds a secret and deploys a new Worker version with the current code")
         } else {
             "  the key in this upload is not used again: the next deploy makes another".to_string()
         }

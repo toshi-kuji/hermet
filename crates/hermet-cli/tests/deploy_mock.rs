@@ -1274,10 +1274,10 @@ fn durable_objects_against_a_mock_api() {
     let mock = Mock::start_classes(&["Old"]);
     // A Worker last deployed by 0.11.0 or earlier has no session key, so this upload carries one: the refusal is said
     // without Cloudflare's text, the class is not named (it is not one cloudflare.rs declares), and the deploy says how
-    // to see the message
+    // to see the message, and that session-key add makes a new version of the Worker
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
-    assert!(out.contains("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published\n  - a class whose name is not shown\n  Cloudflare's message is not shown, because this upload carried the Worker's new session key\n  to see Cloudflare's message: hermet session-key add gives the Worker its first session key without a deploy"), "{out}");
+    assert!(out.contains("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published\n  - a class whose name is not shown\n  Cloudflare's message is not shown, because this upload carried the Worker's new session key\n  to see the full error on the next deploy, run hermet session-key add first. This adds a secret and deploys a new Worker version with the current code\n"), "{out}");
     assert!(!out.contains("Old"), "{out}");
     // With a session key, the upload carries none, and Cloudflare's sentence is quoted
     mock.set_secrets("hermet-counter", &["HERMET_SESSION_KEY_1"]);
