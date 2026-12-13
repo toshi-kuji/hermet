@@ -57,7 +57,7 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
     let live = || ObjectClassState::Live { storage: "sqlite".to_string() };
     const SET: &str = "cargo:rustc-cfg=hermet_websocket_classes";
     const DECLARED: [&str; 2] = ["cargo:rustc-check-cfg=cfg(hermet_websocket_classes)", "cargo:rustc-check-cfg=cfg(hermet_revocation_record)"];
-    let cfg = |me: &Resolved| hermet_build::websocket_classes_cfg(me.websockets, me.revocation_record);
+    let cfg = |me: &Resolved| hermet_build::hermet_classes_cfg(me.websockets, me.revocation_record());
 
     // On, and stopped with the data kept: the Worker exports the two classes, and Hermet has a binding to each in
     // both (a stopped mode still closes the connections of a session that ends). Which of the two states it is, the
@@ -83,6 +83,10 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
         // The two bindings are Hermet's to call: the site's code gets no constant for them
         assert!(!hermet_build::bindings_code(&me).contains("WEBSOCKET"), "{mode}: {}", hermet_build::bindings_code(&me));
         assert_eq!(cfg(&me), [DECLARED[0], DECLARED[1], SET], "{mode}");
+        // The routes have the record: no setting of the record's own shows, and the function of one argument
+        // (the build script of 0.11.0) gives the same lines
+        assert_eq!((me.hermet_classes(), me.revocation_record()), ([Some(true), Some(true)], None), "{mode}");
+        assert_eq!(hermet_build::websocket_classes_cfg(me.websockets), cfg(&me), "{mode}");
     }
     // The data is deleted: the two classes as deleted entries, no binding, and the site's code without the classes
     let me = through("deleted");
@@ -92,16 +96,22 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
     assert!(metadata.contains(r#""exports":{"HermetWebSocketRegistry":{"state":"deleted","type":"durable-object"},"HermetWebSocketRoom":{"state":"deleted","type":"durable-object"},"Renderer":"#), "{metadata}");
     assert!(!metadata.contains("durable_object_namespace") && me.durable_object_bindings().is_empty(), "{metadata}");
     assert_eq!(cfg(&me), DECLARED);
+    assert_eq!((me.hermet_classes(), me.revocation_record()), ([Some(false), Some(false)], None));
+    assert_eq!(hermet_build::websocket_classes_cfg(me.websockets), DECLARED);
     // Nothing said: the Worker of a site without WebSocket routes
     let me = through("unsaid");
     assert_eq!(me.websockets, None);
     assert!(me.durable_object_classes().is_empty() && me.durable_object_bindings().is_empty() && !me.upload_metadata("index.js", None).contains("durable"));
     assert_eq!(cfg(&me), DECLARED);
+    assert_eq!((me.hermet_classes(), me.revocation_record()), ([None, None], None));
+    assert_eq!(hermet_build::websocket_classes_cfg(None), DECLARED);
 
     // The record of revocations without the routes: the record's class alone with its binding, no variable of the
     // routes' state, and the `cfg` that has the site's code write the one class
     let me = through("record");
-    assert_eq!((me.websockets, me.revocation_record), (None, Some(hermet_build::target::RevocationRecord::Enabled)));
+    // The setting is read from the record's class among the mode's settings: the resolved environment has no field
+    // of its own for it
+    assert_eq!((me.websockets, me.hermet_classes(), me.revocation_record()), (None, [None, Some(true)], Some(hermet_build::target::RevocationRecord::Enabled)));
     assert_eq!(me.durable_object_classes(), [class("HermetWebSocketRegistry", live())]);
     assert_eq!(me.durable_object_bindings(), [("HERMET_WEBSOCKET_REGISTRY".to_string(), "HermetWebSocketRegistry".to_string())]);
     let metadata = me.upload_metadata("index.js", None);
@@ -123,11 +133,6 @@ fn the_state_of_the_websocket_routes_reaches_the_upload_and_the_build() {
     assert_ne!(unknown, json);
     assert_eq!(Resolved::from_config_json(&unknown, false).unwrap_err(), "the resolved configuration's websockets is not a state Hermet knows");
     assert_eq!(Resolved::from_config_json(&json.replace(r#""websockets":"enabled""#, r#""websockets":true"#), false).unwrap_err(), "the resolved configuration's websockets is not a string");
-    let json = evaluate(&Ctx::with_env("record", []), &site).unwrap().to_json();
-    let unknown = json.replace(r#""revocation_record":"enabled""#, r#""revocation_record":"paused""#);
-    assert_ne!(unknown, json);
-    assert_eq!(Resolved::from_config_json(&unknown, false).unwrap_err(), "the resolved configuration's revocation_record is not a state Hermet knows");
-    assert_eq!(Resolved::from_config_json(&json.replace(r#""revocation_record":"enabled""#, r#""revocation_record":1"#), false).unwrap_err(), "the resolved configuration's revocation_record is not a string");
 }
 
 #[test]

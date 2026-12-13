@@ -549,6 +549,21 @@ impl SessionCtl {
         crate::members::test_fault(&self.env, &user.id, fault).await.map_err(Reject::Internal)
     }
 
+    /// For Hermet's own tests: `revoke_user` as the Gate of 0.11.0 carries it out, for the time two versions run
+    /// side by side. It tells the record without asking it to write the session store, and writes the marker
+    /// itself with the time the record answered, `wait_ms` after the answer (a write that reaches KV late).
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_revoke_user_as_gate_of_before(&self, user: &crate::User, wait_ms: u64) -> std::result::Result<(), Reject> {
+        match crate::members::test_user_revoked_as_before(&self.env, &user.id, now_ms()).await {
+            crate::members::Told::Done(revoked) => {
+                worker::Delay::from(std::time::Duration::from_millis(wait_ms)).await;
+                self.mark_revoked(user, revoked.latest_ms, None).await
+            }
+            _ => Err(Reject::Internal(Error::RustError("test: the record did not take the revocation".into()))),
+        }
+    }
+
     /// For Hermet's own tests: makes one write of a logout or a login fail, for the rest of this request, as a KV
     /// write that fails does. `ended-ref`: the marker a room reads (`ended_ref_key`); `ended`: the logout marker;
     /// `delete`: the deletion of the stored session; `save`: the write of a session (`start`, `set`).
@@ -1068,9 +1083,13 @@ impl SessionCtl {
     /// time, which also ends a session the member has started since. Only a Worker with the record keeps the time
     /// of the first call whatever KV shows. The marker that is left can also be another revocation's, made after
     /// the ID: it ends every session from before it, and a session made after it is not ended by this call, so on
-    /// such a Worker the ID is made when the revocation is decided, not earlier. An ID is accepted as the record
-    /// accepts it: not past its 24 hours, and not more than 60 seconds ahead. The answer is `Complete` on a site without a WebSocket route, and
-    /// `Unrecorded` where the manifest has a route and the Worker has no binding to the record.
+    /// such a Worker the ID is made when the revocation is decided, not earlier. An ID past its 24 hours is refused,
+    /// as the record refuses it. An ID whose time is ahead of this call's is refused here whatever the distance
+    /// (the record accepts 60 seconds): the call writes its own time, and with an ID ahead of it the marker would
+    /// be before the ID's time, so a call again would not find it and would write a new one. An ID made on a
+    /// machine whose clock is ahead is therefore refused for that moment: call again. The answer is `Complete` on
+    /// a site without a WebSocket route, and `Unrecorded` where the manifest has a route and the Worker has no
+    /// binding to the record.
     pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
         let operation = match operation {
             Some(operation) => operation.clone(),
@@ -1092,8 +1111,9 @@ impl SessionCtl {
             },
         };
         // No record: the time in the ID stands for the operation. A marker from it on is the first call's, or a
-        // later revocation's, and stays
-        let from = crate::registry::operation_time(operation.as_str(), at).map_err(RevokeError::Operation)?;
+        // later revocation's, and stays. That holds only for an ID whose time is not ahead of this call's: the
+        // call writes its own time, which has to be at or after the ID's
+        let from = crate::registry::operation_time_without_record(operation.as_str(), at).map_err(RevokeError::Operation)?;
         self.mark_revoked(user, at, Some(from)).await.map_err(RevokeError::Failed)?;
         Ok(Revoked { closing, operation })
     }
@@ -4061,7 +4081,7 @@ pub struct App {
     /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
     pub(crate) websockets: u64,
     /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
-    websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
+    pub(crate) websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).

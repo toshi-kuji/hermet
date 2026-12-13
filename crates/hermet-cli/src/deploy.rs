@@ -569,7 +569,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // What Cloudflare did to the Durable Object classes is said here, not with the result at the end: it is done once
     // the upload is taken, and a later step that fails ends the deploy without a result. A class deleted with its data
     // must not go unsaid then. Nothing is printed for a Worker without a class, and when nothing was done or noted
-    let class_lines = classes.lines(me.revocation_record == Some(target::RevocationRecord::DeleteData));
+    let class_lines = classes.lines(me.revocation_record() == Some(target::RevocationRecord::DeleteData));
     if !class_lines.is_empty() {
         println!("Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):");
         for line in &class_lines {

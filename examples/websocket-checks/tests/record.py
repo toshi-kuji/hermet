@@ -9,10 +9,14 @@
 #    time, also when the earlier one's write ends last; a write that fails or that KV refuses for its rate fails the
 #    call and is done again by the record's alarm; a call again under the same operation ID keeps the first time
 #  - record alone: what the Worker exports and binds, and a logout that leaves nothing for a room
+#  - both: a revocation from a Gate of the version before, whose own write of the marker arrives after a later
+#    revocation's: the record writes the latest time once more 5 seconds later
+#  - record, started on the storage the default mode left (the rooms deleted, the record kept): a revocation that
+#    was pending for a room answers complete, and the record tries no room
 #  - unsaid (no routes, no record): the call writes the marker itself, and a call again under the same operation ID
-#    leaves a marker from the time in the ID on; an ID past its time or ahead of it is refused
+#    leaves a marker from the time in the ID on; an ID past its 24 hours, or ahead of the clock at all, is refused
 # The faults of the record's writes come from hermet's feature test-faults (Cargo.toml).
-import json, os, re, threading, time, urllib.parse
+import json, os, re, shutil, threading, time, urllib.parse
 from ws import *
 
 def post(path, body, cookie=None):
@@ -34,9 +38,18 @@ def whoami(cookie):
     return json.loads(curl(B + "/whoami", "-H", f"Cookie: {cookie}"))
 def classes():
     return json.loads(curl(B + "/classes"))
-def revoke(user, with_state=False, operation=None):
-    """Revokes a user's sessions. Returns the status and the answer."""
-    return post("/revoke", {"user": user, "with": with_state, **({"operation": operation} if operation else {})})[:2]
+def revoke(user, with_state=False, operation=None, as_before=None):
+    """Revokes a user's sessions. Returns the status and the answer. `as_before`: as a Gate of 0.11.0 does, which
+    writes the marker itself, so many milliseconds after the record answered."""
+    return post("/revoke", {"user": user, "with": with_state, **({"operation": operation} if operation else {}), **({"as_before_after_ms": as_before} if as_before is not None else {})})[:2]
+def member(room, cookie):
+    """Connects to a room of the members' route with a session's cookie and reads the greeting."""
+    client = Client(f"/members/{urllib.parse.quote(room)}/ws", headers=[f"Cookie: {cookie}"])
+    return client, (client.line() if client.status == 101 else None)
+def fault(room, what):
+    return post("/fault", {"room": room, "fault": what})[:2]
+def state(mode):
+    return os.path.join(SITE, ".hermet", "dev", mode, "state")
 def record_fault(user, what):
     return post("/record-fault", {"user": user, "fault": what})[:2]
 def operation(at_ms=None):
@@ -145,13 +158,54 @@ def with_the_record(mode, n):
     later = marker(mode, cookie)
     status2, answer2 = revoke(u("e"), with_state=True, operation=op)
     check("a call under the old ID after a later revocation leaves the later time", status == 200 and status2 == 200 and later > first_time and marker(mode, cookie) == later and whoami(relogin) == "guest", (status, status2, first_time, later, marker(mode, cookie)))
+    status, answer = revoke(u("i"), with_state=True, operation=operation(int(time.time() * 1000) + 30 * 1000))
+    check("an operation ID 30 seconds ahead is taken: the record keeps the operation and its time", status == 200 and answer.get("closing") == "complete", (status, answer))
+
+    print(f"== {mode}: a Gate of the version before, which writes the marker itself (two versions during a deploy)")
+    # That Gate's own write reaches the store 1.5 seconds after the record answered it. A revocation from a Gate
+    # of this version comes meanwhile, and the record writes its time
+    first_session = login(u("h"))
+    old = Call(u("h"), as_before=1500)
+    time.sleep(0.5)
+    between = login(u("h"))
+    time.sleep(0.3)
+    status, answer = revoke(u("h"))
+    check("this version's revocation answers 200, and the session made between the two is refused", status == 200 and whoami(between) == "guest", (status, answer, whoami(between)))
+    old.join()
+    check("the earlier Gate's write arrives after it: the store holds the earlier time, and that session is accepted again", old.status == 200 and whoami(between).startswith(u("h")) and whoami(first_session) == "guest", (old.status, old.answer, whoami(between), whoami(first_session)))
+    done, after = until(lambda: whoami(between) == "guest", 12)
+    check("the record writes the latest time once more, 5 seconds after the earlier Gate's revocation, though the store took the record's own write meanwhile", done and 1.5 < after < 6, (done, after))
 
 build("default")
 with Dev("default") as dev:
     check("default: the Worker has the two classes", classes() == "exported", classes())
     with_the_record("default", 1)
+    print("== default: what the record keeps of rooms, for the mode that keeps the record without them")
+    kept = login("k-1")
+    member("left", kept)
+    fault("left", "lose-notices")
+    kept_operation = operation()
+    status, answer = revoke("k-1", with_state=True, operation=kept_operation)
+    kept_time = marker("default", kept)
+    check("a revocation whose room loses the record's notice is pending", status == 200 and answer.get("closing") == "pending" and kept_time is not None, (status, answer, kept_time))
+    joined = login("m-1")
+    check("a second user's session is in a room, with nothing to confirm", member("other", joined)[0].status == 101)
 
+# The rooms deleted and the record kept (WebSockets::DeleteData with RevocationRecord::Enabled, at a deploy): the mode
+# with the record alone is started on the storage the default mode left
 build("record", "no-routes")
+shutil.rmtree(state("record"), ignore_errors=True)
+shutil.copytree(state("default"), state("record"))
+with Dev("record", fresh=False) as dev:
+    print("== record, on the storage of the mode with the routes: the rooms are gone, and the record stays")
+    check("the site's code has the record's class alone", classes() == "record", classes())
+    status, answer = revoke("k-1", with_state=True, operation=kept_operation)
+    check("the revocation that was pending answers complete under its ID, with its time kept", status == 200 and answer.get("closing") == "complete" and marker("record", kept) == kept_time, (status, answer, kept_time, marker("record", kept)))
+    status, answer = revoke("m-1", with_state=True)
+    check("a revocation of the user whose session was in a room answers complete, and the session is refused", status == 200 and answer.get("closing") == "complete" and whoami(joined) == "guest", (status, answer, whoami(joined)))
+    time.sleep(7)
+    check("the record tries no room: nothing in the log of a room that could not be told", "could not be told" not in dev.said() and "WebSocket record:" not in dev.said(), dev.said()[-1500:])
+
 with Dev("record") as dev:
     print("== record: the record alone")
     check("the site's code has the record's class alone", classes() == "record", classes())
@@ -188,8 +242,12 @@ with Dev("unsaid") as dev:
     cookie = login("c-3")
     status, answer = revoke("c-3", with_state=True, operation=operation(now - 25 * 3600 * 1000))
     check("an ID past its 24 hours is refused, and nothing is revoked", status == 200 and "expired" in (answer.get("error") or "") and whoami(cookie).startswith("c-3") and marker("unsaid", cookie) is None, (status, answer))
-    status, answer = revoke("c-3", with_state=True, operation=operation(now + 120 * 1000))
-    check("an ID more than 60 seconds ahead is refused", status == 200 and "ahead" in (answer.get("error") or "") and whoami(cookie).startswith("c-3"), (status, answer))
+    # Nothing keeps the operation here. A call writes the time it is made at, and a call again leaves a marker from
+    # the ID's time on: with an ID ahead of the first call, that call's marker would be before the ID's time, and the
+    # call again would write a new one, ending a session started between the two
+    for seconds in (30, 120):
+        status, answer = revoke("c-3", with_state=True, operation=operation(now + seconds * 1000))
+        check(f"an ID {seconds} seconds ahead is refused, and nothing is revoked", status == 200 and "ahead" in (answer.get("error") or "") and whoami(cookie).startswith("c-3") and marker("unsaid", cookie) is None, (status, answer, marker("unsaid", cookie)))
     # An ID made before another revocation's marker: the marker is from the ID's time on, and stays
     old = operation(now - 3600 * 1000)
     status, answer = revoke("c-3")

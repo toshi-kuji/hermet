@@ -317,12 +317,19 @@ mod gate {
         with: bool,
         /// The operation ID; without one, Hermet makes it
         operation: Option<String>,
+        /// The call of a Gate of 0.11.0, which writes the marker itself: so many milliseconds after the record's
+        /// answer (`hermet`'s feature `test-faults`)
+        as_before_after_ms: Option<u64>,
     }
 
     /// `POST /revoke` → revokes a user's sessions.
     pub async fn revoke(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Revoke = body.json()?;
         let user = User { id: ask.user };
+        if let Some(wait_ms) = ask.as_before_after_ms {
+            deps.sessions().test_revoke_user_as_gate_of_before(&user, wait_ms).await?;
+            return Ok(Json::new(Closed::default()));
+        }
         if !ask.with {
             deps.sessions().revoke_user(&user).await?;
             return Ok(Json::new(Closed::default()));

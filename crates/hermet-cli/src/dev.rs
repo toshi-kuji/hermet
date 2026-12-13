@@ -1508,7 +1508,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     if let Some(line) = websockets_line(me.websockets) {
         println!("  {line}");
     }
-    if let Some(line) = revocation_record_line(me.websockets, me.revocation_record) {
+    if let Some(line) = revocation_record_line(me.websockets, me.revocation_record()) {
         println!("  {line}");
     }
     // A rename or a deletion is Cloudflare's to carry out, at a deploy. Here the objects stay under the name they were made with

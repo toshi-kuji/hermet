@@ -670,20 +670,6 @@ pub enum RevocationRecord {
     DeleteData,
 }
 
-impl RevocationRecord {
-    /// The setting as the resolved configuration carries it (`"revocation_record"` in [`Resolved::to_json`]).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            RevocationRecord::Enabled => "enabled",
-            RevocationRecord::DeleteData => "delete-data",
-        }
-    }
-    /// The state of a word [`RevocationRecord::as_str`] wrote. `None` for any other text.
-    pub fn parse(word: &str) -> Option<RevocationRecord> {
-        [RevocationRecord::Enabled, RevocationRecord::DeleteData].into_iter().find(|state| state.as_str() == word)
-    }
-}
-
 /// What a mode's Worker does with each of Hermet's two classes ([`WEBSOCKET_OBJECTS`], in that order: the rooms,
 /// the record), from the mode's two settings: `Some(true)` exported and bound, `Some(false)` deleted, `None` no
 /// entry.
@@ -1135,6 +1121,9 @@ impl Worker {
     /// them it writes this one class). A Durable Object is billed by its requests, its running time and its stored
     /// rows: here one request and a few rows written for each revocation, and one row kept per revoked user for as
     /// long as the session store keeps the user's marker.
+    ///
+    /// Beside [`WebSockets::DeleteData`], `Enabled` keeps the record while the rooms are deleted. The record then drops
+    /// what it held of the rooms, and a closing answers `Complete`.
     pub fn revocation_record(mut self, state: RevocationRecord) -> Self {
         self.revocation_record = Some(state);
         self
@@ -2257,9 +2246,8 @@ impl Resolved {
         };
         // "websockets" likewise: the state the mode wrote, in the words of `WebSockets::as_str`
         let websockets = self.worker.websockets.map(|state| format!(",\"websockets\":{}", json_string(state.as_str()))).unwrap_or_default();
-        // "revocation_record" likewise, in the words of `RevocationRecord::as_str`
-        let revocation_record = self.worker.revocation_record.map(|state| format!(",\"revocation_record\":{}", json_string(state.as_str()))).unwrap_or_default();
-        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}{websockets}{revocation_record}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
+        // The record of revocations has no key here: its class and its binding in "wrangler" say all of it
+        format!("{{\"mode\":{},\"wrangler\":{},\"assets\":{}{web_analytics}{public_origin}{service_worker}{websockets}}}", json_string(&self.mode), self.wrangler_json(), self.assets_json())
     }
 }
 
@@ -3311,13 +3299,12 @@ mod tests {
         assert!(json.contains(&stored(RECORD)) && json.contains(&format!(r#""durable_objects":{{"bindings":[{RECORD_BOUND}]}}"#)), "{json}");
         assert!(!json.contains("HermetWebSocketRoom") && !json.contains("HERMET_WEBSOCKET_ROOM") && !json.contains("HERMET_WEBSOCKET_STATE"), "{json}");
         assert_eq!((resolved.revocation_record(), resolved.websockets(), resolved.hermet_classes()), (Some(RevocationRecord::Enabled), None, [None, Some(true)]));
-        assert!(resolved.to_json().ends_with(",\"revocation_record\":\"enabled\"}"), "{}", resolved.to_json());
+        assert!(!resolved.to_json().contains("revocation_record"), "{}", resolved.to_json());
         // Deleted: the class as a deleted entry, and no binding
         let resolved = check(w().revocation_record(RevocationRecord::DeleteData), "2026-11-13").unwrap();
         let json = resolved.wrangler_json();
         assert!(json.contains(&deleted(RECORD)) && !json.contains("durable_objects") && !json.contains("HermetWebSocketRoom"), "{json}");
         assert_eq!(resolved.hermet_classes(), [None, Some(false)]);
-        assert!(resolved.to_json().ends_with(",\"revocation_record\":\"delete-data\"}"), "{}", resolved.to_json());
         // A mode that does not say: nothing, and the resolved configuration as before
         let resolved = check(w(), "2026-11-13").unwrap();
         assert!(!resolved.to_json().contains("revocation_record") && resolved.revocation_record().is_none() && resolved.hermet_classes() == [None, None], "{}", resolved.to_json());
@@ -3339,11 +3326,6 @@ mod tests {
         // Both deleted
         let resolved = check(w().websockets(WebSockets::DeleteData).revocation_record(RevocationRecord::DeleteData), "2026-11-13").unwrap();
         assert_eq!(resolved.wrangler_json(), check(w().websockets(WebSockets::DeleteData), "2026-11-13").unwrap().wrangler_json());
-        // The words of the resolved configuration, read back
-        for state in [RevocationRecord::Enabled, RevocationRecord::DeleteData] {
-            assert_eq!(RevocationRecord::parse(state.as_str()), Some(state));
-        }
-        assert_eq!(RevocationRecord::parse("disabled-keep-data"), None);
     }
 
     /// Each mode says its own state of the WebSocket routes: the two classes are not among the classes every mode

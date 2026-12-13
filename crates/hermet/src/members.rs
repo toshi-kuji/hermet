@@ -411,6 +411,17 @@ pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option
     })
 }
 
+/// For Hermet's own tests: a revocation told to the record as a Gate of 0.11.0 tells it, which does not ask the
+/// record to write the session store (it writes the marker itself after the answer).
+#[cfg(feature = "test-faults")]
+pub(crate) async fn test_user_revoked_as_before(env: &Env, user_id: &str, at_ms: u64) -> Told<RevokedAt, OperationRefused> {
+    let operation = match OperationId::generate() {
+        Ok(operation) => operation.0,
+        Err(e) => return Told::Unreachable(e.to_string()),
+    };
+    tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: false }, "a revocation").await
+}
+
 /// The ID of one operation that closes connections (`disconnect_member`, `revoke_user_with_disconnect`): a UUIDv7.
 ///
 /// The site makes it before the first call and saves it where a retry will find it (a queue's message, a row). A
@@ -534,6 +545,8 @@ pub struct WebSocketRegistryObject {
     app: fn() -> crate::App,
     /// The turn of the one write to the session store that is under way
     storing: Turn,
+    /// [`WebSocketRegistryObject::no_rooms`], read from the manifest once
+    no_rooms: std::cell::OnceCell<bool>,
     /// For Hermet's own tests: the kind of fault and how many more calls it holds for (`Ask::TestFault`)
     #[cfg(feature = "test-faults")]
     fault: RefCell<(String, u32)>,
@@ -549,12 +562,22 @@ impl WebSocketRegistryObject {
             state,
             env,
             app,
+            no_rooms: Default::default(),
             storing: Turn::default(),
             #[cfg(feature = "test-faults")]
             fault: Default::default(),
             #[cfg(feature = "test-faults")]
             store_fault: Default::default(),
         }
+    }
+
+    /// Whether this version of the Worker is built without the rooms' class: a mode that keeps the record alone
+    /// (`Worker::revocation_record`, also beside `WebSockets::DeleteData`). Cloudflare takes such a Worker only
+    /// when the rooms' class is not there, deleted with its objects or never created ([`Record::rooms_deleted`]).
+    /// It is what the build says, and not whether a binding is found: a binding that is merely missing confirms
+    /// nothing.
+    fn no_rooms(&self) -> bool {
+        *self.no_rooms.get_or_init(|| (self.app)().websocket_hooks.is_some_and(|hooks| !hooks.rooms))
     }
 
     /// The user tag this record is named with.
@@ -749,6 +772,11 @@ impl WebSocketRegistryObject {
     async fn answer(&self, tag: &str, ask: Ask) -> Result<Response> {
         let now = runtime::now_ms();
         let mut record = self.load().await?;
+        // A Worker that keeps the record without the rooms: what the record kept of rooms is dropped before the
+        // call is carried out, so that it finds no room to tell
+        if self.no_rooms() {
+            record.rooms_deleted();
+        }
         fn answer<T: Serialize, R: Serialize>(answer: Answer<T, R>) -> Result<Response> {
             Response::ok(serde_json::to_string(&answer).map_err(failed)?)
         }
@@ -790,8 +818,15 @@ impl WebSocketRegistryObject {
                     // The time is to be in the session store. For a Gate that asks, the record writes it now, and
                     // the alarm is set for the case that this call does not get to the end of the write. A Gate of
                     // before writes the store itself after this answer, outside the record's order: the record
-                    // writes the latest time once more later, which puts it back if that write came after a later one
-                    let to_write = record.to_store(revoked.at_ms, now + if store { STORE_RETRY_FIRST_MS } else { STORE_AFTER_GATE_MS });
+                    // writes the latest time once more later, which puts it back if that write came after a later
+                    // one. That write is kept apart from the record's own: one the store takes meanwhile does not
+                    // end it
+                    let to_write = if store {
+                        record.to_store(revoked.at_ms, now + STORE_RETRY_FIRST_MS)
+                    } else {
+                        record.repair_from(now + STORE_AFTER_GATE_MS);
+                        false
+                    };
                     self.save(&mut record, now).await?;
                     let stored = match (store, to_write) {
                         (false, _) => None,
@@ -825,7 +860,13 @@ impl WebSocketRegistryObject {
         };
         let now = runtime::now_ms();
         let mut record = self.load().await?;
+        if self.no_rooms() {
+            record.rooms_deleted();
+        }
         let due = record.due(now);
+        // The write after an older Gate's own, when its time has come: it writes the latest time whatever the
+        // record wrote before
+        record.begin_repair(now);
         let store = record.store_due(now);
         self.save(&mut record, now).await?;
         if store {
