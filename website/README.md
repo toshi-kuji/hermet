@@ -86,8 +86,8 @@ In a chapter's file:
   reads it as a field;
 - a note is `<div class="doc-note">` (`data-kind="warn"` or `data-kind="example"` for the two special kinds), a table
   is inside `<div class="doc-table" role="region" tabindex="0" aria-label="…">` with `<th scope="col">` on column
-  headers and `data-label` with the column name on every `<td>`. At 640px or less each row stacks its labelled cells.
-  Numbered steps are `<ol class="doc-steps">`.
+  headers and `data-label` with the column name on every `<td>` (a test checks for it; no style reads it). On a
+  narrow screen the table scrolls sideways inside the region. Numbered steps are `<ol class="doc-steps">`.
 
 The guide names the version of Hermet it is written for; the top of `.github/workflows/release.yml` lists the places.
 
