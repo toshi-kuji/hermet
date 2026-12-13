@@ -342,11 +342,13 @@ with Dev("default") as dev:
     crossed = f"{name}={other_tag}.{value.split('.', 1)[1]}"
     check("a cookie with a different owner's tag is refused", whoami(crossed) == '"guest"')
     out = logout(crossed)
-    ok, got = hears(mine, "crossed", "after a logout with a crossed cookie")
+    # One notice to the room: both connections are in it, and each receives it
+    notify("members", "crossed", text="after a logout with a crossed cookie")
+    heard = lambda got: isinstance(got, dict) and got.get("kind") == "notice" and got.get("text") == "after a logout with a crossed cookie"
+    got, got2 = mine.line(5.0), theirs.line(5.0)
     check("logout with a mismatched tag ends nothing: the session of its ID is still accepted, and its connection receives",
-          ok and whoami(own) == '"tag-own (paid)"', (out, got, whoami(own)))
-    ok, got = hears(theirs, "crossed", "still connected")
-    check("the owner of the supplied tag stays connected", ok, got)
+          heard(got) and whoami(own) == '"tag-own (paid)"', (out, got, whoami(own)))
+    check("the owner of the supplied tag stays connected", heard(got2), got2)
     out = logout(own)
     ok, got = closed_with(mine, 4401, wait=5.0)
     check("... and the logout with the session's own cookie closes its connection", ok and out.get("closing") == "complete", (out, got))

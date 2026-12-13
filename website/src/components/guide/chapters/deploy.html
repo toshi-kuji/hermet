@@ -43,7 +43,7 @@ hermet<span class="w"> </span>deploy<span class="w">                  </span><sp
 <li>Sets the custom domains, when <code>cloudflare.rs</code> lists any</li>
 <li>Sets up workers.dev and the preview URLs</li>
 </ol><p>The account to deploy to is chosen in this order: the <code>cloudflare.rs</code> setting <code>Config::account_id</code>, the environment variable <code>CLOUDFLARE_ACCOUNT_ID</code>, then the only account that the token can see. If no single account can be found, the deploy stops.</p><p>If it fails partway, look at the printed result to see which steps were applied. Fix the cause, then run the same command again.</p><h2 id="separate-environments-production-and-development">Separate environments (production and development)</h2><ul>
-<li>In <code>cloudflare.rs</code>, write one function per mode. <code>default</code> is the configuration used when you deploy without a mode. If your site uses <code>default</code> for production, add a development configuration such as <code>.mode("dev", dev)</code> and give it a different Worker name. check, build, dev, deploy, secret put and d1 migrate all take <code>--mode &lt;name&gt;</code> to choose the mode.</li>
+<li>In <code>cloudflare.rs</code>, write one function per mode. <code>default</code> is the configuration used when you deploy without a mode. If your site uses <code>default</code> for production, add a development configuration such as <code>.mode("dev", dev)</code> and give it a different Worker name. check, build, dev, deploy, secret put, session-key and d1 migrate all take <code>--mode &lt;name&gt;</code> to choose the mode.</li>
 <li>Nothing is inherited between modes. Put the shared parts in an ordinary Rust function and call it from both modes.</li>
 <li>Only the function of the chosen mode runs. When you use a development mode, you do not need the production environment variables.</li>
 <li>To take a value from an environment variable, use <code>ctx.require_env("NAME")?</code>. If the variable is not set, it stops and says which variable is missing. If you prepare separate D1 and KV for development, you do not damage production data.</li>
@@ -55,6 +55,15 @@ hermet<span class="w"> </span>deploy<span class="w">                  </span><sp
 <li>Set secrets after the first deploy. Pass the value on standard input (a value written as an argument stays in your shell history).</li>
 <li>Redeploying does not delete secrets. In code, read them from <code>deps.bindings()</code> with <code>secret</code>.</li>
 <li>For local runs with <code>hermet dev</code>, write the values in <code>.dev.vars</code> in the site folder, one <code>NAME=value</code> per line. Do not commit this file to Git (<code>hermet new</code> lists it in the <code>.gitignore</code> it creates).</li>
+</ul><h2 id="the-session-key">The session key</h2><p>The cookie of a session carries a MAC made with a secret of the Worker, its session key (<code>HERMET_SESSION_KEY_1</code>). You do not set it yourself.</p><ul>
+<li><code>hermet deploy</code> makes the key for a Worker that has none: 32 random bytes, sent with the Worker's code and written nowhere else. A Worker that has a key keeps it. No deploy changes it.</li>
+<li>Each mode's Worker has its own key. <code>hermet dev</code> makes a local one (<code>.hermet/dev/&lt;mode&gt;/state/session-key</code>); it is never sent anywhere.</li>
+<li>A name that starts with <code>HERMET_SESSION_KEY_</code> is refused in <code>cloudflare.rs</code>, in <code>.dev.vars</code> and by <code>hermet secret put</code>.</li>
+</ul><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet session-key add        # makes the next key (2); new sessions are signed with it, and the earlier ones go on
+hermet session-key remove 1   # takes key 1 away: the sessions signed with it end</code></pre></x-code><ul>
+<li>To change the key without signing anyone out: <code>add</code>, wait as long as a session lasts (<code>ttl_days</code>), then <code>remove</code> the old number.</li>
+<li>If a key may be known to someone else: <code>add</code>, then <code>remove</code> the old number at once. Everyone who signed in under the old key signs in again.</li>
+<li>Both take effect at once, without a deploy, and print no value. The key that new sessions are signed with cannot be removed: add the next one first.</li>
 </ul><h2 id="create-d1-tables-hermet-d1-migrate">Create D1 tables (<code>hermet d1 migrate</code>)</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet d1 migrate DB --plan   # shows which files it applies to which database; writes nothing
 hermet d1 migrate DB          # applies the SQL files not applied yet, in number order</code></pre></x-code><ul>
 <li>Put the SQL files, numbered, in <code>db/migrations/DB/</code> (<code>DB</code> is the binding name you gave in <code>cloudflare.rs</code>).</li>
