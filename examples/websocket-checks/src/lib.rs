@@ -190,18 +190,34 @@ mod gate {
         member: Option<String>,
         /// A session that expires in this many seconds
         seconds: Option<u64>,
+        /// With the call that answers the state of the closing of the earlier session's connections
+        with: Option<bool>,
+        /// The key of a first value of the session ("a b" is one `start` refuses)
+        value_key: Option<String>,
+        /// A write that fails in this request, as in `Logout` (the earlier session's markers and deletions), or
+        /// `save`: the write of the new session
+        marker_fault: Option<String>,
     }
 
-    /// `POST /login` → starts a session (which ends the one of the request's cookie).
-    pub async fn login(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<&'static str>, Reject> {
+    /// `POST /login` → starts a session (which ends the one of the request's cookie). With `with`, the answer says
+    /// the state of the closing of the earlier session's connections.
+    pub async fn login(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<Closed>, Reject> {
         let ask: Login = body.json()?;
         let member = if ask.member.as_deref() == Some("free") { FREE } else { PAID };
         let user = User { id: ask.user };
+        if let Some(fault) = &ask.marker_fault {
+            deps.sessions().test_marker_fault(fault);
+        }
+        let values: Vec<(&str, &str)> = ask.value_key.iter().map(|key| (key.as_str(), "x")).collect();
+        if ask.with == Some(true) {
+            let started = deps.sessions().start_with_disconnect(user, member, &values).await?;
+            return Ok(Json::new(Closed { closing: state(started.closing), retry: started.retry.map(|value| value.as_str().to_string()), ..Closed::default() }).set_cookie(started.cookie));
+        }
         let cookie = match ask.seconds {
-            Some(seconds) => deps.sessions().start_expiring_in(user, member, &[], seconds).await?,
-            None => deps.sessions().start(user, member, &[]).await?,
+            Some(seconds) => deps.sessions().start_expiring_in(user, member, &values, seconds).await?,
+            None => deps.sessions().start(user, member, &values).await?,
         };
-        Ok(Json::new("in").set_cookie(cookie))
+        Ok(Json::new(Closed::default()).set_cookie(cookie))
     }
 
     /// What a call answered of the closing of connections.
