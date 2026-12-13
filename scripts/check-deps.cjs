@@ -24,8 +24,9 @@ const ALLOWED = {
   // oxc_* is used only when the experimental feature experimental-island-bundle is enabled (bundles Client Island JS into one file; plan 9.2)
   "hermet-build": ["toml", "url", "oxc_allocator", "oxc_parser", "oxc_semantic", "oxc_span"],
   // The CLI, which runs only on the local machine. Never goes into the Wasm. reqwest (blocking, multipart, rustls) is the HTTP and TLS for deploy and secret put.
-  // blake3 (pure) names public files (the BLAKE3 of the content, same as Wrangler)
-  "hermet-cli": ["reqwest", "blake3"],
+  // blake3 (pure) names public files (the BLAKE3 of the content, same as Wrangler).
+  // getrandom takes the bytes of a new session key from the operating system's random source (deploy and session-key add)
+  "hermet-cli": ["reqwest", "blake3", "getrandom"],
 };
 // Crates excluded from the root workspace (they have their own Cargo.lock). They run only on the local machine and never go into the Wasm.
 // In the same workspace, reqwest enabled more tokio features, and mio showed up in the check of hermet's Wasm (2026-11-21)

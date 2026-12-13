@@ -89,16 +89,14 @@ impl Reply {
         }
     }
 
-    /// Description of a failed Worker upload (for humans). An upload that carried a new session key shows the API's
-    /// message only when the answer is a refusal (HTTP 4xx): the Worker was not taken, so the key in it was set
-    /// nowhere and is thrown away, and the next deploy makes another. For any other answer the upload may have been
-    /// applied, so only the status and the numeric codes are shown, as for `hermet secret put`
-    /// ([`Reply::describe_codes`]).
+    /// Description of a failed Worker upload (for humans). An upload that carried a new session key is described by
+    /// the status and the numeric codes alone, as for `hermet secret put` ([`Reply::describe_codes`]), whatever the
+    /// status: a refusal can repeat what it was sent as well as any other answer, and the text goes into CI logs.
     pub(crate) fn describe_upload(&self, carried_key: bool) -> String {
-        if !carried_key || (400..500).contains(&self.status) {
-            self.describe()
+        if carried_key {
+            format!("{}; the API's message is not shown, because this upload carried the Worker's new session key", self.describe_codes())
         } else {
-            format!("{}; the API's message is not shown, because this upload carried the Worker's new session key and the answer does not say that the upload was refused", self.describe_codes())
+            self.describe()
         }
     }
 }
@@ -373,11 +371,8 @@ mod tests {
             assert_eq!(reply(502, raw).describe_codes(), "HTTP 502", "{raw}");
         }
         // A Worker upload: with no key in it, the API's message, whatever the status. With a new session key in it,
-        // the message only for a refusal (4xx: the key was set nowhere); for any other answer, the codes alone
-        let refused = reply(400, &api("the compatibility date is not accepted"));
-        assert_eq!(refused.describe_upload(false), refused.describe());
-        assert_eq!(refused.describe_upload(true), refused.describe());
-        for (status, raw) in [(500, api("could not take: the-key-that-was-sent")), (502, "bad gateway: the-key-that-was-sent".to_string()), (200, "{\"success\":false,\"errors\":[{\"code\":1,\"message\":\"the-key-that-was-sent\"}]}".to_string())] {
+        // the codes alone, whatever the status
+        for (status, raw) in [(400, api("not taken: the-key-that-was-sent")), (500, api("could not take: the-key-that-was-sent")), (502, "bad gateway: the-key-that-was-sent".to_string()), (200, "{\"success\":false,\"errors\":[{\"code\":1,\"message\":\"the-key-that-was-sent\"}]}".to_string())] {
             let unknown = reply(status, &raw);
             assert_eq!(unknown.describe_upload(false), unknown.describe(), "{status}");
             let said = unknown.describe_upload(true);

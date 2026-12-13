@@ -507,9 +507,13 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // anything is sent. A Worker that has one keeps it as it is. A Worker that has none, or does not exist yet, gets
     // its first one in the upload below, with the code that reads it. The names that cannot be read stop the deploy
     // here: a key made on a guess would replace the one the Worker's sessions were signed with
+    let mut worker_exists = true;
     let first_key = match session_keys(&api, &script) {
         Ok(SessionKeys::Numbers(numbers)) if !numbers.is_empty() => None,
-        Ok(_) => Some(new_session_key()?),
+        Ok(keys) => {
+            worker_exists = !matches!(keys, SessionKeys::NoWorker);
+            Some(new_session_key()?)
+        }
         Err(why) => {
             println!("Failed: session key (the names of the Worker's secrets could not be read: {why}). {NOTHING_WRITTEN}");
             return Ok(ExitCode::from(1));
@@ -565,12 +569,29 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     let metadata = me.upload_metadata_with_secrets(&main_module, uploaded.as_ref(), &key_sent);
     let form: Vec<(String, &[u8], &'static str)> = modules.iter().map(|(n, m)| (n.clone(), m.bytes.as_slice(), m.mime)).collect();
     let sent = api.call("PUT", &script, &[], Body::Form { metadata: &metadata, modules: &form });
+    // An upload that carried a new key is described without any text of the answer (its status, its numeric codes
+    // and what Hermet writes itself), whether or not it was refused: an answer can repeat what it was sent, and what
+    // is printed goes into the logs of CI runs. A Worker that exists can be given its key without an upload, and
+    // the deploy after that carries none, so the answer is shown in full then
+    let known_classes: Vec<String> = me.durable_object_classes().into_iter().map(|class| class.name).chain(target::WEBSOCKET_OBJECTS.iter().map(|(_, name)| name.to_string())).collect();
+    let key_hint = |flag: &str| {
+        if worker_exists {
+            format!("  to see Cloudflare's message: hermet session-key add{flag} gives the Worker its first session key without a deploy; the next deploy then carries no key, and the message is shown")
+        } else {
+            "  the key in this upload is not used again: the next deploy makes another".to_string()
+        }
+    };
     // Cloudflare compares the declared Durable Object classes with the ones that exist before it takes the Worker. A
     // refusal is about cloudflare.rs or the code, so running the same command again would not help: said as such
-    if let Some(refused) = sent.as_ref().ok().filter(|reply| !reply.ok()).and_then(|reply| classes_refused(reply.json.as_ref(), &me.label())) {
+    let quoted = if first_key.is_some() { Some(known_classes.as_slice()) } else { None };
+    if let Some(refused) = sent.as_ref().ok().filter(|reply| !reply.ok()).and_then(|reply| classes_refused(reply.json.as_ref(), &me.label(), quoted)) {
         println!("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published");
         for line in &refused {
             println!("  - {line}");
+        }
+        if first_key.is_some() {
+            println!("  Cloudflare's message is not shown, because this upload carried the Worker's new session key");
+            println!("{}", key_hint(&words.flag));
         }
         println!("  steps already applied: {}", if done.is_empty() { "none".to_string() } else { done.join(", ") });
         println!("  nothing was created, renamed or deleted. Change {} or the code, and deploy again", hermet_build::CONFIG_RS);
@@ -578,7 +599,12 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     }
     let classes = match sent {
         Ok(reply) if reply.ok() => ClassChanges::of(reply.result()),
-        Ok(reply) => return fail("Worker upload", reply.describe_upload(first_key.is_some()), &done),
+        Ok(reply) if first_key.is_some() => {
+            let failed = fail("Worker upload", reply.describe_upload(true), &done);
+            println!("{}", key_hint(&words.flag));
+            return failed;
+        }
+        Ok(reply) => return fail("Worker upload", reply.describe_upload(false), &done),
         Err(why) => return fail("Worker upload", why, &done),
     };
     done.push("Worker upload");
@@ -686,11 +712,31 @@ const RECORD_CLASS: &str = target::WEBSOCKET_OBJECTS[1].1;
 /// Why Cloudflare refused the Durable Object classes of an upload, one line per class, or `None` when the refusal is
 /// about something else. Each line is Cloudflare's own sentence, which speaks of `exports` as the upload has it; for a
 /// class that exists and is declared in no form, what to write in `cloudflare.rs` comes first.
-fn classes_refused(answer: Option<&Json>, mode: &str) -> Option<Vec<String>> {
+///
+/// `carried_key` is set when the upload carried a new session key: the lines then hold no text of the answer.
+/// What they say is Hermet's own, chosen by the numeric code and by a scenario compared with the ones Hermet knows;
+/// a class is named only when it is one of the given names (the mode's classes and Hermet's two).
+fn classes_refused(answer: Option<&Json>, mode: &str, carried_key: Option<&[String]>) -> Option<Vec<String>> {
     let errors = answer.and_then(|j| j.get("errors")).map(Json::list).unwrap_or_default();
     let error = errors.iter().find(|e| e.get("code").and_then(Json::number) == Some(CLASSES_REFUSED as f64))?;
     let details = error.get("meta").and_then(|m| m.get("details")).map(Json::list).unwrap_or_default();
     let text = |d: &Json, key: &str| d.get(key).and_then(Json::str).unwrap_or_default().to_string();
+    if let Some(known) = carried_key {
+        let lines: Vec<String> = details
+            .iter()
+            .map(|d| {
+                let class = text(d, "class");
+                let orphaned = text(d, "scenario") == "orphaned_provisioned_namespace";
+                match known.iter().find(|name| **name == class) {
+                    Some(class) if orphaned && class == RECORD_CLASS => format!("the class {class} exists at Cloudflare with each user's record, and {mode} has no setting that keeps or deletes it: .websockets(…) or .revocation_record(…) on the Worker"),
+                    Some(class) if orphaned && target::is_websocket_class(class) => format!("the class {class} exists at Cloudflare with what the site's WebSocket routes stored, and {mode} says nothing of WebSocket routes: .websockets(…) on the Worker"),
+                    Some(class) => format!("the class {class}"),
+                    None => "a class whose name is not shown".to_string(),
+                }
+            })
+            .collect();
+        return Some(if lines.is_empty() { vec!["no class is named".to_string()] } else { lines });
+    }
     let lines: Vec<String> = details
         .iter()
         .map(|d| {
@@ -1378,7 +1424,7 @@ mod tests {
         assert_eq!(ClassChanges::of(Json::parse("{}").as_ref()), ClassChanges::default());
         assert_eq!(ClassChanges::of(None), ClassChanges::default());
 
-        let refused = |errors: &str| classes_refused(Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(), "mode default");
+        let refused = |errors: &str| classes_refused(Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(), "mode default", None);
         let orphan = refused(
             r#"[{"code":100402,"message":"Durable Object exports reconciliation failed:\n- [orphaned_provisioned_namespace] class 'Room': …","meta":{"details":[{"class":"Room","scenario":"orphaned_provisioned_namespace","message":"class 'Room' has a provisioned Durable Object namespace but is neither in code nor in `exports`.","suggestion":"declare …"}]}}]"#,
         )
@@ -1405,6 +1451,27 @@ mod tests {
         // The code without details: the message as a whole. Another code is not this refusal
         assert_eq!(refused(r#"[{"code":100402,"message":"reconciliation failed"}]"#).unwrap(), ["Cloudflare: reconciliation failed"]);
         assert_eq!(refused(r#"[{"code":10021,"message":"script will never generate a response"}]"#), None);
+
+        // An upload that carried a new session key: no text of the answer, also when the answer repeats the key in a
+        // message, a class name or a scenario. A class is named only when it is one Hermet knows of
+        let key = "k3yTHATwasSENTwithTHEupload0123456789abcdef";
+        let known = ["Room".to_string(), "HermetWebSocketRoom".to_string(), "HermetWebSocketRegistry".to_string()];
+        let carried = |errors: &str| classes_refused(Json::parse(&format!("{{\"success\":false,\"errors\":{errors}}}")).as_ref(), "mode default", Some(&known));
+        let echoed = carried(&format!(
+            r#"[{{"code":100402,"message":"failed: {key}","meta":{{"details":[{{"class":"{key}","scenario":"orphaned_provisioned_namespace","message":"class '{key}'"}},{{"class":"Room","scenario":"{key}","message":"{key}"}},{{"class":"HermetWebSocketRoom","scenario":"orphaned_provisioned_namespace","message":"{key}"}},{{"class":"HermetWebSocketRegistry","scenario":"orphaned_provisioned_namespace","message":"{key}"}}]}}}}]"#
+        ))
+        .unwrap();
+        assert_eq!(
+            echoed,
+            [
+                "a class whose name is not shown",
+                "the class Room",
+                "the class HermetWebSocketRoom exists at Cloudflare with what the site's WebSocket routes stored, and mode default says nothing of WebSocket routes: .websockets(…) on the Worker",
+                "the class HermetWebSocketRegistry exists at Cloudflare with each user's record, and mode default has no setting that keeps or deletes it: .websockets(…) or .revocation_record(…) on the Worker",
+            ]
+        );
+        assert_eq!(carried(&format!(r#"[{{"code":100402,"message":"{key}"}}]"#)).unwrap(), ["no class is named"]);
+        assert_eq!(carried(&format!(r#"[{{"code":10021,"message":"{key}"}}]"#)), None);
     }
 
     /// A session key is 32 random bytes in the form the Worker reads, and no two are the same
