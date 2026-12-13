@@ -7,6 +7,11 @@
 #  - who may connect (only_for, limit), and what a callback reads of who connected
 #  - a member who is connected and loses access: the session expires, a logout, revoke_user, a login that ends the
 #    earlier session. Nothing arrives after it, and the connection is closed
+#  - a login that fails: one refused for its values, one whose new session cannot be stored, and one whose earlier
+#    session cannot be ended. The earlier session stays as it was, no cookie is set, and no new session stays in the
+#    session KV (the second of these is the one that fails if the earlier session is ended before the new one is
+#    stored); and the state of the closing of the earlier session's connections that a login answers
+#    (start_with_disconnect)
 #  - a handshake and the end of its session that overlap
 #  - a user taken out of one room (disconnect_member), its operation IDs and its retries
 #  - a room that does not confirm: Pending, the retry by the site, the retry by the record's alarm (and when it
@@ -48,6 +53,33 @@ def post(path, body, cookie=None):
 def login(user, cookie=None, **more):
     """Signs a user in (with `cookie`: from a browser that has that session). Returns the new session's cookie."""
     return post("/login", {"user": user, **more}, cookie)[1]
+def login_with(user, cookie=None, **more):
+    """A login with a session's cookie (`with`: the call that answers the state of the closing; `value_key`: the key
+    of a first value; `marker_fault`: a write that fails, as in logout_with, or save: the write of the new
+    session). Returns the status, the answer and
+    the cookie the answer sets."""
+    args = ["-X", "POST", B + "/login", "-D", "-", "-H", f"Origin: {B}", "-H", "content-type: application/json", "--data-binary", json.dumps({"user": user, **more})]
+    if cookie:
+        args += ["-H", f"Cookie: {cookie}"]
+    head, _, text = curl(*args).partition("\r\n\r\n")
+    found = re.search(r"(?im)^set-cookie:\s*([^;\r\n]*)", head)
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        answer = text
+    return int(head.split()[1]), answer, (found.group(1) if found else None)
+def stored_sessions(mode="default"):
+    """The keys of the sessions the local session KV holds (through the admin port of hermet dev)."""
+    with open(os.path.join(SITE, ".hermet", "dev", mode, "admin.json")) as f:
+        admin = json.load(f)
+    keys, cursor = set(), None
+    while True:
+        query = "prefix=session:" + (f"&cursor={urllib.parse.quote(cursor)}" if cursor else "")
+        page = json.loads(curl(f"http://127.0.0.1:{admin['port']}/kv/SESSIONS/?{query}", "-H", f"x-hermet-dev-token: {admin['token']}"))
+        keys.update(key["name"] for key in page["keys"])
+        cursor = page.get("cursor")
+        if page.get("list_complete", True) or not cursor:
+            return keys
 def logout(cookie, with_state=True):
     return post("/logout", {"with": with_state}, cookie)[0]
 def logout_with(cookie, marker=None, with_state=True):
@@ -384,6 +416,55 @@ with Dev("default") as dev:
     revoke("u5", with_state=False)
     ok, got = closed_with(c5, 4401)
     check("revoke_user (the call of before) closes the connections of the user's sessions", ok, got)
+
+    # --- A login that fails leaves the earlier session; the state of the closing a login answers ------------------
+    f1 = login("f1")
+    cf, _ = member("fail", f1)
+    before = stored_sessions()
+    status, out, cookie = login_with("f1", f1, value_key="a b")
+    ok, got = hears(cf, "fail", "after a login refused for its values")
+    check("a login refused for its values (400) sets no cookie: the earlier session is still accepted and its connection receives",
+          status == 400 and cookie is None and whoami(f1) == '"f1 (paid)"' and ok, (status, out, cookie, whoami(f1), got))
+    check("... and nothing was written to the session KV", stored_sessions() == before, stored_sessions() ^ before)
+    status, out, cookie = login_with("f1", f1, **{"with": True, "value_key": "a b"})
+    check("... the same with the call that answers the state of the closing", status == 400 and cookie is None and whoami(f1) == '"f1 (paid)"', (status, out, cookie))
+    # The new session cannot be stored. It is written before the earlier session is ended, so nothing has changed:
+    # with the earlier session ended first, this login would leave the visitor signed out
+    for how, more in (("start", {}), ("start_with_disconnect", {"with": True})):
+        status, out, cookie = login_with("f1", f1, marker_fault="save", **more)
+        ok, got = hears(cf, "fail", f"after a login whose session could not be stored ({how})")
+        check(f"a login whose new session cannot be stored ({how}) fails (500) and sets no cookie: the earlier session is still accepted and its connection receives",
+              status == 500 and cookie is None and whoami(f1) == '"f1 (paid)"' and ok, (status, out, cookie, whoami(f1), got))
+        check("... and nothing was written to the session KV", stored_sessions() == before, stored_sessions() ^ before)
+    # The earlier session's first marker (the one a room reads) cannot be written: nothing of it has changed
+    status, out, cookie = login_with("f1", f1, marker_fault="ended-ref")
+    ok, got = hears(cf, "fail", "after a login that could not end the earlier session")
+    check("a login whose earlier session cannot be ended (the marker a room reads is not written) fails (500) and sets no cookie: the earlier session is still accepted and its connection receives",
+          status == 500 and cookie is None and whoami(f1) == '"f1 (paid)"' and ok, (status, out, cookie, whoami(f1), got))
+    check("... and the new session is not left in the session KV", stored_sessions() == before, stored_sessions() ^ before)
+    # The logout marker cannot be written (the marker a room reads was written before it): the session is accepted
+    status, out, cookie = login_with("f1", f1, marker_fault="ended")
+    check("a login whose earlier session cannot be ended (the logout marker is not written) fails (500) and sets no cookie: the earlier session is still accepted",
+          status == 500 and cookie is None and whoami(f1) == '"f1 (paid)"', (status, out, cookie, whoami(f1)))
+    check("... and the new session is not left in the session KV", stored_sessions() == before, stored_sessions() ^ before)
+    # The login sent again ends the earlier session and answers the closing of its connections
+    f2 = login("f2")
+    cf2, _ = member("fail", f2)
+    status, out, f2b = login_with("f2", f2, **{"with": True})
+    ok, got = closed_with(cf2, 4401)
+    check("start_with_disconnect: the login answers the new session's cookie and Complete once the room has closed the earlier session's connection",
+          status == 200 and isinstance(out, dict) and out.get("closing") == "complete" and out.get("retry") is None and ok and whoami(f2) == '"guest"' and whoami(f2b) == '"f2 (paid)"', (status, out, got))
+    status, out, f3 = login_with("f3", None, **{"with": True})
+    check("start_with_disconnect: a login that replaces no session answers Complete", status == 200 and isinstance(out, dict) and out.get("closing") == "complete" and whoami(f3) == '"f3 (paid)"', (status, out))
+    # The record does not answer: the login succeeds, and says that the record is not known to have the end
+    cf3, _ = member("fail", f3)
+    record_fault("f3", "fail:3")
+    status, out, f3b = login_with("f3", f3, **{"with": True})
+    check("start_with_disconnect: when the record of the user's connections does not answer, the login succeeds and answers Unrecorded with the value to retry with",
+          status == 200 and isinstance(out, dict) and out.get("closing") == "unrecorded" and bool(out.get("retry")) and whoami(f3) == '"guest"' and whoami(f3b) == '"f3 (paid)"', (status, out))
+    again = retry(out.get("retry")) if isinstance(out, dict) and out.get("retry") else None
+    ok, got = closed_with(cf3, 4401)
+    check("... retry_session_disconnect with that value closes the earlier session's connection (Complete)", isinstance(again, dict) and again.get("closing") == "complete" and ok, (again, got))
 
     # --- A handshake and the end of its session that overlap ------------------------------------------------------
     for how in ("logout", "revoke_user"):
