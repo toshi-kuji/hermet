@@ -27,6 +27,16 @@ pub const OPERATION_ID_AHEAD_MS: u64 = 60_000;
 pub const RETRY_FIRST_MS: u64 = 5_000;
 pub const RETRY_MAX_MS: u64 = 3_600_000;
 
+/// The record's alarm writes the user's time of revocation to the session store again 2 seconds after a write that
+/// failed, then after twice as long each time, up to once an hour ([`RETRY_MAX_MS`]). KV takes one write a second
+/// to a key, so the first interval is longer than that.
+pub const STORE_RETRY_FIRST_MS: u64 = 2_000;
+
+/// How long after a revocation by a Gate that writes the session store itself (a version from before the record
+/// wrote it) the record writes the user's latest time there once more: 5 seconds. That Gate's write is outside the
+/// record's order; this write puts the latest time back if it arrived after a later one.
+pub const STORE_AFTER_GATE_MS: u64 = 5_000;
+
 /// How many ends of sessions the session store did not show one record keeps at most ([`Record::end_unseen_session`]).
 ///
 /// Such an end comes from a logout with a cookie whose session KV does not show at the Gate's location: a session
@@ -196,7 +206,7 @@ pub fn uuid_v7(now_ms: u64, random: &[u8; 10]) -> String {
 }
 
 /// The time of an operation ID, when the ID is one the record accepts at `now_ms`.
-fn operation_time(id: &str, now_ms: u64) -> Result<u64, OperationRefused> {
+pub(crate) fn operation_time(id: &str, now_ms: u64) -> Result<u64, OperationRefused> {
     let time = uuid_v7_time_ms(id).ok_or(OperationRefused::NotAnId)?;
     if time > now_ms + OPERATION_ID_AHEAD_MS {
         return Err(OperationRefused::Ahead);
@@ -250,6 +260,15 @@ struct Operation {
     time_ms: u64,
 }
 
+/// A write of the user's latest time of revocation to the session store that is still to be done.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Store {
+    /// How often the write failed
+    attempts: u32,
+    /// From when the record's alarm writes
+    next_try_ms: u64,
+}
+
 /// Whose closing a notice belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum Origin {
@@ -287,6 +306,13 @@ pub struct Record {
     /// The closings a room has not confirmed
     open: Vec<Open>,
     last_closing: u64,
+    /// The time of revocation the record wrote to the session store and the store took (Unix milliseconds). `None`:
+    /// the record has written none. It says nothing of what a Gate wrote there itself
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stored_ms: Option<u64>,
+    /// The write of `revoked_at_ms` to the session store that is still to be done; `None` when there is none
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store: Option<Store>,
 }
 
 /// What an operation fixed, and what there is to do for it now.
@@ -509,6 +535,57 @@ impl Record {
         Ok(self.fixed(&origin))
     }
 
+    /// A revocation of time `at_ms` is to be in the session store. `true`: the session store has to be written (it
+    /// is not known to hold a time at or after `at_ms`), and the write stays in the record until
+    /// [`Record::stored`] says that it is done. `false`: the record wrote such a time before, and nothing is to do.
+    ///
+    /// `first_try_ms`: from when the record's alarm writes, if nothing has before. A call that writes at once gives
+    /// the time of a retry ([`STORE_RETRY_FIRST_MS`] from now), for the case that its own write does not end; one
+    /// that leaves the write to the alarm gives the time of that write.
+    pub fn to_store(&mut self, at_ms: u64, first_try_ms: u64) -> bool {
+        if self.revoked_at_ms.is_none() || self.stored_ms.is_some_and(|stored| stored >= at_ms) {
+            return false;
+        }
+        self.store.get_or_insert(Store { attempts: 0, next_try_ms: first_try_ms });
+        true
+    }
+
+    /// What a write to the session store writes now: the user's latest time of revocation, when a write is still to
+    /// be done. With it, how often the write has failed (for [`Record::not_stored`]).
+    pub fn storing(&self) -> Option<(u64, u32)> {
+        Some((self.revoked_at_ms?, self.store.as_ref()?.attempts))
+    }
+
+    /// Whether the record wrote a time of revocation at or after `at_ms` to the session store.
+    pub fn has_stored(&self, at_ms: u64) -> bool {
+        self.stored_ms.is_some_and(|stored| stored >= at_ms)
+    }
+
+    /// The session store took the time `at_ms`. The write that is still to be done stays when a later revocation
+    /// came while this one was written.
+    pub fn stored(&mut self, at_ms: u64) {
+        self.stored_ms = Some(self.stored_ms.map_or(at_ms, |stored| stored.max(at_ms)));
+        if self.revoked_at_ms.is_none_or(|latest| self.stored_ms >= Some(latest)) {
+            self.store = None;
+        }
+    }
+
+    /// A write to the session store failed. The record's alarm writes again after 2 seconds, then after twice as
+    /// long each time, up to once an hour; `variation` (0 to 1) moves each interval by up to a tenth either way.
+    /// `seen`: the count [`Record::storing`] gave when the write began, so that a failure counts once.
+    pub fn not_stored(&mut self, seen: u32, now_ms: u64, variation: f64) {
+        if let Some(store) = self.store.as_mut().filter(|store| store.attempts == seen) {
+            let interval = STORE_RETRY_FIRST_MS.saturating_mul(1u64 << store.attempts.min(20)).min(RETRY_MAX_MS);
+            store.attempts += 1;
+            store.next_try_ms = now_ms + (interval as f64 * (0.9 + 0.2 * variation.clamp(0.0, 1.0))) as u64;
+        }
+    }
+
+    /// Whether the record's alarm is to write the session store now.
+    pub fn store_due(&self, now_ms: u64) -> bool {
+        self.revoked_at_ms.is_some() && self.store.as_ref().is_some_and(|store| store.next_try_ms <= now_ms)
+    }
+
     /// A room has confirmed a closing: it closed the connections the notice covers, and it refuses one that is still
     /// being accepted.
     pub fn confirmed(&mut self, closing: u64) {
@@ -550,9 +627,11 @@ impl Record {
         due
     }
 
-    /// When the record's alarm is to run next, if it has something to try.
+    /// When the record's alarm is to run next, if it has something to try: a notice, or the write to the session
+    /// store.
     pub fn next_alarm_ms(&self) -> Option<u64> {
-        self.open.iter().filter(|o| o.by_alarm && !o.expired).map(|o| o.next_try_ms.min(o.until_ms)).min()
+        let notices = self.open.iter().filter(|o| o.by_alarm && !o.expired).map(|o| o.next_try_ms.min(o.until_ms));
+        notices.chain(self.store.as_ref().map(|store| store.next_try_ms)).min()
     }
 
     /// Drops what no later call needs. `marker_ms`: how long the session store keeps a marker of an ended session
@@ -564,7 +643,8 @@ impl Record {
     /// - A session, once it can no longer be used, no registration of it is left, and nothing of its end is still
     ///   tried. A session whose closing was given up without a confirmation stays 24 hours longer, so that a retry
     ///   by the site is answered `ExpiredUnconfirmed` for as long as one under an operation ID is.
-    /// - The latest time of revocation, once no session from before it can still be shown.
+    /// - The latest time of revocation, once no session from before it can still be shown, with what the record
+    ///   knows of the session store's marker (the store drops the marker at the same age).
     pub fn prune(&mut self, now_ms: u64, marker_ms: u64) {
         self.registrations.retain(|_, r| now_ms <= r.deadline_ms);
         self.operations.retain(|_, o| now_ms < o.time_ms + OPERATION_ID_MS);
@@ -584,6 +664,9 @@ impl Record {
         });
         if self.revoked_at_ms.is_some_and(|at| now_ms > at + marker_ms) {
             self.revoked_at_ms = None;
+        }
+        if self.revoked_at_ms.is_none() {
+            (self.stored_ms, self.store) = (None, None);
         }
     }
 
@@ -897,6 +980,76 @@ mod tests {
         assert_eq!(record.register(T0 + 301, "between", T0 + 150, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
         // A revocation whose time is earlier than the latest one (clocks apart) does not move it back either
         assert_eq!(record.revoke(T0 + 400, &op(T0, 3), T0 + 50).unwrap().latest_ms, T0 + 200);
+    }
+
+    /// The record writes the user's latest time of revocation to the session store: what is still to be written,
+    /// what a write writes, and when the alarm writes again.
+    #[test]
+    fn the_time_of_revocation_in_the_session_store() {
+        let marker_ms = 400 * 24 * HOUR;
+        let mut record = Record::default();
+        // Nothing to write before a revocation
+        assert!(!record.to_store(T0, T0) && record.storing().is_none() && !record.store_due(T0 + HOUR) && record.next_alarm_ms().is_none());
+        let (one, two) = (op(T0, 1), op(T0, 2));
+        let first = record.revoke(T0 + 100, &one, T0 + 100).unwrap();
+        assert!(record.to_store(first.at_ms, T0 + 100 + STORE_RETRY_FIRST_MS));
+        assert_eq!(record.storing(), Some((T0 + 100, 0)));
+        assert!(!record.has_stored(T0 + 100));
+        // The alarm is set for the case that the call's own write does not end
+        assert_eq!(record.next_alarm_ms(), Some(T0 + 100 + STORE_RETRY_FIRST_MS));
+        assert!(!record.store_due(T0 + 100) && record.store_due(T0 + 100 + STORE_RETRY_FIRST_MS));
+        // A later revocation comes while the first is written: the write of the first leaves the later one to do
+        let second = record.revoke(T0 + 200, &two, T0 + 200).unwrap();
+        assert!(record.to_store(second.at_ms, T0 + 200 + STORE_RETRY_FIRST_MS));
+        record.stored(T0 + 100);
+        assert!(record.has_stored(T0 + 100) && !record.has_stored(T0 + 200));
+        assert_eq!(record.storing(), Some((T0 + 200, 0)));
+        // A retry under the first ID has nothing to write: the store holds a time at or after its own
+        let retried = record.revoke(T0 + 250, &one, T0 + 250).unwrap();
+        assert!(!record.to_store(retried.at_ms, T0 + 250));
+        // The write fails: 2 seconds, then twice as long each time, up to once an hour; a failure counts once
+        record.not_stored(0, T0 + 300, 0.5);
+        assert_eq!((record.storing(), record.next_alarm_ms()), (Some((T0 + 200, 1)), Some(T0 + 300 + STORE_RETRY_FIRST_MS)));
+        record.not_stored(0, T0 + 300, 0.5);
+        assert_eq!(record.storing(), Some((T0 + 200, 1)));
+        record.not_stored(1, T0 + 400, 0.5);
+        assert_eq!(record.next_alarm_ms(), Some(T0 + 400 + 2 * STORE_RETRY_FIRST_MS));
+        record.not_stored(2, T0 + 400, 0.0);
+        assert_eq!(record.next_alarm_ms(), Some(T0 + 400 + (4.0 * STORE_RETRY_FIRST_MS as f64 * 0.9) as u64));
+        for seen in 3..40 {
+            record.not_stored(seen, T0 + 400, 0.5);
+        }
+        assert_eq!(record.next_alarm_ms(), Some(T0 + 400 + RETRY_MAX_MS));
+        // The write that is still to be done keeps the record, and survives a save
+        record.prune(T0 + 25 * HOUR, marker_ms);
+        assert_eq!(record.storing(), Some((T0 + 200, 40)));
+        let kept: Record = serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        assert_eq!(kept, record);
+        // The store takes the latest time: nothing is left to write, and nothing sets the alarm for it
+        record.stored(T0 + 200);
+        assert!(record.has_stored(T0 + 200) && record.storing().is_none() && !record.store_due(T0 + 400 * HOUR) && record.next_alarm_ms().is_none());
+        // A revocation whose time is earlier than the latest one (clocks apart) has nothing to write either
+        let earlier = record.revoke(T0 + 26 * HOUR, &op(T0 + 26 * HOUR, 3), T0 + 50).unwrap();
+        assert!(!record.to_store(earlier.at_ms, T0 + 26 * HOUR));
+        // What the record knows of the store goes with the time of revocation, when the store drops its marker
+        record.prune(T0 + 200 + marker_ms + 1, marker_ms);
+        assert!(record.is_empty() && !record.has_stored(0));
+        assert_eq!(serde_json::to_string(&record).unwrap(), serde_json::to_string(&Record::default()).unwrap());
+
+        // A record of before this version says nothing of the store: it reads as "none written", and no write is
+        // begun for a revocation of that time. A retry of the operation writes: what its Gate wrote is not known
+        let mut before: Record = serde_json::from_str(r#"{"last":0,"revoked_at_ms":1800000000100,"sessions":{},"registrations":{},"operations":{},"open":[],"last_closing":0}"#).unwrap();
+        assert!(before.storing().is_none() && before.next_alarm_ms().is_none() && !before.store_due(T0 + HOUR));
+        assert!(before.to_store(T0 + 100, T0 + 200));
+        assert_eq!(before.storing(), Some((T0 + 100, 0)));
+        // A Gate that writes the store itself: the record writes once more later, and not at once
+        let mut beside = Record::default();
+        let revoked = beside.revoke(T0, &one, T0).unwrap();
+        assert!(beside.to_store(revoked.at_ms, T0 + STORE_AFTER_GATE_MS));
+        assert!(!beside.store_due(T0 + STORE_AFTER_GATE_MS - 1) && beside.store_due(T0 + STORE_AFTER_GATE_MS));
+        // ... and a second call before that write does not move its time
+        assert!(beside.to_store(revoked.at_ms, T0 + 2 * STORE_AFTER_GATE_MS));
+        assert_eq!(beside.next_alarm_ms(), Some(T0 + STORE_AFTER_GATE_MS));
     }
 
     /// The record's alarm tries a notice again until the time fixed with the operation, and then stops.

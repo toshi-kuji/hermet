@@ -694,18 +694,28 @@ with Dev("default") as dev:
     check("... and the other member receives the message", ok, got)
     check("... the log says that the session store closed it, not a notice", "the session store says their session has ended" in dev.said(), dev.said()[-1500:])
 
-    # revoke_user (the call of before) whose record failed: the user's revocation marker closes, and a session made
-    # after the revocation stays
+    # revoke_user (the call of before) whose record failed: the call fails and nothing is revoked. A write of the
+    # marker beside the record would be outside the order the record keeps
     w3 = login("w3")
     gone, _ = member("chk", w3)
     record_fault("w3", "fail:3")
-    revoke("w3", with_state=False)
+    out = revoke("w3", with_state=False)
+    ok, got = hears(gone, "chk", "after a revocation that failed")
+    check("revoke_user (the call of before) whose record failed three times: the call answers 500, the session is still accepted and its connection receives",
+          isinstance(out, str) and " 500" in out and ok and whoami(w3) == '"w3 (paid)"', (out, got, whoami(w3)))
+    check("... and the log says that the record did not answer and that the call wrote no time", "revoke_user: the record of the user's revocations did not answer in 3 tries" in dev.said() and "this call wrote none" in dev.said(), dev.said()[-1500:])
+    # The call again, with a room that loses the record's notice: the user's revocation marker closes, and a session
+    # made after the revocation stays
+    fault("chk", "lose-notices-and-check-every-send")
+    out = revoke("w3", with_state=False)
     w3b = login("w3")
     new, _ = member("chk", w3b)
-    ok, got = hears(new, "chk", "after the revocation nobody told the record of")
+    ok, got = hears(new, "chk", "after the revocation whose notice the room lost")
     closed, was = closed_with(gone, 4401)
-    check("the room's check, revoke_user (the call of before) whose record failed three times: the next send closes the connection of the revoked session (4401)", closed and whoami(w3) == '"guest"', (was, whoami(w3)))
+    check("the room's check, revoke_user (the call of before) whose notice the room lost: the next send closes the connection of the revoked session (4401)",
+          closed and whoami(w3) == '"guest"' and len(lost("chk")) >= 1, (out, was, whoami(w3), lost("chk")))
     check("... and the connection of a session made after the revocation receives", ok and whoami(w3b) == '"w3 (paid)"', (got, whoami(w3b)))
+    fault("chk", "check-every-send")
 
     # A message from a member whose session has ended reaches no callback
     w4 = login("w4")

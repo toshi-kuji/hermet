@@ -569,7 +569,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // What Cloudflare did to the Durable Object classes is said here, not with the result at the end: it is done once
     // the upload is taken, and a later step that fails ends the deploy without a result. A class deleted with its data
     // must not go unsaid then. Nothing is printed for a Worker without a class, and when nothing was done or noted
-    let class_lines = classes.lines();
+    let class_lines = classes.lines(me.revocation_record == Some(target::RevocationRecord::DeleteData));
     if !class_lines.is_empty() {
         println!("Worker uploaded. Durable Object classes (in effect from this upload on, also if a later step fails):");
         for line in &class_lines {
@@ -627,6 +627,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 /// The code of the API error for an upload whose Durable Object classes Cloudflare refuses (seen on Cloudflare 2026-12-11).
 const CLASSES_REFUSED: i64 = 100402;
 
+/// The class of the record of each user's WebSocket connections and revocations: the second of Hermet's two.
+const RECORD_CLASS: &str = target::WEBSOCKET_OBJECTS[1].1;
+
 /// Why Cloudflare refused the Durable Object classes of an upload, one line per class, or `None` when the refusal is
 /// about something else. Each line is Cloudflare's own sentence, which speaks of `exports` as the upload has it; for a
 /// class that exists and is declared in no form, what to write in `cloudflare.rs` comes first.
@@ -639,8 +642,13 @@ fn classes_refused(answer: Option<&Json>, mode: &str) -> Option<Vec<String>> {
         .iter()
         .map(|d| {
             let (class, message) = (text(d, "class"), text(d, "message"));
-            if text(d, "scenario") == "orphaned_provisioned_namespace" && target::is_websocket_class(&class) {
-                // One of Hermet's two classes for WebSocket routes: what the mode writes is a state, not an entry
+            if text(d, "scenario") == "orphaned_provisioned_namespace" && class == RECORD_CLASS {
+                // The record's class is kept by either of two settings, and deleted by either
+                format!(
+                    "the class {class} exists at Cloudflare with each user's record (the user's WebSocket connections and revocations), and {mode} has no setting that keeps or deletes it. To keep it: on a site with WebSocket routes, .websockets(WebSockets::Enabled) or .websockets(WebSockets::DisabledKeepData) on the Worker; for the record of revocations alone, .revocation_record(RevocationRecord::Enabled). To delete it: .websockets(WebSockets::DeleteData), with what the routes' rooms stored, or .revocation_record(RevocationRecord::DeleteData). Cloudflare: {message}"
+                )
+            } else if text(d, "scenario") == "orphaned_provisioned_namespace" && target::is_websocket_class(&class) {
+                // The rooms' class: what the mode writes is a state, not an entry
                 format!(
                     "the class {class} exists at Cloudflare with what the site's WebSocket routes stored, and {mode} says nothing of WebSocket routes. To keep the data, write .websockets(WebSockets::DisabledKeepData) on the Worker (the routes are stopped), or WebSockets::Enabled; to delete it, .websockets(WebSockets::DeleteData). Cloudflare: {message}"
                 )
@@ -691,8 +699,8 @@ impl ClassChanges {
     }
 
     /// The lines the deploy prints right after the upload, in the order: what was done, what Cloudflare said, what can
-    /// be taken out.
-    fn lines(&self) -> Vec<String> {
+    /// be taken out. `record_deleted`: the mode writes `RevocationRecord::DeleteData`.
+    fn lines(&self, record_deleted: bool) -> Vec<String> {
         let mut lines = Vec::new();
         if !self.created.is_empty() {
             lines.push(format!("Durable Object classes created: {}", self.created.join(", ")));
@@ -704,11 +712,17 @@ impl ClassChanges {
             lines.push(format!("Durable Object classes deleted, with their objects and their data: {}", self.deleted.join(", ")));
         }
         lines.extend(self.notes.iter().map(|note| format!("Durable Objects, from Cloudflare: {note}")));
-        // Hermet's two classes for WebSocket routes are one setting of the Worker, said once; a class of the site's is an entry
+        // Hermet's two classes are settings of the Worker, each said once; a class of the site's is an entry. The
+        // rooms' class goes by `WebSockets::DeleteData` alone. The record's goes by that setting or by
+        // `RevocationRecord::DeleteData`: the second is named where the mode writes it, the first otherwise
         let (hermets, sites): (Vec<&String>, Vec<&String>) = self.removable.iter().partition(|class| target::is_websocket_class(class));
         let mut entries: Vec<String> = sites.iter().map(|class| format!("exports::durable_object({class:?})")).collect();
-        if !hermets.is_empty() {
+        let record = hermets.iter().any(|class| *class == RECORD_CLASS);
+        if hermets.iter().any(|class| *class != RECORD_CLASS) || (record && !record_deleted) {
             entries.push(".websockets(WebSockets::DeleteData)".to_string());
+        }
+        if record && record_deleted {
+            entries.push(".revocation_record(RevocationRecord::DeleteData)".to_string());
         }
         if !entries.is_empty() {
             lines.push(format!("Durable Object entries that have no effect any more and can be taken out of {}: {}", hermet_build::CONFIG_RS, entries.join(", ")));
@@ -1196,16 +1210,16 @@ mod tests {
         let changes = |part: &str| ClassChanges::of(Json::parse(&format!("{{\"exports_reconciliation\":{part}}}")).as_ref());
         let empty = r#""updated":[],"transferred":[],"transfer_pending":[],"warnings":[]"#;
         let first = changes(&format!(r#"{{"created":["Counter"],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#));
-        assert_eq!(first.lines(), ["Durable Object classes created: Counter"]);
+        assert_eq!(first.lines(false), ["Durable Object classes created: Counter"]);
         // The same declaration again: nothing was done, and nothing is said
-        assert_eq!(changes(&format!(r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#)).lines(), [] as [String; 0]);
+        assert_eq!(changes(&format!(r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#)).lines(false), [] as [String; 0]);
         let renamed = changes(&format!(r#"{{"created":[],"deleted":["Unused"],"renamed":[{{"from":"Counter","to":"Room"}}],{empty},"info":[],"removable_entries":[]}}"#));
-        assert_eq!(renamed.lines(), ["Durable Object classes renamed: Counter to Room (the objects and their data are the new class's)", "Durable Object classes deleted, with their objects and their data: Unused"]);
+        assert_eq!(renamed.lines(false), ["Durable Object classes renamed: Counter to Room (the objects and their data are the new class's)", "Durable Object classes deleted, with their objects and their data: Unused"]);
         let stale = changes(&format!(
             r#"{{"created":[],"deleted":[],"renamed":[],"updated":[],"transferred":[],"transfer_pending":[],"warnings":["a plain warning"],"info":[{{"class":"Counter","scenario":"stale_tombstone","message":"`renamed` tombstone for class 'Counter' has no effect."}}],"removable_entries":["Counter","Unused"]}}"#
         ));
         assert_eq!(
-            stale.lines(),
+            stale.lines(false),
             [
                 "Durable Objects, from Cloudflare: a plain warning",
                 "Durable Objects, from Cloudflare: `renamed` tombstone for class 'Counter' has no effect.",
@@ -1215,9 +1229,14 @@ mod tests {
         // Hermet's two classes for WebSocket routes are one setting in cloudflare.rs: once their deletion is carried
         // out, the setting is what can be taken out, said once, after the site's own entries
         let gone = changes(&format!(r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":["HermetWebSocketRegistry","HermetWebSocketRoom","Unused"]}}"#));
-        assert_eq!(gone.lines(), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Unused\"), .websockets(WebSockets::DeleteData)"]);
+        assert_eq!(gone.lines(false), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Unused\"), .websockets(WebSockets::DeleteData)"]);
+        // The record's class alone, deleted by the setting of its own; and both settings written
+        let record_gone = changes(&format!(r#"{{"created":[],"deleted":[],"renamed":[],{empty},"info":[],"removable_entries":["HermetWebSocketRegistry"]}}"#));
+        assert_eq!(record_gone.lines(true), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: .revocation_record(RevocationRecord::DeleteData)"]);
+        assert_eq!(record_gone.lines(false), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: .websockets(WebSockets::DeleteData)"]);
+        assert_eq!(gone.lines(true), ["Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: exports::durable_object(\"Unused\"), .websockets(WebSockets::DeleteData), .revocation_record(RevocationRecord::DeleteData)"]);
         let deleted = changes(&format!(r#"{{"created":[],"deleted":["HermetWebSocketRegistry","HermetWebSocketRoom"],"renamed":[],{empty},"info":[],"removable_entries":[]}}"#));
-        assert_eq!(deleted.lines(), ["Durable Object classes deleted, with their objects and their data: HermetWebSocketRegistry, HermetWebSocketRoom"]);
+        assert_eq!(deleted.lines(false), ["Durable Object classes deleted, with their objects and their data: HermetWebSocketRegistry, HermetWebSocketRoom"]);
         // A Worker without a class, and an answer without the part
         assert_eq!(ClassChanges::of(Json::parse("{}").as_ref()), ClassChanges::default());
         assert_eq!(ClassChanges::of(None), ClassChanges::default());
@@ -1237,6 +1256,12 @@ mod tests {
         assert_eq!(
             hermets,
             ["the class HermetWebSocketRoom exists at Cloudflare with what the site's WebSocket routes stored, and mode default says nothing of WebSocket routes. To keep the data, write .websockets(WebSockets::DisabledKeepData) on the Worker (the routes are stopped), or WebSockets::Enabled; to delete it, .websockets(WebSockets::DeleteData). Cloudflare: class 'HermetWebSocketRoom' has a provisioned Durable Object namespace but is neither in code nor in `exports`."]
+        );
+        // The record's class: either setting keeps it, and either deletes it
+        let record = refused(r#"[{"code":100402,"message":"failed","meta":{"details":[{"class":"HermetWebSocketRegistry","scenario":"orphaned_provisioned_namespace","message":"class 'HermetWebSocketRegistry' has a provisioned Durable Object namespace."}]}}]"#).unwrap();
+        assert_eq!(
+            record,
+            ["the class HermetWebSocketRegistry exists at Cloudflare with each user's record (the user's WebSocket connections and revocations), and mode default has no setting that keeps or deletes it. To keep it: on a site with WebSocket routes, .websockets(WebSockets::Enabled) or .websockets(WebSockets::DisabledKeepData) on the Worker; for the record of revocations alone, .revocation_record(RevocationRecord::Enabled). To delete it: .websockets(WebSockets::DeleteData), with what the routes' rooms stored, or .revocation_record(RevocationRecord::DeleteData). Cloudflare: class 'HermetWebSocketRegistry' has a provisioned Durable Object namespace."]
         );
         let other = refused(r#"[{"code":100402,"message":"failed","meta":{"details":[{"class":"Room","scenario":"config_export_not_in_code","message":"class 'Room' is declared as a live entry but is not exported."}]}}]"#).unwrap();
         assert_eq!(other, ["Cloudflare: class 'Room' is declared as a live entry but is not exported."]);

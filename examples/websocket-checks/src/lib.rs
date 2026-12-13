@@ -1,9 +1,11 @@
 //! A test site, not a sample (Issue #251): the WebSocket routes, and what each state of `Worker::websockets` puts
 //! into the built Worker.
 //!
-//! The code is one, with `hermet::websocket_classes!(…)` written once. `cloudflare.rs` has four modes, one per state
-//! (on, stopped with the data kept, data deleted, nothing said). `tests/modes.py` builds each and looks at what the
-//! build says and what the Worker exports; `tests/rooms.py` connects to the rooms of the first two routes below, on
+//! The code is one, with `hermet::websocket_classes!(…)` written once. `cloudflare.rs` has five modes: one per state
+//! of the routes (on, stopped with the data kept, data deleted, nothing said), and one without the routes that has
+//! the record of each user's revocations (`Worker::revocation_record`). `tests/modes.py` builds each and looks at
+//! what the build says and what the Worker exports; `tests/record.py` revokes users where the Worker has the record
+//! (with the routes and without them) and where it has none, and looks at the marker in the session store; `tests/rooms.py` connects to the rooms of the first two routes below, on
 //! `hermet dev`; `tests/members.py` signs in and connects to the route for members, and ends the session, revokes the
 //! user and takes the user out of a room while connected; `tests/logout.cjs` opens the logout form's two pages in a
 //! browser.
@@ -365,7 +367,9 @@ mod gate {
     }
 
     /// `POST /record-fault` → makes the record of a user's connections fail its next calls that tell of a closing
-    /// (`hermet`'s feature `test-faults`): `fail:<n>` or `lose-answer:<n>`.
+    /// (`hermet`'s feature `test-faults`): `fail:<n>` or `lose-answer:<n>`. Or its next writes of the user's time of
+    /// revocation to the session store: `store-fail:<n>`, `store-limit:<n>` (as KV refuses for its rate), and
+    /// `store-slow-<ms>:<n>` (the write waits first).
     pub async fn record_fault(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<&'static str>, Reject> {
         let ask: RecordFault = body.json()?;
         deps.sessions().test_record_fault(&User { id: ask.user }, &ask.fault).await?;
@@ -391,9 +395,15 @@ mod gate {
         Ok(Json::new(deps.room(routes::MEMBERS, &ask.room).test_checks().await?))
     }
 
-    /// `GET /classes` → whether this build has Hermet's two classes in the site's code.
+    /// `GET /classes` → whether this build has Hermet's two classes in the site's code, or the record's alone.
     pub async fn classes(_deps: GetDeps, _session: Option<Session>, _query: Query) -> Result<&'static str, Reject> {
-        Ok(if cfg!(hermet_websocket_classes) { "exported" } else { "none" })
+        Ok(if cfg!(hermet_websocket_classes) {
+            "exported"
+        } else if cfg!(hermet_revocation_record) {
+            "record"
+        } else {
+            "none"
+        })
     }
 
     /// `GET /bindings` → what the site's code is answered when it asks for Hermet's bindings to the two classes.

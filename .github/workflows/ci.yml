@@ -302,10 +302,11 @@ jobs:
           sh ../../scripts/with-hermet-dev.sh 8802 / default python3 tests/local.py
           python3 tests/kept.py
       # The state a mode writes for the site's WebSocket routes (Worker::websockets), in the test site
-      # examples/websocket-checks: tests/modes.py builds each of its four modes (on, stopped with the data kept, data
-      # deleted, nothing said) and starts hermet dev on the builds. The first two Workers export Hermet's two Durable
-      # Object classes; the other two stop at the build while the code registers a route, and without the routes they
-      # export neither class and are the same size. An ID registered at two places stops the build. Nothing reaches
+      # examples/websocket-checks: tests/modes.py builds each of its five modes (on, stopped with the data kept, data
+      # deleted, nothing said, and the record of revocations without the routes) and starts hermet dev on the builds.
+      # The first two Workers export Hermet's two Durable Object classes; the others stop at the build while the code
+      # registers a route. Without the routes, "deleted" and "unsaid" export neither class and are the same size, and
+      # "record" exports the record's class alone. An ID registered at two places stops the build. Nothing reaches
       # Cloudflare
       - name: WebSocket routes - what each state of a mode puts into the built Worker, and the build's checks of the routes (tests/modes.py)
         working-directory: examples/websocket-checks
@@ -326,6 +327,15 @@ jobs:
       - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.py)
         working-directory: examples/websocket-checks
         run: python3 tests/members.py
+      # The revocation of a user and the record that orders it, in the same test site: tests/record.py revokes users
+      # in a mode with the routes and in one that has the record alone (Worker::revocation_record), and looks at the
+      # marker in the local session KV. Two revocations that overlap leave the later time, also when the earlier
+      # one's write ends last; a write that fails fails the call and is done again by the record's alarm; a call
+      # again under the same operation ID keeps the first time. In a mode without the record the call writes the
+      # marker itself
+      - name: Sessions - the revocation of a user and the record that orders it (tests/record.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/record.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind
