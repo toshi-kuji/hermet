@@ -88,8 +88,7 @@ const server = http.createServer((req, res) => {
 
 server.listen(0, "127.0.0.1", async () => {
   const base = `http://127.0.0.1:${server.address().port}`;
-  const browser = await chromium.launch();
-  const context = await browser.newContext();
+  let browser = null;
   let failed = 0;
   const check = (name, ok, detail) => {
     if (!ok) failed++;
@@ -125,10 +124,12 @@ server.listen(0, "127.0.0.1", async () => {
     check(`deploy ${d.n}: every stored entry carries the headers of deploy ${d.n}`, JSON.stringify(Object.entries(got).sort()) === JSON.stringify(Object.entries(want).sort()), { got, want });
   };
   try {
+    browser = await chromium.launch();
+    const context = await browser.newContext();
     // Deploy 1: the first installation
     let p = await context.newPage();
     await p.goto(base + "/", { waitUntil: "load" });
-    await waitFor(p, () => navigator.serviceWorker.ready.then((r) => Boolean(r.active) && r.active.state === "activated"), null, "the first version to be active");
+    await waitFor(p, () => navigator.serviceWorker.getRegistration().then((r) => r?.active?.state === "activated"), null, "the first version to be active");
     report(DEPLOYS[0]);
     await expectStored(p, DEPLOYS[0]);
 
@@ -152,7 +153,7 @@ server.listen(0, "127.0.0.1", async () => {
     failed++;
     console.log("NG   " + error.message);
   } finally {
-    await browser.close();
+    if (browser) await browser.close();
     server.close();
   }
   if (failed) {
