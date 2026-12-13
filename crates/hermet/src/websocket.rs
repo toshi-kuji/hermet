@@ -24,7 +24,7 @@ use worker::{console_error, console_warn, Env, Error, Method, Request, RequestIn
 
 use crate::{
     members::{self, RoomNotice, Told, WEBSOCKET_CLOSE_REMOVED, WEBSOCKET_CLOSE_SESSION_ENDED},
-    registry::{Closing, OperationRefused, Reason, Refusal, Refused, RoomRef},
+    registry::{Closing, Entered, OperationRefused, Reason, Refusal, Refused, RoomRef},
     room_check::{self, Verdict},
     runtime, App, GetDeps, Member, OperationId, Pattern, Reject, RouteParams, Session,
 };
@@ -338,6 +338,29 @@ struct KeptMember {
     /// room of before kept none)
     #[serde(default, skip_serializing_if = "is_zero")]
     entered: u64,
+    /// The lifetime of the record that gave `entered` (`Entered::lifetime`)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    lifetime: u64,
+}
+
+impl KeptMember {
+    /// The use this connection carries: `entered` and the record's lifetime.
+    fn seen(&self) -> Entered {
+        Entered { number: self.entered, lifetime: self.lifetime }
+    }
+}
+
+/// Of two uses a room saw of one session, the one it tells the record: the higher number of the same record. Any use
+/// the room saw is right to tell (the record takes nothing out for a use it gave a higher number since); the higher
+/// one takes out more. Of two records' uses (the user's record was deleted and made again while a connection
+/// stayed), the higher number: the record ignores the other record's.
+fn later(a: Entered, b: Entered) -> Entered {
+    match (a.number, b.number) {
+        (0, _) => b,
+        (_, 0) => a,
+        _ if a.number >= b.number => a,
+        _ => b,
+    }
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -371,11 +394,12 @@ impl Kept {
 
 /// The text the Gate sent for a member's connection, with the number of the use the room is accepting it with.
 /// Written into the text as it came, so that what a Gate of a later version added to it stays.
-fn with_entered(kept: &str, entered: u64) -> String {
+fn with_entered(kept: &str, entered: Entered) -> String {
     let Ok(mut value) = serde_json::from_str::<serde_json::Value>(kept) else { return kept.to_string() };
     match value.get_mut("member").and_then(|member| member.as_object_mut()) {
-        Some(member) if entered > 0 => {
-            member.insert("entered".to_string(), entered.into());
+        Some(member) if entered.number > 0 => {
+            member.insert("entered".to_string(), entered.number.into());
+            member.insert("lifetime".to_string(), entered.lifetime.into());
             value.to_string()
         }
         _ => kept.to_string(),
@@ -393,7 +417,7 @@ struct Departure {
     room: RoomRef,
     tag: String,
     session: String,
-    upto: u64,
+    upto: Entered,
 }
 
 impl Departure {
@@ -421,7 +445,7 @@ fn ended_attachment(mut kept: Rc<Kept>, session_ended: bool) -> Result<String> {
     if let Some(member) = Rc::make_mut(&mut kept).member.as_mut() {
         member.ended = true;
         if session_ended {
-            member.entered = 0;
+            (member.entered, member.lifetime) = (0, 0);
         }
     }
     serde_json::to_string(kept.as_ref()).map_err(|e| Error::RustError(e.to_string()))
@@ -1231,8 +1255,9 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
                     ended: false,
                     number: registered.number,
                     deadline_ms: registered.deadline_ms,
-                    // The room sets it when it accepts the connection
+                    // The room sets them when it accepts the connection
                     entered: 0,
+                    lifetime: 0,
                 }),
                 Told::Refused(refused) => {
                     console_warn!("WebSocket handshake at {path} refused: the session can no longer be used ({refused:?}); 401");
@@ -1550,7 +1575,7 @@ pub struct WebSocketRoomObject {
     /// number of a use that a connection of the session which closed meanwhile carried (`Departure`). The room
     /// tells the record nothing of such a session's leaving while one is being accepted. In memory only: an object
     /// accepts nothing while it is asleep or after it started again
-    entering: RefCell<std::collections::HashMap<(String, String), (u32, u64)>>,
+    entering: RefCell<std::collections::HashMap<(String, String), (u32, Entered)>>,
     #[cfg(feature = "test-faults")]
     fail_next_clear: Cell<bool>,
 }
@@ -1603,18 +1628,18 @@ impl WebSocketRoomObject {
     /// registration up, and then the room looks at what it was told itself and at the two times. `Ok`: the number
     /// the record gave the use (0 from a record that gives none). `Err`: the answer that refuses the connection,
     /// with the number when the record had given one.
-    async fn refuse_member(&self, room: &RoomInner, member: &KeptMember) -> Result<std::result::Result<u64, (Response, u64)>> {
+    async fn refuse_member(&self, room: &RoomInner, member: &KeptMember) -> Result<std::result::Result<Entered, (Response, Entered)>> {
         let own = RoomRef { route: room.route_id.to_string(), room: room.name.to_string() };
         let entered = match members::use_registration(&self.env, &member.tag, member.number, own).await {
-            Told::Done(entered) => entered.unwrap_or(0),
+            Told::Done(entered) => entered.unwrap_or_default(),
             Told::Refused(refused) => {
                 console_warn!("WebSocket route {:?}, room {:?}: a connection is not accepted: the record refuses it ({refused:?})", room.route_id, &*room.name);
-                return Ok(Err((refusal(refused_status(refused))?, 0)));
+                return Ok(Err((refusal(refused_status(refused))?, Entered::default())));
             }
-            Told::Unbound => return Ok(Err((Response::error("Service Unavailable", 503)?, 0))),
+            Told::Unbound => return Ok(Err((Response::error("Service Unavailable", 503)?, Entered::default()))),
             Told::Unreachable(e) => {
                 console_error!("WebSocket route {:?}, room {:?}: a connection is not accepted: the record could not be asked ({e})", room.route_id, &*room.name);
-                return Ok(Err((Response::error("Service Unavailable", 503)?, 0)));
+                return Ok(Err((Response::error("Service Unavailable", 503)?, Entered::default())));
             }
         };
         let refused = |status: u16| refusal(status).map(|response| Err((response, entered)));
@@ -1655,20 +1680,20 @@ impl WebSocketRoomObject {
 
     /// The highest number of a use that a connection of the session which closed meanwhile carried, for a connection
     /// being accepted now: it carries it on, and it is not looked at again.
-    fn take_entering_number(&self, key: &(String, String)) -> u64 {
-        self.entering.borrow_mut().get_mut(key).map_or(0, |entering| std::mem::take(&mut entering.1))
+    fn take_entering_number(&self, key: &(String, String)) -> Entered {
+        self.entering.borrow_mut().get_mut(key).map_or(Entered::default(), |entering| std::mem::take(&mut entering.1))
     }
 
     /// The acceptance of a connection ended (accepted or refused). Answers the number that a connection which closed
     /// meanwhile carried, when no other is being accepted to carry it on; 0 otherwise.
-    fn end_entering(&self, key: &(String, String)) -> u64 {
+    fn end_entering(&self, key: &(String, String)) -> Entered {
         let mut entering = self.entering.borrow_mut();
-        let Some(entry) = entering.get_mut(key) else { return 0 };
+        let Some(entry) = entering.get_mut(key) else { return Entered::default() };
         entry.0 = entry.0.saturating_sub(1);
         if entry.0 > 0 {
-            return 0;
+            return Entered::default();
         }
-        entering.remove(key).map_or(0, |entry| entry.1)
+        entering.remove(key).map_or(Entered::default(), |entry| entry.1)
     }
 
     /// A member's connection is gone from the room (closed, failed, or refused after the record gave its use a
@@ -1676,22 +1701,22 @@ impl WebSocketRoomObject {
     /// still in the room, that one carries the number on; when one is being accepted, the number waits for it.
     /// Otherwise the room is to tell the record that the session left (`Some`, sent by [`Departure::tell`]). Nothing
     /// in here waits: what it looked at cannot change before it is done.
-    fn departure(&self, room: &RoomInner, tag: &str, session: &str, seen: u64) -> Option<Departure> {
+    fn departure(&self, room: &RoomInner, tag: &str, session: &str, seen: Entered) -> Option<Departure> {
         let mut remaining = Vec::new();
         let mut highest = seen;
         for ws in self.state.get_websockets_with_tag(&format!("{TAG_USER}{tag}")) {
             let Some(kept) = kept_of(&ws) else { continue };
             if let Some(member) = kept.member.as_ref().filter(|member| member.session == session) {
-                highest = highest.max(member.entered);
+                highest = later(highest, member.seen());
                 remaining.push((ws, kept));
             }
         }
         if !remaining.is_empty() {
             for (ws, mut kept) in remaining {
                 // A connection the end of its session closed tells nothing, and is not given a number to tell
-                let open = |member: &&mut KeptMember| member.entered < highest && !(member.ended && member.entered == 0);
+                let open = |member: &&mut KeptMember| member.seen() != highest && !(member.ended && member.entered == 0);
                 if let Some(member) = Rc::make_mut(&mut kept).member.as_mut().filter(open) {
-                    member.entered = highest;
+                    (member.entered, member.lifetime) = (highest.number, highest.lifetime);
                     // A write that fails leaves that connection a lower number to tell, and the record keeps the room
                     if let Ok(text) = serde_json::to_string(kept.as_ref()) {
                         let _ = ws.serialize_attachment(text);
@@ -1701,10 +1726,10 @@ impl WebSocketRoomObject {
             return None;
         }
         if let Some(entering) = self.entering.borrow_mut().get_mut(&(tag.to_string(), session.to_string())) {
-            entering.1 = entering.1.max(seen);
+            entering.1 = later(entering.1, seen);
             return None;
         }
-        (seen > 0).then(|| Departure { room: RoomRef { route: room.route_id.to_string(), room: room.name.to_string() }, tag: tag.to_string(), session: session.to_string(), upto: seen })
+        (seen.number > 0).then(|| Departure { room: RoomRef { route: room.route_id.to_string(), room: room.name.to_string() }, tag: tag.to_string(), session: session.to_string(), upto: seen })
     }
 
     /// A notice of a user's record: close the connections it covers, and refuse one of them that arrives late. The
@@ -1904,7 +1929,7 @@ impl WebSocketRoomObject {
                                 Err(refused) => return Ok(Err(refused)),
                             };
                             self.state.accept_websocket_with_tags(&pair.server, &[TAG_MEMBER, &format!("{TAG_USER}{}", member.tag)]);
-                            let entered = entered.max(self.take_entering_number(&key));
+                            let entered = later(entered, self.take_entering_number(&key));
                             pair.server.serialize_attachment(with_entered(&kept, entered))?;
                             Ok::<_, Error>(Ok(()))
                         }
@@ -1913,7 +1938,7 @@ impl WebSocketRoomObject {
                         match accepted {
                             Ok(Ok(())) => {}
                             Ok(Err((refused, entered))) => {
-                                if let Some(departure) = self.departure(&room, &member.tag, &member.session, entered.max(waiting)) {
+                                if let Some(departure) = self.departure(&room, &member.tag, &member.session, later(entered, waiting)) {
                                     departure.tell(&self.env).await;
                                 }
                                 return Ok(refused);
@@ -2026,7 +2051,7 @@ impl WebSocketRoomObject {
     /// telling is numbered above what the room tells, and keeps the room in the record's list (`Record::leave`).
     async fn closed(&self, kept: Option<Rc<Kept>>) -> Result<()> {
         let departure = match (self.room(), kept.as_deref().and_then(|kept| kept.member.as_ref())) {
-            (Some((room, _)), Some(member)) if now_before(member, room.ttl_secs()) => self.departure(&room, &member.tag, &member.session, member.entered),
+            (Some((room, _)), Some(member)) if now_before(member, room.ttl_secs()) => self.departure(&room, &member.tag, &member.session, member.seen()),
             _ => None,
         };
         let result = self.notify_closed(kept).await;
@@ -2180,7 +2205,7 @@ mod tests {
         let member = |expires_ms, checked_ms| Kept {
             id: "c".into(),
             params: Vec::new(),
-            member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms, checked_ms, ended: false, number: 1, deadline_ms: 0, entered: 0 }),
+            member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms, checked_ms, ended: false, number: 1, deadline_ms: 0, entered: 0, lifetime: 0 }),
         };
         let guest = Kept { id: "g".into(), params: Vec::new(), member: None };
         let now = 1_000_000;
@@ -2214,7 +2239,7 @@ mod tests {
         let kept = Kept {
             id: "c".into(),
             params: vec![("room".into(), "a".into())],
-            member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms: 9, checked_ms: 7, ended: false, number: 1, deadline_ms: 8, entered: 0 }),
+            member: Some(KeptMember { user: "u".into(), tag: "t".into(), member: "paid".into(), session: "s".into(), created_ms: 5, expires_ms: 9, checked_ms: 7, ended: false, number: 1, deadline_ms: 8, entered: 0, lifetime: 0 }),
         };
         // The Gate sends this to the room at the handshake, and the room attaches it to the socket, where it stays
         // across a change of code: its form is fixed like the messages' (the rule is at `Ask` in members.rs)
@@ -2230,11 +2255,12 @@ mod tests {
         assert!(serde_json::from_str::<Kept>(r#"{"id":"c","params":[]}"#).unwrap().member.is_none());
         // The attachment saved before a notice or marker check starts a close.
         let mut numbered = kept.clone();
-        numbered.member.as_mut().unwrap().entered = 12;
+        (numbered.member.as_mut().unwrap().entered, numbered.member.as_mut().unwrap().lifetime) = (12, 5);
         let numbered = Rc::new(numbered);
         // A user taken out of the room keeps the number of the use; the end of the session drops it
-        assert!(ended_attachment(numbered.clone(), false).unwrap().contains(r#""entered":12"#));
-        assert!(!ended_attachment(numbered, true).unwrap().contains("entered"));
+        assert!(ended_attachment(numbered.clone(), false).unwrap().contains(r#""entered":12,"lifetime":5"#));
+        let dropped = ended_attachment(numbered, true).unwrap();
+        assert!(!dropped.contains("entered") && !dropped.contains("lifetime"));
         let ended = ended_attachment(Rc::new(kept), true).unwrap();
         let text = r#"{"id":"c","params":[["room","a"]],"member":{"user":"u","tag":"t","member":"paid","session":"s","created_ms":5,"expires_ms":9,"checked_ms":7,"ended":true,"number":1,"deadline_ms":8}}"#;
         assert_eq!(ended, text);

@@ -25,7 +25,7 @@ pub use hermet_syntax::WEBSOCKET_REGISTRY_BINDING;
 
 pub use crate::registry::{Closing, OperationRefused};
 use crate::{
-    registry::{uuid_v7, uuid_v7_time_ms, EndRefused, Notice, Record, Refused, Registered, RoomRef, STORE_AFTER_GATE_MS, STORE_RETRY_FIRST_MS},
+    registry::{uuid_v7, uuid_v7_time_ms, EndRefused, Entered, Notice, Record, Refused, Registered, RoomRef, STORE_AFTER_GATE_MS, STORE_RETRY_FIRST_MS},
     runtime,
     websocket::{namespace, ROOM_ORIGIN},
     WEBSOCKET_ROOM_BINDING,
@@ -82,13 +82,13 @@ enum Ask {
     Register { session: String, created_ms: u64, expires_ms: u64, route: String },
     /// A room's question before it accepts a connection, from a room of before 2026-12-14: answered `Done(())`
     Use { number: u64, room: RoomRef },
-    /// The same question, answered with the number the use was given (`Done(number)`). A record of before answers
-    /// 400, and the room asks again with `Use`
+    /// The same question, answered with the number the use was given and the record's lifetime
+    /// (`Done(Entered)`). A record of before answers 400, and the room asks again with `Use`
     Enter { number: u64, room: RoomRef },
     /// A room: the session's last connection in it closed, none is being accepted, and the room saw the use
-    /// numbered `upto` (`Record::leave`). Answered `Done(())`, also when the record keeps the room. A record of before
-    /// answers 400, and keeps the room
-    Leave { session: String, room: RoomRef, upto: u64 },
+    /// numbered `upto` of the record of `lifetime` (`Record::leave`). Answered `Done(())`, also when the record keeps
+    /// the room. A record of before answers 400, and keeps the room
+    Leave { session: String, room: RoomRef, upto: u64, lifetime: u64 },
     End(SessionEnd),
     /// `store`: the record is to write the user's latest time of revocation to the session store within the call,
     /// and to say in its answer what became of the write ([`RevokedAt::store`]). A Gate from before the record
@@ -336,9 +336,10 @@ pub(crate) async fn register(env: &Env, tag: &str, session: &str, created_ms: u6
     tell(env, tag, &Ask::Register { session: session.to_string(), created_ms, expires_ms, route: route.to_string() }).await
 }
 
-/// A room's question before it accepts a connection. Answers the number the use was given; `None` from a record of
-/// before 2026-12-14, which gives none (asked with `Use` after it answered 400 to `Enter`).
-pub(crate) async fn use_registration(env: &Env, tag: &str, number: u64, room: RoomRef) -> Told<Option<u64>, Refused> {
+/// A room's question before it accepts a connection. Answers the number the use was given, with the record's
+/// lifetime; `None` from a record of before 2026-12-14, which gives none (asked with `Use` after it answered 400 to
+/// `Enter`).
+pub(crate) async fn use_registration(env: &Env, tag: &str, number: u64, room: RoomRef) -> Told<Option<Entered>, Refused> {
     match call(env, tag, &Ask::Enter { number, room: room.clone() }).await {
         Called::Told(told) => told.map(Some),
         Called::Unread => tell::<(), Refused>(env, tag, &Ask::Use { number, room }).await.map(|()| None),
@@ -347,8 +348,8 @@ pub(crate) async fn use_registration(env: &Env, tag: &str, number: u64, room: Ro
 
 /// A room: the session's last connection in it closed (`Record::leave`). One try: when it fails, the record keeps
 /// the room, and the end of the session tells it as before.
-pub(crate) async fn leave(env: &Env, tag: &str, session: &str, room: RoomRef, upto: u64) -> Told<(), ()> {
-    tell(env, tag, &Ask::Leave { session: session.to_string(), room, upto }).await
+pub(crate) async fn leave(env: &Env, tag: &str, session: &str, room: RoomRef, seen: Entered) -> Told<(), ()> {
+    tell(env, tag, &Ask::Leave { session: session.to_string(), room, upto: seen.number, lifetime: seen.lifetime }).await
 }
 
 /// The closing of a user's connections in one room (`RoomCall::disconnect_member`).
@@ -952,22 +953,22 @@ impl WebSocketRegistryObject {
                 answer(of(registered))
             }
             Ask::Use { number, room } => {
-                let used = record.use_registration(now, number, &room).map(|_| ());
+                let used = record.use_registration(now, number, &room, fresh_lifetime(now)).map(|_| ());
                 self.save(&mut record, now).await?;
                 answer(of(used))
             }
             Ask::Enter { number, room } => {
-                let used = record.use_registration(now, number, &room);
+                let used = record.use_registration(now, number, &room, fresh_lifetime(now));
                 self.save(&mut record, now).await?;
                 answer(of(used))
             }
-            Ask::Leave { session, room, upto } => {
+            Ask::Leave { session, room, upto, lifetime } => {
                 #[cfg(feature = "test-faults")]
                 if self.ignore_leave.get() {
                     return answer(Answer::<(), ()>::Done(()));
                 }
                 // A room the record keeps is not a write
-                if record.leave(&session, &room, upto) {
+                if record.leave(&session, &room, upto, lifetime) {
                     self.save(&mut record, now).await?;
                 }
                 answer(Answer::<(), ()>::Done(()))
@@ -1053,6 +1054,12 @@ impl WebSocketRegistryObject {
     }
 }
 
+/// The lifetime a record takes at its first numbered use (`Record::use_registration`): random, and the time when
+/// no random number can be had (two records of one user are not made in the same millisecond).
+fn fresh_lifetime(now_ms: u64) -> u64 {
+    runtime::random_16().map_or(now_ms, |random| u64::from_le_bytes(random[..8].try_into().unwrap_or_default()))
+}
+
 /// A time of an object's alarm (Unix milliseconds).
 pub(crate) fn alarm_at(ms: u64) -> worker::durable::ScheduledTime {
     worker::durable::ScheduledTime::new(worker::js_sys::Date::new(&worker::wasm_bindgen::JsValue::from_f64(ms as f64)))
@@ -1095,7 +1102,7 @@ mod tests {
         holds(&Ask::Register { session: "s".into(), created_ms: 1, expires_ms: 2, route: "chat".into() }, r#"{"Register":{"session":"s","created_ms":1,"expires_ms":2,"route":"chat"}}"#);
         holds(&Ask::Use { number: 3, room: room() }, r#"{"Use":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
         holds(&Ask::Enter { number: 3, room: room() }, r#"{"Enter":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
-        holds(&Ask::Leave { session: "s".into(), room: room(), upto: 4 }, r#"{"Leave":{"session":"s","room":{"route":"chat","room":"lobby"},"upto":4}}"#);
+        holds(&Ask::Leave { session: "s".into(), room: room(), upto: 4, lifetime: 9 }, r#"{"Leave":{"session":"s","room":{"route":"chat","room":"lobby"},"upto":4,"lifetime":9}}"#);
         // The end of a session: a session the session store showed, and an ID it did not show
         let end = |unseen| Ask::End(SessionEnd { session: "s".into(), expires_ms: 2, unseen });
         const SHOWN: &str = r#"{"End":{"session":"s","expires_ms":2,"only_known":false}}"#;
@@ -1120,7 +1127,7 @@ mod tests {
             holds(&Answer::<Registered, Refused>::Refused(refused), text);
         }
         holds(&Answer::<(), Refused>::Done(()), r#"{"Done":null}"#);
-        holds(&Answer::<u64, Refused>::Done(4), r#"{"Done":4}"#);
+        holds(&Answer::<Entered, Refused>::Done(Entered { number: 4, lifetime: 9 }), r#"{"Done":{"number":4,"lifetime":9}}"#);
         holds(&Answer::<(), ()>::Done(()), r#"{"Done":null}"#);
         // The record answers these three states of a closing. `Unrecorded` is the Gate's own answer when the
         // record gave none, and is not sent

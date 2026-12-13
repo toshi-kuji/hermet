@@ -12,8 +12,9 @@
 //! The record lists, for each session, the rooms in which a connection of it can be, and the end of the session
 //! tells those rooms. A room leaves the list when the session's last connection in it closes ([`Record::leave`]), so
 //! the list, the size of the record and the work of a logout follow the rooms a session is in now, not every room
-//! it was ever in. A room that is not taken out stays until the session expires: the room did not say it (a version
-//! of before, a call that failed, a connection whose close never came), or a use came after its look.
+//! it was ever in. A room that is not taken out (the room did not say it: a version of before, a call that failed, a
+//! connection whose close never came; or a use came after its look) is taken out when the session connects to it
+//! again and leaves it, and stays until the session expires when it does not.
 
 use std::collections::BTreeMap;
 
@@ -365,6 +366,21 @@ pub struct Record {
     /// end it, since that Gate's write can still arrive after it
     #[serde(default, skip_serializing_if = "Option::is_none")]
     repair_ms: Option<u64>,
+    /// What tells this record apart from the user's records before and after it: a random number, given at the first
+    /// use of a registration that the record numbers. When a record holds nothing, its object deletes it, and the
+    /// next one counts from 0 again, so the number of a use alone does not say which record gave it. A room says both
+    /// when it says that a session left ([`Record::leave`]), and a record does not act on another record's number. A
+    /// version from before 2026-12-14 writes the record without it: the next use gives the record a new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lifetime: Option<u64>,
+}
+
+/// The number a record gave a use of a registration, with the record's [`Record::lifetime`](Record): what the room
+/// keeps with the connection, and says when the session leaves the room. `number` 0: not known.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entered {
+    pub number: u64,
+    pub lifetime: u64,
 }
 
 /// What an operation fixed, and what there is to do for it now.
@@ -407,9 +423,10 @@ impl Record {
     }
 
     /// A room's question before it accepts a connection: uses the registration up. From here on the record knows
-    /// that a connection of the session can be in this room. Answers the number of this use: higher than that of
-    /// every call the record carried out before it, and lower than that of every one after it.
-    pub fn use_registration(&mut self, now_ms: u64, number: u64, room: &RoomRef) -> Result<u64, Refused> {
+    /// that a connection of the session can be in this room. Answers the number of this use (higher than that of
+    /// every call the record carried out before it, and lower than that of every one after it) and the record's
+    /// lifetime. `fresh`: the lifetime the record takes when it has none yet (random, not 0).
+    pub fn use_registration(&mut self, now_ms: u64, number: u64, room: &RoomRef, fresh: u64) -> Result<Entered, Refused> {
         let registration = self.registrations.get_mut(&number).filter(|r| r.route == room.route).ok_or(Refused::Unknown)?;
         if registration.void {
             // Made void by the end of its session, or by the closing of the user's connections in a room
@@ -433,13 +450,18 @@ impl Record {
                 session.entered.push(self.last);
             }
         }
-        Ok(self.last)
+        let lifetime = *self.lifetime.get_or_insert(fresh.max(1));
+        Ok(Entered { number: self.last, lifetime })
     }
 
     /// A room says that no connection of the session is left in it, and that none is being accepted, and that it
-    /// saw the use numbered `upto` ([`Record::use_registration`]): the session's last connection there closed. The
-    /// room leaves the session's list when no later use was made there, and the end of the session tells it
-    /// nothing. Returns whether the record changed.
+    /// saw the use numbered `upto` in the record of `lifetime` ([`Record::use_registration`]): the session's last
+    /// connection there closed. The room leaves the session's list when no later use was made there, and the end of
+    /// the session tells it nothing. Returns whether the record changed.
+    ///
+    /// A number of another record (one that held nothing and was deleted, or a record a version from before
+    /// 2026-12-14 wrote back) changes nothing: its count began at another time, and the room's message can arrive
+    /// late, after a use of this record was given the same number.
     ///
     /// Why a later use keeps the room: the room says this after it looked, and a use the record carries out after
     /// that look can be for a connection the room is about to accept. Every use the record carried out before the
@@ -449,7 +471,10 @@ impl Record {
     /// `upto` is one that can have come after the look.
     ///
     /// A session that has ended is left as it is: its end has fixed the rooms it tells already.
-    pub fn leave(&mut self, session: &str, room: &RoomRef, upto: u64) -> bool {
+    pub fn leave(&mut self, session: &str, room: &RoomRef, upto: u64, lifetime: u64) -> bool {
+        if self.lifetime != Some(lifetime) {
+            return false;
+        }
         let Some(known) = self.sessions.get_mut(session).filter(|known| !known.ended) else {
             return false;
         };
@@ -855,6 +880,8 @@ mod tests {
 
     const HOUR: u64 = 3_600_000;
     const T0: u64 = 1_800_000_000_000;
+    /// The lifetime a record takes at its first use, in these tests
+    const LIFE: u64 = 7;
 
     fn room(name: &str) -> RoomRef {
         RoomRef { route: "chat".to_string(), room: name.to_string() }
@@ -869,7 +896,7 @@ mod tests {
     /// the record gave, which a notice fixed now covers, as it covers the registration's.
     fn connected(record: &mut Record, now: u64, session: &str, name: &str) -> u64 {
         let registered = record.register(now, session, T0 - 1000, T0 + 24 * HOUR, "chat").unwrap();
-        record.use_registration(now, registered.number, &room(name)).unwrap()
+        record.use_registration(now, registered.number, &room(name), LIFE).unwrap().number
     }
 
     #[test]
@@ -878,7 +905,7 @@ mod tests {
         for (i, hours) in [1, 3, 1].into_iter().enumerate() {
             let now = T0 + i as u64;
             let registration = record.register(now, "s", T0 - 1000, T0 + hours * HOUR, "chat").unwrap();
-            record.use_registration(now, registration.number, &room(&i.to_string())).unwrap();
+            record.use_registration(now, registration.number, &room(&i.to_string()), LIFE).unwrap();
         }
         record.prune(T0 + HOUR + 1, 400 * 24 * HOUR);
         let fixed = record.end_session(T0 + HOUR + 2, "s", T0 + 3 * HOUR);
@@ -956,19 +983,20 @@ mod tests {
         let first = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
         assert_eq!(first, Registered { number: 1, deadline_ms: T0 + REGISTRATION_MS });
         // The use is given the next number of the same count
-        assert_eq!(record.use_registration(T0 + 10, 1, &room("a")), Ok(2));
+        assert_eq!(record.use_registration(T0 + 10, 1, &room("a"), LIFE), Ok(Entered { number: 2, lifetime: LIFE }));
         // A second connection with the same registration
-        assert_eq!(record.use_registration(T0 + 20, 1, &room("a")), Err(Refused::Used));
+        assert_eq!(record.use_registration(T0 + 20, 1, &room("a"), LIFE), Err(Refused::Used));
         // After the time
         let second = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
         assert_eq!(second.number, 3);
-        assert_eq!(record.use_registration(T0 + REGISTRATION_MS, 3, &room("a")), Ok(4));
+        // The record keeps the lifetime it took at the first use
+        assert_eq!(record.use_registration(T0 + REGISTRATION_MS, 3, &room("a"), LIFE + 1), Ok(Entered { number: 4, lifetime: LIFE }));
         let third = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
-        assert_eq!(record.use_registration(T0 + REGISTRATION_MS + 1, third.number, &room("a")), Err(Refused::Late));
+        assert_eq!(record.use_registration(T0 + REGISTRATION_MS + 1, third.number, &room("a"), LIFE), Err(Refused::Late));
         // Another route's room, and a number that was never given
         let fourth = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
-        assert_eq!(record.use_registration(T0, fourth.number, &RoomRef { route: "other".into(), room: "a".into() }), Err(Refused::Unknown));
-        assert_eq!(record.use_registration(T0, 99, &room("a")), Err(Refused::Unknown));
+        assert_eq!(record.use_registration(T0, fourth.number, &RoomRef { route: "other".into(), room: "a".into() }, LIFE), Err(Refused::Unknown));
+        assert_eq!(record.use_registration(T0, 99, &room("a"), LIFE), Err(Refused::Unknown));
         // A session past its time is given none
         assert_eq!(record.register(T0 + HOUR, "s1", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionExpired));
     }
@@ -986,7 +1014,7 @@ mod tests {
         let mut record = Record::default();
         let registered = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
         assert_eq!(record.end_session(T0 + 1, "s1", T0 + HOUR), Fixed { notices: vec![], state: Closing::Complete });
-        assert_eq!(record.use_registration(T0 + 2, registered.number, &room("a")), Err(Refused::SessionEnded));
+        assert_eq!(record.use_registration(T0 + 2, registered.number, &room("a"), LIFE), Err(Refused::SessionEnded));
 
         // The room asked first: its room is told, and refuses the connection until the registration's time is over
         let mut record = Record::default();
@@ -1042,7 +1070,7 @@ mod tests {
         assert_eq!(fixed.notices, [Notice { closing: 1, room: room("a"), sessions: None, number: waiting.number, refuse_until_ms: T0 + REGISTRATION_MS, reason: Reason::Removed }]);
         assert!(in_a <= fixed.notices[0].number);
         // The registration from before is void: the room's question is refused, and no connection opens
-        assert_eq!(record.use_registration(T0 + 11, waiting.number, &room("a")), Err(Refused::Void));
+        assert_eq!(record.use_registration(T0 + 11, waiting.number, &room("a"), LIFE), Err(Refused::Void));
         // The session is still valid: the site lets the member in again, and the member connects again
         let again = connected(&mut record, T0 + 20, "s1", "a");
         assert!(again > fixed.notices[0].number);
@@ -1077,7 +1105,7 @@ mod tests {
         let later = T0 + OPERATION_ID_MS;
         record.prune(later, 400 * 24 * HOUR);
         let since = record.register(later, "s9", later - 1000, later + HOUR, "chat").unwrap();
-        record.use_registration(later, since.number, &room("a")).unwrap();
+        record.use_registration(later, since.number, &room("a"), LIFE).unwrap();
         let before = record.clone();
         assert_eq!(record.disconnect(later, &id, &room("a")), Err(OperationRefused::Expired));
         assert_eq!(record, before);
@@ -1094,7 +1122,7 @@ mod tests {
         let retried = record.disconnect(later, &ahead, &room("a")).unwrap();
         assert_eq!(retried, first);
         assert!(since.number > retried.notices[0].number);
-        assert!(record.use_registration(later, since.number, &room("a")).is_ok());
+        assert!(record.use_registration(later, since.number, &room("a"), LIFE).is_ok());
         // And once its own time has come, it has expired
         assert_eq!(record.disconnect(T0 + 30_000 + OPERATION_ID_MS, &ahead, &room("a")), Err(OperationRefused::Expired));
     }
@@ -1114,7 +1142,7 @@ mod tests {
         assert_eq!(record.register(T0 + 101, "unseen", T0 + 100, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
         // The member logs in again and connects again
         let new = record.register(T0 + 200, "s2", T0 + 150, T0 + HOUR, "chat").unwrap();
-        record.use_registration(T0 + 200, new.number, &room("a")).unwrap();
+        record.use_registration(T0 + 200, new.number, &room("a"), LIFE).unwrap();
         // The retry: the same time, the same notice; the new session is not among what it covers
         let retried = record.revoke(T0 + 300, &id, T0 + 300).unwrap();
         assert_eq!((retried.at_ms, retried.latest_ms), (T0 + 100, T0 + 100));
@@ -1132,7 +1160,7 @@ mod tests {
         assert_eq!(record.revoke(T0 + 100, &one, T0 + 100).unwrap().latest_ms, T0 + 100);
         // A session made between the two
         let between = record.register(T0 + 150, "between", T0 + 150, T0 + HOUR, "chat").unwrap();
-        record.use_registration(T0 + 150, between.number, &room("a")).unwrap();
+        record.use_registration(T0 + 150, between.number, &room("a"), LIFE).unwrap();
         let second = record.revoke(T0 + 200, &two, T0 + 200).unwrap();
         assert_eq!((second.at_ms, second.latest_ms), (T0 + 200, T0 + 200));
         assert_eq!(second.fixed.notices.len(), 1);
@@ -1267,7 +1295,7 @@ mod tests {
         assert!(!record.due(T0 + 200 + RETRY_FIRST_MS).is_empty());
         // The member's session made since, in a room too
         let new = record.register(T0 + 300, "s4", T0 + 250, T0 + 24 * HOUR, "chat").unwrap();
-        record.use_registration(T0 + 300, new.number, &room("a")).unwrap();
+        record.use_registration(T0 + 300, new.number, &room("a"), LIFE).unwrap();
 
         assert!(record.rooms_deleted());
         // Nothing is left to carry, and both closings answer Complete
@@ -1293,7 +1321,7 @@ mod tests {
     fn the_alarm_tries_again_until_the_time() {
         let mut record = Record::default();
         let registered = record.register(T0, "s1", T0 - 1000, T0 + 3 * HOUR, "chat").unwrap();
-        record.use_registration(T0, registered.number, &room("a")).unwrap();
+        record.use_registration(T0, registered.number, &room("a"), LIFE).unwrap();
         let fixed = record.end_session(T0, "s1", 0);
         let closing = fixed.notices[0].closing;
         // The first try is the call's own, at once, and not the alarm's: the alarm is set for 5 seconds later, for a
@@ -1430,14 +1458,14 @@ mod tests {
         assert_eq!(record.register(T0 + LIMIT, "gone", T0 - 1000, T0 + LIMIT + HOUR, "chat"), Err(Refused::SessionEnded));
         // ... and a session made by logging in again is another session: it connects
         let again = record.register(T0 + 2, "new", T0 + 1, T0 + HOUR, "chat").unwrap();
-        assert!(record.use_registration(T0 + 3, again.number, &room("a")).is_ok());
+        assert!(record.use_registration(T0 + 3, again.number, &room("a"), LIFE).is_ok());
         assert_eq!(record.session_closing("new").state, Closing::Complete);
 
         // The registration first, the end before the room asks: the registration is void, and no later one is given
         let mut record = Record::default();
         let registered = record.register(T0, "s", T0 - 1000, T0 + HOUR, "chat").unwrap();
         assert_eq!(record.end_unseen_session(T0 + 1, "s", T0 + LIMIT).unwrap().state, Closing::Complete);
-        assert_eq!(record.use_registration(T0 + 2, registered.number, &room("a")), Err(Refused::SessionEnded));
+        assert_eq!(record.use_registration(T0 + 2, registered.number, &room("a"), LIFE), Err(Refused::SessionEnded));
         assert_eq!(record.register(T0 + 3, "s", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
 
         // The registration used, then the end: the room is told, as at the end of a session the store showed. The
@@ -1497,7 +1525,7 @@ mod tests {
         assert_eq!(record.register(T0 + 2, "shown", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
         // ... and the user's other sessions connect
         let other = record.register(T0 + 2, "other", T0 + 1, T0 + HOUR, "chat").unwrap();
-        assert!(record.use_registration(T0 + 3, other.number, &room("b")).is_ok());
+        assert!(record.use_registration(T0 + 3, other.number, &room("b"), LIFE).is_ok());
         assert_eq!(record.end_unseen_session(T0 + 4, "one-more", T0 + LIMIT), Err(EndRefused::Full));
         // Once the kept ones are past their time, there is room again
         assert!(record.end_unseen_session(T0 + LIMIT + 1, "later", T0 + 2 * LIMIT).is_ok());
@@ -1516,18 +1544,18 @@ mod tests {
         let in_b = connected(&mut record, T0, "s1", "b");
         assert!(in_b > in_a);
         // A room not in the list, another session's, and an unknown session: nothing changes
-        assert!(!record.leave("s1", &room("c"), in_b));
-        assert!(!record.leave("s2", &room("a"), in_b));
+        assert!(!record.leave("s1", &room("c"), in_b, LIFE));
+        assert!(!record.leave("s2", &room("a"), in_b, LIFE));
         // The last connection in a closed
-        assert!(record.leave("s1", &room("a"), in_a));
+        assert!(record.leave("s1", &room("a"), in_a, LIFE));
         assert_eq!(record.rooms_of("s1"), [room("b")]);
         // Said again (a retry whose answer was lost): nothing more
-        assert!(!record.leave("s1", &room("a"), in_a));
+        assert!(!record.leave("s1", &room("a"), in_a, LIFE));
         // The end of the session tells b alone
         let fixed = record.end_session(T0 + 5, "s1", T0 + HOUR);
         assert_eq!(fixed.notices.iter().map(|notice| notice.room.clone()).collect::<Vec<_>>(), [room("b")]);
         // After the end, the list stays as the end fixed it
-        assert!(!record.leave("s1", &room("b"), in_b));
+        assert!(!record.leave("s1", &room("b"), in_b, LIFE));
         assert_eq!(record.rooms_of("s1"), [room("b")]);
 
         // Two tabs in one room. The room says that the session left after the first tab's connection closed and
@@ -1535,10 +1563,10 @@ mod tests {
         let mut record = Record::default();
         let first = connected(&mut record, T0, "s1", "a");
         let second = connected(&mut record, T0 + 1, "s1", "a");
-        assert!(!record.leave("s1", &room("a"), first));
+        assert!(!record.leave("s1", &room("a"), first, LIFE));
         assert_eq!(record.rooms_of("s1"), [room("a")]);
         // Once the room saw the second's number too
-        assert!(record.leave("s1", &room("a"), second));
+        assert!(record.leave("s1", &room("a"), second, LIFE));
         assert!(record.rooms_of("s1").is_empty());
         // A reconnect after the room left: the use puts it back
         let again = connected(&mut record, T0 + 2, "s1", "a");
@@ -1550,10 +1578,10 @@ mod tests {
         let mut record = Record::default();
         let older = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
         let newer = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
-        let first = record.use_registration(T0 + 1, newer.number, &room("a")).unwrap();
-        let second = record.use_registration(T0 + 2, older.number, &room("a")).unwrap();
+        let first = record.use_registration(T0 + 1, newer.number, &room("a"), LIFE).unwrap().number;
+        let second = record.use_registration(T0 + 2, older.number, &room("a"), LIFE).unwrap().number;
         assert!(second > first && second > newer.number);
-        assert!(!record.leave("s1", &room("a"), first));
+        assert!(!record.leave("s1", &room("a"), first, LIFE));
 
         // A notice fixed after a use covers the use's number, and a registration given after it is not covered
         let mut record = Record::default();
@@ -1568,7 +1596,7 @@ mod tests {
         let in_a = connected(&mut record, T0, "s1", "a");
         connected(&mut record, T0, "s1", "b");
         connected(&mut record, T0, "s2", "a");
-        record.leave("s1", &room("a"), in_a);
+        record.leave("s1", &room("a"), in_a, LIFE);
         let revoked = record.revoke(T0 + 10, &op(T0 + 10, 1), T0 + 10).unwrap();
         let told: Vec<_> = revoked.fixed.notices.iter().map(|notice| (notice.room.clone(), notice.sessions.clone().unwrap())).collect();
         assert_eq!(told, [(room("a"), vec!["s2".to_string()]), (room("b"), vec!["s1".to_string()])]);
@@ -1580,24 +1608,34 @@ mod tests {
     fn rooms_a_version_without_the_numbers_wrote() {
         let old = r#"{"last":7,"revoked_at_ms":null,"sessions":{"s1":{"created_ms":1,"expires_ms":1800003600000,"ended":false,"rooms":[{"route":"chat","room":"a"},{"route":"chat","room":"b"}]}},"registrations":{},"operations":{},"open":[],"last_closing":0}"#;
         let mut record: Record = serde_json::from_str(old).unwrap();
-        assert!(!record.leave("s1", &room("a"), UNKNOWN_USE - 1));
+        // No lifetime yet: nothing leaves
+        assert!(!record.leave("s1", &room("b"), UNKNOWN_USE - 1, LIFE));
         let registered = record.register(T0, "s1", 1, T0 + HOUR, "chat").unwrap();
         assert_eq!(registered.number, 8);
-        let used = record.use_registration(T0, registered.number, &room("b")).unwrap();
-        assert_eq!(used, 9);
-        assert!(record.leave("s1", &room("b"), used));
+        let used = record.use_registration(T0, registered.number, &room("b"), LIFE).unwrap();
+        assert_eq!(used, Entered { number: 9, lifetime: LIFE });
+        // A room of an unknown number stays; one a use numbered again leaves
+        assert!(!record.leave("s1", &room("a"), UNKNOWN_USE - 1, LIFE));
+        assert!(record.leave("s1", &room("b"), used.number, LIFE));
         assert_eq!(record.rooms_of("s1"), [room("a")]);
-        // The version of before reads what this one writes, and writes it back without the numbers: read again
-        // here, the rooms are of unknown numbers
+        // The version of before reads what this one writes, and writes it back without the numbers and the
+        // lifetime: read again here, its rooms are of unknown numbers, and a number of before changes nothing
         let written = serde_json::to_string(&record).unwrap();
-        assert!(written.contains(r#""entered":["#));
+        assert!(written.contains(r#""entered":["#) && written.contains(r#""lifetime":7"#));
         let mut value: serde_json::Value = serde_json::from_str(&written).unwrap();
         value["sessions"]["s1"].as_object_mut().unwrap().remove("entered");
+        value.as_object_mut().unwrap().remove("lifetime");
         value["sessions"]["s1"]["rooms"].as_array_mut().unwrap().push(serde_json::json!({"route": "chat", "room": "c"}));
         let mut record: Record = serde_json::from_value(value).unwrap();
-        assert!(!record.leave("s1", &room("c"), used + 100));
-        assert!(!record.leave("s1", &room("a"), used + 100));
+        assert!(!record.leave("s1", &room("c"), used.number + 100, LIFE));
+        let again = record.register(T0, "s1", 1, T0 + HOUR, "chat").unwrap();
+        let used = record.use_registration(T0, again.number, &room("c"), LIFE + 1).unwrap();
+        assert_eq!(used.lifetime, LIFE + 1);
+        assert!(!record.leave("s1", &room("a"), used.number + 100, LIFE + 1));
+        assert!(!record.leave("s1", &room("c"), used.number, LIFE));
+        assert!(record.leave("s1", &room("c"), used.number, LIFE + 1));
     }
+
 
     /// The record as a session's visited rooms grow while the rooms it is in now stay two: its size and the rooms
     /// its end tells stay the same.
@@ -1610,7 +1648,7 @@ mod tests {
             connected(&mut record, T0, "s1", "kept-2");
             for n in 0..visited {
                 let number = connected(&mut record, T0 + 1, "s1", &format!("visited-{n}"));
-                assert!(record.leave("s1", &room(&format!("visited-{n}")), number));
+                assert!(record.leave("s1", &room(&format!("visited-{n}")), number, LIFE));
             }
             record.prune(T0 + 1 + REGISTRATION_MS + 1, 400 * 24 * HOUR);
             sizes.push(serde_json::to_string(&record).unwrap().len());
@@ -1618,5 +1656,38 @@ mod tests {
         }
         // The count of numbers is the only thing that grows: a few digits
         assert!(sizes.iter().all(|size| size.abs_diff(sizes[0]) < 8), "{sizes:?}");
+    }
+
+    /// A record that held nothing is deleted, and the next one counts from 0 again. A room's message that the
+    /// session left, sent under the record before and arriving late, does not take out the room that a use of the
+    /// new record put in with the same number: the end of the session tells the room before it is `Complete`.
+    #[test]
+    fn a_late_leave_after_the_record_was_made_again() {
+        let marker_ms = 400 * 24 * HOUR;
+        // A session whose expiry the record has as one day (a TTL cap of a deploy), stored for three
+        let mut record = Record::default();
+        let registered = record.register(T0, "s1", T0 - 1000, T0 + 24 * HOUR, "chat").unwrap();
+        let before = record.use_registration(T0, registered.number, &room("a"), 11).unwrap();
+        assert_eq!(before, Entered { number: 2, lifetime: 11 });
+        // Its last connection closes just before the day is over; the room's message is still on its way. At the
+        // day the record holds nothing, and its object deletes it
+        record.prune(T0 + 24 * HOUR + 1, marker_ms);
+        assert!(record.is_empty());
+        // The next call finds no record: a new one, under the restored TTL, and a reconnect to the same room is
+        // given the same number in another lifetime
+        let mut record = Record::default();
+        let registered = record.register(T0 + 24 * HOUR + 2, "s1", T0 - 1000, T0 + 72 * HOUR, "chat").unwrap();
+        let after = record.use_registration(T0 + 24 * HOUR + 2, registered.number, &room("a"), 12).unwrap();
+        assert_eq!(after, Entered { number: 2, lifetime: 12 });
+        // The late message of before changes nothing
+        assert!(!record.leave("s1", &room("a"), before.number, before.lifetime));
+        assert_eq!(record.rooms_of("s1"), [room("a")]);
+        // The logout tells the room, and is Pending until it confirms
+        let fixed = record.end_session(T0 + 24 * HOUR + 3, "s1", T0 + 72 * HOUR);
+        assert_eq!(fixed.state, Closing::Pending);
+        assert_eq!(fixed.notices.iter().map(|notice| notice.room.clone()).collect::<Vec<_>>(), [room("a")]);
+        // Kept through the round trip of storage
+        let mut record: Record = serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        assert!(!record.leave("s1", &room("a"), after.number, 11));
     }
 }
