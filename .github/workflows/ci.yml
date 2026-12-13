@@ -333,7 +333,8 @@ jobs:
       # one's write ends last; a write that fails fails the call and is done again by the record's alarm; a call
       # again under the same operation ID keeps the first time; the write of a Gate of the version before, which arrives
       # after a later revocation's, is put right 5 seconds later; a record kept when the rooms are deleted (started on
-      # the storage of the mode with the routes) answers complete and tries no room. In a mode without the record the
+      # the storage of the mode with the routes) answers complete and tries no room; a record of a version without the
+      # rooms, beside rooms that run, takes no registration of a connection (503). In a mode without the record the
       # call writes the marker itself, and refuses an operation ID ahead of the clock
       - name: Sessions - the revocation of a user and the record that orders it (tests/record.py)
         working-directory: examples/websocket-checks

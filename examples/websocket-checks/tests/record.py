@@ -11,6 +11,8 @@
 #  - record alone: what the Worker exports and binds, and a logout that leaves nothing for a room
 #  - both: a revocation from a Gate of the version before, whose own write of the marker arrives after a later
 #    revocation's: the record writes the latest time once more 5 seconds later
+#  - default: a record that answers as a version built without the rooms (a test fault), beside the Gate and the
+#    rooms of the version that has them: it takes no registration of a connection, and the handshake answers 503
 #  - record, started on the storage the default mode left (the rooms deleted, the record kept): a revocation that
 #    was pending for a room answers complete, and the record tries no room
 #  - unsaid (no routes, no record): the call writes the marker itself, and a call again under the same operation ID
