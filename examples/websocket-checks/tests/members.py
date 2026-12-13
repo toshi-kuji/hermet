@@ -7,9 +7,11 @@
 #  - who may connect (only_for, limit), and what a callback reads of who connected
 #  - a member who is connected and loses access: the session expires, a logout, revoke_user, a login that ends the
 #    earlier session. Nothing arrives after it, and the connection is closed
-#  - a login that fails: one refused for its values, and one whose earlier session cannot be ended. The earlier
-#    session stays as it was, no cookie is set, and no new session stays in the session KV; and the state of the
-#    closing of the earlier session's connections that a login answers (start_with_disconnect)
+#  - a login that fails: one refused for its values, one whose new session cannot be stored, and one whose earlier
+#    session cannot be ended. The earlier session stays as it was, no cookie is set, and no new session stays in the
+#    session KV (the second of these is the one that fails if the earlier session is ended before the new one is
+#    stored); and the state of the closing of the earlier session's connections that a login answers
+#    (start_with_disconnect)
 #  - a handshake and the end of its session that overlap
 #  - a user taken out of one room (disconnect_member), its operation IDs and its retries
 #  - a room that does not confirm: Pending, the retry by the site, the retry by the record's alarm (and when it
@@ -53,7 +55,8 @@ def login(user, cookie=None, **more):
     return post("/login", {"user": user, **more}, cookie)[1]
 def login_with(user, cookie=None, **more):
     """A login with a session's cookie (`with`: the call that answers the state of the closing; `value_key`: the key
-    of a first value; `marker_fault`: a write that fails, as in logout_with). Returns the status, the answer and
+    of a first value; `marker_fault`: a write that fails, as in logout_with, or save: the write of the new
+    session). Returns the status, the answer and
     the cookie the answer sets."""
     args = ["-X", "POST", B + "/login", "-D", "-", "-H", f"Origin: {B}", "-H", "content-type: application/json", "--data-binary", json.dumps({"user": user, **more})]
     if cookie:
@@ -425,6 +428,14 @@ with Dev("default") as dev:
     check("... and nothing was written to the session KV", stored_sessions() == before, stored_sessions() ^ before)
     status, out, cookie = login_with("f1", f1, **{"with": True, "value_key": "a b"})
     check("... the same with the call that answers the state of the closing", status == 400 and cookie is None and whoami(f1) == '"f1 (paid)"', (status, out, cookie))
+    # The new session cannot be stored. It is written before the earlier session is ended, so nothing has changed:
+    # with the earlier session ended first, this login would leave the visitor signed out
+    for how, more in (("start", {}), ("start_with_disconnect", {"with": True})):
+        status, out, cookie = login_with("f1", f1, marker_fault="save", **more)
+        ok, got = hears(cf, "fail", f"after a login whose session could not be stored ({how})")
+        check(f"a login whose new session cannot be stored ({how}) fails (500) and sets no cookie: the earlier session is still accepted and its connection receives",
+              status == 500 and cookie is None and whoami(f1) == '"f1 (paid)"' and ok, (status, out, cookie, whoami(f1), got))
+        check("... and nothing was written to the session KV", stored_sessions() == before, stored_sessions() ^ before)
     # The earlier session's first marker (the one a room reads) cannot be written: nothing of it has changed
     status, out, cookie = login_with("f1", f1, marker_fault="ended-ref")
     ok, got = hears(cf, "fail", "after a login that could not end the earlier session")

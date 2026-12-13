@@ -472,6 +472,10 @@ impl SessionCtl {
             return Err(Reject::BadRequest);
         }
         let text = serde_json::to_string(stored).map_err(|e| Reject::Internal(Error::RustError(e.to_string())))?;
+        #[cfg(feature = "test-faults")]
+        if self.marker_fault.get() == 4 {
+            return Err(Reject::Internal(Error::RustError("test fault: the session is not written".into())));
+        }
         self.kv()?
             .put(&crate::session_key(id), text)
             .map_err(kv_err)?
@@ -519,8 +523,11 @@ impl SessionCtl {
     /// `closing` is. `closing` and `retry` are about the session this login replaced (the one of the request's
     /// cookie), with the meaning they have in [`SessionCtl::end_with_disconnect`]: with `Pending` or `Unrecorded`,
     /// `retry` is the value for [`SessionCtl::retry_session_disconnect`]. When the login replaced no session (a
-    /// guest, or a cookie whose ID KV did not show), and on a site without a WebSocket route, the answer is
-    /// `Complete`.
+    /// guest, or a cookie whose ID KV did not show), the answer is `Complete`.
+    ///
+    /// On a site without a WebSocket route the answer is always `Complete`, unless the mode still keeps Hermet's two
+    /// classes (`Worker::websockets`): a room can hold the connections of a route taken out of the manifest, so
+    /// the record is told there as well, and the answer can be `Pending` or `Unrecorded` as on a site with a route.
     pub async fn start_with_disconnect(&self, user: crate::User, member: Member, values: &[(&str, &str)]) -> std::result::Result<Started, Reject> {
         let ttl_secs = self.cfg()?.ttl_secs();
         let (cookie, told) = self.start_for(user, member, values, ttl_secs).await?;
@@ -542,9 +549,9 @@ impl SessionCtl {
         crate::members::test_fault(&self.env, &user.id, fault).await.map_err(Reject::Internal)
     }
 
-    /// For Hermet's own tests: makes one write of a logout fail, for the rest of this request, as a KV write that
-    /// fails does. `ended-ref`: the marker a room reads (`ended_ref_key`); `ended`: the logout marker; `delete`: the
-    /// deletion of the stored session.
+    /// For Hermet's own tests: makes one write of a logout or a login fail, for the rest of this request, as a KV
+    /// write that fails does. `ended-ref`: the marker a room reads (`ended_ref_key`); `ended`: the logout marker;
+    /// `delete`: the deletion of the stored session; `save`: the write of a session (`start`, `set`).
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub fn test_marker_fault(&self, fault: &str) {
@@ -552,6 +559,7 @@ impl SessionCtl {
             "ended-ref" => 1,
             "ended" => 2,
             "delete" => 3,
+            "save" => 4,
             _ => 0,
         });
     }

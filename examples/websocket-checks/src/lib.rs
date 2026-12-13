@@ -194,7 +194,8 @@ mod gate {
         with: Option<bool>,
         /// The key of a first value of the session ("a b" is one `start` refuses)
         value_key: Option<String>,
-        /// A write that fails in this request, as in `Logout`: the earlier session's markers and deletions
+        /// A write that fails in this request, as in `Logout` (the earlier session's markers and deletions), or
+        /// `save`: the write of the new session
         marker_fault: Option<String>,
     }
 
