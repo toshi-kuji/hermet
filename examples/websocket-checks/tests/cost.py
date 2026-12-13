@@ -14,6 +14,10 @@
 #    show (the first, and the same one sent again: the record is called and writes nothing)
 #  - a cookie the site did not issue (a made-up ID, tag or MAC, and the value of before without a MAC): its logout
 #    and its handshake reach no record, also of a user who has none yet
+#  - rooms a session left: a session in two rooms that visited 0, 10 and 50 other rooms before (a handshake and a
+#    close in each). The room tells the record when the session's last connection in it closes, so the size of the
+#    record, the rooms its logout tells and the time of the logout stay those of two rooms; a version that kept
+#    every room told 2, 12 and 52. The connections the logout closes tell the record nothing
 # The numbers in the README ("What the record costs") are the ones this prints.
 import json, os, random, re, time, urllib.parse
 from ws import *
@@ -59,13 +63,24 @@ def keys(prefix=""):
     listed = curl(f"http://127.0.0.1:{admin['port']}/kv/SESSIONS/?prefix=" + urllib.parse.quote(prefix), "-H", f"x-hermet-dev-token: {admin['token']}")
     return [key["name"] for key in json.loads(listed)["keys"]]
 
+def settle(user, calls, wait=15):
+    """The record's counts, added up until it has answered `calls` calls (a room tells the record of a close after
+    the close is answered) or `wait` seconds are over; the size is the last one read."""
+    total, end = None, time.time() + wait
+    while True:
+        got = counts(user)
+        total = got if total is None else {key: (got[key] if key == "stored_bytes" else total[key] + got[key]) for key in got}
+        if total["calls"] >= calls or time.time() > end:
+            return total
+        time.sleep(0.2)
+
 rows = []
-def step(name, user, expect=None):
-    """Reads the record's counts after a step, prints them, and checks the ones the step is about."""
-    got = counts(user)
+def step(name, user, expect=None, got=None):
+    """Reads the record's counts after a step (or takes `got`), prints them, and checks the ones the step is about."""
+    got = got or counts(user)
     rows.append((name, got))
     wrong = {key: (got[key], value) for key, value in (expect or {}).items() if got[key] != value}
-    check(f"{name}: {got['calls']} calls, {got['record_writes']} writes of the record, {got['alarm_writes']} of the alarm, {got['alarm_runs']} runs of the alarm, {got['stored_bytes']} bytes stored",
+    check(f"{name}: {got['calls']} calls, {got['record_writes']} writes of the record, {got['alarm_writes']} of the alarm, {got['alarm_runs']} runs of the alarm, {got['notices']} notices, {got['stored_bytes']} bytes stored",
           not wrong, f"(got, expected): {wrong}")
     return got
 
@@ -117,7 +132,8 @@ with Dev("default") as dev:
     extra.close()
     live = login(user)
     stays, _ = member("one", live)
-    counts(user)
+    # The second session's last connection in room one closed: the room tells the record, after the close
+    settle(user, 3)
     before = keys("")
     forged = [made_up(live, 1) for _ in range(10)] + [made_up(live, 3) for _ in range(5)] + [live.rsplit(".", 2)[0]]
     statuses = [logout(value) for value in forged]
@@ -136,9 +152,40 @@ with Dev("default") as dev:
     step("10 logouts with another user's tag or a made-up tag: that user's record is not called, and none is made", stranger, {"calls": 0, "record_writes": 0, "alarm_writes": 0, "stored_bytes": 0})
     check("... each answered 200, and the user's own session is as it was", statuses == [200] * 10 and whoami(live) == f"{user} (paid)", (statuses, whoami(live)))
 
+    # --- Rooms a session left ------------------------------------------------------------------------------------------
+    # Three sessions (of three users), in two rooms each, that visited 0, 10 and 50 other rooms before
+    sessions = {}
+    for visited in (0, 10, 50):
+        user = f"cost-rooms-{visited}"
+        counts(user)
+        cookie = login(user)
+        kept = [member(f"{user}-kept-{n}", cookie)[0] for n in range(2)]
+        for n in range(visited):
+            client, _ = member(f"{user}-visited-{n}", cookie)
+            client.close()
+        # Two calls for each handshake, and one for each close: the room tells the record that the session left
+        got = settle(user, 4 + 3 * visited)
+        step(f"a session that visited {visited} rooms and is in two: two calls for each handshake, one for each room it left", user, {"calls": 4 + 3 * visited, "notices": 0}, got)
+        sessions[visited] = (user, cookie, kept)
+    # The registrations of the handshakes are kept for their 30 seconds; the logout's save drops them after that
+    time.sleep(31)
+    sizes, times = {}, {}
+    for visited, (user, cookie, kept) in sessions.items():
+        began = time.time()
+        logout(cookie)
+        times[visited] = round(time.time() - began, 3)
+        got = step(f"... its logout, 31 seconds later ({times[visited] * 1000:.0f} ms): the two rooms it is in are told, not the {visited} it left", user, {"calls": 1, "notices": 2})
+        sizes[visited] = got["stored_bytes"]
+        closes = [client.read() for client in kept]
+        check("... the logout closed its two connections (4401), and the client answered each close", [c[:2] for c in closes] == [("close", 4401)] * 2, closes)
+        time.sleep(1)
+        step("... the closes the logout made tell the record nothing", user, {"calls": 0, "record_writes": 0})
+    check("the size of the record after the logout does not grow with the rooms the session left (0, 10 and 50)", max(sizes.values()) - min(sizes.values()) < 16, sizes)
+    check("the logout of a session that left 50 rooms takes no longer than one that left none, give or take half a second", times[50] < times[0] + 0.5, times)
+
     print()
-    print("step | calls | writes of the record | writes of the alarm | rows written | rows written when every save wrote the record and set the alarm | bytes stored")
+    print("step | calls | writes of the record | writes of the alarm | rows written | rows written when every save wrote the record and set the alarm | notices to rooms | bytes stored")
     for name, got in rows:
-        print(f"{name} | {got['calls']} | {got['record_writes']} | {got['alarm_writes']} | {got['record_writes'] + got['alarm_writes']} | {2 * got['saves']} | {got['stored_bytes']}")
+        print(f"{name} | {got['calls']} | {got['record_writes']} | {got['alarm_writes']} | {got['record_writes'] + got['alarm_writes']} | {2 * got['saves']} | {got['notices']} | {got['stored_bytes']}")
     print()
 finish()

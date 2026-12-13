@@ -8,6 +8,12 @@
 //! a user ([`Record::revoke`]) and the closing of a user's connections in one room ([`Record::disconnect`]) go
 //! through the same record, so each of them is in an order with every registration and with every question of a
 //! room: no clock decides between them.
+//!
+//! The record lists, for each session, the rooms in which a connection of it can be, and the end of the session
+//! tells those rooms. A room leaves the list when the session's last connection in it closes ([`Record::leave`]), so
+//! the list, the size of the record and the work of a logout follow the rooms a session is in now, not every room
+//! it was ever in. A room that is not taken out stays until the session expires: the room did not say it (a version
+//! of before, a call that failed, a connection whose close never came), or a use came after its look.
 
 use std::collections::BTreeMap;
 
@@ -47,6 +53,10 @@ pub const STORE_AFTER_GATE_MS: u64 = 5_000;
 /// A member's own logouts of this kind are few (it takes a logout within the time KV needs to show a login made
 /// elsewhere).
 pub const UNSEEN_ENDS_MAX: usize = 64;
+
+/// The number of a use that the record does not know: a room's place in a list written by a version that kept no
+/// numbers. No room says that it saw a number this high, so such a place does not leave by [`Record::leave`].
+pub const UNKNOWN_USE: u64 = u64::MAX;
 
 /// Why the end of a session is not recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,13 +252,30 @@ struct SessionRecord {
     /// The last time at which the session can be used, Unix milliseconds
     expires_ms: u64,
     ended: bool,
-    /// The rooms in which a registration of this session was used: where a connection of it can be
+    /// The rooms in which a registration of this session was used: where a connection of it can be. A room leaves
+    /// the list when it says that the session's last connection in it closed ([`Record::leave`])
     rooms: Vec<RoomRef>,
+    /// For each of `rooms`, at the same place: the number the last use of a registration in that room was given
+    /// ([`Record::use_registration`]). A version from before 2026-12-14 does not know the field and writes the record
+    /// without it; a list that does not match `rooms` is then read as unknown numbers ([`UNKNOWN_USE`]), and such a
+    /// room stays until a use there gives it a number again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    entered: Vec<u64>,
     /// The record first heard of this session at an end the session store did not show a session for
     /// ([`Record::end_unseen_session`]). `expires_ms` is then not the session's own expiry, which nobody knew, but
     /// the latest a session can last. These are the entries [`UNSEEN_ENDS_MAX`] counts
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unseen: bool,
+}
+
+impl SessionRecord {
+    /// Gives `entered` one number for each room. A list that does not match the rooms was not written by this
+    /// version: every room in it gets [`UNKNOWN_USE`].
+    fn number_rooms(&mut self) {
+        if self.entered.len() != self.rooms.len() {
+            self.entered = vec![UNKNOWN_USE; self.rooms.len()];
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,7 +340,10 @@ struct Open {
 /// The record of one user.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    /// The number of the last registration
+    /// The last number given out: to a registration, and to each use of one in a room. One count for both, so that
+    /// the numbers of uses go up with every call that the record carries out, and no version writes the count back
+    /// to an earlier value (a version from before 2026-12-14 gives numbers to registrations alone, from the same
+    /// count). A registration's number says no more than that it came after those with lower numbers
     last: u64,
     /// The latest time of a revocation (`revoke_user`), Unix milliseconds. It does not go back
     revoked_at_ms: Option<u64>,
@@ -368,7 +398,7 @@ impl Record {
         }
         // Registrations from different deployments can carry different TTLs. Keep the rooms
         // until the last connection can expire, whichever registration came first.
-        let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms, expires_ms, ended: false, rooms: Vec::new(), unseen: false });
+        let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms, expires_ms, ended: false, rooms: Vec::new(), entered: Vec::new(), unseen: false });
         known.expires_ms = known.expires_ms.max(expires_ms);
         self.last += 1;
         let deadline_ms = now_ms + REGISTRATION_MS;
@@ -377,8 +407,9 @@ impl Record {
     }
 
     /// A room's question before it accepts a connection: uses the registration up. From here on the record knows
-    /// that a connection of the session can be in this room.
-    pub fn use_registration(&mut self, now_ms: u64, number: u64, room: &RoomRef) -> Result<(), Refused> {
+    /// that a connection of the session can be in this room. Answers the number of this use: higher than that of
+    /// every call the record carried out before it, and lower than that of every one after it.
+    pub fn use_registration(&mut self, now_ms: u64, number: u64, room: &RoomRef) -> Result<u64, Refused> {
         let registration = self.registrations.get_mut(&number).filter(|r| r.route == room.route).ok_or(Refused::Unknown)?;
         if registration.void {
             // Made void by the end of its session, or by the closing of the user's connections in a room
@@ -391,12 +422,53 @@ impl Record {
         if now_ms > registration.deadline_ms {
             return Err(Refused::Late);
         }
-        registration.used = true;
         let session = self.sessions.get_mut(&registration.session).ok_or(Refused::Unknown)?;
-        if !session.rooms.contains(room) {
-            session.rooms.push(room.clone());
+        registration.used = true;
+        self.last += 1;
+        session.number_rooms();
+        match session.rooms.iter().position(|known| known == room) {
+            Some(at) => session.entered[at] = self.last,
+            None => {
+                session.rooms.push(room.clone());
+                session.entered.push(self.last);
+            }
         }
-        Ok(())
+        Ok(self.last)
+    }
+
+    /// A room says that no connection of the session is left in it, and that none is being accepted, and that it
+    /// saw the use numbered `upto` ([`Record::use_registration`]): the session's last connection there closed. The
+    /// room leaves the session's list when no later use was made there, and the end of the session tells it
+    /// nothing. Returns whether the record changed.
+    ///
+    /// Why a later use keeps the room: the room says this after it looked, and a use the record carries out after
+    /// that look can be for a connection the room is about to accept. Every use the record carried out before the
+    /// look was the room's own question about a connection that it then accepted (and that has closed since) or
+    /// refused, and the room saw its answer: the room asks the record itself, and does not say this while an answer
+    /// is still on its way. Uses are numbered in the order the record carries them out, so a use numbered above
+    /// `upto` is one that can have come after the look.
+    ///
+    /// A session that has ended is left as it is: its end has fixed the rooms it tells already.
+    pub fn leave(&mut self, session: &str, room: &RoomRef, upto: u64) -> bool {
+        let Some(known) = self.sessions.get_mut(session).filter(|known| !known.ended) else {
+            return false;
+        };
+        known.number_rooms();
+        let Some(at) = known.rooms.iter().position(|r| r == room) else {
+            return false;
+        };
+        if known.entered[at] > upto {
+            return false;
+        }
+        known.rooms.remove(at);
+        known.entered.remove(at);
+        true
+    }
+
+    /// The rooms the record lists for a session: for Hermet's own tests.
+    #[cfg(test)]
+    pub fn rooms_of(&self, session: &str) -> Vec<RoomRef> {
+        self.sessions.get(session).map(|known| known.rooms.clone()).unwrap_or_default()
     }
 
     /// The latest time by which a registration among these must be accepted, or `now_ms` when none is left.
@@ -433,7 +505,7 @@ impl Record {
     /// can extend that retention without changing the rooms or registrations the closing covers.
     pub fn end_session(&mut self, now_ms: u64, session: &str, expires_ms: u64) -> Fixed {
         let origin = Origin::Session(session.to_string());
-        let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms: 0, expires_ms, ended: false, rooms: Vec::new(), unseen: false });
+        let known = self.sessions.entry(session.to_string()).or_insert(SessionRecord { created_ms: 0, expires_ms, ended: false, rooms: Vec::new(), entered: Vec::new(), unseen: false });
         known.expires_ms = known.expires_ms.max(expires_ms);
         if known.ended {
             return self.fixed(&origin);
@@ -477,7 +549,7 @@ impl Record {
         }
         // Not for less than a session can last, whatever the caller gave
         let until_ms = until_ms.max(crate::unseen_end_until_ms(now_ms));
-        self.sessions.insert(session.to_string(), SessionRecord { created_ms: 0, expires_ms: until_ms, ended: true, rooms: Vec::new(), unseen: true });
+        self.sessions.insert(session.to_string(), SessionRecord { created_ms: 0, expires_ms: until_ms, ended: true, rooms: Vec::new(), entered: Vec::new(), unseen: true });
         Ok(self.fixed(&Origin::Session(session.to_string())))
     }
 
@@ -653,6 +725,7 @@ impl Record {
         self.open.clear();
         for session in self.sessions.values_mut() {
             session.rooms.clear();
+            session.entered.clear();
         }
         had
     }
@@ -792,11 +865,11 @@ mod tests {
         uuid_v7(time_ms, &[n; 10])
     }
 
-    /// A session that is connected: registered and used in a room. Returns the registration's number.
+    /// A session that is connected: registered and used in a room. Returns the number of the use: the last number
+    /// the record gave, which a notice fixed now covers, as it covers the registration's.
     fn connected(record: &mut Record, now: u64, session: &str, name: &str) -> u64 {
         let registered = record.register(now, session, T0 - 1000, T0 + 24 * HOUR, "chat").unwrap();
-        record.use_registration(now, registered.number, &room(name)).unwrap();
-        registered.number
+        record.use_registration(now, registered.number, &room(name)).unwrap()
     }
 
     #[test]
@@ -882,13 +955,14 @@ mod tests {
         let mut record = Record::default();
         let first = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
         assert_eq!(first, Registered { number: 1, deadline_ms: T0 + REGISTRATION_MS });
-        assert_eq!(record.use_registration(T0 + 10, 1, &room("a")), Ok(()));
+        // The use is given the next number of the same count
+        assert_eq!(record.use_registration(T0 + 10, 1, &room("a")), Ok(2));
         // A second connection with the same registration
         assert_eq!(record.use_registration(T0 + 20, 1, &room("a")), Err(Refused::Used));
         // After the time
         let second = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
-        assert_eq!(second.number, 2);
-        assert_eq!(record.use_registration(T0 + REGISTRATION_MS, 2, &room("a")), Ok(()));
+        assert_eq!(second.number, 3);
+        assert_eq!(record.use_registration(T0 + REGISTRATION_MS, 3, &room("a")), Ok(4));
         let third = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
         assert_eq!(record.use_registration(T0 + REGISTRATION_MS + 1, third.number, &room("a")), Err(Refused::Late));
         // Another route's room, and a number that was never given
@@ -1020,7 +1094,7 @@ mod tests {
         let retried = record.disconnect(later, &ahead, &room("a")).unwrap();
         assert_eq!(retried, first);
         assert!(since.number > retried.notices[0].number);
-        assert_eq!(record.use_registration(later, since.number, &room("a")), Ok(()));
+        assert!(record.use_registration(later, since.number, &room("a")).is_ok());
         // And once its own time has come, it has expired
         assert_eq!(record.disconnect(T0 + 30_000 + OPERATION_ID_MS, &ahead, &room("a")), Err(OperationRefused::Expired));
     }
@@ -1356,7 +1430,7 @@ mod tests {
         assert_eq!(record.register(T0 + LIMIT, "gone", T0 - 1000, T0 + LIMIT + HOUR, "chat"), Err(Refused::SessionEnded));
         // ... and a session made by logging in again is another session: it connects
         let again = record.register(T0 + 2, "new", T0 + 1, T0 + HOUR, "chat").unwrap();
-        assert_eq!(record.use_registration(T0 + 3, again.number, &room("a")), Ok(()));
+        assert!(record.use_registration(T0 + 3, again.number, &room("a")).is_ok());
         assert_eq!(record.session_closing("new").state, Closing::Complete);
 
         // The registration first, the end before the room asks: the registration is void, and no later one is given
@@ -1423,7 +1497,7 @@ mod tests {
         assert_eq!(record.register(T0 + 2, "shown", T0 - 1000, T0 + HOUR, "chat"), Err(Refused::SessionEnded));
         // ... and the user's other sessions connect
         let other = record.register(T0 + 2, "other", T0 + 1, T0 + HOUR, "chat").unwrap();
-        assert_eq!(record.use_registration(T0 + 3, other.number, &room("b")), Ok(()));
+        assert!(record.use_registration(T0 + 3, other.number, &room("b")).is_ok());
         assert_eq!(record.end_unseen_session(T0 + 4, "one-more", T0 + LIMIT), Err(EndRefused::Full));
         // Once the kept ones are past their time, there is room again
         assert!(record.end_unseen_session(T0 + LIMIT + 1, "later", T0 + 2 * LIMIT).is_ok());
@@ -1431,5 +1505,118 @@ mod tests {
         // A record stored before an entry said whether it was of this kind is read, as not of this kind
         let old = r#"{"last":0,"revoked_at_ms":null,"sessions":{"s":{"created_ms":0,"expires_ms":1800000003600000,"ended":true,"rooms":[]}},"registrations":{},"operations":{},"open":[],"last_closing":0}"#;
         assert!(!serde_json::from_str::<Record>(old).unwrap().sessions["s"].unseen);
+    }
+
+    /// A room leaves a session's list when the session's last connection in it closed, and the end of the session
+    /// tells only the rooms that are left. A use the record carried out after the room looked keeps the room.
+    #[test]
+    fn a_room_the_session_left() {
+        let mut record = Record::default();
+        let in_a = connected(&mut record, T0, "s1", "a");
+        let in_b = connected(&mut record, T0, "s1", "b");
+        assert!(in_b > in_a);
+        // A room not in the list, another session's, and an unknown session: nothing changes
+        assert!(!record.leave("s1", &room("c"), in_b));
+        assert!(!record.leave("s2", &room("a"), in_b));
+        // The last connection in a closed
+        assert!(record.leave("s1", &room("a"), in_a));
+        assert_eq!(record.rooms_of("s1"), [room("b")]);
+        // Said again (a retry whose answer was lost): nothing more
+        assert!(!record.leave("s1", &room("a"), in_a));
+        // The end of the session tells b alone
+        let fixed = record.end_session(T0 + 5, "s1", T0 + HOUR);
+        assert_eq!(fixed.notices.iter().map(|notice| notice.room.clone()).collect::<Vec<_>>(), [room("b")]);
+        // After the end, the list stays as the end fixed it
+        assert!(!record.leave("s1", &room("b"), in_b));
+        assert_eq!(record.rooms_of("s1"), [room("b")]);
+
+        // Two tabs in one room. The room says that the session left after the first tab's connection closed and
+        // before it heard of the second's use: the second's use is numbered higher, and the room stays
+        let mut record = Record::default();
+        let first = connected(&mut record, T0, "s1", "a");
+        let second = connected(&mut record, T0 + 1, "s1", "a");
+        assert!(!record.leave("s1", &room("a"), first));
+        assert_eq!(record.rooms_of("s1"), [room("a")]);
+        // Once the room saw the second's number too
+        assert!(record.leave("s1", &room("a"), second));
+        assert!(record.rooms_of("s1").is_empty());
+        // A reconnect after the room left: the use puts it back
+        let again = connected(&mut record, T0 + 2, "s1", "a");
+        assert_eq!(record.rooms_of("s1"), [room("a")]);
+        assert!(again > second);
+
+        // An older registration used after a newer one (two handshakes side by side): the numbers of uses follow
+        // the order the record carries them out in, not the registrations'
+        let mut record = Record::default();
+        let older = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        let newer = record.register(T0, "s1", T0 - 1000, T0 + HOUR, "chat").unwrap();
+        let first = record.use_registration(T0 + 1, newer.number, &room("a")).unwrap();
+        let second = record.use_registration(T0 + 2, older.number, &room("a")).unwrap();
+        assert!(second > first && second > newer.number);
+        assert!(!record.leave("s1", &room("a"), first));
+
+        // A notice fixed after a use covers the use's number, and a registration given after it is not covered
+        let mut record = Record::default();
+        let used = connected(&mut record, T0, "s1", "a");
+        let notice = record.end_session(T0 + 1, "s1", T0 + HOUR).notices.remove(0);
+        assert_eq!(notice.number, used);
+        let refusal = Refusal { user: "u".into(), sessions: notice.sessions, number: notice.number, until_ms: notice.refuse_until_ms, reason: notice.reason };
+        assert!(refusal.covers("u", "s1", used) && !refusal.covers("u", "s1", used + 1));
+
+        // A revocation tells the rooms that are left
+        let mut record = Record::default();
+        let in_a = connected(&mut record, T0, "s1", "a");
+        connected(&mut record, T0, "s1", "b");
+        connected(&mut record, T0, "s2", "a");
+        record.leave("s1", &room("a"), in_a);
+        let revoked = record.revoke(T0 + 10, &op(T0 + 10, 1), T0 + 10).unwrap();
+        let told: Vec<_> = revoked.fixed.notices.iter().map(|notice| (notice.room.clone(), notice.sessions.clone().unwrap())).collect();
+        assert_eq!(told, [(room("a"), vec!["s2".to_string()]), (room("b"), vec!["s1".to_string()])]);
+    }
+
+    /// A record that a version without the numbers of uses wrote: its rooms do not leave until a use there gives
+    /// them a number. The count of numbers goes on from the one that version kept.
+    #[test]
+    fn rooms_a_version_without_the_numbers_wrote() {
+        let old = r#"{"last":7,"revoked_at_ms":null,"sessions":{"s1":{"created_ms":1,"expires_ms":1800003600000,"ended":false,"rooms":[{"route":"chat","room":"a"},{"route":"chat","room":"b"}]}},"registrations":{},"operations":{},"open":[],"last_closing":0}"#;
+        let mut record: Record = serde_json::from_str(old).unwrap();
+        assert!(!record.leave("s1", &room("a"), UNKNOWN_USE - 1));
+        let registered = record.register(T0, "s1", 1, T0 + HOUR, "chat").unwrap();
+        assert_eq!(registered.number, 8);
+        let used = record.use_registration(T0, registered.number, &room("b")).unwrap();
+        assert_eq!(used, 9);
+        assert!(record.leave("s1", &room("b"), used));
+        assert_eq!(record.rooms_of("s1"), [room("a")]);
+        // The version of before reads what this one writes, and writes it back without the numbers: read again
+        // here, the rooms are of unknown numbers
+        let written = serde_json::to_string(&record).unwrap();
+        assert!(written.contains(r#""entered":["#));
+        let mut value: serde_json::Value = serde_json::from_str(&written).unwrap();
+        value["sessions"]["s1"].as_object_mut().unwrap().remove("entered");
+        value["sessions"]["s1"]["rooms"].as_array_mut().unwrap().push(serde_json::json!({"route": "chat", "room": "c"}));
+        let mut record: Record = serde_json::from_value(value).unwrap();
+        assert!(!record.leave("s1", &room("c"), used + 100));
+        assert!(!record.leave("s1", &room("a"), used + 100));
+    }
+
+    /// The record as a session's visited rooms grow while the rooms it is in now stay two: its size and the rooms
+    /// its end tells stay the same.
+    #[test]
+    fn many_rooms_visited_and_two_kept() {
+        let mut sizes = Vec::new();
+        for visited in [0usize, 10, 100, 1000] {
+            let mut record = Record::default();
+            connected(&mut record, T0, "s1", "kept-1");
+            connected(&mut record, T0, "s1", "kept-2");
+            for n in 0..visited {
+                let number = connected(&mut record, T0 + 1, "s1", &format!("visited-{n}"));
+                assert!(record.leave("s1", &room(&format!("visited-{n}")), number));
+            }
+            record.prune(T0 + 1 + REGISTRATION_MS + 1, 400 * 24 * HOUR);
+            sizes.push(serde_json::to_string(&record).unwrap().len());
+            assert_eq!(record.end_session(T0 + 1 + REGISTRATION_MS + 2, "s1", T0 + HOUR).notices.len(), 2);
+        }
+        // The count of numbers is the only thing that grows: a few digits
+        assert!(sizes.iter().all(|size| size.abs_diff(sizes[0]) < 8), "{sizes:?}");
     }
 }

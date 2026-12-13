@@ -80,7 +80,15 @@ pub const WEBSOCKET_CLOSE_REMOVED: u16 = 4403;
 #[derive(Serialize, Deserialize)]
 enum Ask {
     Register { session: String, created_ms: u64, expires_ms: u64, route: String },
+    /// A room's question before it accepts a connection, from a room of before 2026-12-14: answered `Done(())`
     Use { number: u64, room: RoomRef },
+    /// The same question, answered with the number the use was given (`Done(number)`). A record of before answers
+    /// 400, and the room asks again with `Use`
+    Enter { number: u64, room: RoomRef },
+    /// A room: the session's last connection in it closed, none is being accepted, and the room saw the use
+    /// numbered `upto` (`Record::leave`). Answered `Done(())`, also when the record keeps the room. A record of before
+    /// answers 400, and keeps the room
+    Leave { session: String, room: RoomRef, upto: u64 },
     End(SessionEnd),
     /// `store`: the record is to write the user's latest time of revocation to the session store within the call,
     /// and to say in its answer what became of the write ([`RevokedAt::store`]). A Gate from before the record
@@ -216,21 +224,36 @@ fn post(url: &str, body: &str) -> Result<Request> {
 }
 
 async fn tell<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask) -> Told<T, R> {
+    match call(env, tag, ask).await {
+        Called::Told(told) => told,
+        Called::Unread => Told::Unreachable("the record's object answered 400".to_string()),
+    }
+}
+
+enum Called<T, R> {
+    Told(Told<T, R>),
+    /// The record answered 400: it could not read the message (a version that does not have it)
+    Unread,
+}
+
+async fn call<T: DeserializeOwned, R: DeserializeOwned>(env: &Env, tag: &str, ask: &Ask) -> Called<T, R> {
     let Some(records) = namespace(env, WEBSOCKET_REGISTRY_BINDING) else {
-        return Told::Unbound;
+        return Called::Told(Told::Unbound);
     };
     let answer = async {
         let request = post(REGISTRY_ORIGIN, &serde_json::to_string(ask).map_err(failed)?)?;
         let mut answer = records.get_by_name(&format!("v1:{tag}"))?.fetch_with_request(request).await?;
-        if answer.status_code() != 200 {
-            return Err(Error::RustError(format!("the record's object answered {}", answer.status_code())));
+        match answer.status_code() {
+            200 => serde_json::from_str::<Answer<T, R>>(&answer.text().await?).map(Some).map_err(failed),
+            400 => Ok(None),
+            status => Err(Error::RustError(format!("the record's object answered {status}"))),
         }
-        serde_json::from_str::<Answer<T, R>>(&answer.text().await?).map_err(failed)
     };
     match answer.await {
-        Ok(Answer::Done(done)) => Told::Done(done),
-        Ok(Answer::Refused(refused)) => Told::Refused(refused),
-        Err(e) => Told::Unreachable(e.to_string()),
+        Ok(Some(Answer::Done(done))) => Called::Told(Told::Done(done)),
+        Ok(Some(Answer::Refused(refused))) => Called::Told(Told::Refused(refused)),
+        Ok(None) => Called::Unread,
+        Err(e) => Called::Told(Told::Unreachable(e.to_string())),
     }
 }
 
@@ -286,7 +309,7 @@ pub(crate) async fn test_fault(env: &Env, user_id: &str, fault: &str) -> Result<
 
 /// For Hermet's own tests: what the record of a user did since it was last asked this (`Ask::TestFault` `counts`),
 /// as JSON: the calls it answered, its saves (a save whose text is unchanged writes nothing), its writes of the record and of
-/// its alarm, the runs of its alarm, and the size of the record as stored now. The counts are the object's own, in memory: they start again when the object does.
+/// its alarm, the runs of its alarm, the notices it carried to rooms (each try), and the size of the record as stored now. The counts are the object's own, in memory: they start again when the object does.
 #[cfg(feature = "test-faults")]
 pub(crate) async fn test_counts(env: &Env, user_id: &str) -> Result<String> {
     match tell::<String, ()>(env, &crate::user_tag(user_id), &Ask::TestFault { fault: "counts".to_string() }).await {
@@ -297,14 +320,35 @@ pub(crate) async fn test_counts(env: &Env, user_id: &str) -> Result<String> {
     }
 }
 
+impl<T, R> Told<T, R> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Told<U, R> {
+        match self {
+            Told::Unbound => Told::Unbound,
+            Told::Done(done) => Told::Done(f(done)),
+            Told::Refused(refused) => Told::Refused(refused),
+            Told::Unreachable(e) => Told::Unreachable(e),
+        }
+    }
+}
+
 /// The Gate's registration of a handshake, before the site's function runs.
 pub(crate) async fn register(env: &Env, tag: &str, session: &str, created_ms: u64, expires_ms: u64, route: &str) -> Told<Registered, Refused> {
     tell(env, tag, &Ask::Register { session: session.to_string(), created_ms, expires_ms, route: route.to_string() }).await
 }
 
-/// A room's question before it accepts a connection.
-pub(crate) async fn use_registration(env: &Env, tag: &str, number: u64, room: RoomRef) -> Told<(), Refused> {
-    tell(env, tag, &Ask::Use { number, room }).await
+/// A room's question before it accepts a connection. Answers the number the use was given; `None` from a record of
+/// before 2026-12-14, which gives none (asked with `Use` after it answered 400 to `Enter`).
+pub(crate) async fn use_registration(env: &Env, tag: &str, number: u64, room: RoomRef) -> Told<Option<u64>, Refused> {
+    match call(env, tag, &Ask::Enter { number, room: room.clone() }).await {
+        Called::Told(told) => told.map(Some),
+        Called::Unread => tell::<(), Refused>(env, tag, &Ask::Use { number, room }).await.map(|()| None),
+    }
+}
+
+/// A room: the session's last connection in it closed (`Record::leave`). One try: when it fails, the record keeps
+/// the room, and the end of the session tells it as before.
+pub(crate) async fn leave(env: &Env, tag: &str, session: &str, room: RoomRef, upto: u64) -> Told<(), ()> {
+    tell(env, tag, &Ask::Leave { session: session.to_string(), room, upto }).await
 }
 
 /// The closing of a user's connections in one room (`RoomCall::disconnect_member`).
@@ -578,10 +622,16 @@ pub struct WebSocketRegistryObject {
     /// that adds WebSocket routes to a site that had the record alone
     #[cfg(feature = "test-faults")]
     as_without_rooms: std::cell::Cell<bool>,
-    /// For Hermet's own tests: the calls answered, the writes of the record, the writes of the alarm, the runs of
-    /// the alarm and the saves (written or not) since the counts were last asked for (`counts`)
+    /// For Hermet's own tests: the record answers a room's `Leave` and keeps the room, as a record of before does
+    /// (`ignore-leave:1`). A test that stops hermet dev uses it: the stop closes the connections, and their rooms would
+    /// otherwise be taken out, where a deploy cuts them without the rooms hearing of it
     #[cfg(feature = "test-faults")]
-    counts: std::cell::Cell<[u32; 5]>,
+    ignore_leave: std::cell::Cell<bool>,
+    /// For Hermet's own tests: the calls answered, the writes of the record, the writes of the alarm, the runs of
+    /// the alarm, the saves (written or not) and the notices carried to rooms (each try) since the counts were last
+    /// asked for (`counts`)
+    #[cfg(feature = "test-faults")]
+    counts: std::cell::Cell<[u32; 6]>,
 }
 
 impl WebSocketRegistryObject {
@@ -601,13 +651,15 @@ impl WebSocketRegistryObject {
             #[cfg(feature = "test-faults")]
             as_without_rooms: Default::default(),
             #[cfg(feature = "test-faults")]
+            ignore_leave: Default::default(),
+            #[cfg(feature = "test-faults")]
             counts: Default::default(),
         }
     }
 
     /// For Hermet's own tests: one more of what `counts` answers (0: a call, 1: a write of the record, 2: a write of
-    /// the alarm, 3: a run of the alarm, 4: a save of a record that holds something, written or not). Nothing in a
-    /// build without the feature.
+    /// the alarm, 3: a run of the alarm, 4: a save of a record that holds something, written or not, 5: a notice
+    /// carried to a room). Nothing in a build without the feature.
     #[allow(unused_variables)]
     fn count(&self, what: usize) {
         #[cfg(feature = "test-faults")]
@@ -762,6 +814,7 @@ impl WebSocketRegistryObject {
 
     /// Carries one notice to its room. `true`: the room confirmed.
     async fn notify(&self, tag: &str, notice: &Notice) -> bool {
+        self.count(5);
         let call = async {
             let rooms = namespace(&self.env, WEBSOCKET_ROOM_BINDING).ok_or_else(|| Error::RustError("this version has no binding to the rooms".into()))?;
             let name = crate::websocket_object_name(&notice.room.route, &notice.room.room).map_err(failed)?;
@@ -829,10 +882,14 @@ impl WebSocketRegistryObject {
                     self.as_without_rooms.set(times != "0");
                     return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
                 }
+                if kind == "ignore-leave" {
+                    self.ignore_leave.set(times != "0");
+                    return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
+                }
                 if kind == "counts" {
-                    let [calls, record_writes, alarm_writes, alarm_runs, saves] = self.counts.take();
+                    let [calls, record_writes, alarm_writes, alarm_runs, saves, notices] = self.counts.take();
                     let stored_bytes = self.state.storage().get::<String>(RECORD_KEY).await?.map_or(0, |text| text.len());
-                    let counts = format!("{{\"calls\":{calls},\"saves\":{saves},\"record_writes\":{record_writes},\"alarm_writes\":{alarm_writes},\"alarm_runs\":{alarm_runs},\"stored_bytes\":{stored_bytes}}}");
+                    let counts = format!("{{\"calls\":{calls},\"saves\":{saves},\"record_writes\":{record_writes},\"alarm_writes\":{alarm_writes},\"alarm_runs\":{alarm_runs},\"notices\":{notices},\"stored_bytes\":{stored_bytes}}}");
                     return Response::ok(serde_json::to_string(&Answer::<String, ()>::Done(counts)).map_err(failed)?);
                 }
                 let which = if kind.starts_with("store-") { &self.store_fault } else { &self.fault };
@@ -868,7 +925,7 @@ impl WebSocketRegistryObject {
         // and it drops what the record holds of rooms. So it takes no registration, the handshake fails (503),
         // and the member connects again once the user's record runs the version with the rooms. Nothing is read,
         // dropped or written for such a call
-        if self.no_rooms() && matches!(ask, Ask::Register { .. } | Ask::Use { .. }) {
+        if self.no_rooms() && matches!(ask, Ask::Register { .. } | Ask::Use { .. } | Ask::Enter { .. }) {
             console_warn!("WebSocket record: a call that opens a connection came to a version built without the rooms' class; 503");
             return Response::error("Service Unavailable", 503);
         }
@@ -895,9 +952,25 @@ impl WebSocketRegistryObject {
                 answer(of(registered))
             }
             Ask::Use { number, room } => {
+                let used = record.use_registration(now, number, &room).map(|_| ());
+                self.save(&mut record, now).await?;
+                answer(of(used))
+            }
+            Ask::Enter { number, room } => {
                 let used = record.use_registration(now, number, &room);
                 self.save(&mut record, now).await?;
                 answer(of(used))
+            }
+            Ask::Leave { session, room, upto } => {
+                #[cfg(feature = "test-faults")]
+                if self.ignore_leave.get() {
+                    return answer(Answer::<(), ()>::Done(()));
+                }
+                // A room the record keeps is not a write
+                if record.leave(&session, &room, upto) {
+                    self.save(&mut record, now).await?;
+                }
+                answer(Answer::<(), ()>::Done(()))
             }
             Ask::End(SessionEnd { session, expires_ms, unseen }) => {
                 let fixed = if unseen {
@@ -1021,6 +1094,8 @@ mod tests {
         // The Gate (and a room, for `Use`) to the record
         holds(&Ask::Register { session: "s".into(), created_ms: 1, expires_ms: 2, route: "chat".into() }, r#"{"Register":{"session":"s","created_ms":1,"expires_ms":2,"route":"chat"}}"#);
         holds(&Ask::Use { number: 3, room: room() }, r#"{"Use":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
+        holds(&Ask::Enter { number: 3, room: room() }, r#"{"Enter":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
+        holds(&Ask::Leave { session: "s".into(), room: room(), upto: 4 }, r#"{"Leave":{"session":"s","room":{"route":"chat","room":"lobby"},"upto":4}}"#);
         // The end of a session: a session the session store showed, and an ID it did not show
         let end = |unseen| Ask::End(SessionEnd { session: "s".into(), expires_ms: 2, unseen });
         const SHOWN: &str = r#"{"End":{"session":"s","expires_ms":2,"only_known":false}}"#;
@@ -1045,6 +1120,8 @@ mod tests {
             holds(&Answer::<Registered, Refused>::Refused(refused), text);
         }
         holds(&Answer::<(), Refused>::Done(()), r#"{"Done":null}"#);
+        holds(&Answer::<u64, Refused>::Done(4), r#"{"Done":4}"#);
+        holds(&Answer::<(), ()>::Done(()), r#"{"Done":null}"#);
         // The record answers these three states of a closing. `Unrecorded` is the Gate's own answer when the
         // record gave none, and is not sent
         for (closing, text) in [(Closing::Complete, r#"{"Done":"Complete"}"#), (Closing::Pending, r#"{"Done":"Pending"}"#), (Closing::ExpiredUnconfirmed, r#"{"Done":"ExpiredUnconfirmed"}"#)] {

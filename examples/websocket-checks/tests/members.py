@@ -142,10 +142,23 @@ def checks(room):
     return post("/checks", {"room": room})[0]
 def record_fault(user, what):
     """Makes the record of a user's connections fail its next calls that tell of a closing: fail:<n> (nothing is
-    done), lose-answer:<n> (done, and the answer is lost)."""
+    done), lose-answer:<n> (done, and the answer is lost); ignore-leave:1 keeps the rooms its sessions leave."""
     return post("/record-fault", {"user": user, "fault": what})[0]
 def whoami(cookie):
     return curl(B + "/whoami", "-H", f"Cookie: {cookie}")
+def record_counts(user):
+    """What the user's record did since this was last asked (calls, notices to rooms, ...): tests/cost.py has the words."""
+    return json.loads(post("/record-counts", {"user": user})[0])
+def settle(user, calls, wait=10):
+    """The record's calls and notices, added up until it has answered `calls` calls or `wait` seconds are over (a
+    room tells the record of a close after the close)."""
+    total, end = {"calls": 0, "notices": 0}, time.time() + wait
+    while True:
+        got = record_counts(user)
+        total = {key: total[key] + got[key] for key in total}
+        if total["calls"] >= calls or time.time() > end:
+            return total
+        time.sleep(0.2)
 def operation(at_ms=None):
     """A new operation ID: Hermet's own, or a UUIDv7 of a chosen time."""
     if at_ms is None:
@@ -503,6 +516,111 @@ with Dev("default") as dev:
         check(f"overlap, {how}: the end while the room is accepting answers Complete", ended.get("closing") == "complete", ended)
         check(f"overlap, {how}: ... and the connection is not accepted; 401", c.status() == 401, c.client and c.client.head)
         fault("slow-room", "")
+
+    # --- Rooms a session left -------------------------------------------------------------------------------------
+    # The room tells the user's record when a session's last connection in it closes, and the record takes the room
+    # out of the session's list: the session's end tells the rooms that are left. A room that can still hold a
+    # connection of the session stays in the list, and its connections are closed before the end answers Complete
+    # Two tabs in one room: the first tab's close tells the record nothing; the second's does
+    cookie = login("tabs")
+    first, _ = member("tabs-1", cookie)
+    second, _ = member("tabs-1", cookie)
+    elsewhere, _ = member("tabs-2", cookie)
+    record_counts("tabs")
+    first.close()
+    time.sleep(1)
+    one = settle("tabs", 1, wait=1)
+    second.close()
+    two = settle("tabs", 1)
+    check("two tabs in one room: the close of the first tells the record nothing, the close of the second tells it once",
+          one["calls"] == 0 and two["calls"] == 1, (one, two))
+    out = logout(cookie)
+    ok, got = closed_with(elsewhere, 4401)
+    told = record_counts("tabs")
+    check("... the logout tells the one room the session is still in, and closes its connection (Complete)",
+          out.get("closing") == "complete" and ok and told["notices"] == 1, (out, got, told))
+    # Two tabs, and the logout while both are open: the room is told once and closes both
+    cookie = login("tabs")
+    first, _ = member("tabs-3", cookie)
+    second, _ = member("tabs-3", cookie)
+    record_counts("tabs")
+    out = logout(cookie)
+    ok, got = closed_with(first, 4401)
+    ok2, got2 = closed_with(second, 4401)
+    told = record_counts("tabs")
+    time.sleep(1)
+    after = record_counts("tabs")
+    check("two tabs in one room at the logout: one notice closes both (Complete), and their closes tell the record nothing",
+          out.get("closing") == "complete" and ok and ok2 and told["notices"] == 1 and after["calls"] == 0, (out, got, got2, told, after))
+
+    # A reconnect after the room was left: the handshake puts the room back in the list
+    cookie = login("again")
+    gone, _ = member("again-1", cookie)
+    record_counts("again")
+    gone.close()
+    left = settle("again", 1)
+    back, _ = member("again-1", cookie)
+    out = logout(cookie)
+    ok, got = closed_with(back, 4401)
+    told = record_counts("again")
+    check("a reconnect to a room the session left: the logout tells the room again and closes the new connection (Complete)",
+          left["calls"] == 1 and back.status == 101 and out.get("closing") == "complete" and ok and told["notices"] == 1, (left, out, got, told))
+
+    # Closes that were interrupted: the client's connection is cut without a Close frame, the connection fails
+    # (connection-error), and a failure whose attachment could not be cleared (failed-clear, claimed by the close
+    # that follows). Each tells the record once that the session left, and the logout tells no room
+    for case in ("cut", "connection-error", "failed-clear"):
+        user = "cut-" + case
+        cookie = login(user)
+        leaving, hello = member(user, cookie)
+        record_counts(user)
+        if case == "cut":
+            leaving.sock.close()
+        else:
+            fault(user, case + ":" + hello["connection"])
+            closed_with(leaving, 1011)
+        left = settle(user, 1)
+        time.sleep(0.5)
+        more = record_counts(user)
+        out = logout(cookie)
+        told = record_counts(user)
+        check(f"an interrupted close ({case}): the record is told once that the session left, and the logout tells no room (Complete)",
+              left["calls"] == 1 and more["calls"] == 0 and out.get("closing") == "complete" and told["notices"] == 0, (left, more, out, told))
+
+    # A connection being accepted while the session's other connections in the room close: the room says nothing
+    # of leaving until it is accepted, and the logout after it closes it
+    cookie = login("entering")
+    staying, _ = member("entering-1", cookie)
+    record_counts("entering")
+    fault("entering-1", "slow-accept:3000")
+    c = Later("entering-1", cookie)
+    time.sleep(1.2)
+    fault("entering-1", "")
+    quick, _ = member("entering-1", cookie)
+    quick.close()
+    staying.close()
+    status = c.status()
+    hello = c.client.line() if status == 101 else None
+    meanwhile = settle("entering", 4, wait=2)
+    out = logout(cookie)
+    ok, got = closed_with(c.client, 4401) if status == 101 else (False, status)
+    told = record_counts("entering")
+    check("a connection accepted while the session's other connections in the room closed: the record is not told that the session left, and the logout closes it (Complete)",
+          status == 101 and meanwhile["calls"] == 4 and out.get("closing") == "complete" and ok and told["notices"] == 1, (status, meanwhile, out, got, told))
+
+    # A user taken out of a room (disconnect_member): the closes tell the record, and the session's logout later
+    # tells no room
+    cookie = login("taken")
+    taken, _ = member("taken-1", cookie)
+    record_counts("taken")
+    out = disconnect("taken-1", "taken", operation())
+    ok, got = closed_with(taken, 4403)
+    # The call of disconnect_member, and the room's after the close
+    settle("taken", 2)
+    out2 = logout(cookie)
+    told = record_counts("taken")
+    check("disconnect_member: the closes it made take the room out of the session's list, and a later logout tells no room",
+          out.get("closing") == "complete" and ok and out2.get("closing") == "complete" and told["notices"] == 0, (out, got, out2, told))
 
     # A terminal error claims the departure only if it can consume the attachment.
     for case in ("connection-error", "failed-clear"):
@@ -1093,6 +1211,10 @@ with Dev("default") as dev:
         check(f"before the stop: {user} is connected in {room}", greeting is not None, greeting)
     fault("through-deaf", "lose-notices")
     fault("through-deaf2", "lose-notices")
+    # The stop of hermet dev closes these connections, and their rooms would tell the records that the sessions left.
+    # At a deploy the connections are cut without the rooms hearing of it: the records keep the rooms
+    for user in through:
+        record_fault(user, "ignore-leave:1")
 
 # The stopped mode, on the storage the default mode left: the sessions, the records and the rooms are those of before
 # the stop, as they are at a deploy that stops the routes. (The connections themselves do not outlast hermet dev.)
