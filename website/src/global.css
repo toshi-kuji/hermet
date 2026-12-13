@@ -177,7 +177,7 @@ code { font-family: var(--font-mono); }
 /* NavItem: plain text; the current one carries the brush stroke under its label (aria-current="page") */
 .hm-nav-item {
   display: flex; align-items: center; box-sizing: border-box;
-  min-height: var(--control-compact); padding: var(--space-4) 0;
+  min-height: var(--control-default); padding: var(--space-4) 0;
   border-radius: var(--space-4);
   color: var(--muted); font: var(--text-nav); text-decoration: none;
 }
