@@ -339,6 +339,15 @@ jobs:
       - name: Sessions - the revocation of a user and the record that orders it (tests/record.py)
         working-directory: examples/websocket-checks
         run: python3 tests/record.py
+      # What a user's record is asked and what it writes, counted in the same test site (tests/cost.py; the counts
+      # come from hermet's feature test-faults): the record's alarm is written when the record is made and when its
+      # work moves, and not by every save; a logout sent again where the session KV shows its marker does not reach
+      # the record; and a cookie the site did not issue (a made-up ID, tag or MAC, or the value of before without a
+      # MAC) reaches neither the record nor the session KV, at a logout and at a handshake. The numbers in the README
+      # are the ones it prints
+      - name: Sessions - what the record is asked and what it writes (tests/cost.py)
+        working-directory: examples/websocket-checks
+        run: python3 tests/cost.py
       # hermet dev rebuilds when a file of the site changes (2026-11-29; tests/watch.cjs edits this sample's files and puts
       # them back): the version from before answers while the change is built, a build that passes takes its place, a
       # build that fails leaves it, a build with the same output restarts nothing, and stopping leaves nothing behind

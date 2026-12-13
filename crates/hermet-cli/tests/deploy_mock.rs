@@ -84,6 +84,17 @@ struct Mock {
     log: Arc<Mutex<Vec<Req>>>,
     /// While set, setting the cron triggers gets a 500 (the step after the Worker upload)
     fail_cron: Arc<std::sync::atomic::AtomicBool>,
+    /// While set, the list of a Worker's secrets gets a 403
+    fail_secret_names: Arc<std::sync::atomic::AtomicBool>,
+    /// While not 0, a Worker upload gets this status, with a message that repeats the upload's `secret_text` values.
+    /// 1: a refusal of the Durable Object classes (400, code 100402) that repeats them in its message and in the
+    /// class and scenario of its details
+    upload_status: Arc<std::sync::atomic::AtomicU16>,
+    /// While set, the list of a Worker's secrets answers these names, whatever the Worker has: a command that read
+    /// the list before another command's write
+    stale_secret_names: Arc<Mutex<Option<Vec<String>>>>,
+    /// The names of the secrets of each Worker that exists, as the uploads, `PUT …/secrets` and `DELETE …/secrets/<name>` left them
+    secrets: Arc<Mutex<std::collections::BTreeMap<String, Vec<String>>>>,
 }
 
 impl Mock {
@@ -111,6 +122,14 @@ impl Mock {
         let shared = log.clone();
         let fail_cron = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cron_fails = fail_cron.clone();
+        let fail_secret_names = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let names_fail = fail_secret_names.clone();
+        let upload_status = Arc::new(std::sync::atomic::AtomicU16::new(0));
+        let upload_answers = upload_status.clone();
+        let secrets = Arc::new(Mutex::new(std::collections::BTreeMap::<String, Vec<String>>::new()));
+        let kept = secrets.clone();
+        let stale_secret_names = Arc::new(Mutex::new(None::<Vec<String>>));
+        let stale = stale_secret_names.clone();
         std::thread::spawn(move || {
             let mut uploads_left = 0usize;
             // The Durable Object classes that exist for the Worker (one Worker per mock)
@@ -127,7 +146,40 @@ impl Mock {
                     let items: Vec<String> = list.iter().skip((n - 1) * size).take(size).map(|id| if wrap { format!("{{\"account\":{{\"id\":\"{id}\"}}}}") } else { format!("{{\"id\":\"{id}\"}}") }).collect();
                     format!("{{\"success\":true,\"errors\":[],\"result\":[{}],\"result_info\":{{\"page\":{n},\"per_page\":{size},\"total_count\":{}}}}}", items.join(","), list.len())
                 };
-                let (status, body) = if req.method == "GET" && req.path.starts_with("/accounts?") {
+                // A Worker upload (PUT /workers/scripts/<name>), and the Worker a route under /workers/scripts/ is about
+                let is_upload = req.method == "PUT" && route.starts_with("PUT /workers/scripts/") && route.matches('/').count() == 3;
+                let worker = req.path.split_once("/workers/scripts/").map(|(_, rest)| rest.split(['/', '?']).next().unwrap_or_default().to_string()).unwrap_or_default();
+                let upload_refusal = upload_answers.load(std::sync::atomic::Ordering::SeqCst);
+                let (status, body) = if is_upload && upload_refusal == 1 {
+                    let sent = secret_bindings(&metadata(&req)).into_iter().map(|(_, text)| text).collect::<Vec<_>>().join(" ");
+                    (400, format!("{{\"success\":false,\"errors\":[{{\"code\":100402,\"message\":\"reconciliation failed ({sent})\",\"meta\":{{\"details\":[{{\"class\":\"{sent}\",\"scenario\":\"orphaned_provisioned_namespace\",\"message\":\"class '{sent}' is not in code\"}},{{\"class\":\"HermetWebSocketRoom\",\"scenario\":\"{sent}\",\"message\":\"{sent}\"}}]}}}}],\"result\":null}}"))
+                } else if is_upload && upload_refusal != 0 {
+                    // A failed upload whose message repeats the secret values it was sent
+                    let code = if upload_refusal < 500 { 10021 } else { 10013 };
+                    (upload_refusal, format!("{{\"success\":false,\"errors\":[{{\"code\":{code},\"message\":\"mock: the upload was not taken ({})\"}}],\"result\":null}}", secret_bindings(&metadata(&req)).iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ")))
+                } else if req.method == "GET" && route.ends_with("/secrets") && names_fail.load(std::sync::atomic::Ordering::SeqCst) {
+                    (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"mock: the token cannot read this\"}],\"result\":null}".to_string())
+                } else if req.method == "GET" && route.ends_with("/secrets") && stale.lock().unwrap().is_some() {
+                    let names = stale.lock().unwrap().clone().unwrap_or_default();
+                    (200, format!("{{\"success\":true,\"errors\":[],\"result\":[{}]}}", names.iter().map(|n| format!("{{\"name\":\"{n}\",\"type\":\"secret_text\"}}")).collect::<Vec<_>>().join(",")))
+                } else if req.method == "GET" && route.ends_with("/secrets") {
+                    // As Cloudflare answered on 2026-12-13: 404 with code 10007 for a Worker that does not exist
+                    match kept.lock().unwrap().get(&worker) {
+                        Some(names) => (200, format!("{{\"success\":true,\"errors\":[],\"result\":[{}]}}", names.iter().map(|n| format!("{{\"name\":\"{n}\",\"type\":\"secret_text\"}}")).collect::<Vec<_>>().join(","))),
+                        None if !classes.is_empty() => (200, "{\"success\":true,\"errors\":[],\"result\":[]}".to_string()),
+                        None => (404, "{\"success\":false,\"errors\":[{\"code\":10007,\"message\":\"This Worker does not exist on your account.\"}],\"result\":null}".to_string()),
+                    }
+                } else if req.method == "DELETE" && route.contains("/secrets/") {
+                    let name = route.rsplit('/').next().unwrap_or_default().to_string();
+                    let mut all = kept.lock().unwrap();
+                    match all.get_mut(&worker).filter(|names| names.contains(&name)) {
+                        Some(names) => {
+                            names.retain(|n| *n != name);
+                            (200, "{\"success\":true,\"errors\":[],\"result\":null}".to_string())
+                        }
+                        None => (404, "{\"success\":false,\"errors\":[{\"code\":10056,\"message\":\"mock: no such secret\"}],\"result\":null}".to_string()),
+                    }
+                } else if req.method == "GET" && req.path.starts_with("/accounts?") {
                     (200, page(accounts.list, false))
                 } else if req.method == "GET" && req.path.starts_with("/memberships?") {
                     match accounts.members {
@@ -275,11 +327,48 @@ impl Mock {
                 } else {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{}}".to_string())
                 };
+                // What the Worker has of secrets from now on: an upload that was taken makes the Worker and sets the
+                // secrets in its metadata beside the ones it had (`keep_bindings`); a secret that was put is there too
+                if status == 200 && is_upload {
+                    let mut all = kept.lock().unwrap();
+                    let names = all.entry(worker.clone()).or_default();
+                    for (name, _) in secret_bindings(&metadata(&req)) {
+                        names.retain(|n| *n != name);
+                        names.push(name);
+                    }
+                } else if status == 200 && req.method == "PUT" && route.ends_with("/secrets") {
+                    if let Some(name) = req.text().split("\"name\":\"").nth(1).and_then(|rest| rest.split('"').next()) {
+                        let mut all = kept.lock().unwrap();
+                        let names = all.entry(worker.clone()).or_default();
+                        names.retain(|n| n != name);
+                        names.push(name.to_string());
+                    }
+                }
                 shared.lock().unwrap().push(req);
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        Mock { base, log, fail_cron }
+        Mock { base, log, fail_cron, fail_secret_names, upload_status, stale_secret_names, secrets }
+    }
+    /// From now on, the list of a Worker's secrets answers these names (`None`: what the Worker has)
+    fn stale_secret_names(&self, names: Option<&[&str]>) {
+        *self.stale_secret_names.lock().unwrap() = names.map(|names| names.iter().map(|n| n.to_string()).collect());
+    }
+    /// From now on, the list of a Worker's secrets fails (`true`) or works (`false`)
+    fn fail_secret_names(&self, fail: bool) {
+        self.fail_secret_names.store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// From now on, a Worker upload gets this status (0: it is taken)
+    fn upload_status(&self, status: u16) {
+        self.upload_status.store(status, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// The Worker has these secrets from now on (it exists)
+    fn set_secrets(&self, worker: &str, names: &[&str]) {
+        self.secrets.lock().unwrap().insert(worker.to_string(), names.iter().map(|n| n.to_string()).collect());
+    }
+    /// The names of the secrets of a Worker, or `None` when it does not exist
+    fn secrets(&self, worker: &str) -> Option<Vec<String>> {
+        self.secrets.lock().unwrap().get(worker).cloned()
     }
     /// From now on, setting the cron triggers fails (`true`) or works (`false`)
     fn fail_cron(&self, fail: bool) {
@@ -378,6 +467,19 @@ enum Declared {
     Live,
     RenamedTo(String),
     Deleted,
+}
+
+/// The secrets an upload's metadata sets: the name and the value of each `secret_text` binding. The metadata is
+/// written by Hermet with the name first and the value last, and a session key has no character that JSON escapes.
+fn secret_bindings(metadata: &str) -> Vec<(String, String)> {
+    metadata
+        .split("{\"name\":\"")
+        .skip(1)
+        .filter_map(|entry| {
+            let (name, rest) = entry.split_once("\",\"type\":\"secret_text\",\"text\":\"")?;
+            Some((name.to_string(), rest.split('"').next()?.to_string()))
+        })
+        .collect()
 }
 
 /// The Durable Object classes in an upload's metadata: the entries of `exports` whose type is `durable-object`, by name.
@@ -549,8 +651,9 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     assert!(out.contains("Target: plain (mode default)"), "{out}");
     let routes = mock.routes();
     // The account's queues are read first, also for a mode that names none: a queue the Worker still receives from
-    // is looked for. With none, nothing is said about queues
-    assert_eq!(routes[..4], ["GET /queues?page=1&per_page=100", "PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
+    // is looked for. With none, nothing is said about queues. Then the names of the Worker's secrets, for its
+    // session keys (`session_keys_against_a_mock_api`)
+    assert_eq!(routes[..5], ["GET /queues?page=1&per_page=100", "GET /workers/scripts/plain/secrets", "PUT /workers/scripts/plain", "PUT /workers/scripts/plain/schedules", "POST /workers/scripts/plain/subdomain"], "{routes:?}");
     assert!(!out.contains("queue"), "nothing is said about queues: {out}");
     assert!(!routes.iter().any(|r| r.contains("assets")), "the public file API is not called: {routes:?}");
     assert!(!routes.iter().any(|r| r.contains("/domains")), "without Worker::domains the domains API is not called: {routes:?}");
@@ -581,7 +684,7 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     // The mock API splits the files into 2 batches if there are 2 or more, 1 batch if there is one
     let files = mock.find(&format!("POST /workers/scripts/{name}/assets-upload-session"))[0].text().matches("\"hash\":").count();
     assert!(files >= 1, "{routes:?}");
-    assert!(session == 1 && routes[0].starts_with("GET /queues?") && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "session -> upload per batch -> Worker: {routes:?}");
+    assert!(session == 2 && routes[0].starts_with("GET /queues?") && routes[1].ends_with("/secrets") && uploads.len() == files.min(2) && uploads.iter().all(|&u| session < u && u < script), "the two reads -> session -> upload per batch -> Worker: {routes:?}");
     // Uploads authenticate with the JWT from the session; everything else uses the account token
     for r in mock.log.lock().unwrap().iter() {
         let want = if r.route().starts_with("POST /workers/assets/upload") { UPLOAD_JWT } else { TOKEN };
@@ -949,8 +1052,8 @@ fn queue_consumers_against_a_mock_api() {
     let routes = steps(&mock);
     assert_eq!(mock.routes()[0], read, "the queues are read before anything is written: {:?}", mock.routes());
     assert_eq!(
-        routes[..6],
-        [read.clone(), format!("PUT {script}"), format!("PUT {script}/schedules"), "POST /queues/q-jobs/consumers".to_string(), "POST /queues/q-dead/consumers".to_string(), format!("POST {script}/subdomain")],
+        routes[..7],
+        [read.clone(), format!("GET {script}/secrets"), format!("PUT {script}"), format!("PUT {script}/schedules"), "POST /queues/q-jobs/consumers".to_string(), "POST /queues/q-dead/consumers".to_string(), format!("POST {script}/subdomain")],
         "{routes:?}"
     );
     assert!(metadata(&mock.find(&format!("PUT {script}"))[0]).contains(r#"{"name":"JOBS","type":"queue","queue_name":"hermet-queue-jobs"}"#), "{}", metadata(&mock.find(&format!("PUT {script}"))[0]));
@@ -983,8 +1086,8 @@ fn queue_consumers_against_a_mock_api() {
     assert!(ok, "{out}");
     let routes = steps(&mock);
     assert_eq!(
-        routes[..6],
-        [read.clone(), format!("PUT {script}"), format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string(), format!("POST {script}/subdomain")],
+        routes[..7],
+        [read.clone(), format!("GET {script}/secrets"), format!("PUT {script}"), format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string(), format!("POST {script}/subdomain")],
         "{routes:?}"
     );
     assert_eq!(mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#);
@@ -1007,8 +1110,8 @@ fn queue_consumers_against_a_mock_api() {
     assert!(uploads < at("DELETE /queues/q-old/consumers/c-old") && at("DELETE /queues/q-old/consumers/c-old") < at(&format!("PUT {script}")), "detached after the public files and before the Worker: {all:?}");
     let routes = steps(&mock);
     assert_eq!(
-        routes[..7],
-        [read.clone(), "DELETE /queues/q-old/consumers/c-old".to_string(), format!("PUT {script}"), format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string(), format!("POST {script}/subdomain")],
+        routes[..8],
+        [read.clone(), format!("GET {script}/secrets"), "DELETE /queues/q-old/consumers/c-old".to_string(), format!("PUT {script}"), format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string(), format!("POST {script}/subdomain")],
         "{routes:?}"
     );
     assert_eq!(all.iter().filter(|r| r.starts_with("DELETE ")).count(), 1, "{all:?}");
@@ -1106,7 +1209,7 @@ fn a_mode_without_queues_is_checked_too() {
     let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
     assert!(ok, "{out}");
     let routes = mock.routes();
-    assert_eq!(routes[..4], [read, &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
+    assert_eq!(routes[..5], [read, &format!("GET {script}/secrets"), &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
     assert!(out.contains("  queues: the account's queues could not be read (HTTP 403: Authentication error") && out.contains("This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at\n"), "{out}");
 
     // One of the two is declared as detached and the other is not named: still stopped, for the other one
@@ -1127,7 +1230,7 @@ fn a_mode_without_queues_is_checked_too() {
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     let routes = mock.routes();
-    assert_eq!(routes[..6], [read, "DELETE /queues/q-1/consumers/c-1", "DELETE /queues/q-3/consumers/c-3", &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
+    assert_eq!(routes[..7], [read, &format!("GET {script}/secrets"), "DELETE /queues/q-1/consumers/c-1", "DELETE /queues/q-3/consumers/c-3", &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
     assert_eq!(routes.iter().filter(|r| r.starts_with("DELETE ")).count(), 2, "{routes:?}");
     assert!(out.contains("  queue consumers removed (triggers::queue_detached): jobs, kept\n"), "{out}");
 
@@ -1169,9 +1272,18 @@ fn durable_objects_against_a_mock_api() {
     // site). Cloudflare refuses the upload and changes nothing. The deploy says which class, and what to write in
     // cloudflare.rs for each of the two ways out; it does not say to run the same command again, and no later step is sent
     let mock = Mock::start_classes(&["Old"]);
+    // A Worker last deployed by 0.11.0 or earlier has no session key, so this upload carries one: the refusal is said
+    // without Cloudflare's text, the class is not named (it is not one cloudflare.rs declares), and the deploy says how
+    // to see the message, and that session-key add makes a new version of the Worker
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
-    let sent = metadata(&uploads(&mock)[0]);
+    assert!(out.contains("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published\n  - a class whose name is not shown\n  Cloudflare's message is not shown, because this upload carried the Worker's new session key\n  to see the full error on the next deploy, run hermet session-key add first. This adds a secret and deploys a new Worker version with the current code\n"), "{out}");
+    assert!(!out.contains("Old"), "{out}");
+    // With a session key, the upload carries none, and Cloudflare's sentence is quoted
+    mock.set_secrets("hermet-counter", &["HERMET_SESSION_KEY_1"]);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let sent = metadata(&uploads(&mock)[1]);
     assert!(sent.contains(r#"{"name":"COUNTER","type":"durable_object_namespace","class_name":"Counter"}"#), "{sent}");
     assert!(sent.contains(r#""exports":{"Counter":{"storage":"sqlite","type":"durable-object"},"Renderer":{"cache":{"enabled":true},"type":"worker"},"default":{"cache":{"enabled":false},"type":"worker"}}"#), "{sent}");
     assert!(!sent.contains("migrations"), "{sent}");
@@ -1291,7 +1403,10 @@ fn websocket_classes_against_a_mock_api() {
     const NO_ROUTES: &[(&str, &str)] = &[("WEBSOCKET_CHECKS", "no-routes")];
 
     // 4. A mode that says nothing of WebSocket routes, on a Worker that has the two classes with their data:
-    // Cloudflare refuses the upload and changes nothing. The deploy says what to write for each way out
+    // Cloudflare refuses the upload and changes nothing. The deploy says what to write for each way out. The Worker
+    // has a session key (the mock keeps one list of classes for every Worker, so it is given one by hand), so the
+    // upload carries none and Cloudflare's sentence is quoted
+    mock.set_secrets("hermet-websocket-checks-unsaid", &["HERMET_SESSION_KEY_1"]);
     let (ok, out) = deploy_in(&site, Some("unsaid"), &[], NO_ROUTES, &mock);
     assert!(!ok, "{out}");
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-unsaid")[0]);
@@ -1539,4 +1654,176 @@ fn account_is_chosen_like_wrangler() {
 /// A JSON string (only newlines and quotes; for comparing _headers contents)
 fn serde_like(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+}
+
+/// A Worker's session keys: `hermet deploy` makes the first one for a Worker that has none and sets it with the
+/// upload; a later deploy sends none and leaves the Worker's secrets as they are; a deploy that cannot read the
+/// names of the secrets writes nothing; a failed upload that carried a key shows none of the API's text, whatever
+/// the answer. `hermet session-key add` makes the key of the next number, and `remove` takes an older one away, never
+/// the one new sessions are signed with. No value of a key is printed by any of them, on stdout or stderr. Two
+/// commands that read the list of secrets before either writes choose the same number: the second write replaces
+/// the first key, which is why the README says to run them one at a time for a Worker.
+#[test]
+fn session_keys_against_a_mock_api() {
+    if std::env::var("HERMET_DEPLOY_MOCK_TEST").as_deref() != Ok("1") {
+        eprintln!("runs only with HERMET_DEPLOY_MOCK_TEST=1 (needs worker-build and the wasm32 target)");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!("hermet-deploy-mock-keys-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "keys", "--hermet-path"]).arg(repo()).current_dir(&base).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let site = base.join("keys");
+    plain(&site);
+    let mock = Mock::start(false);
+    let uploads = || mock.find("PUT /workers/scripts/keys").into_iter().filter(|r| r.route() == "PUT /workers/scripts/keys").collect::<Vec<_>>();
+    let key_ok = |value: &str| value.len() == 43 && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let session_key = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).arg("session-key").args(args).arg("--dir").arg(&site).env("CLOUDFLARE_API_TOKEN", TOKEN).env("CLOUDFLARE_ACCOUNT_ID", "acct123").env("HERMET_TEST_API_BASE", &mock.base).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr))
+    };
+    // Every value of a key the mock was sent so far: none of them may be in anything a command printed
+    let sent_keys = || -> Vec<String> {
+        let mut keys: Vec<String> = uploads().iter().flat_map(|r| secret_bindings(&metadata(r))).map(|(_, text)| text).collect();
+        keys.extend(mock.find("PUT /workers/scripts/keys/secrets").iter().map(|r| sent_secret_value(&r.text())));
+        keys
+    };
+    let hidden = |out: &str| sent_keys().iter().all(|key| !out.contains(key.as_str()));
+
+    // 1. Before the Worker exists, session-key has nothing to add to: it asks for a deploy, and writes nothing
+    let (code, out) = session_key(&["add"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("Failed: the Worker keys does not exist yet. Nothing was written") && out.contains("run hermet deploy first: it makes the Worker's first session key"), "{out}");
+    assert!(mock.find("PUT ").is_empty(), "{:?}", mock.routes());
+
+    // 2. The names of the secrets cannot be read: the deploy stops before it sends anything
+    mock.fail_secret_names(true);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("Failed: session key (the names of the Worker's secrets could not be read: HTTP 403: mock: the token cannot read this (10000)). Nothing was written to Cloudflare"), "{out}");
+    assert!(mock.find("PUT ").is_empty() && mock.find("POST ").is_empty(), "{:?}", mock.routes());
+    mock.fail_secret_names(false);
+
+    // 3. A first upload that fails, with an answer that repeats the key: the status and the code only, and no part of
+    //    the key, for a refusal (4xx) as for another answer (5xx). The same for a refusal of the Durable Object
+    //    classes, which has a path of its own: what is said there is Hermet's own
+    mock.upload_status(400);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let refused_key = secret_bindings(&metadata(uploads().last().unwrap())).remove(0).1;
+    assert!(key_ok(&refused_key), "{refused_key}");
+    assert!(out.contains("Failed: Worker upload (HTTP 400, error code 10021; the API's message is not shown, because this upload carried the Worker's new session key)"), "{out}");
+    assert!(out.contains("  the key in this upload is not used again: the next deploy makes another"), "{out}");
+    assert!(!out.contains(&refused_key) && !out.contains("not taken"), "{out}");
+    assert_eq!(mock.secrets("keys"), None, "a refused upload makes no Worker");
+    mock.upload_status(500);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let unknown_key = secret_bindings(&metadata(uploads().last().unwrap())).remove(0).1;
+    assert!(key_ok(&unknown_key) && unknown_key != refused_key, "a key is made anew for each upload");
+    assert!(out.contains("Failed: Worker upload (HTTP 500, error code 10013; the API's message is not shown, because this upload carried the Worker's new session key)"), "{out}");
+    assert!(!out.contains(&unknown_key) && !out.contains("not taken"), "{out}");
+    mock.upload_status(1);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let classes_key = secret_bindings(&metadata(uploads().last().unwrap())).remove(0).1;
+    assert!(out.contains("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published"), "{out}");
+    assert!(out.contains("  - a class whose name is not shown\n") && out.contains("  - the class HermetWebSocketRoom\n"), "{out}");
+    assert!(out.contains("  Cloudflare's message is not shown, because this upload carried the Worker's new session key"), "{out}");
+    assert!(!out.contains(&classes_key) && !out.contains("reconciliation") && !out.contains("not in code"), "{out}");
+    assert!(hidden(&out), "{out}");
+    mock.upload_status(0);
+
+    // 4. The first deploy that is taken: the names are read first, the upload carries the key as a secret beside
+    //    the code, and the deploy says so without the value
+    let before = mock.routes().len();
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(ok, "{out}");
+    let routes = mock.routes()[before..].to_vec();
+    assert_eq!(routes[..3], ["GET /queues?page=1&per_page=100", "GET /workers/scripts/keys/secrets", "PUT /workers/scripts/keys"], "{routes:?}");
+    let first = secret_bindings(&metadata(uploads().last().unwrap()));
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].0, "HERMET_SESSION_KEY_1");
+    assert!(key_ok(&first[0].1) && first[0].1 != unknown_key, "{}", first[0].1.len());
+    assert!(metadata(uploads().last().unwrap()).contains(r#""keep_bindings":["secret_text","secret_key"]"#));
+    assert!(out.contains("Session key: this Worker had none, so HERMET_SESSION_KEY_1 was made and set with this upload"), "{out}");
+    assert!(out.contains("  secrets: HERMET_SESSION_KEY_1\n"), "{out}");
+    assert!(hidden(&out), "{out}");
+    assert_eq!(mock.secrets("keys"), Some(vec!["HERMET_SESSION_KEY_1".to_string()]));
+
+    // 5. A deploy again: the Worker has a key, so the upload carries none and nothing is said of one
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(ok, "{out}");
+    assert!(secret_bindings(&metadata(uploads().last().unwrap())).is_empty(), "{}", metadata(uploads().last().unwrap()));
+    assert!(!out.contains("Session key:") && out.contains("  secrets: HERMET_SESSION_KEY_1\n"), "{out}");
+    //    ... also when the names cannot be read then: nothing is sent
+    mock.fail_secret_names(true);
+    let sent_before = uploads().len();
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok && out.contains("Failed: session key (the names of the Worker's secrets could not be read"), "{out}");
+    assert_eq!(uploads().len(), sent_before);
+    mock.fail_secret_names(false);
+
+    // 6. hermet secret put refuses the names of the session keys, before it reads the value or calls the API
+    let before = mock.routes().len();
+    let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["secret", "put", "HERMET_SESSION_KEY_1", "--dir"]).arg(&site).env("CLOUDFLARE_API_TOKEN", TOKEN).env("HERMET_TEST_API_BASE", &mock.base).stdin(std::process::Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("HERMET_SESSION_KEY_1 is the name of one of Hermet's session keys"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(mock.routes().len(), before);
+
+    // 7. session-key add: the key of the next number, put as a secret; the earlier key stays
+    let (code, out) = session_key(&["add"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Added the session key 2 to keys (mode default), as the secret HERMET_SESSION_KEY_2") && out.contains("the sessions signed with the earlier keys (1) go on as they are"), "{out}");
+    let put = mock.find("PUT /workers/scripts/keys/secrets");
+    assert_eq!(put.len(), 1);
+    assert!(put[0].text().starts_with(r#"{"name":"HERMET_SESSION_KEY_2","text":""#) && put[0].text().ends_with(r#"","type":"secret_text"}"#), "the form of a secret put");
+    let second = sent_secret_value(&put[0].text());
+    assert!(key_ok(&second) && second != first[0].1);
+    assert!(hidden(&out), "{out}");
+    assert_eq!(mock.secrets("keys"), Some(vec!["HERMET_SESSION_KEY_1".to_string(), "HERMET_SESSION_KEY_2".to_string()]));
+    //    ... and a deploy after it leaves both as they are
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(ok && secret_bindings(&metadata(uploads().last().unwrap())).is_empty() && out.contains("  secrets: HERMET_SESSION_KEY_1, HERMET_SESSION_KEY_2\n"), "{out}");
+
+    // 8. session-key remove: not the key new sessions are signed with, not a key the Worker does not have, not a
+    //    number that is none; an earlier key is taken away
+    for (args, said) in [
+        (vec!["remove", "2"], "Failed: 2 is the key the Worker keys signs new sessions with. Nothing was written"),
+        (vec!["remove", "3"], "Failed: the Worker keys has no session key 3 (its session keys: 1, 2). Nothing was written"),
+    ] {
+        let (code, out) = session_key(&args);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(out.contains(said), "{out}");
+    }
+    for bad in [vec!["remove", "0"], vec!["remove", "01"], vec!["remove", "10000"], vec!["remove"], vec!["add", "3"], vec![], vec!["list"]] {
+        let (code, out) = session_key(&bad);
+        assert_eq!(code, Some(2), "{bad:?}: {out}");
+    }
+    assert!(mock.find("DELETE ").is_empty(), "{:?}", mock.routes());
+    let (code, out) = session_key(&["remove", "1"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Removed the session key 1 from keys (mode default)") && out.contains("The Worker's session keys now: 2"), "{out}");
+    assert_eq!(mock.find("DELETE ").iter().map(Req::route).collect::<Vec<_>>(), ["DELETE /workers/scripts/keys/secrets/HERMET_SESSION_KEY_1"]);
+    assert_eq!(mock.secrets("keys"), Some(vec!["HERMET_SESSION_KEY_2".to_string()]));
+    //    ... and the next key after 2 is 3, whatever was removed below it
+    let (code, out) = session_key(&["add"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("Added the session key 3 to keys") && hidden(&out), "{out}");
+
+    // 9. Two `add` that read the list before either writes: both choose 4, and the second value replaces the first.
+    //    The API has no write that fails when the name is taken, so nothing in the command can see this; the README
+    //    says to run deploys and key changes of a Worker one at a time
+    mock.stale_secret_names(Some(&["HERMET_SESSION_KEY_2", "HERMET_SESSION_KEY_3"]));
+    let (first_code, first_out) = session_key(&["add"]);
+    let (second_code, second_out) = session_key(&["add"]);
+    mock.stale_secret_names(None);
+    assert_eq!((first_code, second_code), (Some(0), Some(0)), "{first_out}{second_out}");
+    let fours: Vec<String> = mock.find("PUT /workers/scripts/keys/secrets").iter().map(|r| r.text()).filter(|t| t.starts_with(r#"{"name":"HERMET_SESSION_KEY_4","#)).map(|t| sent_secret_value(&t)).collect();
+    assert_eq!(fours.len(), 2, "{fours:?}");
+    assert_ne!(fours[0], fours[1], "two values under one name: the cookies signed with the first are no longer accepted");
+    assert_eq!(mock.secrets("keys"), Some(vec!["HERMET_SESSION_KEY_2".to_string(), "HERMET_SESSION_KEY_3".to_string(), "HERMET_SESSION_KEY_4".to_string()]));
+    assert!(hidden(&first_out) && hidden(&second_out));
+    let _ = fs::remove_dir_all(&base);
 }

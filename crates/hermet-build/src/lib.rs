@@ -2745,6 +2745,7 @@ binding = "HERMET_WORKER_VERSION"
         assert_eq!(check_wrangler(GOOD), Vec::<String>::new());
         // The configuration writes the binding under the name the runtime reads it by
         assert_eq!(hermet_config::WORKER_VERSION_BINDING, hermet_syntax::WORKER_VERSION_BINDING);
+        assert_eq!(hermet_config::SESSION_KEY_PREFIX, hermet_syntax::SESSION_KEY_PREFIX);
         // The same for the binding to the rooms of the WebSocket routes, and for what both of Hermet's bindings begin with
         assert_eq!(hermet_config::WEBSOCKET_OBJECTS[0].0, hermet_syntax::WEBSOCKET_ROOM_BINDING);
         assert_eq!(hermet_config::WEBSOCKET_OBJECTS[1].0, hermet_syntax::WEBSOCKET_REGISTRY_BINDING);

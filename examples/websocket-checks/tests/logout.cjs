@@ -78,17 +78,16 @@ function check(name, ok, extra) {
   const two = `b2-${run}`;
   await api("POST", "/login", { user: two });
   const mine = await sessionCookie();
-  const tag = mine.value.split(".")[0];
-  const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-  const madeUp = () => Array.from({ length: 22 }, () => letters[Math.floor(Math.random() * letters.length)]).join("");
-  // Logouts with made-up IDs under the user's tag, as anyone can send them (not from the browser: a page cannot
-  // choose its Cookie header)
+  // 64 other sessions of the user's, each logged out where the session KV does not show it (not from the browser:
+  // each has a cookie of its own). The cookies are the site's own: one it did not issue would reach no record
+  const send = (path, body, cookie) => fetch(base + path, { method: "POST", headers: { Origin: base, "content-type": "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(body) });
   const answers = [];
   for (let i = 0; i < 64; i += 1) {
-    const answer = await fetch(base + "/logout", { method: "POST", headers: { Origin: base, "content-type": "application/json", Cookie: `${COOKIE}=${tag}.${madeUp()}` }, body: JSON.stringify({ with: true }) });
-    answers.push(answer.status);
+    const other = ((await send("/login", { user: two })).headers.get("set-cookie") || "").split(";")[0];
+    await send("/forget", {}, other);
+    answers.push(other.startsWith(COOKIE + "=") ? (await send("/logout", { with: true }, other)).status : "no cookie");
   }
-  check("(64 logouts with made-up IDs under the user's tag are answered 200: the user's record keeps no more)", answers.every((status) => status === 200), answers);
+  check("(64 logouts of the user's other sessions, which the session KV does not show, are answered 200: the user's record keeps no more)", answers.every((status) => status === 200), answers);
   // The session KV does not show the session here: as at a location a login made elsewhere has not reached yet
   await api("POST", "/forget", {});
   await press("Log out", "/logout-failed");

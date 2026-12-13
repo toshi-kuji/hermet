@@ -459,6 +459,10 @@ pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str
     if let Some(class) = me.durable_object_classes().into_iter().find(|c| DEV_EXPORTS.contains(&c.name.as_str())) {
         return Ok(Some(format!("mode {mode} declares the Durable Object class {}, a name hermet dev uses for an entry point of its own ({}); give the class another name", class.name, DEV_EXPORTS.join(", "))));
     }
+    // The session keys are Hermet's own: hermet dev keeps a local one, and a value typed in would take its place
+    if let Some(name) = local_names.iter().find(|n| n.starts_with(hermet_syntax::SESSION_KEY_PREFIX)) {
+        return Ok(Some(format!("{VARS_FILE} sets {name}, which is the name of one of Hermet's session keys; hermet dev makes a local one of its own ({}), so take the line out", Path::new("state").join(SESSION_KEY_FILE).display())));
+    }
     // The binding Hermet adds to every Worker (its version): a local value of that name would take its place
     if local_names.contains(&hermet_syntax::WORKER_VERSION_BINDING) {
         return Ok(Some(format!("{VARS_FILE} sets {}, which is the name of Hermet's own binding (the Worker reads its version from it); give the local value another name", hermet_syntax::WORKER_VERSION_BINDING)));
@@ -624,6 +628,23 @@ fn stop_with_this_process(child: u32) {
 
 /// Where a running `hermet dev` says how to reach its admin door: `.hermet/dev/<mode>/admin.json`
 const ADMIN_FILE: &str = "admin.json";
+
+/// Where `hermet dev` keeps the mode's local session key: `.hermet/dev/<mode>/state/session-key`. It is beside the
+/// local KV its sessions are stored in, so the two are emptied together (`--fresh`) and copied together. It is made
+/// here and never sent anywhere: the keys of the deployed Workers are other keys, which this machine never holds.
+const SESSION_KEY_FILE: &str = "session-key";
+
+/// The mode's local session key: the one in the state folder, or a new one written there (for this user only) when
+/// there is none or the file does not hold a key.
+fn local_session_key(state: &Path) -> Result<String, String> {
+    let file = state.join(SESSION_KEY_FILE);
+    if let Some(key) = fs::read_to_string(&file).ok().map(|text| text.trim().to_string()).filter(|text| hermet_syntax::session_key_value_ok(text)) {
+        return Ok(key);
+    }
+    let key = crate::deploy::new_session_key()?;
+    write_private(&file, &key).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    Ok(key)
+}
 
 /// Writes a file only this user can read (0600 on Unix): `config.capnp` holds the token and the values of `.dev.vars`,
 /// `admin.json` the token.
@@ -1356,6 +1377,8 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         fs::remove_dir_all(&worker).map_err(io(format!("cannot remove {}", worker.display())))?;
     }
     fs::create_dir_all(folder.join("state")).map_err(io(format!("cannot create {}", folder.display())))?;
+    // The session key: the local one, as the Worker's first key (`.dev.vars` cannot name it; `unsupported` says so)
+    text.push((hermet_syntax::session_key_name(1), local_session_key(&folder.join("state"))?));
     // Where the email stand-in keeps what the site sends (one folder per binding, made by the first message)
     if !email.is_empty() {
         fs::create_dir_all(folder.join("mail")).map_err(io(format!("cannot create {}", folder.join("mail").display())))?;
@@ -1867,6 +1890,11 @@ mod tests {
         assert_eq!(said(resolved(WORKER, &objects("Counter"), ""), &["Counter"]), None);
         assert!(said(resolved(WORKER, &objects("Counter"), ""), &["COUNTER"]).unwrap().contains(".dev.vars sets COUNTER"));
         assert!(said(resolved(WORKER, &objects("HermetDevQueue"), ""), &[]).unwrap().contains("declares the Durable Object class HermetDevQueue, a name hermet dev uses for an entry point of its own"));
+        // Nor are the names of Hermet's session keys: hermet dev makes the local one
+        for name in ["HERMET_SESSION_KEY_1", "HERMET_SESSION_KEY_12", "HERMET_SESSION_KEY_"] {
+            let why = said(resolved(WORKER, "", ""), &["OTHER", name]).unwrap();
+            assert!(why.contains(&format!(".dev.vars sets {name}, which is the name of one of Hermet's session keys")), "{why}");
+        }
         // The name of the binding Hermet adds (the Worker's version) is not for a local value either
         assert!(said(resolved(WORKER, "", ""), &["HERMET_WORKER_VERSION"]).unwrap().contains(".dev.vars sets HERMET_WORKER_VERSION, which is the name of Hermet's own binding"));
         // Static generation is served (2026-11-29): its pages are public files
@@ -1984,6 +2012,33 @@ mod tests {
         write_private(&path, "made").unwrap();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         fs::remove_file(&path).unwrap();
+    }
+
+    /// The local session key is made once per state folder, kept for this user only, and made again when the file
+    /// does not hold a key
+    #[test]
+    fn the_local_session_key_is_kept_in_the_state_folder() {
+        let state = std::env::temp_dir().join(format!("hermet-dev-session-key-{}-{}", std::process::id(), token()));
+        fs::create_dir_all(&state).unwrap();
+        let first = local_session_key(&state).unwrap();
+        assert!(hermet_syntax::session_key_value_ok(&first));
+        assert_eq!(fs::read_to_string(state.join(SESSION_KEY_FILE)).unwrap(), first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(state.join(SESSION_KEY_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(local_session_key(&state).unwrap(), first);
+        // A file that does not hold a key (cut short, or emptied): a new key takes its place
+        fs::write(state.join(SESSION_KEY_FILE), &first[..20]).unwrap();
+        let second = local_session_key(&state).unwrap();
+        assert!(hermet_syntax::session_key_value_ok(&second) && second != first);
+        assert_eq!(local_session_key(&state).unwrap(), second);
+        // Another state folder (another mode, or after --fresh) has a key of its own
+        let other = state.join("other");
+        fs::create_dir_all(&other).unwrap();
+        assert_ne!(local_session_key(&other).unwrap(), second);
+        fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]

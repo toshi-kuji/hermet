@@ -23,6 +23,9 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 # Names of public files ([assets]): as in Wrangler, the first 32 hex digits of the BLAKE3 of the content's base64 joined with the extension.
 # Uploads the same files under the same names as Wrangler. pure: no C or assembly code. Runs only on the local machine
 blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
+# Random bytes from the operating system, for a Worker's session key (hermet deploy, hermet session-key add) and the
+# local one of hermet dev. Already among the dependencies of reqwest's TLS. Runs only on the local machine
+getrandom = "0.4"
 # base64 (a crate inside Hermet; public files are sent as base64)
 hermet-syntax = { version = "=0.11.0", path = "../hermet-syntax" }
 
