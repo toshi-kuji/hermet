@@ -77,7 +77,7 @@ links to the previous and the next chapter all come from that list.
 In a chapter's file:
 
 - headings start at `<h2>` (the title is the page's `<h1>`). Give each `<h2>` and `<h3>` a unique `id` in chapters
-  with four or more headings. Static generation uses these for the “On this page” links shown from 1200px up.
+  with four or more headings. Static generation uses these for the “On this page” links shown from 1320px up.
 - a link to another chapter is `/guide/<chapter>`, with `#<id>` for a place in it;
 - a code sample is `<x-code class="doc-code">` around a `<pre>` whose code is already highlighted (the classes are
   the ones `fhl` writes; their colors are in `global.css`). With a file name above it: `data-file` on the element and
@@ -86,8 +86,8 @@ In a chapter's file:
   reads it as a field;
 - a note is `<div class="doc-note">` (`data-kind="warn"` or `data-kind="example"` for the two special kinds), a table
   is inside `<div class="doc-table" role="region" tabindex="0" aria-label="…">` with `<th scope="col">` on column
-  headers and `data-label` with the column name on every `<td>`. At 640px or less each row stacks its labelled cells.
-  Numbered steps are `<ol class="doc-steps">`.
+  headers and `data-label` with the column name on every `<td>` (a test checks for it; no style reads it). On a
+  narrow screen the table scrolls sideways inside the region. Numbered steps are `<ol class="doc-steps">`.
 
 The guide names the version of Hermet it is written for; the top of `.github/workflows/release.yml` lists the places.
 

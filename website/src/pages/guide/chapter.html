@@ -21,7 +21,7 @@
 {font_preload}
 {hermet:head}
 </head>
-<body>
+<body data-width="wide">
 {header}
 <div class="wrap frame">
   <div class="main">
@@ -48,12 +48,12 @@
    the HTML: the chapter, then the contents */
 .frame { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--space-64); padding-top: var(--space-32); padding-bottom: var(--space-96); border-top: 1px solid var(--divider); }
 .toc { grid-column: 1; grid-row: 1; position: sticky; top: calc(env(safe-area-inset-top, 0px) + var(--space-24)); align-self: start; max-height: calc(100vh - var(--space-48)); overflow-y: auto; display: grid; gap: var(--space-24); padding: var(--space-4); scrollbar-width: thin; }
-.up { font: var(--text-subhead); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
+.up { font: var(--text-subsection); color: var(--text); text-decoration: none; border-radius: var(--space-4); }
 .up:hover { text-decoration: underline; text-underline-offset: var(--space-4); }
 .up:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 .main { grid-column: 2; grid-row: 1; min-width: 0; }
 .pagers { margin-top: var(--space-64); }
-.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font: var(--text-nav); }
+.foot { padding-top: var(--space-24); padding-bottom: var(--space-48); border-top: 1px solid var(--divider); color: var(--muted); font-size: 13px; }
 /* Between a phone and a desktop (an unfolded phone, a tablet): still two columns, the left one narrower */
 @media (max-width: 920px) {
   .frame { grid-template-columns: 184px minmax(0, 1fr); gap: var(--space-32); padding-bottom: var(--space-64); }
@@ -63,8 +63,8 @@
   .main { grid-column: 1; }
   .toc { grid-row: 2; position: static; max-height: none; padding: var(--space-16); border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--surface); }
 }
-/* The outline shares a row with the reading column on wide screens. */
-@media (min-width: 1200px) {
+/* The outline shares a row with the reading column on wide screens, where the page is wider (global.css). */
+@media (min-width: 1320px) {
   .frame { grid-auto-columns: 184px; }
 }
 </style>

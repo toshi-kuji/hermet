@@ -27,8 +27,8 @@
 .cmd { margin-top: var(--space-8); color: var(--text); font-weight: 500; }
 .cmd:first-child { margin-top: 0; }
 .cmd::before { content: "$ "; color: var(--muted); font-weight: 400; }
-.cmd[data-typing]::after { content: ""; display: inline-block; width: .55em; height: 1.05em; margin-left: 2px; vertical-align: -.18em; background: var(--island-live-ink); animation: term-blink 1s steps(1) infinite; }
-.cmd[data-idle]::after { content: ""; display: inline-block; width: .55em; height: 1.05em; margin-left: 2px; vertical-align: -.18em; background: var(--island-live-ink); }
+.cmd[data-typing]::after { content: ""; display: inline-block; width: .55em; height: 1.05em; margin-left: 2px; vertical-align: -.18em; background: var(--live-mark); animation: term-blink 1s steps(1) infinite; }
+.cmd[data-idle]::after { content: ""; display: inline-block; width: .55em; height: 1.05em; margin-left: 2px; vertical-align: -.18em; background: var(--live-mark); }
 @keyframes term-blink { 50% { opacity: 0; } }
 @media (max-width: 720px) {
   .term-body { padding: var(--space-16); font: var(--text-code); }
