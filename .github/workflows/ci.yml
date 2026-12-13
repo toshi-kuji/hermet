@@ -323,7 +323,9 @@ jobs:
       # member; a logout, a login that ends the earlier session, revoke_user and disconnect_member closing the
       # connections they cover and no others, with the Close code of each; a session's expiry; the answers Complete,
       # Pending and ExpiredUnconfirmed and the retries, with a room made to lose its notices (the test site turns on
-      # hermet's `test-faults` feature for that); a mode whose routes are stopped
+      # hermet's `test-faults` feature for that); the rooms a session left (two tabs in one room, a reconnect, closes
+      # that were interrupted, a connection accepted while the others closed): each room that can still hold a
+      # connection is told before Complete, and no other; a mode whose routes are stopped
       - name: WebSocket routes - members, the end of a session and the closing of its connections (tests/members.py)
         working-directory: examples/websocket-checks
         run: python3 tests/members.py
@@ -342,9 +344,10 @@ jobs:
       # What a user's record is asked and what it writes, counted in the same test site (tests/cost.py; the counts
       # come from hermet's feature test-faults): the record's alarm is written when the record is made and when its
       # work moves, and not by every save; a logout sent again where the session KV shows its marker does not reach
-      # the record; and a cookie the site did not issue (a made-up ID, tag or MAC, or the value of before without a
-      # MAC) reaches neither the record nor the session KV, at a logout and at a handshake. The numbers in the README
-      # are the ones it prints
+      # the record; a cookie the site did not issue (a made-up ID, tag or MAC, or the value of before without a
+      # MAC) reaches neither the record nor the session KV, at a logout and at a handshake; and a session that visited 0,
+      # 10 and 50 rooms and is in two: its logout tells two rooms, and the record keeps the same size. The numbers in
+      # the README are the ones it prints
       - name: Sessions - what the record is asked and what it writes (tests/cost.py)
         working-directory: examples/websocket-checks
         run: python3 tests/cost.py
