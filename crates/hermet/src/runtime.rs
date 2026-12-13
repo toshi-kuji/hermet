@@ -342,8 +342,9 @@ fn cookie_key(env: &Env, number: u32) -> Option<String> {
 }
 
 /// The session key new cookies are made with: the one with the highest number among the Worker's secrets. A key
-/// added later (`hermet session-key add`) has a higher number, so it is used from the next deploy on, and the
-/// cookies of the keys before it are still read until those keys are removed. `Err` says what is missing.
+/// added later (`hermet session-key add`) has a higher number, so it is used as soon as the Worker runs with that
+/// secret (no deploy is needed), and the cookies of the keys before it are still read until those keys are removed.
+/// `Err` says what is missing.
 fn newest_cookie_key(env: &Env) -> std::result::Result<(u32, String), String> {
     use worker::js_sys::Reflect;
     let names = Reflect::own_keys(env).map_err(|_| "the Worker's bindings cannot be listed".to_string())?;

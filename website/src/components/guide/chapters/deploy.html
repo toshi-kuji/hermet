@@ -63,7 +63,7 @@ hermet<span class="w"> </span>deploy<span class="w">                  </span><sp
 hermet session-key remove 1   # takes key 1 away: the sessions signed with it end</code></pre></x-code><ul>
 <li>To change the key without signing anyone out: <code>add</code>, wait as long as a session lasts (<code>ttl_days</code>), then <code>remove</code> the old number.</li>
 <li>If a key may be known to someone else: <code>add</code>, then <code>remove</code> the old number at once. Everyone who signed in under the old key signs in again.</li>
-<li>Both take effect at once, without a deploy, and print no value. The key that new sessions are signed with cannot be removed: add the next one first.</li>
+<li>Both take effect without a deploy, and print no value. Cloudflare takes a change to every location in seconds, as a rule: until then, a location that has not seen <code>add</code> treats a cookie of the new key as a guest's. The key that new sessions are signed with cannot be removed: add the next one first.</li>
 </ul><h2 id="create-d1-tables-hermet-d1-migrate">Create D1 tables (<code>hermet d1 migrate</code>)</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash">hermet d1 migrate DB --plan   # shows which files it applies to which database; writes nothing
 hermet d1 migrate DB          # applies the SQL files not applied yet, in number order</code></pre></x-code><ul>
 <li>Put the SQL files, numbered, in <code>db/migrations/DB/</code> (<code>DB</code> is the binding name you gave in <code>cloudflare.rs</code>).</li>
