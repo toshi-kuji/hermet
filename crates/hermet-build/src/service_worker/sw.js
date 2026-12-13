@@ -20,6 +20,12 @@ const FIXED = new Map(__HERMET_SW_FIXED__);
 const HEADER = "hermet-sw-version";
 // The response header on the COMPLETE marker carrying HEADERS_VERSION
 const HEADERS_HEADER = "hermet-sw-headers";
+// The response header on the COMPLETE marker carrying the format of the cache. Nothing is reused from a cache of
+// another format: a cache an earlier sw.js wrote can hold entries with the headers of an earlier deploy (it took files
+// from the browser's HTTP cache and revalidated others; Issue #292), so the first installation after it downloads
+// every page and file once. Raise FORMAT when what a cache holds can no longer be trusted as it is
+const FORMAT_HEADER = "hermet-sw-format";
+const FORMAT = "2";
 // Cache names: "hermet-sw <scope> <version>". Cache Storage is shared by the whole origin: only these are touched
 const PREFIX = "hermet-sw ";
 const HERE = new URL(self.registration.scope).pathname;
@@ -42,7 +48,7 @@ const decoded = (pathname) => {
 const hex = (buffer) => Array.from(new Uint8Array(buffer), (b) => b.toString(16).padStart(2, "0")).join("");
 
 // install: store every page and file of this version, reusing unchanged entries from prior complete caches of the same
-// scope. A page must carry its per-page version in its header (its contents are not compared: Cloudflare can change
+// scope and format. A page must carry its per-page version in its header (its contents are not compared: Cloudflare can change
 // HTML on its way out); every other file must have the contents the build recorded.
 // If one cannot be stored, the others stop, the partly built cache is deleted and this version is not installed: the
 // current one keeps answering. A complete cache of this version that is already there (a deploy went back to a version that is still
@@ -60,10 +66,9 @@ async function store() {
     if (!name.startsWith(mine) || name === CACHE) continue;
     const old = await caches.open(name);
     const mark = await old.match(COMPLETE);
-    if (!mark) continue;
+    if (!mark || mark.headers.get(FORMAT_HEADER) !== FORMAT) continue;
     prior.push({ cache: old, headersMatch: mark.headers.get(HEADERS_HEADER) === HEADERS_VERSION });
   }
-  const headersUnchanged = prior.length > 0 && prior.every((p) => p.headersMatch);
   const cache = await caches.open(CACHE);
   const wanted = [
     ...[...PAGES].map(([path, version]) => ["page", path, version]),
@@ -79,7 +84,7 @@ async function store() {
     try {
       while (next < wanted.length && !stop.signal.aborted) {
         const [kind, path, expected] = wanted[next++];
-        await keep(cache, prior, headersUnchanged, kind, path, expected, stop.signal);
+        await keep(cache, prior, kind, path, expected, stop.signal);
       }
     } catch (error) {
       if (failure === null) failure = error;
@@ -90,7 +95,7 @@ async function store() {
   // The mark is written last, and a mark that cannot be written (no room left, say) is a failure like a file's
   if (failure === null) {
     try {
-      await cache.put(COMPLETE, new Response(VERSION, { headers: { [HEADERS_HEADER]: HEADERS_VERSION } }));
+      await cache.put(COMPLETE, new Response(VERSION, { headers: { [HEADERS_HEADER]: HEADERS_VERSION, [FORMAT_HEADER]: FORMAT } }));
     } catch (error) {
       failure = error;
     }
@@ -106,7 +111,7 @@ function checkResponse(response, path) {
   if (/(^|[\s,])(private|no-store)($|[\s,=])/i.test(response.headers.get("cache-control") || "")) throw new Error(`${path}: not stored (private or no-store)`);
 }
 
-async function keep(cache, prior, headersUnchanged, kind, path, expected, signal) {
+async function keep(cache, prior, kind, path, expected, signal) {
   const url = href(path);
   for (const { cache: old, headersMatch } of prior) {
     if (signal.aborted) throw new Error(`${path}: not stored (another file failed)`);
@@ -127,25 +132,15 @@ async function keep(cache, prior, headersUnchanged, kind, path, expected, signal
       }
     }
   }
-  let response;
-  if (kind === "hashed" && headersUnchanged) {
-    response = await fetch(url, { signal });
-    checkResponse(response, path);
-    if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {
-      response = await fetch(url, { cache: "no-cache", signal });
-      checkResponse(response, path);
-      if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {
-        throw new Error(`${path}: not of version ${VERSION} (other contents)`);
-      }
-    }
-  } else {
-    response = await fetch(url, { cache: "no-cache", signal });
-    checkResponse(response, path);
-    if (kind === "page") {
-      if (response.headers.get(HEADER) !== expected) throw new Error(`${path}: not of version ${expected}`);
-    } else if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {
-      throw new Error(`${path}: not of version ${VERSION} (other contents)`);
-    }
+  // Downloaded in full, not taken from the browser's HTTP cache or revalidated there: a copy the browser kept can be of
+  // an earlier deploy with the same bytes and other headers (a hashed file removed and later restored), and a 304 only
+  // adds its headers to that copy (a header the server no longer sends stays, and a browser may keep some as they were)
+  const response = await fetch(url, { cache: "reload", signal });
+  checkResponse(response, path);
+  if (kind === "page") {
+    if (response.headers.get(HEADER) !== expected) throw new Error(`${path}: not of version ${expected}`);
+  } else if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {
+    throw new Error(`${path}: not of version ${VERSION} (other contents)`);
   }
   if (signal.aborted) throw new Error(`${path}: not stored (another file failed)`);
   await cache.put(url, response);
