@@ -14,7 +14,7 @@
   <nav class="nav" aria-label="Site">
     <a class="nav-link" href="/guide">Guide</a>
     <a class="nav-link" href="/faq">Q&amp;A</a>
-    <a class="nav-link" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
+    <a class="nav-link wide" href="https://github.com/toshi-kuji/hermet#readme">Docs</a>
     <a class="nav-link" href="https://github.com/toshi-kuji/hermet">GitHub <svg class="out" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5"/></svg></a>
   </nav>
 </div>
@@ -44,10 +44,12 @@
   .out { display: none; }
 }
 @media (max-width: 480px) {
-  .nav-link[href="https://github.com/toshi-kuji/hermet#readme"] { display: none; }
+  .wide { display: none; }
 }
+/* A narrow phone: the logo and tagline count as 112px when the row is filled, so the links stay beside them where they
+   fit; on a row they have to themselves they take the width of the tagline on one line */
 @media (max-width: 380px) {
-  .brand { width: 112px; }
+  .brand { flex: 1 1 112px; max-width: max-content; }
   .logo { height: 32px; }
 }
 </style>
