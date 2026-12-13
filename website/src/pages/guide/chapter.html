@@ -21,7 +21,7 @@
 {font_preload}
 {hermet:head}
 </head>
-<body>
+<body data-width="wide">
 {header}
 <div class="wrap frame">
   <div class="main">
@@ -63,8 +63,8 @@
   .main { grid-column: 1; }
   .toc { grid-row: 2; position: static; max-height: none; padding: var(--space-16); border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--surface); }
 }
-/* The outline shares a row with the reading column on wide screens. */
-@media (min-width: 1200px) {
+/* The outline shares a row with the reading column on wide screens, where the page is wider (global.css). */
+@media (min-width: 1320px) {
   .frame { grid-auto-columns: 184px; }
 }
 </style>

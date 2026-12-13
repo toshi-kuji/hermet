@@ -77,7 +77,7 @@ links to the previous and the next chapter all come from that list.
 In a chapter's file:
 
 - headings start at `<h2>` (the title is the page's `<h1>`). Give each `<h2>` and `<h3>` a unique `id` in chapters
-  with four or more headings. Static generation uses these for the “On this page” links shown from 1200px up.
+  with four or more headings. Static generation uses these for the “On this page” links shown from 1320px up.
 - a link to another chapter is `/guide/<chapter>`, with `#<id>` for a place in it;
 - a code sample is `<x-code class="doc-code">` around a `<pre>` whose code is already highlighted (the classes are
   the ones `fhl` writes; their colors are in `global.css`). With a file name above it: `data-file` on the element and

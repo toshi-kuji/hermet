@@ -145,6 +145,11 @@ code { font-family: var(--font-mono); }
   box-sizing: border-box; max-width: 1184px; margin-inline: auto;
   padding-left: max(var(--gutter), env(safe-area-inset-left, 0px)); padding-right: max(var(--gutter), env(safe-area-inset-right, 0px));
 }
+/* A chapter of the guide (data-width="wide" on <body>) is wider on a wide screen: the outline takes a third column there,
+   and the reading column keeps the full measure */
+@media (min-width: 1320px) {
+  [data-width="wide"] .wrap { max-width: 1320px; }
+}
 .muted { color: var(--muted); }
 .mono { font: var(--text-code); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
