@@ -2045,6 +2045,80 @@ pub fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// base64url without padding (RFC 4648, section 5): the form of a session ID, of a session key and of a cookie's MAC.
+pub fn base64url(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        if chunk.len() > 1 {
+            out.push(T[(n >> 6) as usize & 63] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(T[n as usize & 63] as char);
+        }
+    }
+    out
+}
+
+/// HMAC-SHA256 (RFC 2104). The Gate makes and checks the MAC of a session cookie with it.
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut block = [0u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&sha256(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend(block.iter().map(|b| b ^ 0x36));
+    inner.extend_from_slice(data);
+    let mut outer = Vec::with_capacity(64 + 32);
+    outer.extend(block.iter().map(|b| b ^ 0x5c));
+    outer.extend_from_slice(&sha256(&inner));
+    sha256(&outer)
+}
+
+/// What the names of the secrets that hold a site's session keys begin with: `HERMET_SESSION_KEY_<number>`. A
+/// session cookie carries a MAC made with one of them and the number of that key. `hermet deploy` makes the first
+/// key, and `hermet session-key` adds and removes keys; the site's configuration and `hermet secret put` are given
+/// no name that begins so.
+pub const SESSION_KEY_PREFIX: &str = "HERMET_SESSION_KEY_";
+
+/// The largest number of a session key.
+pub const SESSION_KEY_NUMBER_MAX: u32 = 9999;
+
+/// The name of the secret that holds the session key of this number.
+pub fn session_key_name(number: u32) -> String {
+    format!("{SESSION_KEY_PREFIX}{number}")
+}
+
+/// The number in the name of a session key's secret: 1 to [`SESSION_KEY_NUMBER_MAX`], written without a sign and
+/// without leading zeros (one name per number). `None` for any other name.
+pub fn session_key_number(name: &str) -> Option<u32> {
+    session_key_digits(name.strip_prefix(SESSION_KEY_PREFIX)?)
+}
+
+/// A key number as a cookie and a secret's name write it. `None` when the text is not the one form of a number.
+pub fn session_key_digits(digits: &str) -> Option<u32> {
+    if digits.is_empty() || digits.len() > 4 || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|n| (1..=SESSION_KEY_NUMBER_MAX).contains(n))
+}
+
+/// A session key as the secret holds it: 32 random bytes as base64url (43 characters).
+pub fn session_key_value(bytes: &[u8; 32]) -> String {
+    base64url(bytes)
+}
+
+/// Whether a secret's value has the form of a session key ([`session_key_value`]). The Gate uses no other value as
+/// a key: a short or empty one would make cookies that can be forged.
+pub fn session_key_value_ok(value: &str) -> bool {
+    value.len() == 43 && value.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
 /// The largest Content-Security-Policy header Hermet writes, in bytes.
 pub const CSP_LIMIT: usize = 8 * 1024;
 
@@ -2992,6 +3066,32 @@ mod tests {
         assert_eq!(data_islands("<div =\" data-island=\"x\" \"></div>"), vec!["x"]);
         let nesting = placeholder_nesting(&[Part::Lit("<div data-island=\"outer\"><span =\" data-island=\"inner\" \"></span></div>".into())]);
         assert_eq!(nesting.nested, Some(("outer".into(), "inner".into(), 1)));
+    }
+
+    #[test]
+    fn hmac_and_session_keys() {
+        // RFC 4231, test cases 1, 2, 3 and 6 (a key longer than a block)
+        assert_eq!(hex(&hmac_sha256(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+        assert_eq!(hex(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        assert_eq!(hex(&hmac_sha256(&[0xaa; 20], &[0xdd; 50])), "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe");
+        assert_eq!(hex(&hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+        // base64url: the alphabet without + and /, and no padding
+        assert_eq!(base64url(b""), "");
+        assert_eq!(base64url(b"f"), "Zg");
+        assert_eq!(base64url(b"fo"), "Zm8");
+        assert_eq!(base64url(b"foo"), "Zm9v");
+        assert_eq!(base64url(&[0xfb, 0xff, 0xfe]), "-__-");
+        // A key's value, and the one name of each number
+        let key = session_key_value(&[7u8; 32]);
+        assert!(key.len() == 43 && session_key_value_ok(&key), "{key}");
+        for bad in ["", "short", &key[..42], &format!("{key}A"), &key.replace('B', "+"), &format!("{}=", &key[..42])] {
+            assert!(!session_key_value_ok(bad), "{bad}");
+        }
+        assert_eq!(session_key_name(1), "HERMET_SESSION_KEY_1");
+        assert_eq!((session_key_number("HERMET_SESSION_KEY_1"), session_key_number("HERMET_SESSION_KEY_9999")), (Some(1), Some(9999)));
+        for bad in ["HERMET_SESSION_KEY_", "HERMET_SESSION_KEY_0", "HERMET_SESSION_KEY_01", "HERMET_SESSION_KEY_10000", "HERMET_SESSION_KEY_+1", "HERMET_SESSION_KEY_1 ", "HERMET_SESSION_KEY_x", "hermet_session_key_1", "SESSION_KEY_1"] {
+            assert_eq!(session_key_number(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -1,9 +1,13 @@
 //! Session rules (plan 7.3, D9, D28). They also run outside Workers, so they are tested natively.
 //!
 //! A session ID is an unguessable random value (128 bits). The contents live in KV.
-//! The cookie holds "user tag.session ID". The user tag is the first 16 bytes of the SHA-256 of the user ID;
+//! The cookie holds "user tag.session ID.key number.MAC". The user tag is the first 16 bytes of the SHA-256 of the user ID;
 //! the user ID string itself is not put in the cookie (but it is not a secret; see `user_tag`). With the tag, the Gate can read the session, the logout marker, and the marker that revoked that user,
 //! all three in parallel at once (plan 7.3).
+//!
+//! The MAC is made with one of the site's session keys (secrets, `HERMET_SESSION_KEY_<number>`), over the tag and
+//! the ID. The Gate checks it before it reads or writes anything for the cookie: a value this site did not issue
+//! reaches neither the session store nor the record of a user's WebSocket connections.
 
 /// The session cookie name. With `__Host-`, the browser accepts it only with Secure, Path=/, and no Domain
 /// (other subdomains cannot overwrite it).
@@ -44,7 +48,9 @@ pub fn valid_session_id(id: &str) -> bool {
 /// (users sign in once more after the version is raised).
 /// - 1: the form without a version (until 2026-11-18). Revocation and logout markers expired with the TTL in effect at the time
 /// - 2: markers are kept for the TTL limit (400 days) (2026-11-18)
-pub const SESSION_FORMAT_VERSION: u32 = 2;
+/// - 3: the cookie carries a MAC, and the Gate reads nothing for a cookie without one of the site's (2026-12-13). A
+///   session of version 2 has no cookie that is accepted
+pub const SESSION_FORMAT_VERSION: u32 = 3;
 
 /// Whether to accept the version of a stored session. The earlier form without a version (0) is refused as an old version too.
 pub fn session_version_ok(version: u32) -> bool {
@@ -108,15 +114,50 @@ pub fn session_ref(id: &str) -> String {
     session_id_from(&head)
 }
 
-/// The cookie value (`user tag.session ID`).
-pub fn session_cookie_value(tag: &str, id: &str) -> String {
-    format!("{tag}.{id}")
+/// What a session cookie's value holds, by its form alone ([`parse_session_cookie`]). Nothing is known of who made
+/// it until [`SessionCookie::made_with`] has said so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionCookie<'a> {
+    /// The user tag
+    pub tag: &'a str,
+    /// The session ID
+    pub id: &'a str,
+    /// The number of the session key the MAC names
+    pub key: u32,
+    mac: &'a str,
 }
 
-/// Splits a cookie value into the user tag and the session ID. `None` if the form is wrong (KV is not read).
-pub fn parse_session_cookie(value: &str) -> Option<(&str, &str)> {
-    let (tag, id) = value.split_once('.')?;
-    (valid_session_id(tag) && valid_session_id(id)).then_some((tag, id))
+impl SessionCookie<'_> {
+    /// Whether the cookie's MAC is the one this key makes for its tag, ID and key number: whether this site issued
+    /// the value. The comparison takes the same time wherever the two differ.
+    pub fn made_with(&self, key: &str) -> bool {
+        let made = session_cookie_mac(key, self.key, self.tag, self.id);
+        made.len() == self.mac.len() && made.bytes().zip(self.mac.bytes()).fold(0u8, |differs, (a, b)| differs | (a ^ b)) == 0
+    }
+}
+
+/// The MAC of a session cookie: the first 16 bytes of the HMAC-SHA256 of the key number, the user tag and the
+/// session ID under a session key, as 22 base64url characters. `key` is the secret's value
+/// ([`hermet_syntax::session_key_value`]).
+pub fn session_cookie_mac(key: &str, key_number: u32, tag: &str, id: &str) -> String {
+    let mac = hermet_syntax::hmac_sha256(key.as_bytes(), format!("hermet-session-cookie:{key_number}:{tag}.{id}").as_bytes());
+    hermet_syntax::base64url(&mac[..16])
+}
+
+/// The cookie value (`user tag.session ID.key number.MAC`), made with the session key of that number.
+pub fn session_cookie_value(tag: &str, id: &str, key_number: u32, key: &str) -> String {
+    format!("{tag}.{id}.{key_number}.{}", session_cookie_mac(key, key_number, tag, id))
+}
+
+/// Splits a cookie value into its four parts. `None` if the form is wrong: nothing is read for it. The form says
+/// nothing of who made the value; [`SessionCookie::made_with`] does.
+pub fn parse_session_cookie(value: &str) -> Option<SessionCookie<'_>> {
+    let mut parts = value.split('.');
+    let (tag, id, key, mac) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || !valid_session_id(tag) || !valid_session_id(id) || !valid_session_id(mac) {
+        return None;
+    }
+    Some(SessionCookie { tag, id, key: hermet_syntax::session_key_digits(key)?, mac })
 }
 
 /// Whether the marker that revoked the user (the `revoked:` value: the revocation time in Unix milliseconds) refuses this session.
@@ -258,6 +299,7 @@ mod tests {
         assert!(session_version_ok(SESSION_FORMAT_VERSION));
         assert!(!session_version_ok(0));
         assert!(!session_version_ok(1));
+        assert!(!session_version_ok(2));
         assert!(!session_version_ok(SESSION_FORMAT_VERSION + 1));
         // Shortened TTL: created with 30 days, setting changed to 7 days the next day. Expires 7 days after creation, before the stored expiry (30 days later)
         let day = 24 * 3600;
@@ -292,15 +334,56 @@ mod tests {
         // Before, the marker disappeared on day 8 and the session passed on days 9–30. Now the marker stays until day 401, so the marker refuses it
         let r = created + day;
         assert!(r + marker_ttl_secs() > created + 30 * day);
-        // The cookie is "user tag.ID". The tag has a fixed length, and the user ID cannot be read from it
+        // The tag has a fixed length, and the user ID cannot be read from it
         let tag = user_tag("alice");
         assert_eq!(tag, user_tag("alice"));
         assert_ne!(tag, user_tag("bob"));
         assert!(valid_session_id(&tag) && !tag.contains("alice"));
-        let value = session_cookie_value(&tag, &id);
-        assert_eq!(parse_session_cookie(&value), Some((tag.as_str(), id.as_str())));
-        for bad in ["", "AAAAAAAAAAAAAAAAAAAAAA", "x.AAAAAAAAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAAAAAAAA.", "AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA.x"] {
-            assert!(parse_session_cookie(bad).is_none(), "{bad}");
+    }
+
+    /// The cookie is "user tag.ID.key number.MAC", and only the key of that number makes its MAC.
+    #[test]
+    fn the_cookie_and_its_mac() {
+        let (tag, id) = (user_tag("alice"), session_id_from(&[9u8; 16]));
+        let (key, other) = (hermet_syntax::session_key_value(&[1u8; 32]), hermet_syntax::session_key_value(&[2u8; 32]));
+        let value = session_cookie_value(&tag, &id, 1, &key);
+        let cookie = parse_session_cookie(&value).expect("the form Hermet makes");
+        assert_eq!((cookie.tag, cookie.id, cookie.key), (tag.as_str(), id.as_str(), 1));
+        assert_eq!(value, format!("{tag}.{id}.1.{}", session_cookie_mac(&key, 1, &tag, &id)));
+        assert!(cookie.made_with(&key) && !cookie.made_with(&other) && !cookie.made_with(""));
+        // Another tag, another ID or another key number under the same MAC is not this site's value
+        let mac = session_cookie_mac(&key, 1, &tag, &id);
+        for forged in [format!("{}.{id}.1.{mac}", user_tag("bob")), format!("{tag}.{}.1.{mac}", session_id_from(&[8u8; 16])), format!("{tag}.{id}.2.{mac}")] {
+            let forged = parse_session_cookie(&forged).expect("the form is right");
+            assert!(!forged.made_with(&key), "{forged:?}");
+        }
+        // A MAC that differs in its last character only
+        let last = if mac.ends_with('A') { "B" } else { "A" };
+        let near = format!("{tag}.{id}.1.{}{last}", &mac[..21]);
+        assert!(!parse_session_cookie(&near).unwrap().made_with(&key));
+        // The key of number 2 makes another value for the same session, and each is read with its own key
+        let second = session_cookie_value(&tag, &id, 2, &other);
+        assert_ne!(second, value);
+        assert!(parse_session_cookie(&second).is_some_and(|c| c.key == 2 && c.made_with(&other) && !c.made_with(&key)));
+        // Forms that are not read: the value of before (no MAC), a part missing or added, a number in another form
+        let a = "AAAAAAAAAAAAAAAAAAAAAA";
+        for bad in [
+            String::new(),
+            a.to_string(),
+            format!("{a}.{a}"),
+            format!("{a}.{a}.1"),
+            format!("{a}.{a}.1."),
+            format!("{a}.{a}..{a}"),
+            format!("{a}.{a}.0.{a}"),
+            format!("{a}.{a}.01.{a}"),
+            format!("{a}.{a}.10000.{a}"),
+            format!("{a}.{a}.+1.{a}"),
+            format!("{a}.{a}.1.{a}.x"),
+            format!("x.{a}.1.{a}"),
+            format!("{a}.x.1.{a}"),
+            format!("{a}.{a}.1.{a}A"),
+        ] {
+            assert!(parse_session_cookie(&bad).is_none(), "{bad}");
         }
     }
 

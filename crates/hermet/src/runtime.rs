@@ -332,14 +332,52 @@ pub(crate) fn random_16() -> Result<[u8; 16]> {
     Ok(out)
 }
 
-/// Reads the session from the request cookie. The session is `None` if there is no cookie, the form is wrong, it is not in KV, or the member type is unknown.
+/// The value of the session key of this number (the secret `HERMET_SESSION_KEY_<number>`), when the Worker has one
+/// in the form `hermet deploy` makes. A value in another form is not a key: a short one typed in by hand would make
+/// MACs that can be guessed.
+fn cookie_key(env: &Env, number: u32) -> Option<String> {
+    use worker::js_sys::Reflect;
+    let value = Reflect::get(env, &JsValue::from(hermet_syntax::session_key_name(number))).ok()?.as_string()?;
+    hermet_syntax::session_key_value_ok(&value).then_some(value)
+}
+
+/// The session key new cookies are made with: the one with the highest number among the Worker's secrets. A key
+/// added later (`hermet session-key add`) has a higher number, so it is used from the next deploy on, and the
+/// cookies of the keys before it are still read until those keys are removed. `Err` says what is missing.
+fn newest_cookie_key(env: &Env) -> std::result::Result<(u32, String), String> {
+    use worker::js_sys::Reflect;
+    let names = Reflect::own_keys(env).map_err(|_| "the Worker's bindings cannot be listed".to_string())?;
+    let Some(number) = names.iter().filter_map(|name| name.as_string()).filter_map(|name| hermet_syntax::session_key_number(&name)).max() else {
+        return Err(format!(
+            "the Worker has no session key (a secret named {}): `hermet deploy` makes one, and `hermet dev` keeps one of its own",
+            hermet_syntax::session_key_name(1)
+        ));
+    };
+    match cookie_key(env, number) {
+        Some(key) => Ok((number, key)),
+        None => Err(format!(
+            "the secret {} is not a session key in the form Hermet makes (43 characters of base64url); add a new one with `hermet session-key add`",
+            hermet_syntax::session_key_name(number)
+        )),
+    }
+}
+
+/// Reads the session from the request cookie. The session is `None` if there is no cookie, the form is wrong, the cookie's MAC is not one this site's
+/// session keys make, it is not in KV, or the member type is unknown. Nothing is read for a cookie whose MAC is not the site's: such a value
+/// reaches neither KV nor the record of a user's WebSocket connections, and the request goes on as a guest's.
 /// The ID is returned whenever the cookie has the right form and the ID is not already logged out, with whether KV showed a session
 /// for it (`stored`). `SessionCtl::start` retires only a stored one; `end` retires a stored one and deletes the others.
 pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_header: Option<&str>) -> Result<(Option<std::rc::Rc<CookieId>>, Option<Session>)> {
     let Some(cfg) = sessions else { return Ok((None, None)) };
-    let Some((tag, id)) = cookie_header.and_then(|h| cookie_value(h, crate::SESSION_COOKIE)).and_then(crate::parse_session_cookie) else {
+    let Some(parsed) = cookie_header.and_then(|h| cookie_value(h, crate::SESSION_COOKIE)).and_then(crate::parse_session_cookie) else {
         return Ok((None, None));
     };
+    // The MAC is checked before anything is read: only a value this site issued goes further. A key number the
+    // Worker has no key for (a removed key, or a number somebody made up) is refused the same way
+    if !cookie_key(env, parsed.key).is_some_and(|key| parsed.made_with(&key)) {
+        return Ok((None, None));
+    }
+    let (tag, id) = (parsed.tag, parsed.id);
     // Read the session, the logout marker, and the user's revocation marker all at once in parallel (the cookie holds the user tag,
     // so the third key is known before the session contents are read. Plan 7.3)
     let kv = env.kv(cfg.kv)?;
@@ -620,6 +658,9 @@ impl SessionCtl {
         if !cfg.members.contains(&member) {
             return Err(Reject::Internal(Error::RustError(format!("{} is not declared in Sessions::members", member.name()))));
         }
+        // The key the cookie will be made with, found before anything is written: a Worker without one stores no
+        // session that nobody could use
+        let (key_number, key) = newest_cookie_key(&self.env).map_err(|why| Reject::Internal(Error::RustError(format!("session: {why}"))))?;
         let id = crate::session_id_from(&random_16()?);
         let expires = now_secs() + ttl_secs;
         // The Workers clock only advances after waiting (I/O), so a start right after revoke_user in the same handler
@@ -655,7 +696,7 @@ impl SessionCtl {
             }
         };
         *self.started.borrow_mut() = Some(id.clone());
-        let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id);
+        let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id, key_number, &key);
         Ok((Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32), told))
     }
 

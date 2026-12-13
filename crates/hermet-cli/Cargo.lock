@@ -300,6 +300,7 @@ name = "hermet-cli"
 version = "0.11.0"
 dependencies = [
  "blake3",
+ "getrandom 0.4.3",
  "hermet-build",
  "hermet-config",
  "hermet-syntax",

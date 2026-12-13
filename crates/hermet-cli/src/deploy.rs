@@ -503,6 +503,20 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         }
     };
 
+    // The Worker's session keys (the secrets the cookies of sessions are signed with): the names are read before
+    // anything is sent. A Worker that has one keeps it as it is. A Worker that has none, or does not exist yet, gets
+    // its first one in the upload below, with the code that reads it. The names that cannot be read stop the deploy
+    // here: a key made on a guess would replace the one the Worker's sessions were signed with
+    let first_key = match session_keys(&api, &script) {
+        Ok(SessionKeys::Numbers(numbers)) if !numbers.is_empty() => None,
+        Ok(_) => Some(new_session_key()?),
+        Err(why) => {
+            println!("Failed: session key (the names of the Worker's secrets could not be read: {why}). {NOTHING_WRITTEN}");
+            return Ok(ExitCode::from(1));
+        }
+    };
+    let first_key_name = hermet_syntax::session_key_name(1);
+
     let mut done: Vec<&str> = Vec::new();
     let fail = |step: &str, why: String, done: &[&str]| {
         println!("Failed: {step} ({why})");
@@ -547,7 +561,8 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     }
 
     // Step 1: the Worker (JS and Wasm sent as multiple modules, not bundled). With public files, also their completion token, _headers, and _redirects
-    let metadata = me.upload_metadata(&main_module, uploaded.as_ref());
+    let key_sent: Vec<(&str, &str)> = first_key.iter().map(|key| (first_key_name.as_str(), key.as_str())).collect();
+    let metadata = me.upload_metadata_with_secrets(&main_module, uploaded.as_ref(), &key_sent);
     let form: Vec<(String, &[u8], &'static str)> = modules.iter().map(|(n, m)| (n.clone(), m.bytes.as_slice(), m.mime)).collect();
     let sent = api.call("PUT", &script, &[], Body::Form { metadata: &metadata, modules: &form });
     // Cloudflare compares the declared Durable Object classes with the ones that exist before it takes the Worker. A
@@ -561,11 +576,15 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         println!("  nothing was created, renamed or deleted. Change {} or the code, and deploy again", hermet_build::CONFIG_RS);
         return Ok(ExitCode::from(1));
     }
-    let classes = match step(sent) {
-        Ok(reply) => ClassChanges::of(reply.result()),
+    let classes = match sent {
+        Ok(reply) if reply.ok() => ClassChanges::of(reply.result()),
+        Ok(reply) => return fail("Worker upload", reply.describe_upload(first_key.is_some()), &done),
         Err(why) => return fail("Worker upload", why, &done),
     };
     done.push("Worker upload");
+    if first_key.is_some() {
+        println!("Session key: this Worker had none, so {first_key_name} was made and set with this upload (a secret: Cloudflare keeps the value, and it is written nowhere else). Later deploys leave it as it is");
+    }
     // What Cloudflare did to the Durable Object classes is said here, not with the result at the end: it is done once
     // the upload is taken, and a later step that fails ends the deploy without a result. A class deleted with its data
     // must not go unsaid then. Nothing is printed for a Worker without a class, and when nothing was done or noted
@@ -622,6 +641,40 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 
     report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan);
     Ok(ExitCode::SUCCESS)
+}
+
+/// The code of the API error for a Worker that does not exist (seen on Cloudflare 2026-12-13, for the list of its secrets).
+const NO_SUCH_WORKER: i64 = 10007;
+
+/// What a Worker has of session keys.
+pub(crate) enum SessionKeys {
+    /// The Worker does not exist yet
+    NoWorker,
+    /// The numbers of its session keys (the secrets named `HERMET_SESSION_KEY_<number>`), in ascending order
+    Numbers(Vec<u32>),
+}
+
+/// Reads which session keys a Worker has, from the names of its secrets (the values cannot be read back). `Err`
+/// when the names could not be read: the caller must then write nothing that depends on them.
+pub(crate) fn session_keys(api: &Api, script: &str) -> Result<SessionKeys, String> {
+    let reply = api.call("GET", &format!("{script}/secrets"), &[], Body::None)?;
+    if reply.codes().contains(&NO_SUCH_WORKER) {
+        return Ok(SessionKeys::NoWorker);
+    }
+    if !reply.ok() {
+        return Err(reply.describe());
+    }
+    let names = reply.result().and_then(secret_names).ok_or("the list of secrets is not in the expected form")?;
+    let mut numbers: Vec<u32> = names.iter().filter_map(|name| hermet_syntax::session_key_number(name)).collect();
+    numbers.sort_unstable();
+    Ok(SessionKeys::Numbers(numbers))
+}
+
+/// A new session key: 32 bytes from the operating system's random source, in the form the Worker reads.
+pub(crate) fn new_session_key() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("cannot make a session key: the operating system gave no random bytes ({e})"))?;
+    Ok(hermet_syntax::session_key_value(&bytes))
 }
 
 /// The code of the API error for an upload whose Durable Object classes Cloudflare refuses (seen on Cloudflare 2026-12-11).
@@ -1114,6 +1167,10 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
     if key == hermet_syntax::WORKER_VERSION_BINDING {
         return Err(format!("{key} is the name of Hermet's own binding (the Worker reads its version from it). Give the secret another name"));
     }
+    // The session keys are Hermet's own secrets: a value typed in would be a key somebody knows, or one too short
+    if key.starts_with(hermet_syntax::SESSION_KEY_PREFIX) {
+        return Err(format!("{key} is the name of one of Hermet's session keys. hermet deploy makes the first one, and hermet session-key add makes the next; give the secret another name"));
+    }
     let credentials = Credentials::from_env()?;
     // Same checks as deploy (no build tools needed)
     let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, false, NO_API)? else {
@@ -1146,6 +1203,86 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
         println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
     }
     Ok(ExitCode::from(1))
+}
+
+/// `hermet session-key add [--mode <name>]` and `hermet session-key remove <number> [--mode <name>]`: the way to
+/// change the key the cookies of sessions are signed with, without ending the sessions there are. `add` makes the
+/// key of the next number; the Worker signs new cookies with the highest number it has and still accepts the others.
+/// `remove` takes an older key away, and with it the sessions whose cookies it signed.
+pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
+    const USAGE: &str = "usage: hermet session-key add [--mode <name>]  or  hermet session-key remove <number> [--mode <name>]";
+    let (env, dir, rest) = common(args, "session-key")?;
+    let remove = match rest.as_slice() {
+        ["add"] => None,
+        ["remove", number] => Some(hermet_syntax::session_key_digits(number).ok_or_else(|| format!("session-key remove: {number} is not the number of a session key (1 to {})", hermet_syntax::SESSION_KEY_NUMBER_MAX))?),
+        _ => return Err(USAGE.to_string()),
+    };
+    let credentials = Credentials::from_env()?;
+    // Same checks as deploy (no build tools needed)
+    let Some(Checked { me, words, .. }) = guard(&dir, env.as_deref(), false, false, NO_API)? else {
+        return Ok(ExitCode::from(1));
+    };
+    let name = worker_name(&me)?;
+    let script = format!("/workers/scripts/{name}");
+    let Some(api) = connect(credentials, &me, &words) else {
+        return Ok(ExitCode::from(1));
+    };
+    let numbers = match session_keys(&api, &script) {
+        Ok(SessionKeys::Numbers(numbers)) => numbers,
+        Ok(SessionKeys::NoWorker) => {
+            println!("Failed: the Worker {name} does not exist yet. Nothing was written");
+            println!("  run hermet deploy{} first: it makes the Worker's first session key", words.flag);
+            return Ok(ExitCode::from(1));
+        }
+        Err(why) => {
+            println!("Failed: the names of the Worker's secrets could not be read ({why}). Nothing was written");
+            return Ok(ExitCode::from(1));
+        }
+    };
+    let list = |numbers: &[u32]| if numbers.is_empty() { "none".to_string() } else { numbers.iter().map(u32::to_string).collect::<Vec<_>>().join(", ") };
+    let newest = numbers.last().copied();
+    let Some(number) = remove else {
+        let next = newest.map_or(1, |n| n + 1);
+        if next > hermet_syntax::SESSION_KEY_NUMBER_MAX {
+            println!("Failed: the Worker {name} has the session key {}, the highest number there is. Nothing was written", hermet_syntax::SESSION_KEY_NUMBER_MAX);
+            return Ok(ExitCode::from(1));
+        }
+        let key_name = hermet_syntax::session_key_name(next);
+        let body = format!("{{\"name\":{},\"text\":{},\"type\":\"secret_text\"}}", json_string(&key_name), json_string(&new_session_key()?));
+        let reply = api.call("PUT", &format!("{script}/secrets"), &[], Body::Json(&body))?;
+        if !reply.ok() {
+            // Not `describe()`: the request carried the key (see `secret`)
+            println!("Failed: adding the session key {next} ({})", reply.describe_codes());
+            println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
+            println!("  the Worker's session keys before this command: {}", list(&numbers));
+            return Ok(ExitCode::from(1));
+        }
+        println!("Added the session key {next} to {name} ({}), as the secret {key_name}", words.target);
+        println!("  new sessions are signed with it from now on");
+        if !numbers.is_empty() {
+            println!("  the sessions signed with the earlier keys ({}) go on as they are. Once they may end, or have expired, take a key away with hermet session-key remove <number>{}", list(&numbers), words.flag);
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
+    if !numbers.contains(&number) {
+        println!("Failed: the Worker {name} has no session key {number} (its session keys: {}). Nothing was written", list(&numbers));
+        return Ok(ExitCode::from(1));
+    }
+    // The highest number is the key new sessions are signed with: without it the Worker would go back to an older
+    // key, or have none
+    if newest == Some(number) {
+        println!("Failed: {number} is the key the Worker {name} signs new sessions with. Nothing was written");
+        println!("  add the next key first (hermet session-key add{}), then remove this one", words.flag);
+        return Ok(ExitCode::from(1));
+    }
+    let key_name = hermet_syntax::session_key_name(number);
+    if let Err(why) = api.call("DELETE", &format!("{script}/secrets/{key_name}"), &[], Body::None).and_then(|reply| if reply.ok() { Ok(()) } else { Err(reply.describe()) }) {
+        println!("Failed: removing the session key {number} ({why})");
+        return Ok(ExitCode::from(1));
+    }
+    println!("Removed the session key {number} from {name} ({})", words.target);
+    println!("  the sessions signed with it are no longer accepted: those visitors sign in again. The Worker's session keys now: {}", list(&numbers.iter().copied().filter(|n| *n != number).collect::<Vec<_>>()));
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
@@ -1268,6 +1405,14 @@ mod tests {
         // The code without details: the message as a whole. Another code is not this refusal
         assert_eq!(refused(r#"[{"code":100402,"message":"reconciliation failed"}]"#).unwrap(), ["Cloudflare: reconciliation failed"]);
         assert_eq!(refused(r#"[{"code":10021,"message":"script will never generate a response"}]"#), None);
+    }
+
+    /// A session key is 32 random bytes in the form the Worker reads, and no two are the same
+    #[test]
+    fn session_keys_are_made_in_the_form_the_worker_reads() {
+        let (a, b) = (new_session_key().unwrap(), new_session_key().unwrap());
+        assert!(hermet_syntax::session_key_value_ok(&a) && hermet_syntax::session_key_value_ok(&b), "{} {}", a.len(), b.len());
+        assert_ne!(a, b);
     }
 
     #[test]

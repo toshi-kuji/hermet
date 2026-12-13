@@ -1783,6 +1783,9 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
     if worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).any(|n| n == WORKER_VERSION_BINDING) {
         return Err(ConfigError::Invalid(format!("the binding name {WORKER_VERSION_BINDING} is Hermet's own (the Worker reads its version from it). Use another name")));
     }
+    if let Some(name) = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).find(|n| n.starts_with(SESSION_KEY_PREFIX)) {
+        return Err(ConfigError::Invalid(format!("the binding name {name} is Hermet's own (a session key: a secret that `hermet deploy` makes, never a value in this file). Use another name")));
+    }
     if let Some(name) = worker.vars.iter().map(|(n, _)| n.as_str()).chain(worker.storage.iter().map(|(n, _)| *n)).chain(config.assets.binding.as_deref()).find(|n| WEBSOCKET_OBJECTS.iter().any(|(binding, _)| binding == n)) {
         return Err(ConfigError::Invalid(format!("the binding name {name} is Hermet's own (it reaches a class the site's WebSocket routes run on). Use another name")));
     }
@@ -2256,6 +2259,11 @@ impl Resolved {
 /// deploy starts from an empty cache for everything except the pages that chose to be kept across deploys. A site
 /// cannot give a binding of its own this name.
 pub const WORKER_VERSION_BINDING: &str = "HERMET_WORKER_VERSION";
+
+/// What the names of the Worker's session keys start with (`HERMET_SESSION_KEY_<number>`): secrets that
+/// `hermet deploy` and `hermet session-key add` make, and the cookies of sessions are signed with. No binding of
+/// `cloudflare.rs` may have such a name. The same text as `hermet_syntax::SESSION_KEY_PREFIX`.
+pub const SESSION_KEY_PREFIX: &str = "HERMET_SESSION_KEY_";
 
 /// Hermet's two Durable Object classes for the site's WebSocket routes, each with the binding Hermet reaches it
 /// through: the rooms (one object per room of a route), and the record of who is connected (one object per member).
@@ -2890,6 +2898,9 @@ mod tests {
             // The name of the binding Hermet adds is not the site's to use, whatever the kind
             (base().worker(okw().env("HERMET_WORKER_VERSION", bindings::text("x"))), "the binding name HERMET_WORKER_VERSION is Hermet's own (the Worker reads its version from it). Use another name"),
             (base().worker(okw().env(Kv::binding("HERMET_WORKER_VERSION"), bindings::kv().id("k"))), "the binding name HERMET_WORKER_VERSION is Hermet's own (the Worker reads its version from it). Use another name"),
+            // Nor are the names of the session keys (secrets that hermet deploy makes)
+            (base().worker(okw().env("HERMET_SESSION_KEY_1", bindings::text("x"))), "the binding name HERMET_SESSION_KEY_1 is Hermet's own (a session key: a secret that `hermet deploy` makes, never a value in this file). Use another name"),
+            (base().worker(okw().env(Kv::binding("HERMET_SESSION_KEY_OLD"), bindings::kv().id("k"))), "the binding name HERMET_SESSION_KEY_OLD is Hermet's own (a session key: a secret that `hermet deploy` makes, never a value in this file). Use another name"),
             (base().worker(okw().assets(Assets::new().html_handling("sometimes"))), "assets html_handling is \"sometimes\". It must be one of: auto-trailing-slash, force-trailing-slash, drop-trailing-slash, none"),
             (base().worker(okw().assets(Assets::new().not_found_handling("spa"))), "assets not_found_handling is \"spa\". It must be one of: single-page-application, 404-page, none"),
         ];

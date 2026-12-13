@@ -88,6 +88,19 @@ impl Reply {
             _ => format!("HTTP {}, error codes {}", self.status, codes.join(", ")),
         }
     }
+
+    /// Description of a failed Worker upload (for humans). An upload that carried a new session key shows the API's
+    /// message only when the answer is a refusal (HTTP 4xx): the Worker was not taken, so the key in it was set
+    /// nowhere and is thrown away, and the next deploy makes another. For any other answer the upload may have been
+    /// applied, so only the status and the numeric codes are shown, as for `hermet secret put`
+    /// ([`Reply::describe_codes`]).
+    pub(crate) fn describe_upload(&self, carried_key: bool) -> String {
+        if !carried_key || (400..500).contains(&self.status) {
+            self.describe()
+        } else {
+            format!("{}; the API's message is not shown, because this upload carried the Worker's new session key and the answer does not say that the upload was refused", self.describe_codes())
+        }
+    }
 }
 
 /// Value of an environment variable (trimmed; empty counts as unset).
@@ -358,6 +371,17 @@ mod tests {
         // An answer that is not the API's JSON: the status only, none of the body
         for raw in ["bad gateway: p4ss \"word\"", "bad gateway", ""] {
             assert_eq!(reply(502, raw).describe_codes(), "HTTP 502", "{raw}");
+        }
+        // A Worker upload: with no key in it, the API's message, whatever the status. With a new session key in it,
+        // the message only for a refusal (4xx: the key was set nowhere); for any other answer, the codes alone
+        let refused = reply(400, &api("the compatibility date is not accepted"));
+        assert_eq!(refused.describe_upload(false), refused.describe());
+        assert_eq!(refused.describe_upload(true), refused.describe());
+        for (status, raw) in [(500, api("could not take: the-key-that-was-sent")), (502, "bad gateway: the-key-that-was-sent".to_string()), (200, "{\"success\":false,\"errors\":[{\"code\":1,\"message\":\"the-key-that-was-sent\"}]}".to_string())] {
+            let unknown = reply(status, &raw);
+            assert_eq!(unknown.describe_upload(false), unknown.describe(), "{status}");
+            let said = unknown.describe_upload(true);
+            assert!(said.starts_with(&unknown.describe_codes()) && !said.contains("the-key-that-was-sent") && said.contains("is not shown"), "{said}");
         }
     }
 

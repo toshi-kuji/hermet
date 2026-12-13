@@ -4,6 +4,8 @@
 //! - `hermet check [--deploy] [--mode <name>] [--format json] [--full]`: checks a site without compiling the site
 //! - `hermet build [--mode <name>]`: builds one mode without a token and writes the build record
 //! - `hermet deploy [--mode <name>]`, `hermet secret put <KEY> [--mode <name>]`: publish directly via the Cloudflare REST API
+//! - `hermet session-key add [--mode <name>]`, `hermet session-key remove <number> [--mode <name>]`: change the key the
+//!   cookies of sessions are signed with, keeping the sessions there are (2026-12-13)
 //! - `hermet d1 migrate <BINDING> [--mode <name>] [--plan]`: applies numbered SQL files to an existing D1 database, in order,
 //!   and records each one in the same batch (2026-11-27)
 //!
@@ -115,9 +117,20 @@ const USAGE: &str = "Usage:
       configuration, the Worker's files and the public files, or no API is called.
       Durable Object classes are created, renamed and deleted by Cloudflare from what cloudflare.rs declares
       (Worker::exports); the deploy prints what was done as soon as the Worker is uploaded, also when a later step
-      fails. A deletion removes the class's objects and their data
+      fails. A deletion removes the class's objects and their data.
+      A Worker that has no session key gets its first one with the upload: 32 random bytes made here, set as the
+      secret HERMET_SESSION_KEY_1 and written nowhere else. The cookies of sessions are signed with it. A Worker
+      that has one keeps it: no deploy changes or replaces a session key
   hermet secret put <KEY> [--mode <name>] [--dir <site folder>]
-      Set one secret on the target Worker (the value is read from standard input; deploy first)
+      Set one secret on the target Worker (the value is read from standard input; deploy first). The names of
+      Hermet's session keys (HERMET_SESSION_KEY_<number>) are refused: those are made by deploy and session-key add
+  hermet session-key add [--mode <name>] [--dir <site folder>]
+  hermet session-key remove <number> [--mode <name>] [--dir <site folder>]
+      Change the key the cookies of sessions are signed with. add makes the key of the next number (a secret,
+      HERMET_SESSION_KEY_<number>) and sets it on the Worker, which signs new sessions with its highest-numbered
+      key from then on and still accepts the cookies signed with the others: nobody is signed out. remove takes
+      one of the other keys away; the sessions signed with it end (those visitors sign in again). The key new
+      sessions are signed with cannot be removed: add the next one first. Both take effect at once, without a deploy
   hermet d1 migrate <BINDING> [--mode <name>] [--from <folder>] [--plan | --check | --mark-applied [--plan]]
                     [--dir <site folder>]
       Apply the numbered SQL files of <folder> (default db/migrations/<BINDING>) that are not applied yet to the D1
@@ -134,7 +147,7 @@ const USAGE: &str = "Usage:
       It is also the way onto a database with Wrangler's history and none of Hermet's, where the other forms stop.
       --check and --mark-applied cannot be used together.
       The database must exist (Hermet does not create D1 databases)
-  deploy, secret put and d1 migrate need the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
+  deploy, secret put, session-key and d1 migrate need the CLOUDFLARE_API_TOKEN environment variable. The account is taken from
   Config::account_id in cloudflare.rs, then the CLOUDFLARE_ACCOUNT_ID environment variable, then the single
   account visible to the token (the same order as Wrangler)
 The site's configuration is cloudflare.rs at the site root, and only that file: every command stops before anything
@@ -211,6 +224,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         "check-public" => Ok(hermet_build::prerender::check_public(rest, "hermet check-public")),
         "deploy" => deploy::deploy(rest),
         "secret" => deploy::secret(rest),
+        "session-key" => deploy::session_key(rest),
         "d1" => d1::run(rest),
         "dev" => dev::run(rest),
         "--version" | "-V" => {

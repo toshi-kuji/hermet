@@ -603,8 +603,13 @@ impl WebSocketRegistryObject {
         }
     }
 
-    /// Writes the record without what no later call needs, and sets the alarm for its next piece of work: a notice
-    /// to try again, or the time from which the record holds nothing. An empty record leaves nothing stored.
+    /// Writes the record without what no later call needs, and sees that an alarm is set by the time of its next piece
+    /// of work: a notice to try again, or the time from which the record holds nothing. An empty record leaves nothing stored.
+    ///
+    /// The alarm is written only when none is set or the one set is later than that time (setting an alarm is billed
+    /// as a write, and most saves of a record that has one want a time that is the same or later: another connection
+    /// registered, a session that ends later). An alarm that is therefore earlier than the work does no harm: it
+    /// finds nothing due, saves, and that save sets the time of the work, since a running alarm is no longer set.
     async fn save(&self, record: &mut Record, now: u64) -> Result<()> {
         let marker_ms = crate::marker_ttl_secs() * 1000;
         record.prune(now, marker_ms);
@@ -615,7 +620,10 @@ impl WebSocketRegistryObject {
         }
         storage.put(RECORD_KEY, serde_json::to_string(record).map_err(failed)?).await?;
         let at = record.next_alarm_ms().unwrap_or_else(|| record.empty_at_ms(marker_ms)).max(now + 1);
-        storage.set_alarm(alarm_at(at)).await
+        if storage.get_alarm().await?.is_none_or(|set| set as u64 > at) {
+            storage.set_alarm(alarm_at(at)).await?;
+        }
+        Ok(())
     }
 
     /// One write of a time of revocation to the session store: the marker the Gate reads with every session.
