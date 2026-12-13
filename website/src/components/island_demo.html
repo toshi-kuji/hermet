@@ -60,10 +60,10 @@
 .slot-body { display: grid; align-content: center; gap: 2px; min-height: 28px; padding: var(--space-8) var(--space-16); border: 1px solid var(--window-edge); border-radius: var(--radius-control); }
 .slot-body a { color: var(--link-color); text-decoration: underline; text-underline-offset: var(--space-4); }
 .slot[data-state="loading"] .slot-body { border-style: dashed; color: var(--muted); }
-.slot[data-new] .slot-body { animation: island-arrive var(--motion-arrive) var(--ease-arrive); }
-@keyframes island-arrive { from { border-color: var(--island-live-ink); transform: translateY(-8px); } to { border-color: var(--window-edge); transform: none; } }
+.slot[data-new] .slot-body { animation: island-arrive var(--motion-ring) ease-out; }
+@keyframes island-arrive { 0%, 35% { border-color: var(--island-live-ink); box-shadow: 0 0 0 2px var(--island-live-ink); } 100% { box-shadow: 0 0 0 2px transparent; } }
 .timeline { display: grid; gap: var(--space-24); align-content: center; min-width: 0; padding: var(--space-24); border: 1px solid var(--divider); border-radius: var(--radius-control); }
-.axis { display: flex; justify-content: space-between; font: var(--text-caption-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.axis { display: flex; justify-content: space-between; font: 400 12px var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 @media (max-width: 900px) {
   .demo-grid { grid-template-columns: minmax(0, 1fr); }
 }
