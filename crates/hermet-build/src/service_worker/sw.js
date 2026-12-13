@@ -63,7 +63,6 @@ async function store() {
     if (!mark) continue;
     prior.push({ cache: old, headersMatch: mark.headers.get(HEADERS_HEADER) === HEADERS_VERSION });
   }
-  const headersUnchanged = prior.length > 0 && prior.every((p) => p.headersMatch);
   const cache = await caches.open(CACHE);
   const wanted = [
     ...[...PAGES].map(([path, version]) => ["page", path, version]),
@@ -79,7 +78,7 @@ async function store() {
     try {
       while (next < wanted.length && !stop.signal.aborted) {
         const [kind, path, expected] = wanted[next++];
-        await keep(cache, prior, headersUnchanged, kind, path, expected, stop.signal);
+        await keep(cache, prior, kind, path, expected, stop.signal);
       }
     } catch (error) {
       if (failure === null) failure = error;
@@ -106,7 +105,7 @@ function checkResponse(response, path) {
   if (/(^|[\s,])(private|no-store)($|[\s,=])/i.test(response.headers.get("cache-control") || "")) throw new Error(`${path}: not stored (private or no-store)`);
 }
 
-async function keep(cache, prior, headersUnchanged, kind, path, expected, signal) {
+async function keep(cache, prior, kind, path, expected, signal) {
   const url = href(path);
   for (const { cache: old, headersMatch } of prior) {
     if (signal.aborted) throw new Error(`${path}: not stored (another file failed)`);
@@ -127,25 +126,15 @@ async function keep(cache, prior, headersUnchanged, kind, path, expected, signal
       }
     }
   }
-  let response;
-  if (kind === "hashed" && headersUnchanged) {
-    response = await fetch(url, { signal });
-    checkResponse(response, path);
-    if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {
-      response = await fetch(url, { cache: "no-cache", signal });
-      checkResponse(response, path);
-      if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {
-        throw new Error(`${path}: not of version ${VERSION} (other contents)`);
-      }
-    }
-  } else {
-    response = await fetch(url, { cache: "no-cache", signal });
-    checkResponse(response, path);
-    if (kind === "page") {
-      if (response.headers.get(HEADER) !== expected) throw new Error(`${path}: not of version ${expected}`);
-    } else if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {
-      throw new Error(`${path}: not of version ${VERSION} (other contents)`);
-    }
+  // Downloaded in full, not taken from the browser's HTTP cache or revalidated there: a copy the browser kept can be of
+  // an earlier deploy with the same bytes and other headers (a hashed file removed and later restored), and a 304 only
+  // adds its headers to that copy (a header the server no longer sends stays, and a browser may keep some as they were)
+  const response = await fetch(url, { cache: "reload", signal });
+  checkResponse(response, path);
+  if (kind === "page") {
+    if (response.headers.get(HEADER) !== expected) throw new Error(`${path}: not of version ${expected}`);
+  } else if (hex(await crypto.subtle.digest("SHA-256", await response.clone().arrayBuffer())) !== expected) {
+    throw new Error(`${path}: not of version ${VERSION} (other contents)`);
   }
   if (signal.aborted) throw new Error(`${path}: not stored (another file failed)`);
   await cache.put(url, response);
