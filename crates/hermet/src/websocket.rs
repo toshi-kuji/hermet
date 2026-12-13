@@ -403,7 +403,8 @@ async fn test_fault_of(state: &State) -> String {
 /// Where no connection is due for a check, nothing is read and nothing waits.
 async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
     let now = runtime::now_ms();
-    // For Hermet's own tests: every connection is due at every send (`check-every-send`), and no marker can be
+    // For Hermet's own tests: every connection is due at every send (`check-every-send`; with the notices lost too,
+    // `lose-notices-and-check-every-send`), and no marker can be
     // read (`fail-checks`), or the revocation marker of one user cannot (`fail-checks-of:<user ID>`). The same two
     // failures at the room's real interval, where the wait after a failed read applies: `fail-reads`,
     // `fail-reads-of:<user ID>`. `stall-reads`: KV never answers, also at the real interval
@@ -411,7 +412,7 @@ async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
     let (every, unread, unread_of, stalled) = {
         let fault = if sockets.is_empty() { String::new() } else { test_fault_of(&room.state).await };
         (
-            fault == "check-every-send" || fault.starts_with("fail-checks"),
+            fault == "check-every-send" || fault == "lose-notices-and-check-every-send" || fault.starts_with("fail-checks"),
             fault == "fail-checks" || fault == "fail-reads",
             fault.strip_prefix("fail-checks-of:").or_else(|| fault.strip_prefix("fail-reads-of:")).map(crate::user_tag),
             fault == "stall-reads",
@@ -970,6 +971,10 @@ struct WebSocketEntry {
 /// mode whose Worker exports the two classes ([`WEBSOCKET_CLASSES`]). Any other manifest has none, and the code of a
 /// handshake is not in its Worker.
 pub(crate) struct WebSocketHooks {
+    /// Whether a room of this Worker can hold a connection: the Worker has the rooms' class. `false` where it has
+    /// the record alone ([`REVOCATION_RECORD`]): the end of a session then has no connection to close and no marker
+    /// to leave for a room
+    pub(crate) rooms: bool,
     /// The Gate's entry: the answer to a request at a route's URL, or `None` for a path that is no route's.
     pub(crate) answer: for<'a> fn(&'a App, &'a Request, &'a Env, &'a worker::Url, &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>>,
     /// Stops the manifest (a panic, as the other checks of its routes) when a route of it (`own`) has the shape of
@@ -983,13 +988,14 @@ pub(crate) struct WebSocketHooks {
     /// Goes on with the closing of an ended session's connections, from that value. `None`: not such a value.
     pub(crate) session_retry: for<'a> fn(&'a Env, &'a str) -> Pin<Box<dyn Future<Output = Option<Closing>> + 'a>>,
     /// A revocation of a user's sessions (the user ID, the operation ID if the caller has one, the time): answers
-    /// the user's latest time of revocation and the state of the closing.
+    /// the user's latest time of revocation, the state of the closing, and what became of the record's write of
+    /// the time to the session store.
     #[allow(clippy::type_complexity)]
-    pub(crate) user_revoked: for<'a> fn(&'a Env, &'a str, Option<&'a str>, u64) -> Pin<Box<dyn Future<Output = Told<(u64, Closing), OperationRefused>> + 'a>>,
+    pub(crate) user_revoked: for<'a> fn(&'a Env, &'a str, Option<&'a str>, u64) -> Pin<Box<dyn Future<Output = Told<members::RevokedAt, OperationRefused>> + 'a>>,
 }
 
 static HOOKS: WebSocketHooks =
-    WebSocketHooks { answer, refuse_same_shape, session_ended: members::session_ended, session_retry: members::session_retry, user_revoked: members::user_revoked };
+    WebSocketHooks { rooms: true, answer, refuse_same_shape, session_ended: members::session_ended, session_retry: members::session_retry, user_revoked: members::user_revoked };
 
 /// What the build gives a manifest whose mode has Hermet's two classes in its Worker (`Generated::websocket_classes`).
 /// With it the end of a session is told to the record of the user's connections whether or not the manifest
@@ -1001,6 +1007,22 @@ pub struct WebSocketClasses(pub(crate) &'static WebSocketHooks);
 /// The one value of [`WebSocketClasses`]: the build's generated code names it.
 #[doc(hidden)]
 pub static WEBSOCKET_CLASSES: WebSocketClasses = WebSocketClasses(&HOOKS);
+
+/// What a manifest carries in a mode whose Worker has the record and not the rooms (`Worker::revocation_record`
+/// without WebSocket routes): the revocation of a user goes through the record, and nothing else of the routes'
+/// code is in the Worker. No room of such a Worker holds a connection, so the end of a session has nothing to close.
+static RECORD_HOOKS: WebSocketHooks = WebSocketHooks {
+    rooms: false,
+    answer: |_, _, _, _, _| None,
+    refuse_same_shape: |_, _, _| {},
+    session_ended: members::nothing_to_close,
+    session_retry: members::nothing_to_close_again,
+    user_revoked: members::user_revoked,
+};
+
+/// What the build gives a manifest whose mode has the record alone (`Generated::websocket_classes`).
+#[doc(hidden)]
+pub static REVOCATION_RECORD: WebSocketClasses = WebSocketClasses(&RECORD_HOOKS);
 
 fn answer<'a>(app: &'a App, req: &'a Request, env: &'a Env, url: &'a worker::Url, path: &'a str) -> Option<Pin<Box<dyn Future<Output = Result<Response>> + 'a>>> {
     let (entry, params) = find(app, path)?;
@@ -1574,7 +1596,7 @@ impl WebSocketRoomObject {
             return Response::error("Bad Request", 400);
         }
         #[cfg(feature = "test-faults")]
-        if self.test_fault().await == "lose-notices" {
+        if matches!(self.test_fault().await.as_str(), "lose-notices" | "lose-notices-and-check-every-send") {
             let storage = self.state.storage();
             let mut lost: Vec<u64> = storage.get::<String>("hermet:test-lost").await.ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
             lost.push(runtime::now_ms());
@@ -1886,13 +1908,19 @@ impl WebSocketRoomObject {
 /// ```
 ///
 /// A room's object runs the callbacks the manifest registered for its route (`App::websocket`), so the line is given
-/// the same manifest as the Gate.
+/// the same manifest as the Gate. The record's object reads the name of the session store from it
+/// (`App::sessions`).
 ///
-/// The line is the same in every mode. What it writes is decided by the mode being built, in `cloudflare.rs`
-/// (`Worker::websockets`): with `WebSockets::Enabled` or `WebSockets::DisabledKeepData` the Worker exports the
-/// classes `HermetWebSocketRoom` and `HermetWebSocketRegistry`; with `WebSockets::DeleteData`, and in a mode that
-/// says nothing of WebSocket routes, the line writes nothing and the Worker carries none of their code. The site
-/// declares neither class in `Worker::exports` and writes no binding for them.
+/// The line is the same in every mode. What it writes is decided by the mode being built, in `cloudflare.rs`:
+///
+/// - `Worker::websockets` with `WebSockets::Enabled` or `WebSockets::DisabledKeepData`: the Worker exports the
+///   classes `HermetWebSocketRoom` and `HermetWebSocketRegistry`.
+/// - `Worker::revocation_record(RevocationRecord::Enabled)` in a mode that exports no class for WebSocket routes
+///   (a site without them writes this same line): the Worker exports `HermetWebSocketRegistry` alone, the record
+///   that keeps the order of a user's revocations.
+/// - Otherwise the line writes nothing, and the Worker carries none of their code.
+///
+/// The site declares neither class in `Worker::exports` and writes no binding for them.
 ///
 /// The site's package needs `worker` among its dependencies, as it does for the Gate and the Renderer.
 #[macro_export]
@@ -1931,12 +1959,23 @@ macro_rules! websocket_classes {
                 }
             }
 
+        }
+
+        // The record: with the rooms, and alone in a mode that has `Worker::revocation_record` and no WebSocket
+        // routes (the build script sets `hermet_revocation_record` for such a mode)
+        #[cfg(any(hermet_websocket_classes, hermet_revocation_record))]
+        mod hermet_revocation_record {
+            #[allow(unused_imports)]
+            use super::*;
+            use ::worker::wasm_bindgen;
+
             #[::worker::durable_object]
             pub struct HermetWebSocketRegistry($crate::WebSocketRegistryObject);
 
             impl ::worker::DurableObject for HermetWebSocketRegistry {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
-                    Self($crate::WebSocketRegistryObject::new(state, env))
+                    // The record is given the manifest for the name of the session store, which it writes
+                    Self($crate::WebSocketRegistryObject::new(state, env, || $app))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await

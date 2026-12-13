@@ -4,8 +4,19 @@
 //!
 //! One object is the record of one user, named `v1:<user tag>`. Every call is one request with a JSON body, and the
 //! record is read, changed and written without a wait in between, so each call is in an order with every other.
+//!
+//! The record also writes the user's time of revocation to the session store (the KV key `revoked:<tag>`), and it
+//! alone does where a Worker has it: KV has no write that depends on the value stored, so two Gates that each
+//! write a time can leave the older one. The record keeps the latest time, which does not go back, and writes it
+//! one write at a time ([`WebSocketRegistryObject::store`]).
 
-use std::{future::Future, pin::Pin, task::Poll, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    pin::Pin,
+    task::{Poll, Waker},
+    time::Duration,
+};
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use worker::{console_error, console_warn, Env, Error, Method, Request, RequestInit, Response, Result, State};
@@ -14,7 +25,7 @@ pub use hermet_syntax::WEBSOCKET_REGISTRY_BINDING;
 
 pub use crate::registry::{Closing, OperationRefused};
 use crate::{
-    registry::{uuid_v7, uuid_v7_time_ms, EndRefused, Notice, Record, Refused, Registered, RoomRef},
+    registry::{uuid_v7, uuid_v7_time_ms, EndRefused, Notice, Record, Refused, Registered, RoomRef, STORE_AFTER_GATE_MS, STORE_RETRY_FIRST_MS},
     runtime,
     websocket::{namespace, ROOM_ORIGIN},
     WEBSOCKET_ROOM_BINDING,
@@ -71,7 +82,15 @@ enum Ask {
     Register { session: String, created_ms: u64, expires_ms: u64, route: String },
     Use { number: u64, room: RoomRef },
     End(SessionEnd),
-    Revoke { operation: String, at_ms: u64 },
+    /// `store`: the record is to write the user's latest time of revocation to the session store within the call,
+    /// and to say in its answer what became of the write ([`RevokedAt::store`]). A Gate from before the record
+    /// wrote the store does not say it and writes the store itself, after the answer
+    Revoke {
+        operation: String,
+        at_ms: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        store: bool,
+    },
     Disconnect { operation: String, room: RoomRef },
     /// For Hermet's own tests: makes the record fail its next calls that tell of a closing. `fail:<n>`: the next n
     /// are answered 500 with nothing done; `lose-answer:<n>`: the next n are carried out and then answered 500
@@ -145,9 +164,25 @@ impl TryFrom<SessionEndForm> for SessionEnd {
 
 /// What a revocation answers: the user's latest time of revocation, and the state of the closing.
 #[derive(Serialize, Deserialize)]
-struct RevokedAt {
-    latest_ms: u64,
-    closing: Closing,
+pub(crate) struct RevokedAt {
+    pub(crate) latest_ms: u64,
+    pub(crate) closing: Closing,
+    /// What became of the record's write of the time to the session store, for a Gate that asked for it
+    /// (`Ask::Revoke::store`). `None`: the record did not write within the call. That is the answer to a Gate that
+    /// did not ask, and the answer of a record from before it wrote the store: the Gate writes the store itself
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) store: Option<Stored>,
+}
+
+/// What became of a write of the user's time of revocation to the session store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Stored {
+    /// The session store holds a time at or after the revocation's
+    Stored,
+    /// KV refused the write for its rate (one write a second to a key). The record writes again by itself
+    Limited,
+    /// The write failed. The record writes again by itself
+    Failed,
 }
 
 /// A notice as a room receives it: whose connections, and which of them.
@@ -308,6 +343,11 @@ fn retry_parts(value: &str) -> Option<(&str, &str, u64, bool)> {
 }
 
 async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: bool) -> std::result::Result<Closing, EndRefused> {
+    // A Worker that has the record and not the rooms (`Worker::revocation_record` without WebSocket routes): no
+    // room of it holds a connection, and the record keeps nothing of a session
+    if namespace(env, WEBSOCKET_REGISTRY_BINDING).is_some() && namespace(env, WEBSOCKET_ROOM_BINDING).is_none() {
+        return Ok(Closing::Complete);
+    }
     Ok(match tell_closing::<Closing, EndRefused>(env, tag, &Ask::End(SessionEnd { session, expires_ms, unseen }), "the end of a session").await {
         Told::Done(closing) => closing,
         Told::Refused(refused) => return Err(refused),
@@ -343,9 +383,22 @@ pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Opti
     })
 }
 
+/// The end of a session where the Worker has the record and no room (`websocket::REVOCATION_RECORD`): there is no
+/// connection to close, and the record is not told.
+pub(crate) fn nothing_to_close<'a>(_env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
+    Box::pin(async move { (Ok(Closing::Complete), retry_value(tag, &crate::session_ref(id), expires_ms, unseen)) })
+}
+
+/// [`session_retry`] where the Worker has the record and no room. `None`: not such a value.
+pub(crate) fn nothing_to_close_again<'a>(_env: &'a Env, value: &'a str) -> Hooked<'a, Option<Closing>> {
+    Box::pin(async move { retry_parts(value).map(|_| Closing::Complete) })
+}
+
 /// A revocation of a user's sessions, told to the user's record under an operation ID (one is made when the caller
 /// has none): the user's latest time of revocation and the state of the closing.
-pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option<&'a str>, at_ms: u64) -> Hooked<'a, Told<(u64, Closing), OperationRefused>> {
+///
+/// The record writes the time to the session store within the call, and the answer says what became of that write.
+pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option<&'a str>, at_ms: u64) -> Hooked<'a, Told<RevokedAt, OperationRefused>> {
     Box::pin(async move {
         let operation = match operation {
             Some(operation) => operation.to_string(),
@@ -354,13 +407,19 @@ pub(crate) fn user_revoked<'a>(env: &'a Env, user_id: &'a str, operation: Option
                 Err(e) => return Told::Unreachable(e.to_string()),
             },
         };
-        match tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms }, "a revocation").await {
-            Told::Done(revoked) => Told::Done((revoked.latest_ms, revoked.closing)),
-            Told::Unbound => Told::Unbound,
-            Told::Refused(refused) => Told::Refused(refused),
-            Told::Unreachable(e) => Told::Unreachable(e),
-        }
+        tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: true }, "a revocation").await
     })
+}
+
+/// For Hermet's own tests: a revocation told to the record as a Gate of 0.11.0 tells it, which does not ask the
+/// record to write the session store (it writes the marker itself after the answer).
+#[cfg(feature = "test-faults")]
+pub(crate) async fn test_user_revoked_as_before(env: &Env, user_id: &str, at_ms: u64) -> Told<RevokedAt, OperationRefused> {
+    let operation = match OperationId::generate() {
+        Ok(operation) => operation.0,
+        Err(e) => return Told::Unreachable(e.to_string()),
+    };
+    tell_closing::<RevokedAt, OperationRefused>(env, &crate::user_tag(user_id), &Ask::Revoke { operation, at_ms, store: false }, "a revocation").await
 }
 
 /// The ID of one operation that closes connections (`disconnect_member`, `revoke_user_with_disconnect`): a UUIDv7.
@@ -440,24 +499,96 @@ async fn all<'a, T>(mut futures: Vec<Hooked<'a, T>>) -> Vec<T> {
     done.into_iter().flatten().collect()
 }
 
-/// What the class `HermetWebSocketRegistry` does: one object is the record of one user's connections.
+/// One at a time: who holds the turn goes on, and the others wait until it is given back. For the writes to the
+/// session store, which an object's own order does not cover: while an object waits for KV (I/O outside its
+/// storage), it takes other calls.
+#[derive(Default)]
+struct Turn {
+    taken: Cell<bool>,
+    waiting: RefCell<Vec<Waker>>,
+}
+
+/// The turn, held: given back when this is dropped (also when the call that held it is dropped before its end).
+struct TurnHeld<'a>(&'a Turn);
+
+impl Turn {
+    async fn take(&self) -> TurnHeld<'_> {
+        std::future::poll_fn(|cx| {
+            if self.taken.replace(true) {
+                self.waiting.borrow_mut().push(cx.waker().clone());
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+        TurnHeld(self)
+    }
+}
+
+impl Drop for TurnHeld<'_> {
+    fn drop(&mut self) {
+        self.0.taken.set(false);
+        for waiting in self.0.waiting.take() {
+            waiting.wake();
+        }
+    }
+}
+
+/// What the class `HermetWebSocketRegistry` does: one object is the record of one user's connections and of the
+/// user's revocations.
 #[doc(hidden)]
 pub struct WebSocketRegistryObject {
     state: State,
     env: Env,
+    /// The site's manifest: it names the session store (`Sessions::kv`)
+    app: fn() -> crate::App,
+    /// The turn of the one write to the session store that is under way
+    storing: Turn,
+    /// [`WebSocketRegistryObject::no_rooms`], read from the manifest once
+    no_rooms: std::cell::OnceCell<bool>,
     /// For Hermet's own tests: the kind of fault and how many more calls it holds for (`Ask::TestFault`)
     #[cfg(feature = "test-faults")]
-    fault: std::cell::RefCell<(String, u32)>,
+    fault: RefCell<(String, u32)>,
+    /// For Hermet's own tests: the same for the writes to the session store (`store-fail`, `store-limit`,
+    /// `store-slow-<ms>`)
+    #[cfg(feature = "test-faults")]
+    store_fault: RefCell<(String, u32)>,
+    /// For Hermet's own tests: the object answers as one of a version built without the rooms' class
+    /// (`without-rooms:1`, and `without-rooms:0` ends it), beside rooms that run: the two versions of a deploy
+    /// that adds WebSocket routes to a site that had the record alone
+    #[cfg(feature = "test-faults")]
+    as_without_rooms: std::cell::Cell<bool>,
 }
 
 impl WebSocketRegistryObject {
-    pub fn new(state: State, env: Env) -> Self {
+    pub fn new(state: State, env: Env, app: fn() -> crate::App) -> Self {
         WebSocketRegistryObject {
             state,
             env,
+            app,
+            no_rooms: Default::default(),
+            storing: Turn::default(),
             #[cfg(feature = "test-faults")]
             fault: Default::default(),
+            #[cfg(feature = "test-faults")]
+            store_fault: Default::default(),
+            #[cfg(feature = "test-faults")]
+            as_without_rooms: Default::default(),
         }
+    }
+
+    /// Whether this version of the Worker is built without the rooms' class: a mode that keeps the record alone
+    /// (`Worker::revocation_record`, also beside `WebSockets::DeleteData`). Cloudflare takes such a Worker only
+    /// when the rooms' class is not there, deleted with its objects or never created ([`Record::rooms_deleted`]).
+    /// It is what the build says, and not whether a binding is found: a binding that is merely missing confirms
+    /// nothing.
+    fn no_rooms(&self) -> bool {
+        #[cfg(feature = "test-faults")]
+        if self.as_without_rooms.get() {
+            return true;
+        }
+        *self.no_rooms.get_or_init(|| (self.app)().websocket_hooks.is_some_and(|hooks| !hooks.rooms))
     }
 
     /// The user tag this record is named with.
@@ -485,6 +616,78 @@ impl WebSocketRegistryObject {
         storage.put(RECORD_KEY, serde_json::to_string(record).map_err(failed)?).await?;
         let at = record.next_alarm_ms().unwrap_or_else(|| record.empty_at_ms(marker_ms)).max(now + 1);
         storage.set_alarm(alarm_at(at)).await
+    }
+
+    /// One write of a time of revocation to the session store: the marker the Gate reads with every session.
+    async fn put_marker(&self, tag: &str, at_ms: u64) -> std::result::Result<(), String> {
+        #[cfg(feature = "test-faults")]
+        {
+            let fault = {
+                let mut fault = self.store_fault.borrow_mut();
+                if fault.1 > 0 {
+                    fault.1 -= 1;
+                    fault.0.clone()
+                } else {
+                    String::new()
+                }
+            };
+            if let Some(ms) = fault.strip_prefix("store-slow-").and_then(|ms| ms.parse::<u64>().ok()) {
+                worker::Delay::from(Duration::from_millis(ms)).await;
+            }
+            match fault.as_str() {
+                "store-fail" => return Err("test fault: the session store is not written".into()),
+                "store-limit" => return Err("test fault: KV PUT failed: 429 Too Many Requests".into()),
+                _ => {}
+            }
+        }
+        let binding = (self.app)().sessions.as_ref().map(|sessions| sessions.kv).ok_or("the manifest declares no sessions (App::sessions), so there is no session store to write")?;
+        let kv = self.env.kv(binding).map_err(|e| e.to_string())?;
+        kv.put(&crate::revoked_key(tag), at_ms.to_string()).map_err(|e| e.to_string())?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(|e| e.to_string())
+    }
+
+    /// Writes the user's latest time of revocation to the session store, if it is still to be written, and answers
+    /// what became of it. `at_least`: a call's own time of revocation; the call has nothing to write when the store
+    /// holds a time at or after it. The record's alarm gives `None`.
+    ///
+    /// **One write at a time.** A write waits for the one before it to end, then reads the record again and writes
+    /// the latest time it finds there. So of two writes of this object, the later one begins after the earlier one
+    /// has ended and never carries an earlier time: the order in which KV receives them is the order of the times.
+    /// Without the turn that would not hold: the object takes other calls while it waits for KV, and two calls
+    /// would each have a write under way at the same time.
+    ///
+    /// A write that fails leaves the time in the record as still to be written, and the alarm writes again
+    /// ([`Record::not_stored`]). `Err`: the record itself could not be read or written.
+    async fn store(&self, tag: &str, at_least: Option<u64>) -> Result<Stored> {
+        let _turn = self.storing.take().await;
+        let record = self.load().await?;
+        if at_least.is_some_and(|at| record.has_stored(at)) {
+            return Ok(Stored::Stored);
+        }
+        let Some((at_ms, seen)) = record.storing() else {
+            return Ok(Stored::Stored);
+        };
+        let written = self.put_marker(tag, at_ms).await;
+        // Other calls came while KV was waited for: the record is read again before it is changed
+        let now = runtime::now_ms();
+        let mut record = self.load().await?;
+        let stored = match &written {
+            Ok(()) => {
+                record.stored(at_ms);
+                Stored::Stored
+            }
+            Err(e) => {
+                record.not_stored(seen, at_least.is_none(), now, runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0));
+                if crate::names_status_429(e) {
+                    console_warn!("record: the session store did not take the user's time of revocation for its rate (one write a second to a key): {e}. The record writes it again");
+                    Stored::Limited
+                } else {
+                    console_error!("record: the user's time of revocation could not be written to the session store ({e}). Until it is, the user's sessions from before it are accepted where the Gate reads the store. The record writes it again");
+                    Stored::Failed
+                }
+            }
+        };
+        self.save(&mut record, now).await?;
+        Ok(stored)
     }
 
     /// Carries one notice to its room. `true`: the room confirmed.
@@ -552,7 +755,12 @@ impl WebSocketRegistryObject {
         let lose_answer = {
             if let Ask::TestFault { fault } = &ask {
                 let (kind, times) = fault.split_once(':').unwrap_or((fault.as_str(), "0"));
-                *self.fault.borrow_mut() = (kind.to_string(), times.parse().unwrap_or(0));
+                if kind == "without-rooms" {
+                    self.as_without_rooms.set(times != "0");
+                    return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
+                }
+                let which = if kind.starts_with("store-") { &self.store_fault } else { &self.fault };
+                *which.borrow_mut() = (kind.to_string(), times.parse().unwrap_or(0));
                 return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
             }
             let mut fault = self.fault.borrow_mut();
@@ -577,8 +785,23 @@ impl WebSocketRegistryObject {
 
     /// Carries out one call and answers it.
     async fn answer(&self, tag: &str, ask: Ask) -> Result<Response> {
+        // A version built without the rooms' class sends neither of the two calls that open a connection (it has no
+        // WebSocket route). One that arrives is another version's, of a deploy that adds the routes or takes them
+        // out, and this version cannot keep a connection for it: it has no room to tell when the session ends,
+        // and it drops what the record holds of rooms. So it takes no registration, the handshake fails (503),
+        // and the member connects again once the user's record runs the version with the rooms. Nothing is read,
+        // dropped or written for such a call
+        if self.no_rooms() && matches!(ask, Ask::Register { .. } | Ask::Use { .. }) {
+            console_warn!("WebSocket record: a call that opens a connection came to a version built without the rooms' class; 503");
+            return Response::error("Service Unavailable", 503);
+        }
         let now = runtime::now_ms();
         let mut record = self.load().await?;
+        // A Worker that keeps the record without the rooms: what the record kept of rooms is dropped before the
+        // call is carried out, so that it finds no room to tell
+        if self.no_rooms() {
+            record.rooms_deleted();
+        }
         fn answer<T: Serialize, R: Serialize>(answer: Answer<T, R>) -> Result<Response> {
             Response::ok(serde_json::to_string(&answer).map_err(failed)?)
         }
@@ -614,13 +837,30 @@ impl WebSocketRegistryObject {
                 self.carry(tag, fixed.notices).await?;
                 answer(Answer::<Closing, EndRefused>::Done(self.load().await?.session_closing(&session).state))
             }
-            Ask::Revoke { operation, at_ms } => match record.revoke(now, &operation, at_ms) {
+            Ask::Revoke { operation, at_ms, store } => match record.revoke(now, &operation, at_ms) {
                 Err(refused) => answer(Answer::<RevokedAt, _>::Refused(refused)),
                 Ok(revoked) => {
+                    // The time is to be in the session store. For a Gate that asks, the record writes it now, and
+                    // the alarm is set for the case that this call does not get to the end of the write. A Gate of
+                    // before writes the store itself after this answer, outside the record's order: the record
+                    // writes the latest time once more later, which puts it back if that write came after a later
+                    // one. That write is kept apart from the record's own: one the store takes meanwhile does not
+                    // end it
+                    let to_write = if store {
+                        record.to_store(revoked.at_ms, now + STORE_RETRY_FIRST_MS)
+                    } else {
+                        record.repair_from(now + STORE_AFTER_GATE_MS);
+                        false
+                    };
                     self.save(&mut record, now).await?;
+                    let stored = match (store, to_write) {
+                        (false, _) => None,
+                        (true, false) => Some(Stored::Stored),
+                        (true, true) => Some(self.store(tag, Some(revoked.at_ms)).await?),
+                    };
                     self.carry(tag, revoked.fixed.notices).await?;
                     let closing = self.load().await?.operation_closing(&operation);
-                    answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing }))
+                    answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing, store: stored }))
                 }
             },
             Ask::Disconnect { operation, room } => match record.disconnect(now, &operation, &room) {
@@ -636,16 +876,27 @@ impl WebSocketRegistryObject {
         }
     }
 
-    /// The record's alarm: tries the notices of an ended session again that their rooms have not confirmed, and
-    /// drops what the record no longer needs. It closes nothing itself.
+    /// The record's alarm: writes the user's time of revocation to the session store when a write of it is still
+    /// to be done, tries the notices of an ended session again that their rooms have not confirmed, and drops what
+    /// the record no longer needs. It closes nothing itself.
     pub async fn alarm(&self) -> Result<Response> {
         let Some(tag) = self.tag() else {
             return Response::empty();
         };
         let now = runtime::now_ms();
         let mut record = self.load().await?;
+        if self.no_rooms() {
+            record.rooms_deleted();
+        }
         let due = record.due(now);
+        // The write after an older Gate's own, when its time has come: it writes the latest time whatever the
+        // record wrote before
+        record.begin_repair(now);
+        let store = record.store_due(now);
         self.save(&mut record, now).await?;
+        if store {
+            self.store(&tag, None).await?;
+        }
         self.carry(&tag, due).await?;
         Response::empty()
     }
@@ -698,7 +949,9 @@ mod tests {
         const UNSEEN: &str = r#"{"End":{"session":"s","expires_ms":2,"unseen":true}}"#;
         holds(&end(false), SHOWN);
         holds(&end(true), UNSEEN);
-        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4 }, r#"{"Revoke":{"operation":"o","at_ms":4}}"#);
+        // A revocation: as a Gate of before the record wrote the session store says it, and with the request to write
+        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: false }, r#"{"Revoke":{"operation":"o","at_ms":4}}"#);
+        holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: true }, r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#);
         holds(&Ask::Disconnect { operation: "o".into(), room: room() }, r#"{"Disconnect":{"operation":"o","room":{"route":"chat","room":"lobby"}}}"#);
 
         // The record's answers
@@ -721,7 +974,12 @@ mod tests {
             holds(&Answer::<Closing, OperationRefused>::Done(closing), text);
         }
         holds(&Answer::<Closing, EndRefused>::Refused(EndRefused::Full), r#"{"Refused":"Full"}"#);
-        holds(&Answer::<RevokedAt, OperationRefused>::Done(RevokedAt { latest_ms: 4, closing: Closing::Pending }), r#"{"Done":{"latest_ms":4,"closing":"Pending"}}"#);
+        // The answer to a revocation: without the write (to a Gate that did not ask, and from a record of before),
+        // and with what became of it
+        holds(&Answer::<RevokedAt, OperationRefused>::Done(RevokedAt { latest_ms: 4, closing: Closing::Pending, store: None }), r#"{"Done":{"latest_ms":4,"closing":"Pending"}}"#);
+        for (stored, text) in [(Stored::Stored, "Stored"), (Stored::Limited, "Limited"), (Stored::Failed, "Failed")] {
+            holds(&Answer::<RevokedAt, OperationRefused>::Done(RevokedAt { latest_ms: 4, closing: Closing::Complete, store: Some(stored) }), &format!(r#"{{"Done":{{"latest_ms":4,"closing":"Complete","store":"{text}"}}}}"#));
+        }
         for (refused, text) in [
             (OperationRefused::NotAnId, r#"{"Refused":"NotAnId"}"#),
             (OperationRefused::Ahead, r#"{"Refused":"Ahead"}"#),
@@ -751,6 +1009,25 @@ mod tests {
         assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":false,"only_known":false}}"#).is_err());
         // A field this version does not know is passed over: what a later version adds does not stop this one
         assert!(matches!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"only_known":false,"later":1}}"#), Ok(Ask::End(SessionEnd { unseen: false, .. }))));
+
+        // The two versions of a revocation beside each other. A record of before reads the message with the request
+        // to write and passes the request over: its answer has no `store`, and the Gate writes the store itself.
+        // A Gate of before reads the answer with `store` and passes that over: it writes the store as well
+        #[derive(Deserialize)]
+        enum AskOfBefore {
+            Revoke { operation: String, at_ms: u64 },
+        }
+        let AskOfBefore::Revoke { operation, at_ms } = serde_json::from_str::<AskOfBefore>(r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#).unwrap();
+        assert_eq!((operation.as_str(), at_ms), ("o", 4));
+        #[derive(Deserialize)]
+        struct RevokedAtBefore {
+            latest_ms: u64,
+            closing: Closing,
+        }
+        let Answer::<RevokedAtBefore, OperationRefused>::Done(before) = serde_json::from_str(r#"{"Done":{"latest_ms":4,"closing":"Complete","store":"Limited"}}"#).unwrap() else {
+            panic!("not read as done");
+        };
+        assert_eq!((before.latest_ms, before.closing), (4, Closing::Complete));
 
         // The record of before 2026-12-12, by the type `main` had for this message. It reads the end of a session
         // the store showed, and carries it out (`only_known: false`: the end is recorded whether or not the record

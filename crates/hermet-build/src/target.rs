@@ -12,7 +12,7 @@ use std::path::Path;
 
 /// The state a mode writes for the site's WebSocket routes, and whether a class is one of Hermet's two for them: from
 /// `hermet-config`, passed on for the readers of a resolved environment (the CLI)
-pub use hermet_config::{is_websocket_class, WebSockets};
+pub use hermet_config::{is_websocket_class, RevocationRecord, WebSockets, WEBSOCKET_OBJECTS};
 
 use crate::{
     diag::{json_string, Diagnostic},
@@ -228,6 +228,27 @@ impl Resolved {
     /// `account_id`. As in Wrangler, it takes precedence over the CLOUDFLARE_ACCOUNT_ID environment variable.
     pub fn account_id(&self) -> Option<&str> {
         self.table.get("account_id").and_then(|v| v.as_str())
+    }
+
+    /// What the mode's Worker does with Hermet's two classes ([`WEBSOCKET_OBJECTS`], in that order: the rooms, the
+    /// record), read from their entries in `table`: `Some(true)` exported, `Some(false)` deleted, `None` no entry.
+    pub fn hermet_classes(&self) -> [Option<bool>; 2] {
+        let classes = self.durable_object_classes();
+        WEBSOCKET_OBJECTS.map(|(_, name)| classes.iter().find(|class| class.name == name).map(|class| matches!(class.state, ObjectClassState::Live { .. })))
+    }
+
+    /// `Worker::revocation_record(…)`, as far as the mode's settings show it: the state of the record's class in
+    /// `table` where the rooms' class does not share it. `Enabled`: the record's class is exported and the rooms'
+    /// is not. `DeleteData`: the record's class is deleted and the rooms' is not.
+    ///
+    /// `None` also where the line is written and changes nothing: beside WebSocket routes that keep their classes
+    /// (they have the record), and `DeleteData` beside `WebSockets::DeleteData` (the record goes with the rooms).
+    pub fn revocation_record(&self) -> Option<RevocationRecord> {
+        match self.hermet_classes() {
+            [rooms, Some(true)] if rooms != Some(true) => Some(RevocationRecord::Enabled),
+            [rooms, Some(false)] if rooms != Some(false) => Some(RevocationRecord::DeleteData),
+            _ => None,
+        }
     }
 
     /// How the deploy target is referred to in output and hints: `mode X`.
@@ -737,14 +758,24 @@ pub fn durable_object_export_problems(me: &Resolved, main_module: &str) -> Vec<S
     let mut problems = Vec::new();
     for class in classes {
         let name = &class.name;
-        // Hermet's two classes for WebSocket routes: the build writes them for the mode, where the site's code asks for them
+        // Hermet's two classes: the build writes them for the mode, where the site's code asks for them. The record's
+        // is there for the WebSocket routes, or by itself (Worker::revocation_record)
         if is_websocket_class(name) {
+            // Which of the mode's two settings the class is there (or gone) by: the record's own setting for the
+            // record's class where the routes do not account for it, the routes' state otherwise
+            let by_record = *name == WEBSOCKET_OBJECTS[1].1 && me.revocation_record().is_some();
             match (&class.state, exported.contains(name)) {
-                (ObjectClassState::Live { .. }, false) => problems.push(format!(
+                (ObjectClassState::Live { .. }, false) if !by_record => problems.push(format!(
                     "the mode says a state for the site's WebSocket routes (Worker::websockets), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer"
                 )),
-                (ObjectClassState::Deleted, true) => problems.push(format!(
+                (ObjectClassState::Live { .. }, false) => problems.push(format!(
+                    "the mode has the record of each user's revocations (Worker::revocation_record), and the built Worker does not export Hermet's class {name}. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer (the line of a site with WebSocket routes: in this mode it writes the record's class alone)"
+                )),
+                (ObjectClassState::Deleted, true) if !by_record => problems.push(format!(
                     "the mode deletes the data of the site's WebSocket routes (WebSockets::DeleteData), and the built Worker still exports the class {name}. The site's code has a type of this name, which is Hermet's: take it out"
+                )),
+                (ObjectClassState::Deleted, true) => problems.push(format!(
+                    "the mode deletes the record of each user's revocations (RevocationRecord::DeleteData), and the built Worker still exports the class {name}. The site's code has a type of this name, which is Hermet's: take it out"
                 )),
                 _ => {}
             }
@@ -1142,6 +1173,32 @@ id = "kv-alice"
         let with_classes = format!("{built}export const HermetWebSocketRegistry = new Proxy(exports.HermetWebSocketRegistry, classProxyHooks);\nexport const HermetWebSocketRoom = new Proxy(exports.HermetWebSocketRoom, classProxyHooks);\n");
         assert_eq!(durable_object_export_problems(&mode(&hermets("storage = \"sqlite\"")), &with_classes), [] as [String; 0]);
         assert_eq!(durable_object_export_problems(&mode(&hermets("state = \"deleted\"")), built), [] as [String; 0]);
+        // The record alone (Worker::revocation_record): the same line writes it, and the message says which setting
+        let record = |state: &str| format!("[exports.HermetWebSocketRegistry]\ntype = \"durable-object\"\n{state}\n");
+        assert_eq!(
+            durable_object_export_problems(&mode(&record("storage = \"sqlite\"")), built),
+            ["the mode has the record of each user's revocations (Worker::revocation_record), and the built Worker does not export Hermet's class HermetWebSocketRegistry. Write hermet::websocket_classes!(manifest::app()); in the site's lib.rs, beside the Gate and the Renderer (the line of a site with WebSocket routes: in this mode it writes the record's class alone)"]
+        );
+        assert_eq!(durable_object_export_problems(&mode(&record("storage = \"sqlite\"")), &with_classes), [] as [String; 0]);
+        assert_eq!(
+            durable_object_export_problems(&mode(&record("state = \"deleted\"")), &with_classes),
+            ["the mode deletes the record of each user's revocations (RevocationRecord::DeleteData), and the built Worker still exports the class HermetWebSocketRegistry. The site's code has a type of this name, which is Hermet's: take it out"]
+        );
+        // The rooms deleted and the record kept (WebSockets::DeleteData with RevocationRecord::Enabled): each class is
+        // spoken of by the setting it follows
+        let kept = "[exports.HermetWebSocketRoom]\ntype = \"durable-object\"\nstate = \"deleted\"\n[exports.HermetWebSocketRegistry]\ntype = \"durable-object\"\nstorage = \"sqlite\"\n";
+        assert_eq!((mode(kept).hermet_classes(), mode(kept).revocation_record()), ([Some(false), Some(true)], Some(RevocationRecord::Enabled)));
+        assert_eq!(
+            durable_object_export_problems(&mode(kept), &with_classes),
+            ["the mode deletes the data of the site's WebSocket routes (WebSockets::DeleteData), and the built Worker still exports the class HermetWebSocketRoom. The site's code has a type of this name, which is Hermet's: take it out"]
+        );
+        // What the settings show of Worker::revocation_record: the record's class where the rooms' does not share
+        // its state
+        assert_eq!((mode(&record("storage = \"sqlite\"")).hermet_classes(), mode(&record("storage = \"sqlite\"")).revocation_record()), ([None, Some(true)], Some(RevocationRecord::Enabled)));
+        assert_eq!((mode(&record("state = \"deleted\"")).hermet_classes(), mode(&record("state = \"deleted\"")).revocation_record()), ([None, Some(false)], Some(RevocationRecord::DeleteData)));
+        assert_eq!((mode(&hermets("storage = \"sqlite\"")).hermet_classes(), mode(&hermets("storage = \"sqlite\"")).revocation_record()), ([Some(true), Some(true)], None));
+        assert_eq!((mode(&hermets("state = \"deleted\"")).hermet_classes(), mode(&hermets("state = \"deleted\"")).revocation_record()), ([Some(false), Some(false)], None));
+        assert_eq!((resolved(BASE).hermet_classes(), resolved(BASE).revocation_record()), ([None, None], None));
         let problems = durable_object_export_problems(&mode(&hermets("state = \"deleted\"")), &with_classes);
         assert!(problems.len() == 2 && problems[1].starts_with("the mode deletes the data of the site's WebSocket routes (WebSockets::DeleteData), and the built Worker still exports the class HermetWebSocketRoom."), "{problems:?}");
         // Gone from the code as declared: nothing to say. A class in the code that is not declared is not compared,

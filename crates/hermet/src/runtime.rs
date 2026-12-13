@@ -549,6 +549,21 @@ impl SessionCtl {
         crate::members::test_fault(&self.env, &user.id, fault).await.map_err(Reject::Internal)
     }
 
+    /// For Hermet's own tests: `revoke_user` as the Gate of 0.11.0 carries it out, for the time two versions run
+    /// side by side. It tells the record without asking it to write the session store, and writes the marker
+    /// itself with the time the record answered, `wait_ms` after the answer (a write that reaches KV late).
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_revoke_user_as_gate_of_before(&self, user: &crate::User, wait_ms: u64) -> std::result::Result<(), Reject> {
+        match crate::members::test_user_revoked_as_before(&self.env, &user.id, now_ms()).await {
+            crate::members::Told::Done(revoked) => {
+                worker::Delay::from(std::time::Duration::from_millis(wait_ms)).await;
+                self.mark_revoked(user, revoked.latest_ms, None).await
+            }
+            _ => Err(Reject::Internal(Error::RustError("test: the record did not take the revocation".into()))),
+        }
+    }
+
     /// For Hermet's own tests: makes one write of a logout or a login fail, for the rest of this request, as a KV
     /// write that fails does. `ended-ref`: the marker a room reads (`ended_ref_key`); `ended`: the logout marker;
     /// `delete`: the deletion of the stored session; `save`: the write of a session (`start`, `set`).
@@ -694,7 +709,8 @@ impl SessionCtl {
     /// user (`UNSEEN_ENDS_MAX`), since anyone can send a cookie of the right form. `Err` (429) when the record has
     /// that many: the end was not recorded, and the caller must not answer that the session has ended.
     async fn closing_of(&self, cookie: &CookieId) -> std::result::Result<Told, Reject> {
-        let Some(hooks) = self.websockets else {
+        // A Worker without the rooms' class holds no connection (one that has the record alone as well)
+        let Some(hooks) = self.websockets.filter(|hooks| hooks.rooms) else {
             return Ok((crate::Closing::Complete, None));
         };
         // The last moment at which the session could be used; for one KV did not show, the latest a session can last
@@ -732,7 +748,7 @@ impl SessionCtl {
     /// the Gate refuses whose connections no room would ever learn of, with no cookie left to send the logout again.
     async fn retire(&self, id: &str, for_rooms: bool) -> std::result::Result<(), Reject> {
         let kv = self.kv()?;
-        if for_rooms && self.websockets.is_some() {
+        if for_rooms && self.websockets.is_some_and(|hooks| hooks.rooms) {
             self.mark_for_rooms(id).await?;
         }
         #[cfg(feature = "test-faults")]
@@ -912,7 +928,7 @@ impl SessionCtl {
     /// is nothing left to do. `Unrecorded`: the record did not answer this time either (three tries), so call
     /// again later. `Reject::BadRequest` for text that is not such a value.
     pub async fn retry_session_disconnect(&self, value: &crate::SessionDisconnect) -> std::result::Result<crate::Closing, Reject> {
-        let Some(hooks) = self.websockets else {
+        let Some(hooks) = self.websockets.filter(|hooks| hooks.rooms) else {
             return Ok(crate::Closing::Complete);
         };
         (hooks.session_retry)(&self.env, value.as_str()).await.ok_or(Reject::BadRequest)
@@ -964,33 +980,73 @@ impl SessionCtl {
     /// is created with a time after the marker, so it is not revoked (for signing back in after changing a password or plan).
     /// Clocks at other locations can differ by a few milliseconds, so a session created elsewhere at almost the same time can go either way.
     ///
+    /// **Where the Worker has the record** (a mode with `Worker::websockets`, or with `Worker::revocation_record`),
+    /// the revocation goes through the user's record, a Durable Object, and the record alone writes the marker:
+    /// it keeps the user's latest time of revocation, which does not go back, and writes it one write at a time.
+    /// So when two revocations of a user overlap, the marker ends at the later time, whichever call's write
+    /// arrives last. `Ok` says that the session store holds a time at or after this call's. An error says that it
+    /// is not known to: KV refused the write for its rate (429), the write failed, or the record did not answer
+    /// (three tries). Call again. The record may have the revocation all the same, and then writes the marker again
+    /// by itself (its alarm, from 2 seconds on), so a call that answered an error can still take effect.
+    ///
+    /// Where the Worker has no record, this call writes the marker itself, and KV keeps the write that arrives
+    /// last: of two revocations that overlap, the earlier time can be the one that stays.
+    ///
     /// On a site with a WebSocket route, the connections of the sessions this ends are closed as well, through the
-    /// record of the user's connections. This call answers nothing about that closing;
-    /// [`SessionCtl::revoke_user_with_disconnect`] does.
+    /// same record. This call answers nothing about that closing; [`SessionCtl::revoke_user_with_disconnect`] does.
     pub async fn revoke_user(&self, user: &crate::User) -> std::result::Result<(), Reject> {
-        let mut at = now_ms();
+        let at = now_ms();
         if let Some(hooks) = self.websockets {
-            // The record first: it answers the user's latest time of revocation, which does not go back. A record
-            // that cannot be told does not stop the revocation of the sessions
             match (hooks.user_revoked)(&self.env, &user.id, None, at).await {
-                crate::members::Told::Done((latest_ms, _)) => at = latest_ms,
-                crate::members::Told::Unbound => console_warn!("session: revoke_user: this Worker has no binding to the record of the user's WebSocket connections; the sessions are revoked, and open connections stay until their rooms check the session store themselves, or their expiry"),
-                crate::members::Told::Refused(refused) => console_warn!("session: revoke_user: the record of the user's WebSocket connections refused the operation ({refused}); the sessions are revoked, and open connections stay until their rooms check the session store themselves, or their expiry"),
-                crate::members::Told::Unreachable(e) => console_error!(
-                    "session: revoke_user: the record of the user's WebSocket connections did not answer in {} tries ({e}). The sessions are revoked. Whether the record has the revocation is not known, and it is not guaranteed that anything tries again: open connections are closed by their rooms' own check of the session store, before a room next sends to one (revoke_user_with_disconnect answers this as an error, to call again under the same operation ID)",
-                    crate::members::TELL_TRIES
-                ),
+                crate::members::Told::Done(revoked) => return self.revoked_by_record(user, &revoked, None).await,
+                crate::members::Told::Unbound => console_warn!("session: revoke_user: this Worker has no binding to the record of the user's revocations and WebSocket connections; the sessions are revoked by a write of this call's own, which is in no order with another revocation's, and open connections stay until their rooms check the session store themselves, or their expiry"),
+                crate::members::Told::Refused(refused) => {
+                    return Err(Reject::Internal(Error::RustError(format!("revoke_user: the record of the user's revocations refused the operation ({refused}). This call revoked no session"))))
+                }
+                crate::members::Told::Unreachable(e) => {
+                    return Err(Reject::Internal(Error::RustError(format!(
+                        "revoke_user: the record of the user's revocations did not answer in {} tries ({e}). The record alone writes the user's time of revocation to the session store, so this call wrote none: the sessions are not known to be revoked. The record may have the revocation if only its answer was lost, and then writes the time by itself. Call again",
+                        crate::members::TELL_TRIES
+                    ))))
+                }
             }
         }
-        self.mark_revoked(user, at, false).await
+        self.mark_revoked(user, at, None).await
     }
 
-    /// Places the marker "this user's sessions created at or before `at` are invalid". `unless_there`: reads the
-    /// marker first and leaves one that says the same or later (a retry: KV takes one write a second to a key).
-    async fn mark_revoked(&self, user: &crate::User, at: u64, unless_there: bool) -> std::result::Result<(), Reject> {
+    /// What the Gate does with the record's answer to a revocation. `unless_from`: for a record that left the write
+    /// to the Gate, see [`SessionCtl::mark_revoked`].
+    async fn revoked_by_record(&self, user: &crate::User, revoked: &crate::members::RevokedAt, unless_from: Option<u64>) -> std::result::Result<(), Reject> {
+        match revoked.store {
+            Some(crate::members::Stored::Stored) => {
+                self.revoked.borrow_mut().push((user.id.clone(), revoked.latest_ms));
+                Ok(())
+            }
+            Some(crate::members::Stored::Limited) => {
+                console_warn!("session: revoke_user: the session store did not take the user's time of revocation for its rate (KV takes one write a second to a key). The record of the user's revocations has the time and writes it again by itself");
+                Err(Reject::TooManyRequests)
+            }
+            Some(crate::members::Stored::Failed) => Err(Reject::Internal(Error::RustError(
+                "revoke_user: the record of the user's revocations has the revocation, and its write of the time to the session store failed (the record's log line says why). The sessions are not known to be revoked yet. The record writes the time again by itself; call again to learn that it is written".into(),
+            ))),
+            // The record's object runs a version from before the record wrote the session store (a deploy is under
+            // way): this call writes the time the record answered, as that version's Gate does. That write is in
+            // no order with another revocation's
+            None => self.mark_revoked(user, revoked.latest_ms, unless_from).await,
+        }
+    }
+
+    /// Places the marker "this user's sessions created at or before `at` are invalid", from the Gate: where the
+    /// Worker has no record of the user's revocations, or the record left the write to the Gate. `unless_from`:
+    /// reads the marker first and leaves one that says this time or a later one (a call under an operation ID that
+    /// may be a retry: KV takes one write a second to a key, and the first call's time is to stay).
+    async fn mark_revoked(&self, user: &crate::User, at: u64, unless_from: Option<u64>) -> std::result::Result<(), Reject> {
         let key = crate::revoked_key(&crate::user_tag(&user.id));
         let kv = self.kv()?;
-        let there = if unless_there { kv.get(&key).text().await.map_err(kv_err)?.is_some_and(|marker| marker.trim().parse::<u64>().is_ok_and(|have| have >= at)) } else { false };
+        let there = match unless_from {
+            Some(from) => kv.get(&key).text().await.map_err(kv_err)?.is_some_and(|marker| marker.trim().parse::<u64>().is_ok_and(|have| have >= from)),
+            None => false,
+        };
         if !there {
             kv.put(&key, at.to_string()).map_err(kv_err)?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(kv_err)?;
         }
@@ -1011,33 +1067,54 @@ impl SessionCtl {
     /// `None` is given an ID in the answer and can retry a `Pending` with it. A caller that must be able to retry
     /// when the whole answer was lost makes the ID first ([`crate::OperationId::generate`]) and saves it.
     ///
-    /// On a site without a WebSocket route, in a mode that keeps neither class, the answer is always `Complete`. In a
-    /// mode whose routes are stopped
-    /// (`WebSockets::DisabledKeepData`) the record is reached as where they are on, and the answer means the same.
-    /// Only a Worker that has no binding to the record reaches none (its configuration says nothing of the routes):
-    /// there the sessions are revoked as of now on each call, whatever the ID, and the answer is `Unrecorded`.
+    /// **Where the Worker has the record** (a mode with `Worker::websockets`, also one whose routes are stopped
+    /// with `WebSockets::DisabledKeepData`, or with `Worker::revocation_record`), the record keeps the operation
+    /// and its time, and writes the user's latest time of revocation to the session store itself, as for
+    /// [`SessionCtl::revoke_user`]. The record is tried up to three times within the call, each time with the same
+    /// ID and the same time, so a try does not move the revocation. When none is answered the call answers the
+    /// error, also where the record saved the revocation and only its answer was lost: the call under the same ID
+    /// then finds it. A Worker that has the record and no room answers `Complete`.
     ///
-    /// The record is tried up to three times within the call, each time with the same ID and the same time, so a
-    /// try does not move the revocation. When none is answered the call answers the error, also where the record
-    /// saved the revocation and only its answer was lost: the call under the same ID then finds it.
+    /// **Where the Worker has no record**, nothing keeps the operation. The call reads the user's marker first: one
+    /// at or after the time in the ID (an ID is a UUIDv7, and carries the time it was made) is left as it is, and
+    /// otherwise the marker is written with the time of this call. So a call again under the same ID, where KV
+    /// shows the first call's marker, changes nothing. That is as far as it goes: KV can show the marker at another
+    /// location up to a minute later (it names no bound), and a call again that does not see it writes its own
+    /// time, which also ends a session the member has started since. Only a Worker with the record keeps the time
+    /// of the first call whatever KV shows. The marker that is left can also be another revocation's, made after
+    /// the ID: it ends every session from before it, and a session made after it is not ended by this call, so on
+    /// such a Worker the ID is made when the revocation is decided, not earlier. An ID past its 24 hours is refused,
+    /// as the record refuses it. An ID whose time is ahead of this call's is refused here whatever the distance
+    /// (the record accepts 60 seconds): the call writes its own time, and with an ID ahead of it the marker would
+    /// be before the ID's time, so a call again would not find it and would write a new one. An ID made on a
+    /// machine whose clock is ahead is therefore refused for that moment: call again. The answer is `Complete` on
+    /// a site without a WebSocket route, and `Unrecorded` where the manifest has a route and the Worker has no
+    /// binding to the record.
     pub async fn revoke_user_with_disconnect(&self, user: &crate::User, operation: Option<&crate::OperationId>) -> std::result::Result<Revoked, RevokeError> {
         let operation = match operation {
             Some(operation) => operation.clone(),
             None => crate::OperationId::generate().map_err(|e| RevokeError::Failed(Reject::Internal(e)))?,
         };
         let at = now_ms();
-        let (at, closing) = match self.websockets {
-            None => (at, crate::Closing::Complete),
+        let closing = match self.websockets {
+            None => crate::Closing::Complete,
             Some(hooks) => match (hooks.user_revoked)(&self.env, &user.id, Some(operation.as_str()), at).await {
-                crate::members::Told::Done((latest_ms, closing)) => (latest_ms, closing),
-                crate::members::Told::Unbound => (at, crate::Closing::Unrecorded),
+                crate::members::Told::Done(revoked) => {
+                    self.revoked_by_record(user, &revoked, Some(revoked.latest_ms)).await.map_err(RevokeError::Failed)?;
+                    return Ok(Revoked { closing: revoked.closing, operation });
+                }
+                crate::members::Told::Unbound => crate::Closing::Unrecorded,
                 crate::members::Told::Refused(refused) => return Err(RevokeError::Operation(refused)),
                 crate::members::Told::Unreachable(e) => {
-                    return Err(RevokeError::Failed(Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: the record of the user's WebSocket connections did not answer in {} tries ({e}). This call revoked no session; the record may have fixed the revocation if only its answer was lost. Call again under the same operation ID", crate::members::TELL_TRIES)))))
+                    return Err(RevokeError::Failed(Reject::Internal(Error::RustError(format!("revoke_user_with_disconnect: the record of the user's revocations did not answer in {} tries ({e}). This call revoked no session; the record may have fixed the revocation if only its answer was lost. Call again under the same operation ID", crate::members::TELL_TRIES)))))
                 }
             },
         };
-        self.mark_revoked(user, at, true).await.map_err(RevokeError::Failed)?;
+        // No record: the time in the ID stands for the operation. A marker from it on is the first call's, or a
+        // later revocation's, and stays. That holds only for an ID whose time is not ahead of this call's: the
+        // call writes its own time, which has to be at or after the ID's
+        let from = crate::registry::operation_time_without_record(operation.as_str(), at).map_err(RevokeError::Operation)?;
+        self.mark_revoked(user, at, Some(from)).await.map_err(RevokeError::Failed)?;
         Ok(Revoked { closing, operation })
     }
 }
@@ -4004,7 +4081,7 @@ pub struct App {
     /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
     pub(crate) websockets: u64,
     /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
-    websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
+    pub(crate) websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).

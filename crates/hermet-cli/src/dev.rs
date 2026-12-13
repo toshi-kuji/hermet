@@ -425,6 +425,19 @@ fn websockets_line(state: Option<target::WebSockets>) -> Option<&'static str> {
     })
 }
 
+/// What `hermet dev` says about the record of each user's revocations (`Worker::revocation_record`), in a mode
+/// whose WebSocket routes do not have the record already. `None` where there is nothing to say.
+fn revocation_record_line(websockets: Option<target::WebSockets>, record: Option<target::RevocationRecord>) -> Option<&'static str> {
+    use target::RevocationRecord;
+    if websockets.is_some_and(target::WebSockets::exports_classes) {
+        return None;
+    }
+    Some(match record? {
+        RevocationRecord::Enabled => "Record of revocations: on (RevocationRecord::Enabled). Hermet's class for it runs in the local Worker, and what it stores is kept with the storage below",
+        RevocationRecord::DeleteData => "Record of revocations: deleted at a deploy (RevocationRecord::DeleteData). Not carried out here: what the record stored here stays on the disk until --fresh",
+    })
+}
+
 /// What `hermet dev` cannot serve in this configuration (asked before anything is built), if anything.
 /// `local_names`: the names of `.dev.vars`.
 pub(crate) fn unsupported(me: &target::Resolved, mode: &str, local_names: &[&str]) -> Result<Option<String>, String> {
@@ -1493,6 +1506,9 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
         println!("  Durable Object {binding}: local (the class {class}); its objects are kept with the storage below");
     }
     if let Some(line) = websockets_line(me.websockets) {
+        println!("  {line}");
+    }
+    if let Some(line) = revocation_record_line(me.websockets, me.revocation_record()) {
         println!("  {line}");
     }
     // A rename or a deletion is Cloudflare's to carry out, at a deploy. Here the objects stay under the name they were made with

@@ -1,7 +1,7 @@
 // Cloudflare configuration of this test site (Hermet reads it from this file only): one Worker per mode, and each mode
-// says another state of the WebSocket routes. The code is the same in all four; tests/modes.py builds each and looks at
-// what the build says and what the built Worker exports. With the routes in the code, the modes "deleted" and "unsaid"
-// do not build: the test builds them without the routes too.
+// says another state of the WebSocket routes. The code is the same in all five; tests/modes.py builds each and looks at
+// what the build says and what the built Worker exports. With the routes in the code, the modes "deleted", "unsaid"
+// and "record" do not build: the test builds them without the routes too.
 use hermet_config::*;
 
 /// The sessions of the members' route (tests/members.py). Only Hermet reads and writes it
@@ -10,7 +10,7 @@ pub const SESSIONS: Kv = Kv::binding("SESSIONS");
 pub const BRAKE: RateLimit = RateLimit::binding("BRAKE");
 
 pub fn site() -> Site {
-    Site::new(default).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid)
+    Site::new(default).mode("stopped", stopped).mode("deleted", deleted).mode("unsaid", unsaid).mode("record", record)
 }
 
 fn worker(name: &str) -> Worker {
@@ -37,4 +37,10 @@ fn deleted(_: &Ctx) -> Result<Config, ConfigError> {
 /// A mode that says nothing of WebSocket routes: the Worker is the one of a site without them
 fn unsaid(_: &Ctx) -> Result<Config, ConfigError> {
     Ok(Config::new().worker(worker("hermet-websocket-checks-unsaid")))
+}
+
+/// A mode without WebSocket routes that has the record of each user's revocations: the Worker exports the record's
+/// class alone (tests/record.py)
+fn record(_: &Ctx) -> Result<Config, ConfigError> {
+    Ok(Config::new().worker(worker("hermet-websocket-checks-record").revocation_record(RevocationRecord::Enabled)))
 }

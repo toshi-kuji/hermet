@@ -168,7 +168,7 @@ pub fn run_site(site: &hermet_config::Site) {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     watch_sources(false);
     let resolved = hermet_config::evaluate_in_build_script(site).unwrap_or_else(|e| panic!("hermet: {CONFIG_RS}: {}: {e}", e.code()));
-    for line in websocket_classes_cfg(resolved.websockets()) {
+    for line in hermet_classes_cfg(resolved.websockets(), resolved.revocation_record()) {
         println!("{line}");
     }
     let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").ok();
@@ -179,14 +179,27 @@ pub fn run_site(site: &hermet_config::Site) {
 /// (`hermet::websocket_classes!(…)` writes them under it).
 pub const WEBSOCKET_CLASSES_CFG: &str = "hermet_websocket_classes";
 
-/// The lines a site's build script prints for [`WEBSOCKET_CLASSES_CFG`]: the name is declared to the compiler in every
-/// build, and set in a mode whose Worker exports the two classes (`WebSockets::Enabled`, `WebSockets::DisabledKeepData`).
-/// In a mode that deletes their data, or says nothing of WebSocket routes, the site's code is compiled without them:
-/// the Worker then exports no class of Hermet's and carries none of their code.
+/// The `cfg` under which the site's code has the record's class alone (`hermet::websocket_classes!(…)` writes it
+/// under this one too): a mode with `Worker::revocation_record` whose Worker does not export the rooms' class.
+pub const REVOCATION_RECORD_CFG: &str = "hermet_revocation_record";
+
+/// The lines a site's build script prints for a mode that says only a state of its WebSocket routes:
+/// [`hermet_classes_cfg`] of that state and no setting for the record of revocations.
 pub fn websocket_classes_cfg(state: Option<hermet_config::WebSockets>) -> Vec<String> {
-    let mut lines = vec![format!("cargo:rustc-check-cfg=cfg({WEBSOCKET_CLASSES_CFG})")];
-    if state.is_some_and(hermet_config::WebSockets::exports_classes) {
-        lines.push(format!("cargo:rustc-cfg={WEBSOCKET_CLASSES_CFG}"));
+    hermet_classes_cfg(state, None)
+}
+
+/// The lines a site's build script prints for [`WEBSOCKET_CLASSES_CFG`] and [`REVOCATION_RECORD_CFG`]: the names are
+/// declared to the compiler in every build. The first is set in a mode whose Worker exports the two classes
+/// (`WebSockets::Enabled`, `WebSockets::DisabledKeepData`); the second in a mode whose Worker exports the record
+/// without the rooms (`RevocationRecord::Enabled` without those). In any other mode the site's code is compiled
+/// without them: the Worker then exports no class of Hermet's and carries none of their code.
+pub fn hermet_classes_cfg(websockets: Option<hermet_config::WebSockets>, revocation_record: Option<hermet_config::RevocationRecord>) -> Vec<String> {
+    let mut lines = vec![format!("cargo:rustc-check-cfg=cfg({WEBSOCKET_CLASSES_CFG})"), format!("cargo:rustc-check-cfg=cfg({REVOCATION_RECORD_CFG})")];
+    match hermet_config::hermet_classes(websockets, revocation_record) {
+        [Some(true), _] => lines.push(format!("cargo:rustc-cfg={WEBSOCKET_CLASSES_CFG}")),
+        [_, Some(true)] => lines.push(format!("cargo:rustc-cfg={REVOCATION_RECORD_CFG}")),
+        _ => {}
     }
     lines
 }
@@ -1168,8 +1181,9 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let mut web_analytics = false;
     // Config::public_origin(…) of the mode being built; none when there is no configuration to read
     let mut public_origin: Option<String> = None;
-    // Whether the mode's Worker exports Hermet's two classes for WebSocket routes (Worker::websockets)
-    let mut websocket_classes = false;
+    // Which of Hermet's two classes the mode's Worker exports: the rooms and the record (Worker::websockets,
+    // Worker::revocation_record)
+    let mut hermet_classes = [None, None];
     // Config::service_worker(…) of the mode being built; none when there is no configuration to read
     let mut service_worker: Option<target::ServiceWorker> = None;
     // The font_css value is checked up front regardless of whether global.css exists (2026-11-20, fixed in review. Previously it was checked only when global.css
@@ -1444,7 +1458,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
                         problems.extend(found.map(|d| rust_config_diagnostic(in_mode(d, &env))));
                         web_analytics = env.web_analytics;
                         public_origin = env.public_origin.clone();
-                        websocket_classes = env.websockets.is_some_and(hermet_config::WebSockets::exports_classes);
+                        hermet_classes = env.hermet_classes();
                         service_worker = env.service_worker.clone();
                         *resolved_out = Some(env);
                     }
@@ -1669,8 +1683,13 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         "::hermet::Generated {{ head: {head:?}, csp: {csp:?}, form_redirects: &{form_redirects:?}, fixed_files: &{fixed_files:?}, public_origin: {public_origin:?}, page_scripts: &[{}], files: &[{}], html_key: {html_key:?}, websocket_classes: {} }}",
         page_scripts.join(", "),
         carried.join(", "),
-        // The reference is what puts the code that tells the record into the Worker: written only where the classes are
-        if websocket_classes { "Some(&::hermet::WEBSOCKET_CLASSES)" } else { "None" }
+        // The reference is what puts the code that tells the record into the Worker: written only where the classes
+        // are. A Worker with the record alone gets the revocation's part of it, and nothing of the routes'
+        match hermet_classes {
+            [Some(true), _] => "Some(&::hermet::WEBSOCKET_CLASSES)",
+            [_, Some(true)] => "Some(&::hermet::REVOCATION_RECORD)",
+            _ => "None",
+        }
     );
     Ok((code, files))
 }

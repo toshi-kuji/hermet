@@ -1297,9 +1297,12 @@ fn websocket_classes_against_a_mock_api() {
     let sent = metadata(&uploads(&mock, "hermet-websocket-checks-unsaid")[0]);
     assert!(!sent.contains("durable") && !sent.contains("WebSocket"), "{sent}");
     assert!(out.contains("Failed: Worker upload. Cloudflare refused the Durable Object classes, and no new Worker was published\n"), "{out}");
-    for class in ["HermetWebSocketRegistry", "HermetWebSocketRoom"] {
-        let line = format!("  - the class {class} exists at Cloudflare with what the site's WebSocket routes stored, and mode unsaid says nothing of WebSocket routes. To keep the data, write .websockets(WebSockets::DisabledKeepData) on the Worker (the routes are stopped), or WebSockets::Enabled; to delete it, .websockets(WebSockets::DeleteData). Cloudflare: ");
-        assert!(out.contains(&line), "{out}");
+    // The record's class can be kept without the routes, so its line names both settings
+    for line in [
+        "  - the class HermetWebSocketRegistry exists at Cloudflare with each user's record (the user's WebSocket connections and revocations), and mode unsaid has no setting that keeps or deletes it. To keep it: on a site with WebSocket routes, .websockets(WebSockets::Enabled) or .websockets(WebSockets::DisabledKeepData) on the Worker; for the record of revocations alone, .revocation_record(RevocationRecord::Enabled). To delete it: .websockets(WebSockets::DeleteData), with what the routes' rooms stored, or .revocation_record(RevocationRecord::DeleteData). Cloudflare: ",
+        "  - the class HermetWebSocketRoom exists at Cloudflare with what the site's WebSocket routes stored, and mode unsaid says nothing of WebSocket routes. To keep the data, write .websockets(WebSockets::DisabledKeepData) on the Worker (the routes are stopped), or WebSockets::Enabled; to delete it, .websockets(WebSockets::DeleteData). Cloudflare: ",
+    ] {
+        assert!(out.contains(line), "{out}");
     }
     assert!(out.contains("  nothing was created, renamed or deleted. Change cloudflare.rs or the code, and deploy again\n"), "{out}");
 
@@ -1319,7 +1322,16 @@ fn websocket_classes_against_a_mock_api() {
     assert!(!out.contains("classes deleted"), "{out}");
     assert!(out.contains("  Durable Object entries that have no effect any more and can be taken out of cloudflare.rs: .websockets(WebSockets::DeleteData)\n"), "{out}");
 
-    // 7. The routes are on and the site's code does not write the classes: the deploy stops after the build, before
+    // 7. The record of revocations alone (Worker::revocation_record, a mode without WebSocket routes), on a Worker
+    // that has neither class: the upload declares the record's class and binds it, and nothing of the rooms
+    let (ok, out) = deploy_in(&site, Some("record"), &[], NO_ROUTES, &mock);
+    assert!(ok, "{out}");
+    let sent = metadata(&uploads(&mock, "hermet-websocket-checks-record")[0]);
+    assert!(sent.contains(r#""exports":{"HermetWebSocketRegistry":{"storage":"sqlite","type":"durable-object"},"Renderer":"#), "{sent}");
+    assert!(sent.contains(r#"{"name":"HERMET_WEBSOCKET_REGISTRY","type":"durable_object_namespace","class_name":"HermetWebSocketRegistry"}"#) && !sent.contains("HermetWebSocketRoom") && !sent.contains("HERMET_WEBSOCKET_ROOM"), "{sent}");
+    assert!(out.contains(&format!("{UPLOADED}  Durable Object classes created: HermetWebSocketRegistry\n")), "{out}");
+
+    // 8. The routes are on and the site's code does not write the classes: the deploy stops after the build, before
     // anything is sent, and says the line to write
     let lib = fs::read_to_string(site.join("src/lib.rs")).unwrap();
     assert!(lib.contains("    hermet::websocket_classes!(manifest::app());\n"));
