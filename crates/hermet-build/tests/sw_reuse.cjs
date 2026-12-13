@@ -16,6 +16,10 @@
 //     same bytes in deploy 3 is stored with the headers of deploy 3, though the HTTP cache still holds it with the
 //     headers of deploy 1; a file kept across the change of headers does not keep a header deploy 2 removed.
 //  5. Upgrade from an older Hermet cache (no hermet-sw-headers on COMPLETE, global VERSION on pages) safely re-fetches.
+//  5b. A complete cache of the format before (written by the sw.js before Issue #292, whose entries can carry the
+//     headers of an earlier deploy) is not reused: the first installation after it fetches every page and file, the
+//     next one reuses what did not change. When that first installation fails, the cache before stays whole and keeps
+//     answering offline.
 //  6. Incomplete prior caches (no COMPLETE marker) are ignored during reuse.
 //  7. Changing HEADERS_VERSION triggers full re-fetch of HASHED and FIXED assets while still reusing unchanged pages.
 //  8. Multi-generation oscillation (prior cache A with headers X without target HASHED file, prior cache B with
@@ -114,6 +118,11 @@ function httpCache(server) {
     kept.set(url, { body, headers: now });
     return makeResponse(body, { headers: now });
   };
+}
+
+// The COMPLETE marker this sw.js writes: the cache's HEADERS_VERSION and format
+function complete(version, headersVersion) {
+  return makeResponse(version, { headers: { "hermet-sw-headers": headersVersion, "hermet-sw-format": "2" } });
 }
 
 function renderSw({ version, headersVersion, scope = "/", pages = [], hashed = [], fixed = [] }) {
@@ -235,6 +244,7 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     const cache1 = await caches.open("hermet-sw / deploy0000000001");
     const mark1 = await cache1.match(`${ORIGIN}/sw.js?complete`);
     assert.strictEqual(mark1.headers.get("hermet-sw-headers"), "headers000000001");
+    assert.strictEqual(mark1.headers.get("hermet-sw-format"), "2");
 
     // Deploy 2: "/" changed, new hashed asset "/assets/app.1111111111111111.js", "/logo.svg" changed.
     // Unchanged: "/about/", "/static/font.abcdef0123456789.woff2", "/favicon.ico".
@@ -331,7 +341,7 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     const caches = new MockCaches();
     const prior = await caches.open("hermet-sw / deploy0000000001");
     await prior.put(`${ORIGIN}/assets/corrupt.0123456789abcdef.js`, makeResponse("tampered-bytes"));
-    await prior.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy0000000001", { headers: { "hermet-sw-headers": "headers000000001" } }));
+    await prior.put(`${ORIGIN}/sw.js?complete`, complete("deploy0000000001", "headers000000001"));
 
     const swCorrupt = loadSw(
       {
@@ -357,7 +367,7 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
   {
     const caches = new MockCaches();
     const prior = await caches.open("hermet-sw / deploy0000000001");
-    await prior.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy0000000001", { headers: { "hermet-sw-headers": "headers000000001" } }));
+    await prior.put(`${ORIGIN}/sw.js?complete`, complete("deploy0000000001", "headers000000001"));
     const swOther = loadSw(
       {
         version: "deploy0000000003",
@@ -455,6 +465,79 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     console.log("OK  upgrade from older Hermet cache safely falls back to network fetches");
   }
 
+  // --- Scenario 5b: a complete cache of the format before is not reused, once ---
+  {
+    const caches = new MockCaches();
+    const PAGE = ["/", "page-home-v1"];
+    const JSFILE = "/assets/a.0123456789abcdef.js";
+    const LOGO = "/logo.svg";
+    // What the sw.js before Issue #292 left: every entry of the version, and a marker with the headers version and no
+    // format. Its JS file was stored with a header the server no longer sends
+    const old = await caches.open("hermet-sw / deploy00000000b1");
+    await old.put(`${ORIGIN}/`, makeResponse("<h1>home</h1>", { headers: { "hermet-sw-version": "page-home-v1" } }));
+    await old.put(`${ORIGIN}${JSFILE}`, makeResponse("js-a", { headers: { "x-removed": "yes" } }));
+    await old.put(`${ORIGIN}${LOGO}`, makeResponse("<svg/>"));
+    await old.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy00000000b1", { headers: { "hermet-sw-headers": "headers00000000b" } }));
+    const site = {
+      "/": { body: "<h1>home</h1>", headers: { "hermet-sw-version": "page-home-v1" } },
+      [JSFILE]: { body: "js-a" },
+      [LOGO]: { body: "<svg/>" },
+    };
+    const serve = (fail) => async (url) => {
+      const p = new URL(url).pathname;
+      if (p === fail) return makeResponse("boom", { status: 500 });
+      const item = site[p];
+      return item ? makeResponse(item.body, { headers: item.headers || {} }) : makeResponse("not found", { status: 404 });
+    };
+    const config = (version, logo = "<svg/>") => ({
+      version,
+      headersVersion: "headers00000000b",
+      pages: [PAGE],
+      hashed: [[JSFILE, sha256Hex("js-a")]],
+      fixed: [[LOGO, sha256Hex(logo)]],
+    });
+    const snapshot = async (name) => {
+      const cache = await caches.open(name);
+      const out = {};
+      for (const { url } of await cache.keys()) {
+        const r = await cache.match(url);
+        out[url] = [await r.text(), Object.fromEntries(r.headers.entries())];
+      }
+      return out;
+    };
+    const before = await snapshot("hermet-sw / deploy00000000b1");
+
+    // The first installation after it fails (one file cannot be fetched): the cache before stays whole, and the version
+    // before still answers offline from it
+    const swFailed = loadSw(config("deploy00000000b2"), { caches, fetchImpl: serve(LOGO) });
+    await assert.rejects(() => swFailed.runEvent("install"), /not stored \(status 500\)/);
+    assert.deepStrictEqual(await caches.keys(), ["hermet-sw / deploy00000000b1"]);
+    assert.deepStrictEqual(await snapshot("hermet-sw / deploy00000000b1"), before);
+    const offline = loadSw(config("deploy00000000b1"), { caches, fetchImpl: async () => { throw new Error("offline"); } });
+    const page = await offline.runEvent("fetch", { request: { method: "GET", url: `${ORIGIN}/`, headers: new Headers() } });
+    assert.strictEqual(await page.text(), "<h1>home</h1>");
+    const js = await offline.runEvent("fetch", { request: { method: "GET", url: `${ORIGIN}${JSFILE}`, headers: new Headers() } });
+    assert.strictEqual(await js.text(), "js-a");
+
+    // The first installation after it that succeeds fetches every page and file, though the cache before has them all
+    // with the same version, headers version and contents
+    const swFirst = loadSw(config("deploy00000000b2"), { caches, fetchImpl: serve() });
+    await swFirst.runEvent("install");
+    await swFirst.runEvent("activate");
+    assert.deepStrictEqual(swFirst.fetchCalls.map((c) => [c.pathname, c.cache]).sort(), [["/", "reload"], [JSFILE, "reload"], [LOGO, "reload"]]);
+    assert.deepStrictEqual(await caches.keys(), ["hermet-sw / deploy00000000b2"]);
+    const stored = await caches.open("hermet-sw / deploy00000000b2");
+    assert.strictEqual((await stored.match(`${ORIGIN}${JSFILE}`)).headers.get("x-removed"), null);
+    assert.strictEqual((await stored.match(`${ORIGIN}/sw.js?complete`)).headers.get("hermet-sw-format"), "2");
+
+    // The next installation reuses what did not change and fetches the changed file alone
+    site[LOGO] = { body: "<svg>2</svg>" };
+    const swNext = loadSw(config("deploy00000000b3", "<svg>2</svg>"), { caches, fetchImpl: serve() });
+    await swNext.runEvent("install");
+    assert.deepStrictEqual(swNext.fetchCalls.map((c) => c.pathname), [LOGO]);
+    console.log("OK  a complete cache of the format before is not reused: every entry is fetched once, a failure keeps it whole, and the next deploy reuses again");
+  }
+
   // --- Scenario 5: Incomplete prior cache (no COMPLETE marker) is ignored ---
   {
     const caches = new MockCaches();
@@ -493,7 +576,7 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     await prior.put(`${ORIGIN}/`, makeResponse("<h1>home</h1>", { headers: { "hermet-sw-version": "page-home-v1" } }));
     await prior.put(`${ORIGIN}/assets/a.0123456789abcdef.js`, makeResponse("js-a", { headers: { "x-old": "1" } }));
     await prior.put(`${ORIGIN}/logo.svg`, makeResponse("<svg/>", { headers: { "x-old": "1" } }));
-    await prior.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy0000000001", { headers: { "hermet-sw-headers": "headers000000001" } }));
+    await prior.put(`${ORIGIN}/sw.js?complete`, complete("deploy0000000001", "headers000000001"));
 
     const swHdrChange = loadSw(
       {
@@ -534,11 +617,11 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     const caches = new MockCaches();
     // Prior complete cache A with HEADERS_VERSION = X (does not contain the target HASHED file)
     const cacheA = await caches.open("hermet-sw / deploy000000000A");
-    await cacheA.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy000000000A", { headers: { "hermet-sw-headers": "headers-X" } }));
+    await cacheA.put(`${ORIGIN}/sw.js?complete`, complete("deploy000000000A", "headers-X"));
     // Prior complete cache B with HEADERS_VERSION = Y (contains the target HASHED file with headers Y)
     const cacheB = await caches.open("hermet-sw / deploy000000000B");
     await cacheB.put(`${ORIGIN}/assets/target.0123456789abcdef.js`, makeResponse("target-js", { headers: { "x-headers-gen": "Y" } }));
-    await cacheB.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy000000000B", { headers: { "hermet-sw-headers": "headers-Y" } }));
+    await cacheB.put(`${ORIGIN}/sw.js?complete`, complete("deploy000000000B", "headers-Y"));
 
     // Deploy C with HEADERS_VERSION = X containing the target HASHED file.
     // Simulate an HTTP cache that would serve stale headers Y unless the file is downloaded in full (cache: "reload")
@@ -585,7 +668,7 @@ function loadSw(config, { caches, fetchImpl, scope = "/" }) {
     const caches = new MockCaches();
     const prior = await caches.open("hermet-sw / deploy0000000001");
     await prior.put(`${ORIGIN}/`, makeResponse("<h1>home</h1>", { headers: { "hermet-sw-version": "page-home-v1" } }));
-    await prior.put(`${ORIGIN}/sw.js?complete`, makeResponse("deploy0000000001", { headers: { "hermet-sw-headers": "headers000000001" } }));
+    await prior.put(`${ORIGIN}/sw.js?complete`, complete("deploy0000000001", "headers000000001"));
 
     const swFail = loadSw(
       {
