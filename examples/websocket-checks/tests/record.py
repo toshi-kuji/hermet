@@ -46,6 +46,10 @@ def member(room, cookie):
     """Connects to a room of the members' route with a session's cookie and reads the greeting."""
     client = Client(f"/members/{urllib.parse.quote(room)}/ws", headers=[f"Cookie: {cookie}"])
     return client, (client.line() if client.status == 101 else None)
+def closed_with(client, code, wait=10.0):
+    """Whether the next thing the client receives is a Close of this code."""
+    got = client.read(wait)
+    return got[:2] == ("close", code), got
 def fault(room, what):
     return post("/fault", {"room": room, "fault": what})[:2]
 def state(mode):
@@ -180,6 +184,24 @@ build("default")
 with Dev("default") as dev:
     check("default: the Worker has the two classes", classes() == "exported", classes())
     with_the_record("default", 1)
+    print("== default: a record of a version built without the rooms, beside rooms that run (a deploy that adds WebSocket routes to a site that had the record alone)")
+    # The user's record answers as the earlier version's, which has the record's class alone; the Gate and the rooms
+    # are the later version's
+    record_fault("n-1", "without-rooms:1")
+    early = login("n-1")
+    client, greeting = member("added", early)
+    check("that record takes no registration: the handshake is refused (503), and no connection opens", client.status == 503, (client.status, greeting))
+    status, answer = revoke("n-1", with_state=True)
+    left_open = client.status == 101 and client.read(3.0)[0] == "none"
+    check("its revocation answers complete with no connection left open", status == 200 and answer.get("closing") == "complete" and not left_open and whoami(early) == "guest", (status, answer, "a connection stays open" if left_open else "none open"))
+    # The object then runs the later version
+    record_fault("n-1", "without-rooms:0")
+    later = login("n-1")
+    client, greeting = member("added", later)
+    status, answer = revoke("n-1", with_state=True)
+    closed, got = closed_with(client, 4401) if client.status == 101 else (False, client.status)
+    check("the record of the later version registers the connection, and the revocation closes it (4401) and answers complete", closed and status == 200 and answer.get("closing") == "complete", (got, status, answer))
+
     print("== default: what the record keeps of rooms, for the mode that keeps the record without them")
     kept = login("k-1")
     member("left", kept)

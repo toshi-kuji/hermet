@@ -554,6 +554,11 @@ pub struct WebSocketRegistryObject {
     /// `store-slow-<ms>`)
     #[cfg(feature = "test-faults")]
     store_fault: RefCell<(String, u32)>,
+    /// For Hermet's own tests: the object answers as one of a version built without the rooms' class
+    /// (`without-rooms:1`, and `without-rooms:0` ends it), beside rooms that run: the two versions of a deploy
+    /// that adds WebSocket routes to a site that had the record alone
+    #[cfg(feature = "test-faults")]
+    as_without_rooms: std::cell::Cell<bool>,
 }
 
 impl WebSocketRegistryObject {
@@ -568,6 +573,8 @@ impl WebSocketRegistryObject {
             fault: Default::default(),
             #[cfg(feature = "test-faults")]
             store_fault: Default::default(),
+            #[cfg(feature = "test-faults")]
+            as_without_rooms: Default::default(),
         }
     }
 
@@ -577,6 +584,10 @@ impl WebSocketRegistryObject {
     /// It is what the build says, and not whether a binding is found: a binding that is merely missing confirms
     /// nothing.
     fn no_rooms(&self) -> bool {
+        #[cfg(feature = "test-faults")]
+        if self.as_without_rooms.get() {
+            return true;
+        }
         *self.no_rooms.get_or_init(|| (self.app)().websocket_hooks.is_some_and(|hooks| !hooks.rooms))
     }
 
@@ -744,6 +755,10 @@ impl WebSocketRegistryObject {
         let lose_answer = {
             if let Ask::TestFault { fault } = &ask {
                 let (kind, times) = fault.split_once(':').unwrap_or((fault.as_str(), "0"));
+                if kind == "without-rooms" {
+                    self.as_without_rooms.set(times != "0");
+                    return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
+                }
                 let which = if kind.starts_with("store-") { &self.store_fault } else { &self.fault };
                 *which.borrow_mut() = (kind.to_string(), times.parse().unwrap_or(0));
                 return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
@@ -770,6 +785,16 @@ impl WebSocketRegistryObject {
 
     /// Carries out one call and answers it.
     async fn answer(&self, tag: &str, ask: Ask) -> Result<Response> {
+        // A version built without the rooms' class sends neither of the two calls that open a connection (it has no
+        // WebSocket route). One that arrives is another version's, of a deploy that adds the routes or takes them
+        // out, and this version cannot keep a connection for it: it has no room to tell when the session ends,
+        // and it drops what the record holds of rooms. So it takes no registration, the handshake fails (503),
+        // and the member connects again once the user's record runs the version with the rooms. Nothing is read,
+        // dropped or written for such a call
+        if self.no_rooms() && matches!(ask, Ask::Register { .. } | Ask::Use { .. }) {
+            console_warn!("WebSocket record: a call that opens a connection came to a version built without the rooms' class; 503");
+            return Response::error("Service Unavailable", 503);
+        }
         let now = runtime::now_ms();
         let mut record = self.load().await?;
         // A Worker that keeps the record without the rooms: what the record kept of rooms is dropped before the
