@@ -481,8 +481,22 @@ impl SessionCtl {
             .map_err(kv_err)
     }
 
-    /// Call on login. Creates and stores a new ID and returns Set-Cookie (deletes the current session, if any.
+    /// Call on login. Creates and stores a new ID and returns Set-Cookie (ends the current session, if any.
     /// The ID is regenerated on every login, so nobody can be made to log in with an ID someone else planted).
+    ///
+    /// **A login that fails leaves the visitor as they were.** The steps are in this order (2026-12-13; before, the
+    /// earlier session was ended first, and a login refused for its values, or one whose write failed, left the
+    /// visitor signed out):
+    ///
+    /// 1. The values are checked. Values that are refused (a key with a character outside the allowed ones, or more
+    ///    than 2 KB in total: `Reject::BadRequest`) end here: nothing was written, and the earlier session stands.
+    /// 2. The new session is stored. A write that fails ends here, with the earlier session as it was.
+    /// 3. The earlier session is ended (its logout marker, the deletion of its stored session and, on a site with a
+    ///    WebSocket route, the closing of its connections). If its marker cannot be written, the login fails: the
+    ///    new session is deleted again, and its ID was given to nobody, so the visitor has the earlier session and
+    ///    no other. (On a site with Hermet's two WebSocket classes, the earlier session has two markers, as at a
+    ///    logout: when the one for the rooms was written and the logout marker failed, the earlier session is still
+    ///    accepted and its rooms close its connections, until a login or a logout that succeeds ends it.)
     ///
     /// The cookie's old ID is retired only if KV showed a session under it. A cookie whose session has expired is what a
     /// returning visitor usually has: retiring it would cost every such login two more KV operations for nothing, and a
@@ -491,9 +505,32 @@ impl SessionCtl {
     /// What this leaves: a session created elsewhere a moment ago, not yet visible to KV here, is not retired by a login
     /// here with its cookie. It stays valid until it expires, as a session on another device does; whoever holds that
     /// cookie value could use it until then. `revoke_user` ends a user's sessions without needing to see them.
+    ///
+    /// On a site with a WebSocket route, the connections of the earlier session are closed as well, as at a logout.
+    /// This call answers nothing about that closing; [`SessionCtl::start_with_disconnect`] does.
     pub async fn start(&self, user: crate::User, member: Member, values: &[(&str, &str)]) -> std::result::Result<Cookie, Reject> {
         let ttl_secs = self.cfg()?.ttl_secs();
-        self.start_for(user, member, values, ttl_secs).await
+        Ok(self.start_for(user, member, values, ttl_secs).await?.0)
+    }
+
+    /// `start`, with the state of the closing of the earlier session's WebSocket connections in the answer.
+    ///
+    /// `Ok` says that the new session is stored and the earlier one has ended: answer with `cookie`, whatever
+    /// `closing` is. `closing` and `retry` are about the session this login replaced (the one of the request's
+    /// cookie), with the meaning they have in [`SessionCtl::end_with_disconnect`]: with `Pending` or `Unrecorded`,
+    /// `retry` is the value for [`SessionCtl::retry_session_disconnect`]. When the login replaced no session (a
+    /// guest, or a cookie whose ID KV did not show), and on a site without a WebSocket route, the answer is
+    /// `Complete`.
+    pub async fn start_with_disconnect(&self, user: crate::User, member: Member, values: &[(&str, &str)]) -> std::result::Result<Started, Reject> {
+        let ttl_secs = self.cfg()?.ttl_secs();
+        let (cookie, told) = self.start_for(user, member, values, ttl_secs).await?;
+        let (closing, retry) = match (told, self.cookie.as_deref()) {
+            (Some(told), _) => told,
+            // An earlier `start` or `end` retired the ID in this request: the record is asked for the state as it is now
+            (None, Some(earlier)) if earlier.stored => self.closing_of(earlier).await?,
+            (None, _) => (crate::Closing::Complete, None),
+        };
+        Ok(Started { cookie, closing, retry })
     }
 
     /// For Hermet's own tests: makes the record of a user's WebSocket connections fail its next calls that tell of
@@ -550,21 +587,15 @@ impl SessionCtl {
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn start_expiring_in(&self, user: crate::User, member: Member, values: &[(&str, &str)], seconds: u64) -> std::result::Result<Cookie, Reject> {
-        self.start_for(user, member, values, seconds).await
+        Ok(self.start_for(user, member, values, seconds).await?.0)
     }
 
-    async fn start_for(&self, user: crate::User, member: Member, values: &[(&str, &str)], ttl_secs: u64) -> std::result::Result<Cookie, Reject> {
+    /// The new session's cookie, and what the record of the user's connections answered about the closing of the
+    /// session this call retired (`None`: it retired none).
+    async fn start_for(&self, user: crate::User, member: Member, values: &[(&str, &str)], ttl_secs: u64) -> std::result::Result<(Cookie, Option<Told>), Reject> {
         let cfg = self.cfg()?;
         if !cfg.members.contains(&member) {
             return Err(Reject::Internal(Error::RustError(format!("{} is not declared in Sessions::members", member.name()))));
-        }
-        self.retire_cookie_id().await?;
-        // A second start in the same request replaces the first: that session is retired like the cookie's. It is
-        // forgotten only once that worked, so a failure leaves it reachable (by `end`, or by trying again)
-        let earlier = self.started.borrow().clone();
-        if let Some(earlier) = earlier {
-            self.retire(&earlier, false).await?;
-            self.started.borrow_mut().take();
         }
         let id = crate::session_id_from(&random_16()?);
         let expires = now_secs() + ttl_secs;
@@ -580,10 +611,44 @@ impl SessionCtl {
             created,
             v: crate::SESSION_FORMAT_VERSION,
         };
+        // The values are checked before anything is written or ended: a login refused for them changes nothing
+        // (`save` checks them again, as it does for `set`)
+        if !crate::session_values_ok(&stored.values) {
+            return Err(Reject::BadRequest);
+        }
+        // The new session is stored first, and the earlier ones are ended after it: a write that fails here leaves
+        // the visitor with the session they came with
         self.save(&id, &stored).await?;
+        let told = match self.retire_earlier().await {
+            Ok(told) => told,
+            Err(e) => {
+                // The login fails, so the new session must not stay. Its ID was given to nobody (no cookie is
+                // answered), so a deletion that fails leaves a stored session nobody can use, until it expires.
+                // The ID is not logged: it is a credential
+                if let Err(gone) = self.delete_stored(&id).await {
+                    console_warn!("session: a login failed after its new session was stored, and that session could not be deleted ({}); its ID was given to nobody, and it stays until it expires", why_not_deleted(&gone));
+                }
+                return Err(e);
+            }
+        };
         *self.started.borrow_mut() = Some(id.clone());
         let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id);
-        Ok(Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32))
+        Ok((Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32), told))
+    }
+
+    /// Ends the sessions a `start` replaces: the one of the request's cookie, and the one an earlier `start` made
+    /// in this request. Answers what the record said about the closing of the cookie's session, when this call
+    /// retired it.
+    async fn retire_earlier(&self) -> std::result::Result<Option<Told>, Reject> {
+        let told = self.retire_cookie_id().await?;
+        // A second start in the same request replaces the first: that session is retired like the cookie's. It is
+        // forgotten only once that worked, so a failure leaves it reachable (by `end`, or by trying again)
+        let earlier = self.started.borrow().clone();
+        if let Some(earlier) = earlier {
+            self.retire(&earlier, false).await?;
+            self.started.borrow_mut().take();
+        }
+        Ok(told)
     }
 
     /// Makes an ID unusable. First places the logout marker (`ended:<ID>`), then deletes the stored session.
@@ -598,7 +663,7 @@ impl SessionCtl {
     ///
     /// `Some`: the ID was retired by this call, and this is what the record answered about the closing. The record
     /// is told once for it: a second call right after would carry the same notices to the rooms a second time.
-    async fn retire_cookie_id(&self) -> std::result::Result<Option<(crate::Closing, Option<crate::SessionDisconnect>)>, Reject> {
+    async fn retire_cookie_id(&self) -> std::result::Result<Option<Told>, Reject> {
         if let Some(cookie) = self.cookie.as_deref().filter(|cookie| cookie.stored && !self.cookie_retired.get()) {
             self.retire(&cookie.id, true).await?;
             self.cookie_retired.set(true);
@@ -620,7 +685,7 @@ impl SessionCtl {
     /// for as long as a session can last (`unseen_end_until_ms`), and keeps a bounded number of such ends for one
     /// user (`UNSEEN_ENDS_MAX`), since anyone can send a cookie of the right form. `Err` (429) when the record has
     /// that many: the end was not recorded, and the caller must not answer that the session has ended.
-    async fn closing_of(&self, cookie: &CookieId) -> std::result::Result<(crate::Closing, Option<crate::SessionDisconnect>), Reject> {
+    async fn closing_of(&self, cookie: &CookieId) -> std::result::Result<Told, Reject> {
         let Some(hooks) = self.websockets else {
             return Ok((crate::Closing::Complete, None));
         };
@@ -967,6 +1032,23 @@ impl SessionCtl {
         self.mark_revoked(user, at, true).await.map_err(RevokeError::Failed)?;
         Ok(Revoked { closing, operation })
     }
+}
+
+/// What the record of the user's connections answered about the closing of a session's WebSocket connections: the
+/// state, and while it is `Pending` or `Unrecorded` the value that goes on with it.
+type Told = (crate::Closing, Option<crate::SessionDisconnect>);
+
+/// What `start_with_disconnect` answers: the new session is stored, and the one it replaced has ended.
+#[derive(Debug)]
+pub struct Started {
+    /// The Set-Cookie of the new session: the answer to the login carries it, whatever `closing` is
+    pub cookie: Cookie,
+    /// The state of the closing of the WebSocket connections of the session this login replaced. `Complete` when
+    /// it replaced none
+    pub closing: crate::Closing,
+    /// With `Pending` and with `Unrecorded`: the value that goes on with the closing (`retry_session_disconnect`).
+    /// With `Unrecorded` the site has to use it: nothing else is guaranteed to reach the record
+    pub retry: Option<crate::SessionDisconnect>,
 }
 
 /// What `end_with_disconnect` answers: the session has ended.
