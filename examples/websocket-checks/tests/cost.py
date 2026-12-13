@@ -5,11 +5,13 @@
 # It builds the default mode with hermet build and starts hermet dev on it, on port 8805 (HERMET names the hermet
 # executable; default: hermet on PATH). For each step it prints what the record of one user did: the calls it
 # answered, its writes of the record (one row), its writes of the alarm (billed as one row each), the runs of its
-# alarm, and the size of the record as stored afterwards. The counts come from hermet's feature test-faults
+# alarm, and the size of the record as stored afterwards. A save whose text is what is stored writes no row; the
+# last column of the table counts two rows for every save, which is what a record costs that writes itself and its
+# alarm each time. The counts come from hermet's feature test-faults
 # (Cargo.toml); they are the object's own, in memory, so each is read right after its step.
 #  - handshakes: the alarm is written when the record is made, and not again for a connection that needs no earlier time
 #  - logouts: of a session with a connection, of a session without one, and of a session the session KV does not
-#    show (the first, and the same one sent again)
+#    show (the first, and the same one sent again: the record is called and writes nothing)
 #  - a cookie the site did not issue (a made-up ID, tag or MAC, and the value of before without a MAC): its logout
 #    and its handshake reach no record, also of a user who has none yet
 # The numbers in the README ("What the record costs") are the ones this prints.
@@ -108,7 +110,7 @@ with Dev("default") as dev:
     kept = step("the logout of a session the session KV does not show: the record keeps its end", user, {"calls": 1, "record_writes": 1, "alarm_writes": 0})
     check("... answered 200, and it leaves no key in the session KV", status == 200 and keys("") == before, (status, sorted(set(keys("")) ^ set(before))))
     statuses = [logout(unseen) for _ in range(5)]
-    repeated = step("the same logout sent five more times: five calls, and the record is no larger", user, {"calls": 5, "alarm_writes": 0})
+    repeated = step("the same logout sent five more times: five calls, and nothing is written", user, {"calls": 5, "saves": 5, "record_writes": 0, "alarm_writes": 0})
     check("... each answered 200, and the record holds one end for them", statuses == [200] * 5 and repeated["stored_bytes"] == kept["stored_bytes"], (statuses, repeated, kept))
 
     # --- A cookie the site did not issue -----------------------------------------------------------------------------
@@ -135,8 +137,8 @@ with Dev("default") as dev:
     check("... each answered 200, and the user's own session is as it was", statuses == [200] * 10 and whoami(live) == f"{user} (paid)", (statuses, whoami(live)))
 
     print()
-    print("step | calls | writes of the record | writes of the alarm | rows written | rows written when every save set the alarm | bytes stored")
+    print("step | calls | writes of the record | writes of the alarm | rows written | rows written when every save wrote the record and set the alarm | bytes stored")
     for name, got in rows:
-        print(f"{name} | {got['calls']} | {got['record_writes']} | {got['alarm_writes']} | {got['record_writes'] + got['alarm_writes']} | {2 * got['record_writes']} | {got['stored_bytes']}")
+        print(f"{name} | {got['calls']} | {got['record_writes']} | {got['alarm_writes']} | {got['record_writes'] + got['alarm_writes']} | {2 * got['saves']} | {got['stored_bytes']}")
     print()
 finish()
