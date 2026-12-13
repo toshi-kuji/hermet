@@ -284,6 +284,19 @@ pub(crate) async fn test_fault(env: &Env, user_id: &str, fault: &str) -> Result<
     }
 }
 
+/// For Hermet's own tests: what the record of a user did since it was last asked this (`Ask::TestFault` `counts`),
+/// as JSON: the calls it answered, its writes of the record and of its alarm, the runs of its alarm, and the size of
+/// the record as stored now. The counts are the object's own, in memory: they start again when the object does.
+#[cfg(feature = "test-faults")]
+pub(crate) async fn test_counts(env: &Env, user_id: &str) -> Result<String> {
+    match tell::<String, ()>(env, &crate::user_tag(user_id), &Ask::TestFault { fault: "counts".to_string() }).await {
+        Told::Done(counts) => Ok(counts),
+        Told::Unbound => Err(Error::RustError("this Worker has no binding to the record".into())),
+        Told::Refused(()) => Err(Error::RustError("the record refused the question".into())),
+        Told::Unreachable(e) => Err(Error::RustError(e)),
+    }
+}
+
 /// The Gate's registration of a handshake, before the site's function runs.
 pub(crate) async fn register(env: &Env, tag: &str, session: &str, created_ms: u64, expires_ms: u64, route: &str) -> Told<Registered, Refused> {
     tell(env, tag, &Ask::Register { session: session.to_string(), created_ms, expires_ms, route: route.to_string() }).await
@@ -547,6 +560,9 @@ pub struct WebSocketRegistryObject {
     storing: Turn,
     /// [`WebSocketRegistryObject::no_rooms`], read from the manifest once
     no_rooms: std::cell::OnceCell<bool>,
+    /// Whether the record as last read had something its alarm was to try ([`Record::next_alarm_ms`]): the alarm
+    /// set then was for that work. Every save follows a read with nothing waited for in between
+    work_at_load: std::cell::Cell<bool>,
     /// For Hermet's own tests: the kind of fault and how many more calls it holds for (`Ask::TestFault`)
     #[cfg(feature = "test-faults")]
     fault: RefCell<(String, u32)>,
@@ -559,6 +575,10 @@ pub struct WebSocketRegistryObject {
     /// that adds WebSocket routes to a site that had the record alone
     #[cfg(feature = "test-faults")]
     as_without_rooms: std::cell::Cell<bool>,
+    /// For Hermet's own tests: the calls answered, the writes of the record, the writes of the alarm and the runs of
+    /// the alarm since the counts were last asked for (`counts`)
+    #[cfg(feature = "test-faults")]
+    counts: std::cell::Cell<[u32; 4]>,
 }
 
 impl WebSocketRegistryObject {
@@ -568,6 +588,7 @@ impl WebSocketRegistryObject {
             env,
             app,
             no_rooms: Default::default(),
+            work_at_load: Default::default(),
             storing: Turn::default(),
             #[cfg(feature = "test-faults")]
             fault: Default::default(),
@@ -575,6 +596,20 @@ impl WebSocketRegistryObject {
             store_fault: Default::default(),
             #[cfg(feature = "test-faults")]
             as_without_rooms: Default::default(),
+            #[cfg(feature = "test-faults")]
+            counts: Default::default(),
+        }
+    }
+
+    /// For Hermet's own tests: one more of what `counts` answers (0: a call, 1: a write of the record, 2: a write of
+    /// the alarm, 3: a run of the alarm). Nothing in a build without the feature.
+    #[allow(unused_variables)]
+    fn count(&self, what: usize) {
+        #[cfg(feature = "test-faults")]
+        {
+            let mut counts = self.counts.get();
+            counts[what] += 1;
+            self.counts.set(counts);
         }
     }
 
@@ -597,19 +632,24 @@ impl WebSocketRegistryObject {
     }
 
     async fn load(&self) -> Result<Record> {
-        match self.state.storage().get::<String>(RECORD_KEY).await? {
-            Some(text) => serde_json::from_str(&text).map_err(|e| Error::RustError(format!("the record of a user's WebSocket connections cannot be read: {e}"))),
-            None => Ok(Record::default()),
-        }
+        let record: Record = match self.state.storage().get::<String>(RECORD_KEY).await? {
+            Some(text) => serde_json::from_str(&text).map_err(|e| Error::RustError(format!("the record of a user's WebSocket connections cannot be read: {e}")))?,
+            None => Record::default(),
+        };
+        self.work_at_load.set(record.next_alarm_ms().is_some());
+        Ok(record)
     }
 
     /// Writes the record without what no later call needs, and sees that an alarm is set by the time of its next piece
     /// of work: a notice to try again, or the time from which the record holds nothing. An empty record leaves nothing stored.
     ///
-    /// The alarm is written only when none is set or the one set is later than that time (setting an alarm is billed
-    /// as a write, and most saves of a record that has one want a time that is the same or later: another connection
-    /// registered, a session that ends later). An alarm that is therefore earlier than the work does no harm: it
-    /// finds nothing due, saves, and that save sets the time of the work, since a running alarm is no longer set.
+    /// The alarm is not written by every save (setting an alarm is billed as a write). It is written when none is
+    /// set; when the one set is later than that time; and when the one set is earlier and was set for work the
+    /// record had when it was read (a notice that has been confirmed since, a try that moved on): that alarm would
+    /// run within seconds and find nothing due, which costs more than moving it. An alarm that is earlier and was
+    /// set for the time the record holds nothing stays: most saves of a record that has one want a time that is
+    /// the same or later (another connection registered, a session that ends later). It does no harm when it
+    /// runs: it finds nothing due, saves, and that save sets the time, since a running alarm is no longer set.
     async fn save(&self, record: &mut Record, now: u64) -> Result<()> {
         let marker_ms = crate::marker_ttl_secs() * 1000;
         record.prune(now, marker_ms);
@@ -619,9 +659,12 @@ impl WebSocketRegistryObject {
             return storage.delete_all().await;
         }
         storage.put(RECORD_KEY, serde_json::to_string(record).map_err(failed)?).await?;
+        self.count(1);
         let at = record.next_alarm_ms().unwrap_or_else(|| record.empty_at_ms(marker_ms)).max(now + 1);
-        if storage.get_alarm().await?.is_none_or(|set| set as u64 > at) {
+        let stale_work = self.work_at_load.get();
+        if storage.get_alarm().await?.is_none_or(|set| set as u64 > at || ((set as u64) < at && stale_work)) {
             storage.set_alarm(alarm_at(at)).await?;
+            self.count(2);
         }
         Ok(())
     }
@@ -767,6 +810,12 @@ impl WebSocketRegistryObject {
                     self.as_without_rooms.set(times != "0");
                     return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
                 }
+                if kind == "counts" {
+                    let [calls, record_writes, alarm_writes, alarm_runs] = self.counts.take();
+                    let stored_bytes = self.state.storage().get::<String>(RECORD_KEY).await?.map_or(0, |text| text.len());
+                    let counts = format!("{{\"calls\":{calls},\"record_writes\":{record_writes},\"alarm_writes\":{alarm_writes},\"alarm_runs\":{alarm_runs},\"stored_bytes\":{stored_bytes}}}");
+                    return Response::ok(serde_json::to_string(&Answer::<String, ()>::Done(counts)).map_err(failed)?);
+                }
                 let which = if kind.starts_with("store-") { &self.store_fault } else { &self.fault };
                 *which.borrow_mut() = (kind.to_string(), times.parse().unwrap_or(0));
                 return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
@@ -782,6 +831,7 @@ impl WebSocketRegistryObject {
                 false
             }
         };
+        self.count(0);
         let answer = self.answer(&tag, ask).await;
         #[cfg(feature = "test-faults")]
         if lose_answer {
@@ -891,6 +941,7 @@ impl WebSocketRegistryObject {
         let Some(tag) = self.tag() else {
             return Response::empty();
         };
+        self.count(3);
         let now = runtime::now_ms();
         let mut record = self.load().await?;
         if self.no_rooms() {

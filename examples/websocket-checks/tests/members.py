@@ -28,7 +28,8 @@
 #    rooms that was written before the deletion stays, and closes the session's connection
 #  - a logout with an ID the session KV does not show: a handshake of that session that comes after it, or
 #    overlaps it, opens no connection; a session made by logging in again connects; and how many such ends a
-#    user's record keeps (logouts with made-up cookies)
+#    user's record keeps; and that a cookie the site did not issue (a made-up ID, tag or MAC) is no session's
+#    cookie: its logout reaches neither the session KV nor the record
 #  - a logout form as a site writes it: a logout that fails sends the browser to the site's own page and deletes
 #    no cookie (tests/logout.cjs follows it in a browser)
 #  - a mode whose routes are stopped: no connection is accepted, and the end of a session still reaches the record
@@ -110,9 +111,20 @@ def remember(cookie):
     """Puts back the stored session forget took out, whatever happened to its key since: what a location shows
     that has not seen a logout's deletion yet."""
     return post("/remember", {}, cookie)[0]
-def made_up(cookie):
-    """A cookie of the right form under the same user tag, with a session ID nobody was given."""
-    return cookie.rsplit(".", 1)[0] + "." + "".join(random.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") for _ in range(22))
+def made_up(cookie, part=1):
+    """A cookie of the right form that the site did not issue: a session's cookie with one part made up (1: the
+    session ID, under the same user tag; 0: the tag; 3: the MAC). The key number and the other parts are the
+    session's own."""
+    name, value = cookie.split("=", 1)
+    parts = value.split(".")
+    parts[part] = "".join(random.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") for _ in range(22))
+    return name + "=" + ".".join(parts)
+def unseen_logout(user):
+    """A logout of a session of the user's that the session KV does not show where it arrives: the site's own
+    cookie (a login), its stored session taken out (forget), then the logout. Returns what logout_with does."""
+    cookie = login(user)
+    forget(cookie)
+    return logout_with(cookie)
 def retry(value):
     return post("/retry", {"value": value})[0]
 def revoke(user, with_state=True, operation=None):
@@ -320,7 +332,8 @@ with Dev("default") as dev:
     check("limit: the handshakes over the route's limit are answered 429", codes[:3] == [101, 101, 101] and codes[3:] == [429, 429], codes)
 
     # --- A member who only listens, and loses access -------------------------------------------------------------
-    # A mismatched tag cannot authenticate. Logout still retires the stored owner's connection.
+    # A session's cookie with another user's tag in place of its own is not a value the site issued (the MAC is
+    # over the tag and the ID): it cannot authenticate, and a logout with it ends nothing.
     own, other = login("tag-own"), login("tag-other")
     mine, _ = member("crossed", own)
     theirs, _ = member("crossed", other)
@@ -329,11 +342,14 @@ with Dev("default") as dev:
     crossed = f"{name}={other_tag}.{value.split('.', 1)[1]}"
     check("a cookie with a different owner's tag is refused", whoami(crossed) == '"guest"')
     out = logout(crossed)
-    ok, got = closed_with(mine, 4401, wait=5.0)
-    check("logout with a mismatched tag closes the stored owner's connection",
-          ok and out.get("closing") == "complete", (out, got))
+    ok, got = hears(mine, "crossed", "after a logout with a crossed cookie")
+    check("logout with a mismatched tag ends nothing: the session of its ID is still accepted, and its connection receives",
+          ok and whoami(own) == '"tag-own (paid)"', (out, got, whoami(own)))
     ok, got = hears(theirs, "crossed", "still connected")
     check("the owner of the supplied tag stays connected", ok, got)
+    out = logout(own)
+    ok, got = closed_with(mine, 4401, wait=5.0)
+    check("... and the logout with the session's own cookie closes its connection", ok and out.get("closing") == "complete", (out, got))
     theirs.close()
 
     u2 = login("u2")
@@ -1004,16 +1020,36 @@ with Dev("default") as dev:
     c = Client("/members/late/ws", headers=[f"Cookie: {n2}"])
     check("... and no later handshake of that session opens a connection either; 401", c.status == 401, (c.status, c.head))
 
-    # Anyone can send a logout with a cookie of the right form: a user's record keeps 64 such ends, and no more
+    # A cookie the site did not issue is no session's cookie. Its MAC is checked before anything is read, so a
+    # logout with it ends nothing and records nothing: 70 of them under a user's tag (more than a record keeps of
+    # ends the session KV did not show) leave the record as it was, and the user's own logout of that kind is
+    # recorded after them
+    n0 = login("n0")
+    stays, _ = member("late", n0)
+    answers = [logout_with(made_up(n0, part))[0] for part in (1, 0, 3) for _ in range(70 if part == 1 else 3)]
+    check("logouts with a made-up session ID, tag or MAC are answered 200 (there is no session to end)", answers == [200] * 76, answers)
+    check("... a made-up cookie is a guest's, and so is the cookie of before (without a MAC)",
+          whoami(made_up(n0)) == '"guest"' and whoami(made_up(n0, 3)) == '"guest"' and whoami(n0.rsplit(".", 2)[0]) == '"guest"',
+          (whoami(made_up(n0)), whoami(made_up(n0, 3)), whoami(n0.rsplit(".", 2)[0])))
+    c = Client("/members/late/ws", headers=[f"Cookie: {made_up(n0, 3)}"])
+    check("... and its handshake is a guest's: 401", c.status == 401, (c.status, c.head))
+    status, out, cleared = unseen_logout("n0")
+    check("... the record kept none of them: a logout of the user's that the session KV does not show is recorded after them (200)",
+          status == 200 and cleared is not None, (status, out, cleared))
+    ok, got = hears(stays, "late", "after the made-up logouts")
+    check("... and the user's own session is as it was: its connection receives", ok and whoami(n0) == '"n0 (paid)"', (got, whoami(n0)))
+
+    # The site's own cookies, where the session KV does not show their sessions: a user's record keeps 64 such
+    # ends, and no more
     n3 = login("n3")
     keeps, _ = member("late", n3)
     lines_for(again, 1.0)
-    answers = [logout_with(made_up(n3))[0] for _ in range(64)]
-    check("64 logouts with made-up session IDs under a user's tag are answered 200", answers == [200] * 64, answers)
-    status, out, cleared = logout_with(made_up(n3))
+    answers = [unseen_logout("n3")[0] for _ in range(64)]
+    check("64 logouts of a user's sessions that the session KV does not show are answered 200", answers == [200] * 64, answers)
+    status, out, cleared = unseen_logout("n3")
     check("the 65th is answered 429: the record keeps no more, and nothing was written for it", status == 429 and cleared is None, (status, out, cleared))
     check("... the log says why, as a warning", "keeps no more" in dev.said(), dev.said()[-1500:])
-    ok, got = hears(keeps, "late", "the record is full of made-up ends")
+    ok, got = hears(keeps, "late", "the record is full of ends the session KV did not show")
     fresh, hello = member("late", n3)
     check("... the user's own session is untouched: its connection receives, and a new handshake of it is accepted", ok and fresh.status == 101 and whoami(n3) == '"n3 (paid)"', (got, fresh.status, whoami(n3)))
     n3b = login("n3")

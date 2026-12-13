@@ -587,6 +587,14 @@ impl SessionCtl {
         crate::members::test_fault(&self.env, &user.id, fault).await.map_err(Reject::Internal)
     }
 
+    /// For Hermet's own tests: what the record of a user's connections did since it was last asked (JSON: `calls`,
+    /// `record_writes`, `alarm_writes`, `alarm_runs`, `stored_bytes`).
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_record_counts(&self, user: &crate::User) -> std::result::Result<String, Reject> {
+        crate::members::test_counts(&self.env, &user.id).await.map_err(Reject::Internal)
+    }
+
     /// For Hermet's own tests: `revoke_user` as the Gate of 0.11.0 carries it out, for the time two versions run
     /// side by side. It tells the record without asking it to write the session store, and writes the marker
     /// itself with the time the record answered, `wait_ms` after the answer (a write that reaches KV late).

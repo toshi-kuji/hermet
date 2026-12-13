@@ -30,9 +30,10 @@ while (Date.now() - started < 90_000) {
 }
 const after = [1, 2, 3, 4, 5].map(() => { sleep(1000); return members(second); });
 
-// Swap the cookie's user tag for another user's tag (an attempt to dodge the revocation marker). It does not match the user in the session, so it is refused
+// Swap the cookie's user tag for another user's tag (an attempt to dodge the revocation marker). The cookie's MAC is over the tag
+// and the ID, so the value is not one the site issued, and it is refused before anything is read
 const other = login(`${name}-other`);
-const swapped = `__Host-hermet-session=${other.split("=")[1].split(".")[0]}.${second.split("=")[1].split(".")[1]}`;
+const swapped = `__Host-hermet-session=${[other.split("=")[1].split(".")[0], ...second.split("=")[1].split(".").slice(1)].join(".")}`;
 const swappedStatus = members(swapped);
 
 // The revocation marker (revoked:<user tag>) lasts for the maximum (400 days), not the configured TTL (7 days) (plan 7.3)

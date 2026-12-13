@@ -389,6 +389,19 @@ mod gate {
         fault: String,
     }
 
+    #[derive(Deserialize)]
+    pub struct OfUser {
+        user: String,
+    }
+
+    /// `POST /record-counts` → what the record of a user's connections did since it was last asked (`hermet`'s
+    /// feature `test-faults`): the calls it answered, its writes of the record and of its alarm, the runs of its
+    /// alarm, and the size of the record as stored now. A JSON object, as text.
+    pub async fn record_counts(deps: Deps, _session: Option<Session>, body: ApiBody) -> Result<Json<String>, Reject> {
+        let ask: OfUser = body.json()?;
+        Ok(Json::new(deps.sessions().test_record_counts(&User { id: ask.user }).await?))
+    }
+
     /// `POST /record-fault` → makes the record of a user's connections fail its next calls that tell of a closing
     /// (`hermet`'s feature `test-faults`): `fail:<n>` or `lose-answer:<n>`. Or its next writes of the user's time of
     /// revocation to the session store: `store-fail:<n>`, `store-limit:<n>` (as KV refuses for its rate), and
@@ -511,6 +524,7 @@ mod manifest {
             .api(Api::post("/lost", gate::lost))
             .api(Api::post("/checks", gate::checks))
             .api(Api::post("/record-fault", gate::record_fault))
+            .api(Api::post("/record-counts", gate::record_counts))
             .api(Api::get("/classes", gate::classes))
             .api(Api::get("/bindings", gate::bindings))
             .api(Api::post("/notify", gate::notify))
