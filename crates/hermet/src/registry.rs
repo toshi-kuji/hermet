@@ -573,8 +573,15 @@ impl Record {
     /// A write to the session store failed. The record's alarm writes again after 2 seconds, then after twice as
     /// long each time, up to once an hour; `variation` (0 to 1) moves each interval by up to a tenth either way.
     /// `seen`: the count [`Record::storing`] gave when the write began, so that a failure counts once.
-    pub fn not_stored(&mut self, seen: u32, now_ms: u64, variation: f64) {
+    ///
+    /// `by_alarm`: the write was the alarm's own. Only those make the next one wait longer. After a write of a
+    /// call's that failed, the alarm writes 2 seconds later: calls that KV refuses one after another for its rate
+    /// would otherwise move the write of the latest time further away with each call.
+    pub fn not_stored(&mut self, seen: u32, by_alarm: bool, now_ms: u64, variation: f64) {
         if let Some(store) = self.store.as_mut().filter(|store| store.attempts == seen) {
+            if !by_alarm {
+                store.attempts = 0;
+            }
             let interval = STORE_RETRY_FIRST_MS.saturating_mul(1u64 << store.attempts.min(20)).min(RETRY_MAX_MS);
             store.attempts += 1;
             store.next_try_ms = now_ms + (interval as f64 * (0.9 + 0.2 * variation.clamp(0.0, 1.0))) as u64;
@@ -1008,16 +1015,22 @@ mod tests {
         let retried = record.revoke(T0 + 250, &one, T0 + 250).unwrap();
         assert!(!record.to_store(retried.at_ms, T0 + 250));
         // The write fails: 2 seconds, then twice as long each time, up to once an hour; a failure counts once
-        record.not_stored(0, T0 + 300, 0.5);
+        record.not_stored(0, false, T0 + 300, 0.5);
         assert_eq!((record.storing(), record.next_alarm_ms()), (Some((T0 + 200, 1)), Some(T0 + 300 + STORE_RETRY_FIRST_MS)));
-        record.not_stored(0, T0 + 300, 0.5);
+        record.not_stored(0, true, T0 + 300, 0.5);
         assert_eq!(record.storing(), Some((T0 + 200, 1)));
-        record.not_stored(1, T0 + 400, 0.5);
+        record.not_stored(1, true, T0 + 400, 0.5);
         assert_eq!(record.next_alarm_ms(), Some(T0 + 400 + 2 * STORE_RETRY_FIRST_MS));
-        record.not_stored(2, T0 + 400, 0.0);
+        record.not_stored(2, true, T0 + 400, 0.0);
         assert_eq!(record.next_alarm_ms(), Some(T0 + 400 + (4.0 * STORE_RETRY_FIRST_MS as f64 * 0.9) as u64));
-        for seen in 3..40 {
-            record.not_stored(seen, T0 + 400, 0.5);
+        // A call's own write that fails does not make the alarm wait longer, however many fail one after another
+        for _ in 0..12 {
+            let seen = record.storing().unwrap().1;
+            record.not_stored(seen, false, T0 + 500, 0.5);
+        }
+        assert_eq!((record.storing(), record.next_alarm_ms()), (Some((T0 + 200, 1)), Some(T0 + 500 + STORE_RETRY_FIRST_MS)));
+        for seen in 1..40 {
+            record.not_stored(seen, true, T0 + 400, 0.5);
         }
         assert_eq!(record.next_alarm_ms(), Some(T0 + 400 + RETRY_MAX_MS));
         // The write that is still to be done keeps the record, and survives a save

@@ -642,7 +642,7 @@ impl WebSocketRegistryObject {
                 Stored::Stored
             }
             Err(e) => {
-                record.not_stored(seen, now, runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0));
+                record.not_stored(seen, at_least.is_none(), now, runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0));
                 if crate::names_status_429(e) {
                     console_warn!("record: the session store did not take the user's time of revocation for its rate (one write a second to a key): {e}. The record writes it again");
                     Stored::Limited

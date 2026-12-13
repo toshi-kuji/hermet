@@ -121,6 +121,11 @@ def with_the_record(mode, n):
     check("refused for KV's rate: the call answers 429, and the session is still accepted", status == 429 and whoami(cookie).startswith(u("d")), (status, answer, whoami(cookie)))
     done, after = until(lambda: whoami(cookie) == "guest", 10)
     check("... and the alarm writes the time", done, (done, after))
+    cookie = login(u("f"))
+    record_fault(u("f"), "store-limit:5")
+    statuses = [revoke(u("f"))[0] for _ in range(5)]
+    done, after = until(lambda: whoami(cookie) == "guest", 15)
+    check("five calls refused one after another answer 429 each, and the alarm writes 2 seconds after the last (the wait does not grow with each call)", statuses == [429] * 5 and done and after < 6, (statuses, done, after))
 
     print(f"== {mode}: a call again under the same operation ID keeps the first time")
     cookie = login(u("e"))
