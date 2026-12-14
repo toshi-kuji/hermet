@@ -43,7 +43,7 @@ use std::{
 use hermet_build::{
     credentials,
     diag::json_string,
-    target::{self, AssetsUpload, Build, QueueConsumer, Resolved},
+    target::{self, AssetsUpload, Build, QueueConsumer, QueueConsumerSettings, Resolved},
     prerender, Severity, PUBLIC_DIR,
 };
 
@@ -651,7 +651,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Queue consumers the mode declares: attached now that the Worker with their handler is there, or set to the
     // declared settings when the Worker is the queue's consumer already
     for wanted in &queue_plan.attach {
-        let body = wanted.consumer.api_json(&name);
+        let body = wanted.consumer.api_json_with(&name, &wanted.settings);
         let sent = match &wanted.consumer_id {
             Some(id) => api.call("PUT", &format!("/queues/{}/consumers/{id}", wanted.queue_id), &[], Body::Json(&body)),
             None => api.call("POST", &format!("/queues/{}/consumers", wanted.queue_id), &[], Body::Json(&body)),
@@ -854,6 +854,7 @@ impl ClassChanges {
 /// that queue already (it is updated; without one, the Worker is attached).
 struct Attach {
     consumer: QueueConsumer,
+    settings: QueueConsumerSettings,
     queue_id: String,
     consumer_id: Option<String>,
 }
@@ -936,13 +937,13 @@ fn list_queues(api: &Api) -> Result<Vec<QueueAt>, String> {
 /// - the queues cannot be read and the mode names one. A mode that names none is deployed without the check, and
 ///   the result says so (`unread`).
 fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String> {
-    let (producers, declared, detached) = (me.queue_producers(), me.queue_consumers(), me.queue_detached());
+    let (producers, declared, detached) = (me.queue_producers(), me.queue_consumer_settings(), me.queue_detached());
     let queues = match list_queues(api) {
         Ok(queues) => queues,
         Err(why) if producers.is_empty() && declared.is_empty() && detached.is_empty() => return Ok(QueuePlan { unread: Some(why), ..QueuePlan::default() }),
         Err(why) => return Err(why),
     };
-    let mut named: Vec<&str> = producers.iter().map(|(_, queue)| queue.as_str()).chain(declared.iter().flat_map(|c| std::iter::once(c.queue.as_str()).chain(c.dead_letter_queue.as_deref()))).collect();
+    let mut named: Vec<&str> = producers.iter().map(|(_, queue)| queue.as_str()).chain(declared.iter().flat_map(|(c, _)| std::iter::once(c.queue.as_str()).chain(c.dead_letter_queue.as_deref()))).collect();
     named.sort_unstable();
     named.dedup();
     let missing: Vec<&str> = named.into_iter().filter(|queue| !queues.iter().any(|(name, _, _)| name == queue)).collect();
@@ -956,7 +957,7 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
     }
     let mut plan = QueuePlan::default();
     let mut taken = Vec::new();
-    for consumer in declared {
+    for (consumer, settings) in declared {
         let Some((_, queue_id, consumers)) = queues.iter().find(|(name, _, _)| *name == consumer.queue) else { continue };
         let own = consumers.iter().find(|(_, worker)| worker.as_deref() == Some(name));
         if own.is_none() {
@@ -968,7 +969,7 @@ fn plan_queues(api: &Api, me: &Resolved, name: &str) -> Result<QueuePlan, String
                 continue;
             }
         }
-        plan.attach.push(Attach { queue_id: queue_id.clone(), consumer_id: own.map(|(id, _)| id.clone()), consumer });
+        plan.attach.push(Attach { queue_id: queue_id.clone(), consumer_id: own.map(|(id, _)| id.clone()), consumer, settings });
     }
     if !taken.is_empty() {
         return Err(format!("{}. A queue has one consumer, and hermet deploy does not take over another one's. Remove that consumer (in the Cloudflare dashboard), or receive from another queue", taken.join("; ")));
