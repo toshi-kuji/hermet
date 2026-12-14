@@ -1193,7 +1193,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - `title`: for `<title>` and the navigation. Without it, the title is the text of the first `#` heading; a page with neither stops the build.
     - `description`: for `<meta name="description">`. A page may have none (`MarkdownPage::description` is `None`).
     - `order`: a whole number, for the folder's order (below).
-    - `draft = true`: the file has no page, and no list holds it. A link to it from another file stops the build.
+    - `draft = true`: the file has no page, and no list holds it. A link to it from another file stops the build, by the file's name (`setup.md`) or by the path its page would have (`/docs/setup/`, `/docs/setup`, `/docs/setup/#install`), unless another file of the folder has that path.
     - The block is optional. Another key, a value of another type and a block that is not TOML stop the build, with the line.
   - **What is read** is a fixed list, so that what the build accepts does not change with a new release of the parser (pulldown-cmark, whose version Hermet pins): CommonMark, tables, footnotes, and the language of a fenced code block. Nothing else is turned on: `~~a~~`, `- [ ] task`, `$x$` and `## Heading {#id}` stay text.
     - **HTML written in a file stops the build** (`<div>`, `<br>`, `<span>` inside a paragraph), with the file and the line. A page that needs HTML is a page of the site's own (`src/pages/`), with a template.
@@ -1202,7 +1202,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - A code block: ` ```rust ` is `<pre><code class="language-rust">`, with the text escaped. The language is letters, digits, `-` and `_` (`c++` stops the build: write `cpp`); what follows it on the line is not read.
     - A table: the alignment of a column (`:--`, `:-:`, `--:`) is a class on its cells, `align-left`, `align-center` or `align-right` (a page's policy has no inline styles). A cell of the head is `<th scope="col">`.
     - Footnotes: `[^note]` is a numbered link to the note (`<sup id="c-fnref:1"><a href="#c-fn:1" role="doc-noteref">1</a></sup>`), and the notes are a list at the end, in a `<section class="footnotes" role="doc-endnotes">`, each with a link back. A note written and never referenced stops the build.
-    - An image is a file of the site by its path from the root (`![A cat](/images/cat.png)`), with its text as `alt`. A relative path or another site's image stops the build. A page loads images from the site alone, and only when its policy has `img-src 'self'`: the site has images under `static/`, or declares `images = ["self"]` ([Web app manifest and icons](#web-app-manifest-and-icons)).
+    - An image is a file of the site by its path from the root (`![A cat](/images/cat.png)`), with its text as `alt` (as plain text: an image or a link inside that text is part of the `alt`, as CommonMark has it). A relative path or another site's image stops the build. A page loads images from the site alone, and only when its policy has `img-src 'self'`: the site has images under `static/`, or declares `images = ["self"]` ([Web app manifest and icons](#web-app-manifest-and-icons)).
   - **Links**, each checked when the page is written:
 
     | Written in the file | Written in the page |

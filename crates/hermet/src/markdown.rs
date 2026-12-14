@@ -233,6 +233,7 @@ mod read {
             pages: sources.iter().filter(|s| !s.draft).map(|s| (s.rel.as_str(), (s.url.as_str(), &s.ids))).collect(),
             urls: sources.iter().filter(|s| !s.draft).map(|s| (s.url.as_str(), &s.ids)).collect(),
             drafts: sources.iter().filter(|s| s.draft).map(|s| s.rel.as_str()).collect(),
+            draft_urls: sources.iter().filter(|s| s.draft).map(|s| (s.url.as_str(), s.rel.as_str())).collect(),
         };
         let mut converted = Vec::new();
         for source in sources.iter().filter(|s| !s.draft) {
@@ -504,6 +505,8 @@ mod read {
         /// By URL: the ids
         urls: BTreeMap<&'a str, &'a Vec<String>>,
         drafts: BTreeSet<&'a str>,
+        /// The URL a draft would have, with its file: a link to it by its path leads nowhere too
+        draft_urls: BTreeMap<&'a str, &'a str>,
     }
 
     /// One page, as HTML that passes the trusted HTML check.
@@ -588,6 +591,8 @@ mod read {
                     }
                     Tag::Emphasis => w.push("<em>"),
                     Tag::Strong => w.push("<strong>"),
+                    // A link in the text of an image is text of its alt, as CommonMark has it: it leads nowhere
+                    Tag::Link { .. } if w.image.is_some() => {}
                     Tag::Link { dest_url, title, .. } => {
                         let href = match link(&dest_url, source, site) {
                             Ok(href) => href,
@@ -605,6 +610,9 @@ mod read {
                         tag.push('>');
                         w.push(&tag);
                     }
+                    // An image in the text of an image: its text is part of the outer image's alt, as CommonMark has it,
+                        // and its file is not shown
+                    Tag::Image { .. } if w.image.is_some() => w.inner_images += 1,
                     Tag::Image { dest_url, title, .. } => {
                         let src = if dest_url.starts_with('/') && hermet_syntax::trusted_href_ok(&dest_url.replace('&', "&amp;")) {
                             dest_url.replace('&', "&amp;")
@@ -648,6 +656,7 @@ mod read {
                     TagEnd::Emphasis => w.push("</em>"),
                     TagEnd::Strong => w.push("</strong>"),
                     TagEnd::Link => w.push("</a>"),
+                    TagEnd::Image if w.inner_images > 0 => w.inner_images -= 1,
                     TagEnd::Image => {
                         if let Some((src, title, alt)) = w.image.take() {
                             let mut tag = format!("<img src=\"{src}\" alt=\"");
@@ -743,6 +752,8 @@ mod read {
         references: BTreeMap<usize, usize>,
         /// The image being read: its src, its title and its text
         image: Option<(String, String, String)>,
+        /// How many images are open inside the image being read
+        inner_images: usize,
         alignments: Vec<Alignment>,
         column: usize,
         in_head: bool,
@@ -793,6 +804,12 @@ mod read {
         let query = if before.contains('?') { format!("?{}", query.replace('&', "&amp;")) } else { String::new() };
         if path.starts_with('/') {
             let ids = site.urls.get(path).or_else(|| site.urls.get(format!("{path}/").as_str()));
+            // A draft's URL, when no page of the folder has it: the link would lead nowhere, as one to the file does
+            if ids.is_none() {
+                if let Some(rel) = site.draft_urls.get(path).or_else(|| site.draft_urls.get(format!("{path}/").as_str())) {
+                    return Err(format!("the link {dest} is to the page of {rel}, which is a draft (draft = true): its page is not generated"));
+                }
+            }
             let href = match (ids, fragment) {
                 (Some(ids), Some(fragment)) => format!("{path}{query}#c-{}", encoded(&heading(ids, fragment, path)?)),
                 _ => escaped,
@@ -899,6 +916,7 @@ mod read {
             pages: sources.iter().filter(|s| !s.draft).map(|s| (s.rel.as_str(), (s.url.as_str(), &s.ids))).collect(),
             urls: sources.iter().filter(|s| !s.draft).map(|s| (s.url.as_str(), &s.ids)).collect(),
             drafts: sources.iter().filter(|s| s.draft).map(|s| s.rel.as_str()).collect(),
+            draft_urls: sources.iter().filter(|s| s.draft).map(|s| (s.url.as_str(), s.rel.as_str())).collect(),
         };
         convert(&sources[0], &site)
     }
@@ -992,9 +1010,28 @@ mod tests {
         assert!(found[6].1.contains("is not one the page can have"), "{found:?}");
         assert!(found[7].1.contains("is not one the page can have"), "{found:?}");
         assert!(found[8].1.contains("/d/guide/setup/ has no heading of that id"), "{found:?}");
+        // A link by its path to the page a draft would have, with and without the slash and with a heading
+        let text = "# A\n\n[1](/d/old/)\n[2](/d/old)\n[3](/d/old/#old)\n[4](/d/old#old)\n";
+        let found = convert("a.md", text, &others).unwrap_err();
+        assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), [3, 4, 5, 6], "{found:?}");
+        assert!(found.iter().all(|(_, why)| why.contains("is to the page of old.md, which is a draft")), "{found:?}");
+        // A page of the folder at that URL owns it: no draft is named
+        let owned = [("old/index.md", "# Old again\n"), ("old.md", "+++\ndraft = true\n+++\n")];
+        let html = convert("a.md", "# A\n\n[1](/d/old/)\n", &owned).unwrap();
+        assert!(html.contains("<a href=\"/d/old/\">1</a>"), "{html}");
         // An image is a file of the site by its path
         let found = refused("# A\n\n![a](cat.png)\n", &[]);
         assert!(found[0].0 == 3 && found[0].1.contains("an image is a file of the site"), "{found:?}");
+    }
+
+    #[test]
+    fn an_image_inside_the_text_of_an_image_is_text() {
+        // The outer image keeps its file, and its alt is the whole text (CommonMark's rendering of the same)
+        let html = ok("# A\n\n![outer ![inner](/inner.png) *tail* [link](missing.md) `c`](/outer.png \"T\") after\n");
+        assert_eq!(html, "<h1 id=\"c-a\">A</h1>\n<p><img src=\"/outer.png\" alt=\"outer inner tail link c\" title=\"T\"> after</p>\n");
+        // Two levels
+        let html = ok("# A\n\n![a ![b ![c](/c.png)](/b.png)](/a.png)\n");
+        assert_eq!(html, "<h1 id=\"c-a\">A</h1>\n<p><img src=\"/a.png\" alt=\"a b c\"></p>\n");
     }
 
     #[test]
