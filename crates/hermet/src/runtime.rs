@@ -4174,7 +4174,7 @@ pub struct App {
     /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
     pub(crate) websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
     /// The folders of Markdown (`App::markdown`), read by the render program. The Worker keeps none
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
     markdown: Vec<crate::markdown::MarkdownFolder>,
 }
 
@@ -4186,7 +4186,7 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(not(target_arch = "wasm32"))] markdown: Vec::new() }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() }
     }
 
     /// A folder of Markdown files whose pages are generated at build time (static generation), with the function that
@@ -4198,7 +4198,7 @@ impl App {
     /// folder's list of pages). What `page` returns is written as a page generated with `.prerender()` is.
     ///
     /// The Worker keeps neither the folder nor `page`, nor the templates only `page` uses.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
     pub fn markdown<F, V>(mut self, folder: crate::Markdown, page: F) -> Self
     where
         F: Fn(&crate::MarkdownPage) -> V + 'static,
@@ -4209,7 +4209,7 @@ impl App {
     }
 
     /// The Worker's build: the pages of a folder of Markdown are generated at build time, so it keeps nothing of them.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(feature = "markdown", target_arch = "wasm32"))]
     pub fn markdown<F, V>(self, _folder: crate::Markdown, _page: F) -> Self
     where
         F: Fn(&crate::MarkdownPage) -> V + 'static,
@@ -4327,6 +4327,7 @@ impl App {
             }
         }
         // The pages of the folders of Markdown, in each folder's order
+        #[cfg(feature = "markdown")]
         for folder in &self.markdown {
             let pages = crate::markdown::read(&folder.folder)?;
             for page in &pages {

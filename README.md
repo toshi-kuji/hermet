@@ -1174,7 +1174,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   }
   ```
 
-  The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml.
+  Enable `features = ["markdown"]` on the `hermet` dependency in the site's Cargo.toml. The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml.
 
   - **The folder.** `hermet::markdown!("content")` is a folder of the package, from its root (the folder of its `Cargo.toml`). `.at("/docs/")` says where its pages are served (default `/`; it starts and ends with `/`). Each `.md` file is a page, at the URL of its path: `setup.md` is `/docs/setup/` (written as `docs/setup/index.html`), and `index.md` is its folder's own page (`/docs/`, `/docs/guide/`). A URL holds letters and digits, `-._~` and `/`: a file whose name has another character (a space, a letter outside ASCII) stops the build. Names that start with `.` are passed over. Any other file in the folder stops the build: nothing serves it from there. An image or another file goes in `public/`, and a page links to it with its path (`/images/a.png`).
   - **What a file can say about its page**: a block of TOML at the top, between two lines of `+++`.

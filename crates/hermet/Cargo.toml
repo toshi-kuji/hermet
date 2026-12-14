@@ -28,11 +28,14 @@ wasm-bindgen-futures = "0.4"
 # on the build machine: it is not a dependency of the Worker's Wasm. The version is pinned, so that what the build accepts
 # and the HTML it writes do not change with a new release of it. No default features: Hermet writes the HTML itself
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-pulldown-cmark = { version = "=0.13.6", default-features = false }
+pulldown-cmark = { version = "=0.13.6", default-features = false, optional = true }
 # The block of page information at the top of a Markdown file (`+++`, TOML). The version hermet-build reads Cargo.toml with
-toml = "1.2"
+toml = { version = "1.2", optional = true }
+# Match pulldown-cmark's Unicode folding of footnote labels.
+unicase = { version = "2", optional = true }
 
 [features]
+markdown = ["dep:pulldown-cmark", "dep:toml", "dep:unicase"]
 # For Hermet's own tests of the WebSocket routes (examples/websocket-checks): a room can be made to lose a notice or to
 # accept slowly, and a session can be started that expires in seconds. Not for a site
 test-faults = []

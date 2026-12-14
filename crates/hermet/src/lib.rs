@@ -12,6 +12,7 @@ mod download;
 mod flow;
 mod form;
 mod http;
+#[cfg(feature = "markdown")]
 mod markdown;
 mod prerender;
 mod redirect;
@@ -36,6 +37,7 @@ pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prerender::{render_main, write_prerendered, write_sitemap, write_sitemap_dated, PUBLIC_ORIGIN_ENV};
 pub use prerender::PrerenderUrl;
+#[cfg(feature = "markdown")]
 pub use markdown::{Markdown, MarkdownEntry, MarkdownPage};
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};
