@@ -10,7 +10,8 @@
 # alarm each time. The counts come from hermet's feature test-faults
 # (Cargo.toml); they are the object's own, in memory, so each is read right after its step.
 #  - handshakes: the alarm is written when the record is made, and not again for a connection that needs no earlier time
-#  - logouts: of a session with a connection, of a session without one, and of a session the session KV does not
+#  - logouts: of a session with a connection (the first, and the same one sent again: the record is asked for the
+#    state of the closing and writes nothing), of a session without one, and of a session the session KV does not
 #    show (the first, and the same one sent again: the record is called and writes nothing)
 #  - a cookie the site did not issue (a made-up ID, tag or MAC, and the value of before without a MAC): its logout
 #    and its handshake reach no record, also of a user who has none yet
@@ -116,7 +117,7 @@ with Dev("default") as dev:
     time.sleep(7)
     step("... and 7 seconds later: no alarm has run for a notice that was confirmed", user, {"calls": 0, "record_writes": 0, "alarm_writes": 0, "alarm_runs": 0})
     status = logout(cookie)
-    step("the same logout sent again (the session KV shows its logout marker): the record is not called", user, {"calls": 0, "record_writes": 0, "alarm_writes": 0})
+    step("the same logout sent again (the session KV shows its logout marker): the record is asked for the state of the closing, and writes nothing (Issue #308)", user, {"calls": 1, "record_writes": 0, "alarm_writes": 0})
     idle = login(user)
     status = logout(idle)
     step("the logout of a session that opened no connection", user, {"calls": 1, "record_writes": 1, "alarm_writes": 0})
