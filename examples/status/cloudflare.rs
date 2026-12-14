@@ -26,7 +26,8 @@ fn base() -> Config {
     Config::new().build(Build::prerender())
 }
 
-/// Production: the job runs once a week (Mondays 04:23 UTC). It is a demo, so a week-old snapshot is fine.
+/// Production: the job runs once a week (Mondays 04:23 UTC). It is a demo, so a week-old snapshot is fine. The day is
+/// written as a name: in Cloudflare's cron triggers the days go from 1 (Sunday) to 7 (Saturday), so `1` is not Monday
 fn default(_: &Ctx) -> Result<Config, ConfigError> {
-    Ok(base().worker(worker().triggers([triggers::scheduled("23 4 * * 1")])))
+    Ok(base().worker(worker().triggers([triggers::scheduled("23 4 * * MON")])))
 }
