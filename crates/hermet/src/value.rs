@@ -76,6 +76,22 @@ impl Islands for Markup {}
 pub trait EmbeddableTemplate: Template {}
 impl EmbeddableTemplate for Markup {}
 
+// A reference to a template is that template: it has the same placeholders and renders the same HTML. So
+// `Markup::each(&rows)` takes the rows as they are, and a reference to a template with placeholders is refused, the error
+// naming the template's type (#314; before, `&Row` was refused with a message about placeholders that `Row` did not have)
+impl<T: Islands + ?Sized> Islands for &T {
+    const PLACEHOLDER_NAMES: &'static [&'static str] = T::PLACEHOLDER_NAMES;
+    fn wire(islands: &mut crate::IslandRegistry) {
+        T::wire(islands)
+    }
+}
+impl<T: Template + ?Sized> Template for &T {
+    fn __hermet_render(&self, out: &mut String) {
+        (**self).__hermet_render(out)
+    }
+}
+impl<T: EmbeddableTemplate + ?Sized> EmbeddableTemplate for &T {}
+
 /// Whether two placeholder lists share a name (in a `const` block: a page and its layout cannot both have one).
 #[doc(hidden)]
 pub const fn shared_placeholder_name(a: &[&str], b: &[&str]) -> Option<usize> {
@@ -250,8 +266,9 @@ impl Markup {
         Markup(template.to_html())
     }
 
-    /// Repetition (option A of plan 10.2). Row templates are laid out in Rust. A template with Server Island placeholders
-    /// is refused ([`EmbeddableTemplate`]): the same placeholder would appear once per item.
+    /// Repetition (option A of plan 10.2). Row templates are laid out in Rust. The items can be templates or references to
+    /// them (`Markup::each(&rows)`). A template with Server Island placeholders is refused ([`EmbeddableTemplate`]): the
+    /// same placeholder would appear once per item.
     pub fn each<T: EmbeddableTemplate>(items: impl IntoIterator<Item = T>) -> Self {
         let mut out = String::new();
         for item in items {
@@ -613,6 +630,26 @@ mod tests {
         assert_eq!(super::Template::to_html(&m), "<b>&lt;x&gt;</b>");
         assert_eq!(super::Markup::of(&m).into_html(), "<b>&lt;x&gt;</b>");
         assert_eq!(super::Template::to_html(&super::Markup::empty()), "");
+    }
+
+    #[test]
+    fn each_over_references() {
+        // `Markup::each(&rows)` renders the rows as `Markup::each(rows)` does, and leaves them to the caller (#314)
+        struct Row { name: String }
+        impl super::Islands for Row {}
+        impl super::EmbeddableTemplate for Row {}
+        impl super::Template for Row {
+            fn __hermet_render(&self, out: &mut String) { out.push_str("<li>"); super::TextValue::write_text(&self.name, out); out.push_str("</li>"); }
+        }
+        let rows = vec![Row { name: "a".into() }, Row { name: "<b>".into() }];
+        let by_ref = super::Markup::each(&rows).into_html();
+        assert_eq!(by_ref, "<li>a</li><li>&lt;b&gt;</li>");
+        assert_eq!(super::Markup::each(rows.iter()).into_html(), by_ref);
+        assert_eq!(super::Markup::each(rows).into_html(), by_ref);
+        // A reference keeps the template's placeholders, so a template that has one is refused through a reference too
+        struct Wired;
+        impl super::Islands for Wired { const PLACEHOLDER_NAMES: &'static [&'static str] = &["cart"]; }
+        assert_eq!(<&Wired as super::Islands>::PLACEHOLDER_NAMES, ["cart"]);
     }
 
     use super::*;

@@ -1168,6 +1168,8 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
     for (what, line) in [
         ("Markup::of", "pub fn bad() -> Markup { Markup::of(&WiredView { text: String::new() }) }"),
         ("Markup::each", "pub fn bad() -> Markup { Markup::each(vec![WiredView { text: String::new() }]) }"),
+        // Over references (#314): the error names the template, not `&WiredView`
+        ("Markup::each over references", "pub fn bad(views: &[WiredView]) -> Markup { Markup::each(views) }"),
         (".map instead of .layout", "pub fn bad() -> hermet::BundledPageBody { PageBody::bundled(load).map(|v: WiredView| Layout::of(Markup::of(&v))) }"),
     ] {
         write(PAGE, &format!("{base_rs}{line}\n"));
@@ -1175,10 +1177,15 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
         let all = format!("{json}\n{stderr}");
         assert!(!json.contains("\"ok\":true"), "{what}: {all}");
         assert!(all.contains("`WiredView` has Server Island placeholders (data-island), or is a whole document: it is not embedded in another template"), "{what}: the message names the type\n{all}");
+        assert!(!all.contains("`&WiredView` has Server Island placeholders"), "{what}: the message names the template, not the reference\n{all}");
         assert!(all.contains(&format!("src/pages/wired.rs:{next}:")), "{what}: the site's call (line {next})\n{all}");
         assert!(all.contains("PageMain"), "{what}: the note says how to put a view in the layout\n{all}");
     }
-    // A template without placeholders is still embedded (the layout's Part above, in data_page)
+    // A template without placeholders is still embedded (the layout's Part above, in data_page), and so is a reference to
+    // one: `Markup::each(&parts)` compiles (#314)
+    write(PAGE, &format!("{base_rs}pub fn good(parts: &Vec<Part>) -> Markup {{ Markup::each(parts) }}\n"));
+    let (json, stderr) = check();
+    assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true") && json.contains("\"warnings\":0"), "Markup::each over references: {json}\n{stderr}");
     // The page's own HTML (PageMarkup, from PageMain::into_markup) inside a placeholder once the page is put in its layout
     // (2026-11-27): the layout's {main} inside its header placeholder. And in a fragment, which could be embedded anywhere.
     // Both stop at the template's declaration, naming the type
