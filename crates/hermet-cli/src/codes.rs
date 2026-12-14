@@ -19,6 +19,10 @@ pub(crate) const BUSY: i64 = 10035;
 pub(crate) const TOO_MANY_WORKERS: i64 = 10037;
 /// The code for a variable or secret larger than Cloudflare takes (5 KB).
 pub(crate) const VALUE_TOO_LARGE: i64 = 10054;
+/// 5 KB read as 5,000 bytes and as 5,120: Cloudflare writes "5 KB" and does not say which. A variable above the
+/// second is over the limit either way, one at or below the first is under it, and one between is said to be close
+const KB5_LOW: usize = 5000;
+const KB5_HIGH: usize = 5 * 1024;
 /// The code for a Worker with more variables and secrets than Cloudflare takes (64 on Workers Free, 128 on Workers
 /// Paid; text variables and secrets counted together).
 pub(crate) const TOO_MANY_VALUES: i64 = 10055;
@@ -50,11 +54,15 @@ pub(crate) fn upload(codes: &[i64], sent: &Upload) -> Vec<String> {
             BUSY => format!("Cloudflare was changing the Worker {} for another request at the same time (another deploy, or a change in the dashboard). Run the same command again once that has finished", sent.worker),
             TOO_MANY_WORKERS => format!("the account has as many Workers as its plan allows (100 on Workers Free, 500 on Workers Paid), so Cloudflare does not make the Worker {}. Delete a Worker the account no longer uses, then deploy again", sent.worker),
             VALUE_TOO_LARGE => {
-                let largest = match sent.vars.iter().max_by_key(|(_, size)| *size) {
-                    Some((name, size)) => format!(" The largest variable this upload sent is {name} ({size} bytes)."),
-                    None => " This upload sent no text variable.".to_string(),
+                // The largest variable is a clue, not the answer: the code covers secrets as well, and the answer
+                // that would name the value is not read. Only a variable over the limit is said to be the one
+                let clue = match sent.vars.iter().max_by_key(|(_, size)| *size) {
+                    Some((name, size)) if *size > KB5_HIGH => format!("The largest variable this upload sent, {name} ({size} bytes), is over 5 KB: make it smaller in cloudflare.rs (a value that is not a credential can go into KV, D1 or R2 instead), then deploy again"),
+                    Some((name, size)) if *size > KB5_LOW => format!("The largest variable this upload sent, {name} ({size} bytes), is close to 5 KB and may be the one. Check the sizes of the Worker's variables and secrets, then deploy again"),
+                    Some((name, size)) => format!("The largest variable this upload sent, {name} ({size} bytes), is under 5 KB, so the value over the limit is another. Check the sizes of the Worker's secrets, then deploy again"),
+                    None => "This upload sent no text variable, so the value over the limit is another. Check the sizes of the Worker's secrets, then deploy again".to_string(),
                 };
-                format!("a variable or secret of the Worker is larger than Cloudflare takes (5 KB each).{largest} Make it smaller in cloudflare.rs (a large value can go into KV, D1 or R2 instead), then deploy again")
+                format!("a variable or secret of the Worker is larger than Cloudflare takes (5 KB each). {clue}")
             }
             TOO_MANY_VALUES => format!(
                 "the Worker would have more variables and secrets than Cloudflare takes (64 on Workers Free, 128 on Workers Paid, the two counted together). This upload sent {} text variables{}, and the Worker's secrets count too. Take out a variable in cloudflare.rs, or delete a secret the site no longer uses (in the Cloudflare dashboard), then deploy again",
@@ -75,7 +83,9 @@ pub(crate) fn secret(codes: &[i64], worker: &str, again: &str) -> Vec<String> {
     for code in unique(codes) {
         let line = match code {
             BUSY => format!("Cloudflare was changing the Worker {worker} for another request at the same time (a deploy, or a change in the dashboard). Run {again} again once that has finished"),
-            VALUE_TOO_LARGE => "the value is larger than Cloudflare takes for a secret (5 KB). A large value can go into KV, D1 or R2 instead".to_string(),
+            // Not KV, D1 or R2: what reads those is not what reads a Worker's secrets, so a credential put there can
+            // be read by people and tools that have access to the data
+            VALUE_TOO_LARGE => "the value is larger than Cloudflare takes for a secret (5 KB). Make it smaller; a credential that cannot be made smaller belongs in a secret manager suited to it, not in a store for the site's data".to_string(),
             TOO_MANY_VALUES => format!("the Worker {worker} has as many variables and secrets as Cloudflare takes (64 on Workers Free, 128 on Workers Paid, the two counted together), so it takes no new one. Delete a secret the site no longer uses (in the Cloudflare dashboard), or take out a variable in cloudflare.rs and deploy, then run {again} again"),
             _ => continue,
         };
@@ -115,13 +125,28 @@ mod tests {
         assert!(upload(&[TOO_LARGE], &s)[0].contains("The modules of this upload came to 72.0 MiB, the largest index_bg.wasm (70.0 MiB)"));
         assert!(upload(&[BUSY], &s)[0].contains("changing the Worker my-site") && upload(&[BUSY], &s)[0].ends_with("Run the same command again once that has finished"));
         assert!(upload(&[TOO_MANY_WORKERS], &s)[0].contains("does not make the Worker my-site"));
-        assert!(upload(&[VALUE_TOO_LARGE], &s)[0].contains("The largest variable this upload sent is LARGE (6000 bytes)."));
+        assert!(upload(&[VALUE_TOO_LARGE], &s)[0].contains("The largest variable this upload sent, LARGE (6000 bytes), is over 5 KB: make it smaller in cloudflare.rs"));
         assert!(upload(&[TOO_MANY_VALUES], &s)[0].contains("This upload sent 2 text variables and 1 secret, and the Worker's secrets count too"));
         let none = Upload { worker: "w", modules: Vec::new(), vars: Vec::new(), secrets: 0 };
-        assert!(upload(&[VALUE_TOO_LARGE], &none)[0].contains("This upload sent no text variable."));
+        // 10054 with no variable, with variables all under the limit, and with one close to it: the variables are a
+        // clue, and nothing tells to make a variable smaller that is not over the limit
+        let empty = &upload(&[VALUE_TOO_LARGE], &none)[0];
+        assert!(empty.contains("This upload sent no text variable, so the value over the limit is another. Check the sizes of the Worker's secrets") && !empty.contains("cloudflare.rs"), "{empty}");
+        let small = Upload { worker: "w", modules: Vec::new(), vars: vec![("A".into(), 12), ("B".into(), 5000)], secrets: 1 };
+        let under = &upload(&[VALUE_TOO_LARGE], &small)[0];
+        assert!(under.contains("The largest variable this upload sent, B (5000 bytes), is under 5 KB, so the value over the limit is another") && !under.contains("make it smaller"), "{under}");
+        let near = Upload { worker: "w", modules: Vec::new(), vars: vec![("C".into(), 5100)], secrets: 0 };
+        let close = &upload(&[VALUE_TOO_LARGE], &near)[0];
+        assert!(close.contains("C (5100 bytes), is close to 5 KB and may be the one. Check the sizes of the Worker's variables and secrets") && !close.contains("make it smaller"), "{close}");
+        let over = Upload { worker: "w", modules: Vec::new(), vars: vec![("D".into(), 5121)], secrets: 0 };
+        assert!(upload(&[VALUE_TOO_LARGE], &over)[0].contains("D (5121 bytes), is over 5 KB: make it smaller"));
+        // No line names KV, D1 or R2 for a secret: only for a variable over the limit, and not for a credential
+        for line in [empty, under, close].into_iter().chain(&secret(&[VALUE_TOO_LARGE], "w", "x")) {
+            assert!(!line.contains("KV, D1 or R2"), "{line}");
+        }
         assert!(upload(&[TOO_MANY_VALUES], &none)[0].contains("This upload sent 0 text variables, and"));
         assert!(secret(&[BUSY], "w", "hermet secret put").iter().any(|l| l.ends_with("Run hermet secret put again once that has finished")));
-        assert!(secret(&[VALUE_TOO_LARGE], "w", "x")[0].starts_with("code 10054: the value is larger"));
+        assert!(secret(&[VALUE_TOO_LARGE], "w", "x")[0].starts_with("code 10054: the value is larger") && secret(&[VALUE_TOO_LARGE], "w", "x")[0].contains("secret manager"));
         assert!(secret(&[TOO_MANY_VALUES], "w", "x")[0].contains("the Worker w has as many variables and secrets"));
     }
 

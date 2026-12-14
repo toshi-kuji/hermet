@@ -1576,7 +1576,7 @@ fn secret_put_failure_does_not_show_the_value() {
     let (code, stdout, stderr) = put("TOOBIG");
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(hidden(&stdout) && hidden(&stderr) && !stdout.contains("not taken"), "{stdout}{stderr}");
-    assert!(stdout.ends_with(&format!("Failed: setting the secret (HTTP 400, error code 10054)\n{NOT_SHOWN}  code 10054: the value is larger than Cloudflare takes for a secret (5 KB). A large value can go into KV, D1 or R2 instead\n")), "{stdout}");
+    assert!(stdout.ends_with(&format!("Failed: setting the secret (HTTP 400, error code 10054)\n{NOT_SHOWN}  code 10054: the value is larger than Cloudflare takes for a secret (5 KB). Make it smaller; a credential that cannot be made smaller belongs in a secret manager suited to it, not in a store for the site's data\n")), "{stdout}");
     mock.refusal_code(10035);
     let (_, stdout, _) = put("BUSY");
     assert!(stdout.ends_with("Run hermet secret put BUSY again once that has finished\n") && hidden(&stdout), "{stdout}");
