@@ -92,4 +92,14 @@ try {
 } finally {
   for (const file of Object.keys(bad)) fs.rmSync(path.join(content, file), { force: true });
 }
+// 5. Without static generation there would be no Worker route or generated page.
+const config = path.join(root, "cloudflare.rs");
+const original = fs.readFileSync(config, "utf8");
+try {
+  fs.writeFileSync(config, original.replace(".build(Build::prerender())", ""));
+  const r = build();
+  check("the declaration needs static generation", r.status !== 0 && r.all.includes("hermet::markdown! requires Build::prerender()"), r.all.slice(-2000));
+} finally {
+  fs.writeFileSync(config, original);
+}
 process.exit(failed ? 1 : 0);

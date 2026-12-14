@@ -64,6 +64,13 @@ impl Markdown {
 #[macro_export]
 macro_rules! markdown {
     ($dir:literal) => {{
+        // Check at the declaration, without scanning the site's Rust source. A separate
+        // render package may compile this manifest without the Worker's build script.
+        const _: () = {
+            if let Some(mode) = option_env!("HERMET_BUILD_PRERENDER") {
+                assert!(matches!(mode.as_bytes(), b"1"), "hermet::markdown! requires Build::prerender() in cloudflare.rs for this mode");
+            }
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let folder = $crate::Markdown::__folder(concat!(env!("CARGO_MANIFEST_DIR"), "/", $dir), $dir);
         #[cfg(target_arch = "wasm32")]

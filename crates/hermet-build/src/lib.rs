@@ -168,6 +168,10 @@ pub fn run_site(site: &hermet_config::Site) {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     watch_sources(false);
     let resolved = hermet_config::evaluate_in_build_script(site).unwrap_or_else(|e| panic!("hermet: {CONFIG_RS}: {}: {e}", e.code()));
+    // The site's markdown! invocation can check the selected mode, even in a Wasm build
+    // where the folder and render function are otherwise discarded.
+    let prerender = resolved.build_command() == hermet_config::Build::prerender().command();
+    println!("cargo:rustc-env=HERMET_BUILD_PRERENDER={}", u8::from(prerender));
     for line in hermet_classes_cfg(resolved.websockets(), resolved.revocation_record()) {
         println!("{line}");
     }
