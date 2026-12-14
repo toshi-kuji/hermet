@@ -1,0 +1,8 @@
+/* Site-wide CSS (plan 11.1, D39). The converted Markdown has no classes of the site's templates: what it holds is
+   styled from the layout (.doc h2 in pages/doc.html), and the classes the conversion writes are styled here, where
+   class names are not renamed */
+body { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; font: 16px/1.8 system-ui, sans-serif; }
+.align-left { text-align: left; }
+.align-center { text-align: center; }
+.align-right { text-align: right; }
+.footnotes { font-size: .875rem; border-top: 1px solid #ddd; }

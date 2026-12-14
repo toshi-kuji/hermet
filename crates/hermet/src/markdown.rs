@@ -1,0 +1,1143 @@
+//! Pages from a folder of Markdown, generated at build time (`App::markdown`; Issue #301).
+//!
+//! The site declares a folder in its manifest, with the function that puts a page in its template:
+//!
+//! ```ignore
+//! App::new(hermet::generated!())
+//!     .markdown(hermet::markdown!("content/docs").at("/docs/"), pages::doc::page)
+//! ```
+//!
+//! The render program of static generation (`hermet::render_main!`) reads the folder, converts each file and writes
+//! the page, with the same checks as every generated page. Nothing of this is in the Worker: on wasm32,
+//! `App::markdown` keeps neither the folder nor the function, and the converter is a dependency of the build machine
+//! alone.
+//!
+//! What is read is a fixed list, written here and in the README, so that what the build accepts does not change with a
+//! new release of the parser (its version is pinned too): CommonMark, tables, footnotes, and the language of a fenced
+//! code block. HTML written in a file stops the build, with the file and the line.
+
+/// A folder of Markdown files whose pages are generated at build time. Made by [`crate::markdown!`] and given to
+/// `App::markdown`.
+#[derive(Clone, Copy, Debug)]
+pub struct Markdown {
+    /// The folder, from the package root of the site (`CARGO_MANIFEST_DIR`). Empty in the Worker's build
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    dir: &'static str,
+    /// The folder as the site wrote it (`content/docs`), for the messages. Empty in the Worker's build
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    written: &'static str,
+    /// Where the folder's pages are served: `/` by default
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    at: &'static str,
+}
+
+impl Markdown {
+    #[doc(hidden)]
+    pub const fn __folder(dir: &'static str, written: &'static str) -> Markdown {
+        Markdown { dir, written, at: "/" }
+    }
+
+    /// The folder as the site wrote it, for the messages.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn shown(&self) -> &'static str {
+        self.written
+    }
+
+    /// Where the folder's pages are served (default `/`): with `.at("/docs/")`, `setup.md` is the page `/docs/setup/`
+    /// and `index.md` is `/docs/`. It starts and ends with `/`, and holds the characters of a generated URL
+    /// (letters and digits, `-._~` and `/`): the render program stops on another value.
+    pub const fn at(mut self, prefix: &'static str) -> Markdown {
+        self.at = prefix;
+        self
+    }
+}
+
+/// A folder of Markdown files in the site's package, whose pages are generated at build time: give it to
+/// `App::markdown` with the function that puts a page in its template.
+///
+/// ```ignore
+/// .markdown(hermet::markdown!("content/docs").at("/docs/"), pages::doc::page)
+/// ```
+///
+/// The path is from the package's root (the folder of its `Cargo.toml`). The render program reads the folder each time
+/// it runs. The Worker's build keeps nothing of it.
+#[macro_export]
+macro_rules! markdown {
+    ($dir:literal) => {{
+        #[cfg(not(target_arch = "wasm32"))]
+        let folder = $crate::Markdown::__folder(concat!(env!("CARGO_MANIFEST_DIR"), "/", $dir), $dir);
+        #[cfg(target_arch = "wasm32")]
+        let folder = $crate::Markdown::__folder("", "");
+        folder
+    }};
+}
+
+/// One page of a folder of Markdown, as the folder's list holds it ([`MarkdownPage::pages`]): for a navigation, a list
+/// of posts, and the pages before and after.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkdownEntry {
+    url: String,
+    title: String,
+    description: Option<String>,
+    order: Option<i64>,
+    source: String,
+    source_hash: String,
+}
+
+impl MarkdownEntry {
+    /// The page's URL: `/docs/setup/`.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The title: `title` at the top of the file, or the text of its first `#` heading.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// `description` at the top of the file, if it has one.
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    /// `order` at the top of the file, if it has one.
+    pub fn order(&self) -> Option<i64> {
+        self.order
+    }
+
+    /// The file, from the folder: `guide/setup.md`.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// The SHA-256 of the file as it is on disk, in lowercase hex: it changes when the file does.
+    pub fn source_hash(&self) -> &str {
+        &self.source_hash
+    }
+}
+
+/// A page of a folder of Markdown, given to the site's function that puts it in a template (`App::markdown`).
+#[derive(Clone, Debug)]
+pub struct MarkdownPage {
+    pages: std::rc::Rc<[MarkdownEntry]>,
+    index: usize,
+    body: crate::TrustedHtml,
+}
+
+impl MarkdownPage {
+    /// This page in the folder's list.
+    pub fn entry(&self) -> &MarkdownEntry {
+        &self.pages[self.index]
+    }
+
+    /// The page's URL: `/docs/setup/`.
+    pub fn url(&self) -> &str {
+        self.entry().url()
+    }
+
+    /// The title: `title` at the top of the file, or the text of its first `#` heading. For `<title>`.
+    pub fn title(&self) -> &str {
+        self.entry().title()
+    }
+
+    /// `description` at the top of the file, if it has one. For `<meta name="description">`.
+    pub fn description(&self) -> Option<&str> {
+        self.entry().description()
+    }
+
+    /// The converted Markdown, checked against the allowlist of trusted HTML: a template's `{field}` takes it as
+    /// element content.
+    pub fn body(&self) -> crate::TrustedHtml {
+        self.body.clone()
+    }
+
+    /// Every page of the folder that is generated (not a draft), in the folder's order: by `order`, then the pages
+    /// without one, each group by URL (a folder's `index.md` comes before the pages in it).
+    pub fn pages(&self) -> &[MarkdownEntry] {
+        &self.pages
+    }
+
+    /// The page before this one in [`MarkdownPage::pages`].
+    pub fn previous(&self) -> Option<&MarkdownEntry> {
+        self.index.checked_sub(1).map(|i| &self.pages[i])
+    }
+
+    /// The page after this one in [`MarkdownPage::pages`].
+    pub fn next(&self) -> Option<&MarkdownEntry> {
+        self.pages.get(self.index + 1)
+    }
+}
+
+/// A folder the manifest declared, with the site's function, which renders a page to its HTML.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct MarkdownFolder {
+    pub(crate) folder: Markdown,
+    pub(crate) render: Box<dyn Fn(&MarkdownPage) -> String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use read::read;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod read {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::path::Path;
+
+    use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+    use super::{Markdown, MarkdownEntry, MarkdownPage};
+
+    /// What is read: CommonMark, tables and footnotes. Nothing else is turned on, so `~~a~~`, `- [ ]`, `$x$` and
+    /// `{#id}` stay text.
+    fn options() -> Options {
+        Options::ENABLE_TABLES | Options::ENABLE_FOOTNOTES
+    }
+
+    /// The keys of the block at the top of a file.
+    const KEYS: &str = "title, description, order, draft";
+
+    /// The generated pages of a folder, in the folder's order. The error lists every problem of every file, each with
+    /// the file (and the line, where there is one).
+    pub(crate) fn read(folder: &Markdown) -> Result<Vec<MarkdownPage>, String> {
+        let mut problems = Vec::new();
+        if let Err(why) = check_at(folder.at) {
+            return Err(format!("{}: .at({:?}): {why}", folder.written, folder.at));
+        }
+        let dir = Path::new(folder.dir);
+        if !dir.is_dir() {
+            return Err(format!("{}: the folder of Markdown is not there (the path is from the package's root: {})", folder.written, folder.dir));
+        }
+        let mut files = Vec::new();
+        list(dir, dir, folder.written, &mut files, &mut problems);
+        files.sort();
+
+        let mut sources = Vec::new();
+        for rel in files {
+            let shown = format!("{}/{rel}", folder.written);
+            match read_one(dir, &rel, folder.at) {
+                Ok(source) => sources.push(source),
+                Err(found) => problems.extend(found.into_iter().map(|(line, why)| at_line(&shown, line, &why))),
+            }
+        }
+
+        // Two files for one URL (a.md and a/index.md)
+        let mut by_url: BTreeMap<&str, &str> = BTreeMap::new();
+        for source in sources.iter().filter(|s| !s.draft) {
+            if let Some(other) = by_url.insert(&source.url, &source.rel) {
+                problems.push(format!("{0}/{other} and {0}/{1} are both the page {2}: rename one", folder.written, source.rel, source.url));
+            }
+        }
+
+        let site = Site {
+            pages: sources.iter().filter(|s| !s.draft).map(|s| (s.rel.as_str(), (s.url.as_str(), &s.ids))).collect(),
+            urls: sources.iter().filter(|s| !s.draft).map(|s| (s.url.as_str(), &s.ids)).collect(),
+            drafts: sources.iter().filter(|s| s.draft).map(|s| s.rel.as_str()).collect(),
+        };
+        let mut converted = Vec::new();
+        for source in sources.iter().filter(|s| !s.draft) {
+            let shown = format!("{}/{}", folder.written, source.rel);
+            match convert(source, &site) {
+                Ok(html) => match crate::TrustedHtml::checked(html) {
+                    Ok(body) => converted.push((source, body)),
+                    // Hermet writes the HTML: a page that does not pass is Hermet's mistake, named with the file all the same
+                    Err(why) => problems.push(format!("{shown}: the converted page does not pass the trusted HTML check: {why}")),
+                },
+                Err(found) => problems.extend(found.into_iter().map(|(line, why)| at_line(&shown, line, &why))),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(format!("{} problem(s) in the Markdown of {}:\n  {}", problems.len(), folder.written, problems.join("\n  ")));
+        }
+
+        // The folder's order: by order, then the pages without one; each by URL, so a folder's own page (index.md)
+        // comes before the pages in it
+        converted.sort_by(|(a, _), (b, _)| (a.order.is_none(), a.order, &a.url).cmp(&(b.order.is_none(), b.order, &b.url)));
+        let entries: std::rc::Rc<[MarkdownEntry]> = converted
+            .iter()
+            .map(|(s, _)| MarkdownEntry { url: s.url.clone(), title: s.title.clone(), description: s.description.clone(), order: s.order, source: s.rel.clone(), source_hash: s.hash.clone() })
+            .collect();
+        Ok(converted.into_iter().enumerate().map(|(index, (_, body))| MarkdownPage { pages: entries.clone(), index, body }).collect())
+    }
+
+    fn at_line(file: &str, line: usize, why: &str) -> String {
+        if line == 0 {
+            format!("{file}: {why}")
+        } else {
+            format!("{file}:{line}: {why}")
+        }
+    }
+
+    fn check_at(at: &str) -> Result<(), String> {
+        if !at.starts_with('/') || !at.ends_with('/') {
+            return Err("it starts and ends with /".into());
+        }
+        if at.contains("//") || !at.bytes().all(url_byte) {
+            return Err("it holds letters and digits, -._~ and single / only".into());
+        }
+        Ok(())
+    }
+
+    /// A byte a generated URL may hold (`hermet::write_prerendered`'s rule)
+    fn url_byte(b: u8) -> bool {
+        b.is_ascii_alphanumeric() || b"-._~/".contains(&b)
+    }
+
+    /// The Markdown files under `dir`, as paths from `base` with `/`. A file of another kind is a problem: nothing
+    /// serves it from here. Names that start with `.` are passed over.
+    fn list(base: &Path, dir: &Path, written: &str, out: &mut Vec<String>, problems: &mut Vec<String>) {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => return problems.push(format!("{written}: cannot read {}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let path = match entry {
+                Ok(entry) => entry.path(),
+                Err(e) => {
+                    problems.push(format!("{written}: cannot read {}: {e}", dir.display()));
+                    continue;
+                }
+            };
+            if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
+                continue;
+            }
+            let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            if path.is_dir() {
+                list(base, &path, written, out, problems);
+            } else if rel.ends_with(".md") {
+                out.push(rel);
+            } else {
+                problems.push(format!("{written}/{rel}: only Markdown files (.md) are read in this folder, and nothing else in it is served. Put an image or another file in public/, and link to it with its path (/images/a.png)"));
+            }
+        }
+    }
+
+    /// A file, read: its page information, its URL, and the ids of its headings.
+    struct Source {
+        rel: String,
+        url: String,
+        title: String,
+        description: Option<String>,
+        order: Option<i64>,
+        draft: bool,
+        hash: String,
+        /// The text after the block at the top, with `\n` line ends
+        body: String,
+        /// The lines before `body` (the block at the top)
+        lines_before: usize,
+        /// The ids of the headings, in order (without the `c-` prefix)
+        ids: Vec<String>,
+    }
+
+    type Problems = Vec<(usize, String)>;
+
+    fn read_one(dir: &Path, rel: &str, at: &str) -> Result<Source, Problems> {
+        let bytes = fs::read(dir.join(rel)).map_err(|e| vec![(0, format!("cannot read: {e}"))])?;
+        let hash = hermet_syntax::hex(&hermet_syntax::sha256(&bytes));
+        let text = String::from_utf8(bytes).map_err(|_| vec![(0, "the file is not UTF-8".to_string())])?.replace("\r\n", "\n");
+        let stem = rel.strip_suffix(".md").unwrap_or(rel);
+        let path = match stem.strip_suffix("index") {
+            Some(folder) if folder.is_empty() || folder.ends_with('/') => folder.to_string(),
+            _ => format!("{stem}/"),
+        };
+        let url = format!("{at}{path}");
+        let mut problems = Vec::new();
+        if !path.bytes().all(url_byte) {
+            problems.push((0, format!("the page's URL would be {url}, and a generated URL holds letters and digits, -._~ and / only: rename the file")));
+        }
+        let (front, body, lines_before) = split_front(&text).map_err(|why| vec![(1, why)])?;
+        let info = match front {
+            Some(front) => page_info(front),
+            None => Ok(Info::default()),
+        };
+        let info = info.map_err(|found| {
+            problems.extend(found);
+            std::mem::take(&mut problems)
+        })?;
+        let (ids, first_h1) = headings(body);
+        let title = match info.title.or(first_h1) {
+            Some(title) => title,
+            // A draft is not generated: nothing of it is asked but its block at the top
+            None if info.draft => String::new(),
+            None => {
+                problems.push((1, "the page has no title: write title = \"…\" in a block at the top of the file (between two lines of +++), or start the text with a heading (# Title)".to_string()));
+                String::new()
+            }
+        };
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok(Source { rel: rel.to_string(), url, title, description: info.description, order: info.order, draft: info.draft, hash, body: body.to_string(), lines_before, ids })
+    }
+
+    /// The block at the top (between a first line `+++` and the next line `+++`), the text after it, and how many
+    /// lines are before that text.
+    fn split_front(text: &str) -> Result<(Option<&str>, &str, usize), String> {
+        let Some(rest) = text.strip_prefix("+++\n") else { return Ok((None, text, 0)) };
+        let mut at = 0;
+        for line in rest.split_inclusive('\n') {
+            if line.trim_end_matches('\n') == "+++" {
+                let front = &rest[..at];
+                let body = &rest[at + line.len()..];
+                return Ok((Some(front), body, front.matches('\n').count() + 2));
+            }
+            at += line.len();
+        }
+        Err("the block of page information that starts with +++ on the first line has no closing +++ line".to_string())
+    }
+
+    #[derive(Default)]
+    struct Info {
+        title: Option<String>,
+        description: Option<String>,
+        order: Option<i64>,
+        draft: bool,
+    }
+
+    /// The page information, from the block at the top (TOML). The lines are the file's (the block starts on line 2).
+    fn page_info(front: &str) -> Result<Info, Problems> {
+        let table: toml::Table = toml::from_str(front).map_err(|e| {
+            let line = e.span().map_or(1, |span| 2 + front[..span.start.min(front.len())].matches('\n').count());
+            vec![(line, format!("the block at the top is not TOML: {}", e.message()))]
+        })?;
+        let line_of = |key: &str| {
+            front
+                .lines()
+                .position(|line| line.trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('=')))
+                .map_or(1, |i| i + 2)
+        };
+        let mut info = Info::default();
+        let mut problems = Vec::new();
+        for (key, value) in &table {
+            let line = line_of(key);
+            match (key.as_str(), value) {
+                ("title", toml::Value::String(s)) if s.trim().is_empty() => problems.push((line, "title is empty".to_string())),
+                ("title", toml::Value::String(s)) => info.title = Some(s.clone()),
+                ("description", toml::Value::String(s)) => info.description = Some(s.clone()),
+                ("order", toml::Value::Integer(n)) => info.order = Some(*n),
+                ("draft", toml::Value::Boolean(b)) => info.draft = *b,
+                ("title" | "description", other) => problems.push((line, format!("{key} is text in quotes, not {}", other.type_str()))),
+                ("order", other) => problems.push((line, format!("order is a whole number, not {}", other.type_str()))),
+                ("draft", other) => problems.push((line, format!("draft is true or false, not {}", other.type_str()))),
+                _ => problems.push((line, format!("{key} is not read here: the keys are {KEYS}"))),
+            }
+        }
+        if problems.is_empty() {
+            Ok(info)
+        } else {
+            problems.sort_by_key(|(line, _)| *line);
+            Err(problems)
+        }
+    }
+
+    /// The ids of the headings, in order, and the text of the first `#` heading.
+    fn headings(body: &str) -> (Vec<String>, Option<String>) {
+        let mut ids = Vec::new();
+        let mut used = BTreeSet::new();
+        let mut first_h1 = None;
+        let mut text: Option<(HeadingLevel, String)> = None;
+        for event in Parser::new_ext(body, options()) {
+            match event {
+                Event::Start(Tag::Heading { level, .. }) => text = Some((level, String::new())),
+                Event::Text(t) | Event::Code(t) => {
+                    if let Some((_, s)) = text.as_mut() {
+                        s.push_str(&t);
+                    }
+                }
+                Event::SoftBreak | Event::HardBreak => {
+                    if let Some((_, s)) = text.as_mut() {
+                        s.push(' ');
+                    }
+                }
+                Event::End(TagEnd::Heading(_)) => {
+                    if let Some((level, s)) = text.take() {
+                        ids.push(unique(slug(&s), &mut used));
+                        if level == HeadingLevel::H1 && first_h1.is_none() && !s.trim().is_empty() {
+                            first_h1 = Some(s.trim().to_string());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        (ids, first_h1)
+    }
+
+    /// The id of a heading, from its text: lowercase; a space is `-`; ASCII punctuation other than `-` and `_` is left
+    /// out, and so are the characters an id cannot hold (control characters, those that change the direction of text).
+    /// Everything else is kept, in any script: `## 見出し 一` is `見出し-一`, `## Step 2: Build` is `step-2-build`.
+    pub(super) fn slug(text: &str) -> String {
+        let direction = |c: char| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+        let mut out = String::new();
+        for c in text.trim().chars().flat_map(char::to_lowercase) {
+            if c.is_whitespace() {
+                out.push('-');
+            } else if (c.is_ascii_punctuation() && c != '-' && c != '_') || c.is_control() || direction(c) {
+                continue;
+            } else {
+                out.push(c);
+            }
+        }
+        if out.is_empty() {
+            "section".to_string()
+        } else {
+            out
+        }
+    }
+
+    /// `id`, or `id-1`, `id-2`… when a heading before it has it.
+    fn unique(id: String, used: &mut BTreeSet<String>) -> String {
+        let mut candidate = id.clone();
+        let mut n = 0;
+        while used.contains(&candidate) {
+            n += 1;
+            candidate = format!("{id}-{n}");
+        }
+        used.insert(candidate.clone());
+        candidate
+    }
+
+    /// The other pages of the folder, for the links.
+    struct Site<'a> {
+        /// By file: the URL and the ids
+        pages: BTreeMap<&'a str, (&'a str, &'a Vec<String>)>,
+        /// By URL: the ids
+        urls: BTreeMap<&'a str, &'a Vec<String>>,
+        drafts: BTreeSet<&'a str>,
+    }
+
+    /// One page, as HTML that passes the trusted HTML check.
+    fn convert(source: &Source, site: &Site) -> Result<String, Problems> {
+        let mut problems = Problems::new();
+        // Where each line starts, for the line of an event
+        let starts: Vec<usize> = std::iter::once(0).chain(source.body.match_indices('\n').map(|(i, _)| i + 1)).collect();
+        let line_of = |offset: usize| source.lines_before + starts.partition_point(|&s| s <= offset);
+        let mut w = Writer { out: vec![String::new()], ..Writer::default() };
+        let mut headings = source.ids.iter();
+        let mut in_html_block = false;
+        for (event, range) in Parser::new_ext(&source.body, options()).into_offset_iter() {
+            let line = line_of(range.start);
+            if in_html_block {
+                if let Event::End(TagEnd::HtmlBlock) = event {
+                    in_html_block = false;
+                }
+                continue;
+            }
+            match event {
+                Event::Start(tag) => match tag {
+                    Tag::Paragraph => w.push("<p>"),
+                    Tag::Heading { level, .. } => {
+                        let id = headings.next().cloned().unwrap_or_default();
+                        w.push(&format!("<{level} id=\"c-{id}\">"));
+                    }
+                    Tag::BlockQuote(_) => w.push("<blockquote>\n"),
+                    Tag::CodeBlock(CodeBlockKind::Indented) => w.push("<pre><code>"),
+                    Tag::CodeBlock(CodeBlockKind::Fenced(info)) => match info.split_whitespace().next() {
+                        None => w.push("<pre><code>"),
+                        Some(lang) if !lang.is_empty() && lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => {
+                            w.push(&format!("<pre><code class=\"language-{lang}\">"))
+                        }
+                        Some(lang) => {
+                            problems.push((line, format!("the language of a code block is letters, digits, - and _ (it becomes the class language-…): {lang}")));
+                            w.push("<pre><code>");
+                        }
+                    },
+                    Tag::HtmlBlock => {
+                        in_html_block = true;
+                        problems.push((line, html_refused(&source.body[range])));
+                    }
+                    Tag::List(Some(1)) => w.push("<ol>\n"),
+                    Tag::List(Some(start)) if start <= 9999 => w.push(&format!("<ol start=\"{start}\">\n")),
+                    Tag::List(Some(start)) => {
+                        problems.push((line, format!("a numbered list starts at 9999 at most: {start}")));
+                        w.push("<ol>\n");
+                    }
+                    Tag::List(None) => w.push("<ul>\n"),
+                    Tag::Item => w.push("<li>"),
+                    Tag::FootnoteDefinition(label) => {
+                        w.out.push(String::new());
+                        w.defining = Some((label.to_string(), line));
+                    }
+                    Tag::Table(alignments) => {
+                        w.alignments = alignments;
+                        w.body_open = false;
+                        w.push("<table>\n");
+                    }
+                    Tag::TableHead => {
+                        w.in_head = true;
+                        w.column = 0;
+                        w.push("<thead>\n<tr>");
+                    }
+                    Tag::TableRow => {
+                        if !w.body_open {
+                            w.body_open = true;
+                            w.push("<tbody>\n");
+                        }
+                        w.column = 0;
+                        w.push("<tr>");
+                    }
+                    Tag::TableCell => {
+                        let class = match w.alignments.get(w.column) {
+                            Some(Alignment::Left) => " class=\"align-left\"",
+                            Some(Alignment::Center) => " class=\"align-center\"",
+                            Some(Alignment::Right) => " class=\"align-right\"",
+                            _ => "",
+                        };
+                        let cell = if w.in_head { format!("<th scope=\"col\"{class}>") } else { format!("<td{class}>") };
+                        w.push(&cell);
+                    }
+                    Tag::Emphasis => w.push("<em>"),
+                    Tag::Strong => w.push("<strong>"),
+                    Tag::Link { dest_url, title, .. } => {
+                        let href = match link(&dest_url, source, site) {
+                            Ok(href) => href,
+                            Err(why) => {
+                                problems.push((line, why));
+                                String::new()
+                            }
+                        };
+                        let mut tag = format!("<a href=\"{href}\"");
+                        if !title.is_empty() {
+                            tag.push_str(" title=\"");
+                            crate::escape_attr(&title, &mut tag);
+                            tag.push('"');
+                        }
+                        tag.push('>');
+                        w.push(&tag);
+                    }
+                    Tag::Image { dest_url, title, .. } => {
+                        let src = if dest_url.starts_with('/') && hermet_syntax::trusted_href_ok(&dest_url.replace('&', "&amp;")) {
+                            dest_url.replace('&', "&amp;")
+                        } else {
+                            problems.push((line, format!("an image is a file of the site, written with its path from the root (a file in public/: /images/a.png), and this one is not: {dest_url}")));
+                            String::new()
+                        };
+                        w.image = Some((src, title.to_string(), String::new()));
+                    }
+                    other => problems.push((line, format!("{other:?} is not read here"))),
+                },
+                Event::End(end) => match end {
+                    TagEnd::Paragraph => w.push("</p>\n"),
+                    TagEnd::Heading(level) => w.push(&format!("</{level}>\n")),
+                    TagEnd::BlockQuote(_) => w.push("</blockquote>\n"),
+                    TagEnd::CodeBlock => w.push("</code></pre>\n"),
+                    TagEnd::List(true) => w.push("</ol>\n"),
+                    TagEnd::List(false) => w.push("</ul>\n"),
+                    TagEnd::Item => w.push("</li>\n"),
+                    TagEnd::FootnoteDefinition => {
+                        let html = w.out.pop().unwrap_or_default();
+                        if let Some((label, line)) = w.defining.take() {
+                            w.definitions.insert(label, (html, line));
+                        }
+                    }
+                    TagEnd::Table => {
+                        if w.body_open {
+                            w.push("</tbody>\n");
+                        }
+                        w.push("</table>\n");
+                    }
+                    TagEnd::TableHead => {
+                        w.in_head = false;
+                        w.push("</tr>\n</thead>\n");
+                    }
+                    TagEnd::TableRow => w.push("</tr>\n"),
+                    TagEnd::TableCell => {
+                        w.column += 1;
+                        w.push(if w.in_head { "</th>" } else { "</td>" });
+                    }
+                    TagEnd::Emphasis => w.push("</em>"),
+                    TagEnd::Strong => w.push("</strong>"),
+                    TagEnd::Link => w.push("</a>"),
+                    TagEnd::Image => {
+                        if let Some((src, title, alt)) = w.image.take() {
+                            let mut tag = format!("<img src=\"{src}\" alt=\"");
+                            crate::escape_attr(&alt, &mut tag);
+                            tag.push('"');
+                            if !title.is_empty() {
+                                tag.push_str(" title=\"");
+                                crate::escape_attr(&title, &mut tag);
+                                tag.push('"');
+                            }
+                            tag.push('>');
+                            w.push(&tag);
+                        }
+                    }
+                    _ => {}
+                },
+                Event::Text(text) => w.text(&text),
+                Event::Code(code) => {
+                    if let Some((_, _, alt)) = w.image.as_mut() {
+                        alt.push_str(&code);
+                    } else {
+                        let mut html = String::from("<code>");
+                        crate::escape_text(&code, &mut html);
+                        html.push_str("</code>");
+                        w.push(&html);
+                    }
+                }
+                Event::Html(html) | Event::InlineHtml(html) => problems.push((line, html_refused(&html))),
+                Event::FootnoteReference(label) => {
+                    let next = w.numbers.len() + 1;
+                    let n = *w.numbers.entry(label.to_string()).or_insert(next);
+                    let count = w.references.entry(n).or_insert(0);
+                    *count += 1;
+                    let id = if *count == 1 { format!("c-fnref:{n}") } else { format!("c-fnref:{n}-{count}") };
+                    w.push(&format!("<sup id=\"{id}\"><a href=\"#c-fn:{n}\" role=\"doc-noteref\">{n}</a></sup>"));
+                }
+                Event::SoftBreak => w.text("\n"),
+                Event::HardBreak => w.push("<br>\n"),
+                Event::Rule => w.push("<hr>\n"),
+                other => problems.push((line, format!("{other:?} is not read here"))),
+            }
+        }
+        let mut html = w.out.swap_remove(0);
+        // The notes, in the order of their first reference, each with a link back to it
+        let mut numbered: Vec<(&String, &usize)> = w.numbers.iter().collect();
+        numbered.sort_by_key(|(_, n)| **n);
+        if !numbered.is_empty() {
+            html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n");
+            for (label, n) in numbered {
+                let back = format!("<a href=\"#c-fnref:{n}\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a>");
+                let note = match w.definitions.remove(label) {
+                    Some((note, _)) => note,
+                    None => {
+                        problems.push((0, format!("the footnote [^{label}] is referenced and not written")));
+                        String::new()
+                    }
+                };
+                let note = match note.trim_end().strip_suffix("</p>") {
+                    Some(start) => format!("{start} {back}</p>\n"),
+                    None => format!("{note}<p>{back}</p>\n"),
+                };
+                html.push_str(&format!("<li id=\"c-fn:{n}\">\n{note}</li>\n"));
+            }
+            html.push_str("</ol>\n</section>\n");
+        }
+        for (label, (_, line)) in &w.definitions {
+            problems.push((*line, format!("the footnote [^{label}] is written and never referenced")));
+        }
+        if problems.is_empty() {
+            Ok(html)
+        } else {
+            problems.sort_by_key(|(line, _)| *line);
+            Err(problems)
+        }
+    }
+
+    fn html_refused(html: &str) -> String {
+        let first: String = html.trim().chars().take(40).collect();
+        format!("HTML in Markdown is not read ({first}…): write it in Markdown. A page that needs HTML is a page of the site's own (src/pages/)")
+    }
+
+    #[derive(Default)]
+    struct Writer {
+        /// What is written, with the footnote being written on top
+        out: Vec<String>,
+        /// The footnote being written: its label and its line
+        defining: Option<(String, usize)>,
+        /// Each footnote written: its HTML and its line
+        definitions: BTreeMap<String, (String, usize)>,
+        /// The number of each footnote referenced, in the order of the first reference
+        numbers: BTreeMap<String, usize>,
+        /// How many references each number has had
+        references: BTreeMap<usize, usize>,
+        /// The image being read: its src, its title and its text
+        image: Option<(String, String, String)>,
+        alignments: Vec<Alignment>,
+        column: usize,
+        in_head: bool,
+        body_open: bool,
+    }
+
+    impl Writer {
+        fn push(&mut self, html: &str) {
+            if self.image.is_none() {
+                self.out.last_mut().expect("a buffer").push_str(html);
+            }
+        }
+
+        fn text(&mut self, text: &str) {
+            if let Some((_, _, alt)) = self.image.as_mut() {
+                alt.push_str(text);
+                return;
+            }
+            crate::escape_text(text, self.out.last_mut().expect("a buffer"));
+        }
+    }
+
+    /// The `href` of a link, as trusted HTML takes it:
+    /// - `#heading`: a heading of this page, as `#c-heading`;
+    /// - `setup.md`, `../guide/setup.md#install`: a file of the folder, as its URL (`/docs/setup/`, `/docs/guide/setup/#c-install`);
+    /// - `/docs/setup/#install`: a page of the folder by its URL, with the heading's id prefixed; another path as written;
+    /// - `https://…` as written.
+    ///
+    /// A heading that the page does not have, a file that is not in the folder or is a draft, and anything else stop the build.
+    fn link(dest: &str, source: &Source, site: &Site) -> Result<String, String> {
+        let escaped = dest.replace('&', "&amp;");
+        let refused = || {
+            format!(
+                "the link {dest} is not one the page can have: a heading of this page (#heading), a Markdown file of the folder (setup.md, ../guide/setup.md#heading), a path of the site (/about), or https://…"
+            )
+        };
+        if let Some(fragment) = dest.strip_prefix('#') {
+            return heading(&source.ids, fragment, "this page").map(|id| format!("#c-{id}"));
+        }
+        if dest.starts_with("https://") {
+            return hermet_syntax::trusted_href_ok(&escaped).then_some(escaped).ok_or_else(refused);
+        }
+        if dest.starts_with("//") || has_scheme(dest) {
+            return Err(refused());
+        }
+        let (before, fragment) = dest.split_once('#').map_or((dest, None), |(b, f)| (b, Some(f)));
+        let (path, query) = before.split_once('?').map_or((before, ""), |(p, q)| (p, q));
+        let query = if before.contains('?') { format!("?{}", query.replace('&', "&amp;")) } else { String::new() };
+        if path.starts_with('/') {
+            let ids = site.urls.get(path).or_else(|| site.urls.get(format!("{path}/").as_str()));
+            let href = match (ids, fragment) {
+                (Some(ids), Some(fragment)) => format!("{path}{query}#c-{}", encoded(&heading(ids, fragment, path)?)),
+                _ => escaped,
+            };
+            return hermet_syntax::trusted_href_ok(&href).then_some(href).ok_or_else(refused);
+        }
+        let Some(target) = resolve(&source.rel, &percent_decoded(path)) else {
+            return Err(format!("the link {dest} leaves the folder"));
+        };
+        if !target.ends_with(".md") {
+            return Err(format!("the link {dest} names a file that is not Markdown: a relative link is to a Markdown file of the folder (setup.md). Link to another file with its path from the root (/images/a.png)"));
+        }
+        if site.drafts.contains(target.as_str()) {
+            return Err(format!("the link {dest} is to {target}, which is a draft (draft = true): its page is not generated"));
+        }
+        let Some((url, ids)) = site.pages.get(target.as_str()) else {
+            return Err(format!("the link {dest} is to {target}, and the folder has no such file"));
+        };
+        let href = match fragment {
+            Some(fragment) => format!("{url}{query}#c-{}", encoded(&heading(ids, fragment, &target)?)),
+            None => format!("{url}{query}"),
+        };
+        hermet_syntax::trusted_href_ok(&href).then_some(href).ok_or_else(refused)
+    }
+
+    /// The id of a heading of a page, named in a link as written or percent-encoded.
+    fn heading(ids: &[String], fragment: &str, page: &str) -> Result<String, String> {
+        let name = percent_decoded(fragment);
+        if ids.contains(&name) {
+            return Ok(name);
+        }
+        let listed = if ids.is_empty() { "it has no heading".to_string() } else { format!("its headings are #{}", ids.join(", #")) };
+        Err(format!("the link names #{fragment}, and {page} has no heading of that id ({listed})"))
+    }
+
+    fn has_scheme(href: &str) -> bool {
+        let Some(colon) = href.find(':') else { return false };
+        let scheme = &href[..colon];
+        !scheme.contains('/') && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    }
+
+    /// `rel` resolved against the folder of `from` (both paths from the folder). `None` when it leaves the folder.
+    fn resolve(from: &str, rel: &str) -> Option<String> {
+        let mut parts: Vec<&str> = from.split('/').collect();
+        parts.pop();
+        for segment in rel.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    parts.pop()?;
+                }
+                s => parts.push(s),
+            }
+        }
+        Some(parts.join("/"))
+    }
+
+    fn percent_decoded(s: &str) -> String {
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'%' && i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit() {
+                out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).expect("two hex digits"));
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// An id in a link with a path: percent-encoded where it is not ASCII (trusted HTML takes such a link in ASCII,
+    /// and a browser decodes the fragment to find the heading).
+    fn encoded(id: &str) -> String {
+        let mut out = String::new();
+        for b in id.bytes() {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                out.push(b as char);
+            } else {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub(super) fn convert_for_test(rel: &str, text: &str, others: &[(&str, &str)]) -> Result<String, Vec<(usize, String)>> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tmp = std::env::temp_dir().join(format!("hermet-md-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let _ = fs::remove_dir_all(&tmp);
+        for (path, body) in std::iter::once((rel, text)).chain(others.iter().copied()) {
+            let file = tmp.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, body).unwrap();
+        }
+        let mut sources = Vec::new();
+        for (path, _) in std::iter::once((rel, text)).chain(others.iter().copied()) {
+            sources.push(read_one(&tmp, path, "/d/")?);
+        }
+        let _ = fs::remove_dir_all(&tmp);
+        let site = Site {
+            pages: sources.iter().filter(|s| !s.draft).map(|s| (s.rel.as_str(), (s.url.as_str(), &s.ids))).collect(),
+            urls: sources.iter().filter(|s| !s.draft).map(|s| (s.url.as_str(), &s.ids)).collect(),
+            drafts: sources.iter().filter(|s| s.draft).map(|s| s.rel.as_str()).collect(),
+        };
+        convert(&sources[0], &site)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::read::{convert_for_test as convert, slug};
+
+    fn ok(text: &str) -> String {
+        let html = convert("a.md", text, &[]).unwrap();
+        crate::TrustedHtml::checked(html.clone()).unwrap_or_else(|why| panic!("{why}\n{html}"));
+        html
+    }
+
+    fn refused(text: &str, others: &[(&str, &str)]) -> Vec<(usize, String)> {
+        convert("a.md", text, others).unwrap_err()
+    }
+
+    #[test]
+    fn commonmark_tables_footnotes_and_code() {
+        let html = ok(concat!(
+            "# Title\n\nSome *em* and **strong** and `code` & \\<b>.\nA [link](https://example.com/?a=1&b=2 \"T\").\n\n",
+            "## Step 2: Build\n\n- one\n- two\n\n3. three\n4. four\n\n> quoted\n\n---\n\n",
+            "```rust ignore\nfn main() { let a = \"<x>\"; }\n```\n\n    indented\n\n",
+            "| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 |\n\n",
+            "Note[^n] and again[^n].\n\n[^n]: The note.\n\n![A cat](/images/cat.png)\n"
+        ));
+        assert_eq!(
+            html,
+            concat!(
+                "<h1 id=\"c-title\">Title</h1>\n",
+                "<p>Some <em>em</em> and <strong>strong</strong> and <code>code</code> &amp; &lt;b&gt;.\n",
+                "A <a href=\"https://example.com/?a=1&amp;b=2\" title=\"T\">link</a>.</p>\n",
+                "<h2 id=\"c-step-2-build\">Step 2: Build</h2>\n",
+                "<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<ol start=\"3\">\n<li>three</li>\n<li>four</li>\n</ol>\n",
+                "<blockquote>\n<p>quoted</p>\n</blockquote>\n<hr>\n",
+                "<pre><code class=\"language-rust\">fn main() { let a = \"&lt;x&gt;\"; }\n</code></pre>\n",
+                "<pre><code>indented\n</code></pre>\n",
+                "<table>\n<thead>\n<tr><th scope=\"col\" class=\"align-left\">a</th><th scope=\"col\" class=\"align-center\">b</th><th scope=\"col\" class=\"align-right\">c</th></tr>\n</thead>\n",
+                "<tbody>\n<tr><td class=\"align-left\">1</td><td class=\"align-center\">2</td><td class=\"align-right\">3</td></tr>\n</tbody>\n</table>\n",
+                "<p>Note<sup id=\"c-fnref:1\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup> and again<sup id=\"c-fnref:1-2\"><a href=\"#c-fn:1\" role=\"doc-noteref\">1</a></sup>.</p>\n",
+                "<p><img src=\"/images/cat.png\" alt=\"A cat\"></p>\n",
+                "<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n<li id=\"c-fn:1\">\n<p>The note. <a href=\"#c-fnref:1\" role=\"doc-backlink\">\u{21a9}\u{fe0e}</a></p>\n</li>\n</ol>\n</section>\n",
+            )
+        );
+    }
+
+    #[test]
+    fn html_and_what_is_not_read_stop_with_the_line() {
+        let found = refused("# T\n\nText <span>x</span>.\n\n<div>\nblock\n</div>\n\n```c++\nx\n```\n", &[]);
+        let lines: Vec<usize> = found.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [3, 3, 5, 9], "{found:?}");
+        assert!(found[0].1.starts_with("HTML in Markdown is not read (<span>"), "{found:?}");
+        assert!(found[2].1.starts_with("HTML in Markdown is not read (<div>"), "{found:?}");
+        assert!(found[3].1.contains("language-…): c++"), "{found:?}");
+        // The lines count the block at the top
+        let found = refused("+++\ntitle = \"T\"\n+++\n\n<p>x</p>\n", &[]);
+        assert_eq!(found[0].0, 5, "{found:?}");
+        // What is not turned on stays text: strikethrough, task lists, heading attributes, math
+        assert_eq!(ok("# T\n\n~~a~~ $x$\n\n- [ ] task\n\n## H {#id}\n"), "<h1 id=\"c-t\">T</h1>\n<p>~~a~~ $x$</p>\n<ul>\n<li>[ ] task</li>\n</ul>\n<h2 id=\"c-h-id\">H {#id}</h2>\n");
+    }
+
+    #[test]
+    fn links_to_files_and_headings_of_the_folder() {
+        let others = [("guide/setup.md", "# Setup\n\n## Install\n\n## 見出し 一\n"), ("guide/index.md", "# Guide\n"), ("old.md", "+++\ndraft = true\n+++\n# Old\n")];
+        let text = concat!(
+            "# A\n\n## Top\n\n",
+            "[1](#top) [2](guide/setup.md) [3](./guide/setup.md#install) [4](guide/setup.md#%E8%A6%8B%E5%87%BA%E3%81%97-%E4%B8%80) ",
+            "[5](/d/guide/setup/#install) [6](/d/guide/setup#install) [7](/about#team) [8](https://example.com/a#b) [9](guide/index.md?x=1&y=2#guide)\n"
+        );
+        let html = convert("a.md", text, &others).unwrap();
+        assert!(html.contains(concat!(
+            "<a href=\"#c-top\">1</a> <a href=\"/d/guide/setup/\">2</a> <a href=\"/d/guide/setup/#c-install\">3</a> ",
+            "<a href=\"/d/guide/setup/#c-%E8%A6%8B%E5%87%BA%E3%81%97-%E4%B8%80\">4</a> <a href=\"/d/guide/setup/#c-install\">5</a> ",
+            "<a href=\"/d/guide/setup#c-install\">6</a> <a href=\"/about#team\">7</a> <a href=\"https://example.com/a#b\">8</a> ",
+            "<a href=\"/d/guide/?x=1&amp;y=2#c-guide\">9</a>"
+        )), "{html}");
+        crate::TrustedHtml::checked(html).unwrap();
+        // Each link that leads nowhere is named, with its line
+        let text = "# A\n\n[1](#nowhere)\n[2](guide/setup.md#gone)\n[3](missing.md)\n[4](old.md)\n[5](../up.md)\n[6](cat.png)\n[7](http://example.com/)\n[8](mailto:a@example.com)\n[9](/d/guide/setup/#gone)\n";
+        let found = convert("a.md", text, &others).unwrap_err();
+        let lines: Vec<usize> = found.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [3, 4, 5, 6, 7, 8, 9, 10, 11], "{found:?}");
+        assert!(found[0].1.contains("#nowhere, and this page has no heading of that id (its headings are #a)"), "{found:?}");
+        assert!(found[1].1.contains("guide/setup.md has no heading of that id (its headings are #setup, #install, #見出し-一)"), "{found:?}");
+        assert!(found[2].1.contains("missing.md, and the folder has no such file"), "{found:?}");
+        assert!(found[3].1.contains("which is a draft"), "{found:?}");
+        assert!(found[4].1.contains("leaves the folder"), "{found:?}");
+        assert!(found[5].1.contains("not Markdown"), "{found:?}");
+        assert!(found[6].1.contains("is not one the page can have"), "{found:?}");
+        assert!(found[7].1.contains("is not one the page can have"), "{found:?}");
+        assert!(found[8].1.contains("/d/guide/setup/ has no heading of that id"), "{found:?}");
+        // An image is a file of the site by its path
+        let found = refused("# A\n\n![a](cat.png)\n", &[]);
+        assert!(found[0].0 == 3 && found[0].1.contains("an image is a file of the site"), "{found:?}");
+    }
+
+    #[test]
+    fn headings_get_ids_in_any_script_once() {
+        assert_eq!(slug("Step 2: Build"), "step-2-build");
+        assert_eq!(slug("見出し 一"), "見出し-一");
+        assert_eq!(slug("🚀 Launch!"), "🚀-launch");
+        assert_eq!(slug("नमस्ते दुनिया"), "नमस्ते-दुनिया");
+        assert_eq!(slug("a % b :~: c"), "a--b--c");
+        assert_eq!(slug("?!"), "section");
+        let html = ok("# A\n\n## Same\n\n## Same\n\n## Same-1\n");
+        assert_eq!(html, "<h1 id=\"c-a\">A</h1>\n<h2 id=\"c-same\">Same</h2>\n<h2 id=\"c-same-1\">Same</h2>\n<h2 id=\"c-same-1-1\">Same-1</h2>\n");
+    }
+
+    #[test]
+    fn footnotes_written_and_referenced() {
+        let found = refused("# A\n\nText.\n\n[^unused]: Never referenced.\n", &[]);
+        assert_eq!(found, [(5, "the footnote [^unused] is written and never referenced".to_string())]);
+        // A note without a paragraph at its end gets the link back in one of its own
+        let html = ok("# A\n\nText[^a].\n\n[^a]:\n    ```\n    code\n    ```\n");
+        assert!(html.contains("<li id=\"c-fn:1\">\n<pre><code>code\n</code></pre>\n<p><a href=\"#c-fnref:1\" role=\"doc-backlink\">"), "{html}");
+    }
+
+    #[test]
+    fn page_information_at_the_top() {
+        let found = convert("a.md", "+++\ntitle = 3\nauthor = \"x\"\ndraft = \"yes\"\norder = 1.5\n+++\n", &[]).unwrap_err();
+        assert_eq!(
+            found,
+            [
+                (2, "title is text in quotes, not integer".to_string()),
+                (3, "author is not read here: the keys are title, description, order, draft".to_string()),
+                (4, "draft is true or false, not string".to_string()),
+                (5, "order is a whole number, not float".to_string()),
+            ]
+        );
+        let found = convert("a.md", "+++\ntitle = \"T\"\ntitle =\n+++\n", &[]).unwrap_err();
+        assert!(found.len() == 1 && found[0].1.starts_with("the block at the top is not TOML"), "{found:?}");
+        let found = convert("a.md", "+++\ntitle = \"T\"\n", &[]).unwrap_err();
+        assert_eq!(found, [(1, "the block of page information that starts with +++ on the first line has no closing +++ line".to_string())]);
+        let found = convert("a.md", "Text without a heading.\n", &[]).unwrap_err();
+        assert!(found[0].1.starts_with("the page has no title"), "{found:?}");
+    }
+
+    #[test]
+    fn a_folder_is_read_in_its_order() {
+        let dir = std::env::temp_dir().join(format!("hermet-md-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let write = |path: &str, body: &str| {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, body).unwrap();
+        };
+        write("index.md", "+++\ntitle = \"Home\"\ndescription = \"The start\"\norder = 1\n+++\nSee [b](b.md).\n");
+        write("b.md", "# B\n");
+        write("a.md", "# A\n");
+        write("y/index.md", "# Y\n");
+        write("y/a.md", "# Y A\n");
+        write("z.md", "+++\norder = 2\n+++\n# Z\n");
+        write("draft.md", "+++\ndraft = true\n+++\nNo title is needed in a draft.\n");
+        write(".hidden", "passed over");
+        let folder = crate::Markdown::__folder(Box::leak(dir.to_string_lossy().into_owned().into_boxed_str()), "content").at("/docs/");
+        let pages = super::read(&folder).unwrap();
+        let urls: Vec<&str> = pages.iter().map(|p| p.url()).collect();
+        assert_eq!(urls, ["/docs/", "/docs/z/", "/docs/a/", "/docs/b/", "/docs/y/", "/docs/y/a/"]);
+        let home = &pages[0];
+        assert_eq!((home.title(), home.description()), ("Home", Some("The start")));
+        assert_eq!(home.body().as_str(), "<p>See <a href=\"/docs/b/\">b</a>.</p>\n");
+        assert_eq!(home.previous(), None);
+        assert_eq!(home.next().map(|e| e.title()), Some("Z"));
+        assert_eq!(pages[5].next(), None);
+        assert_eq!(pages[2].previous().map(|e| e.source()), Some("z.md"));
+        assert_eq!(pages[1].entry().order(), Some(2));
+        assert_eq!(pages[1].entry().source_hash(), crate::markdown::tests::sha("+++\norder = 2\n+++\n# Z\n"));
+        assert_eq!(home.pages().len(), 6);
+
+        // Every problem of every file, each with the file
+        write("a/index.md", "# A again\n");
+        write("cat.png", "");
+        write("bad.md", "# Bad\n\n<br>\n");
+        let why = super::read(&folder).unwrap_err();
+        assert!(why.starts_with("3 problem(s) in the Markdown of content:\n"), "{why}");
+        assert!(why.contains("\n  content/cat.png: only Markdown files (.md) are read"), "{why}");
+        assert!(why.contains("\n  content/a.md and content/a/index.md are both the page /docs/a/: rename one"), "{why}");
+        assert!(why.contains("\n  content/bad.md:3: HTML in Markdown is not read (<br>"), "{why}");
+        let why = super::read(&crate::Markdown::__folder(folder.dir, "content").at("docs")).unwrap_err();
+        assert_eq!(why, "content: .at(\"docs\"): it starts and ends with /");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    struct Wrapped(String);
+    impl crate::Islands for Wrapped {}
+    impl crate::DocumentTemplate for Wrapped {}
+    impl crate::Template for Wrapped {
+        fn __hermet_render(&self, out: &mut String) {
+            out.push_str(&format!("<!doctype html><html><head></head><body><main>{}</main></body></html>", self.0));
+        }
+    }
+
+    fn wrapped(page: &crate::MarkdownPage) -> Wrapped {
+        Wrapped(format!("{}|{}", page.title(), page.body().as_str()))
+    }
+
+    async fn home() -> crate::Result<Wrapped> {
+        Ok(Wrapped("home".into()))
+    }
+
+    static WITH_ORIGIN: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: Some("https://example.com"), page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+
+    /// The render program writes the pages of the folder after the manifest's own, with their canonical URLs and in
+    /// sitemap.xml; a page of the folder at a URL another route answers stops it
+    #[test]
+    fn the_manifest_writes_the_folder() {
+        let dir = std::env::temp_dir().join(format!("hermet-md-app-{}", std::process::id()));
+        let out = dir.join("out");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("content")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(dir.join("content/index.md"), "# Docs\n\nSee [a](a.md).\n").unwrap();
+        std::fs::write(dir.join("content/a.md"), "# A\n").unwrap();
+        let folder = crate::Markdown::__folder(Box::leak(dir.join("content").to_string_lossy().into_owned().into_boxed_str()), "content").at("/docs/");
+        let app = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/", home).prerender()).markdown(folder, wrapped);
+        assert_eq!(app.write_prerendered(&out), Ok(3));
+        assert_eq!(
+            std::fs::read_to_string(out.join("docs/index.html")).unwrap(),
+            "<!doctype html><html><head><link rel=\"canonical\" href=\"https://example.com/docs/\"></head><body><main>Docs|<h1 id=\"c-docs\">Docs</h1>\n<p>See <a href=\"/docs/a/\">a</a>.</p>\n</main></body></html>\n"
+        );
+        assert!(out.join("docs/a/index.html").exists());
+        let rules = std::fs::read_to_string(out.join("_headers")).unwrap();
+        assert_eq!(rules.lines().filter(|l| l.starts_with('/')).collect::<Vec<_>>(), ["/", "/docs/", "/docs/a/"]);
+        assert_eq!(
+            std::fs::read_to_string(out.join("sitemap.xml")).unwrap(),
+            hermet_syntax::sitemap_xml(&["https://example.com/", "https://example.com/docs/", "https://example.com/docs/a/"].map(String::from))
+        );
+
+        // Another route answers /docs/a: the generated file would be served in its place
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let why = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/docs/{slug}", home).until_deploy()).markdown(folder, wrapped).write_prerendered(&other).unwrap_err();
+        assert!(why.starts_with("/docs/a/: a page of the Markdown of content (a.md), and the page at /docs/{slug} answers it"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    pub(super) fn sha(text: &str) -> String {
+        hermet_syntax::hex(&hermet_syntax::sha256(text.as_bytes()))
+    }
+}
