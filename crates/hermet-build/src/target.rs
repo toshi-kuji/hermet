@@ -138,12 +138,18 @@ pub struct QueueConsumer {
     pub max_batch_timeout: Option<u32>,
     pub max_retries: Option<u32>,
     pub dead_letter_queue: Option<String>,
+    /// The most batches handled at the same moment
+    pub max_concurrency: Option<u32>,
+    /// The seconds a message that failed waits before it is delivered again
+    pub retry_delay: Option<u32>,
 }
 
 impl QueueConsumer {
     /// The body the consumers API takes to attach `worker` to the queue or to update its consumer. The API's names
     /// differ from the configuration's: `batch_size`, and the wait in milliseconds (`max_wait_time_ms`). A setting left
-    /// out of the configuration is left out here, and Cloudflare applies its default.
+    /// out of the configuration is left out here, and Cloudflare applies its default: the update (`PUT`) replaces the
+    /// consumer, so a setting taken out of the configuration goes back to the default at the next deploy. The same
+    /// body as Wrangler 4.172.1 sends for a Worker consumer.
     pub fn api_json(&self, worker: &str) -> String {
         let mut settings = Vec::new();
         if let Some(n) = self.max_batch_size {
@@ -154,6 +160,12 @@ impl QueueConsumer {
         }
         if let Some(seconds) = self.max_batch_timeout {
             settings.push(format!("\"max_wait_time_ms\":{}", u64::from(seconds) * 1000));
+        }
+        if let Some(n) = self.max_concurrency {
+            settings.push(format!("\"max_concurrency\":{n}"));
+        }
+        if let Some(seconds) = self.retry_delay {
+            settings.push(format!("\"retry_delay\":{seconds}"));
         }
         let dead = match &self.dead_letter_queue {
             Some(queue) => format!(",\"dead_letter_queue\":{}", json_string(queue)),
@@ -559,6 +571,8 @@ impl Resolved {
                 max_batch_timeout: number(t, "max_batch_timeout"),
                 max_retries: number(t, "max_retries"),
                 dead_letter_queue: text(t, "dead_letter_queue"),
+                max_concurrency: number(t, "max_concurrency"),
+                retry_delay: number(t, "retry_delay"),
             })
             .collect()
     }
@@ -1085,7 +1099,7 @@ id = "kv-alice"
     fn queues_in_the_upload_and_for_the_consumers_api() {
         let w = with(concat!(
             "[[queues.producers]]\nbinding = \"JOBS\"\nqueue = \"my-site-jobs\"\n",
-            "[[queues.consumers]]\nconsumer = \"NOTIFY\"\nqueue = \"my-site-jobs\"\nmax_batch_size = 25\nmax_batch_timeout = 2\nmax_retries = 3\ndead_letter_queue = \"my-site-jobs-dead\"\n",
+            "[[queues.consumers]]\nconsumer = \"NOTIFY\"\nqueue = \"my-site-jobs\"\nmax_batch_size = 25\nmax_batch_timeout = 2\nmax_retries = 3\nmax_concurrency = 1\nretry_delay = 300\ndead_letter_queue = \"my-site-jobs-dead\"\n",
             "[[queues.consumers]]\nconsumer = \"DEAD\"\nqueue = \"my-site-jobs-dead\""
         ));
         assert_eq!(codes(&w), [] as [&str; 0]);
@@ -1095,7 +1109,7 @@ id = "kv-alice"
         assert!(!meta.contains("NOTIFY") && !meta.contains("my-site-jobs-dead"), "{meta}");
         let consumers = me.queue_consumers();
         assert_eq!(consumers.iter().map(|c| (c.consumer.as_str(), c.queue.as_str())).collect::<Vec<_>>(), [("NOTIFY", "my-site-jobs"), ("DEAD", "my-site-jobs-dead")]);
-        assert_eq!(consumers[0].api_json("my-site"), r#"{"type":"worker","script_name":"my-site","settings":{"batch_size":25,"max_retries":3,"max_wait_time_ms":2000},"dead_letter_queue":"my-site-jobs-dead"}"#);
+        assert_eq!(consumers[0].api_json("my-site"), r#"{"type":"worker","script_name":"my-site","settings":{"batch_size":25,"max_retries":3,"max_wait_time_ms":2000,"max_concurrency":1,"retry_delay":300},"dead_letter_queue":"my-site-jobs-dead"}"#);
         // Settings left out are not sent: Cloudflare's defaults apply
         assert_eq!(consumers[1].api_json("my-site"), r#"{"type":"worker","script_name":"my-site","settings":{}}"#);
         let code = crate::bindings_code(&me);

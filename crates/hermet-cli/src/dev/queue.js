@@ -9,15 +9,17 @@
 // retried on its own; a message is delivered max_retries + 1 times at most, and then goes to the consumer's dead
 // letter queue, or is dropped when it has none; the limits of a send (128 KB a message, 100 messages and 256 KB a batch).
 // What is not: nothing is waited for. A batch starts as soon as a message is there (max_batch_timeout is not waited
-// for), a retry is delivered again at once, and a delay asked for with a send is not waited for. The messages are
-// kept in memory and are gone when hermet dev stops or starts the site again. A message serialized with v8
+// for), a retry is delivered again at once (the consumer's retry_delay is said in the log, not waited for), and a delay
+// asked for with a send is not waited for. Batches are handled one at a time, whatever the consumer's max_concurrency
+// (one at a time is within any of its values). The messages are kept in memory and are gone when hermet dev stops or
+// starts the site again. A message serialized with v8
 // (contentType "v8") is refused: JSON, text and bytes are delivered.
 //
 // A message for a queue this site has no consumer for (a queue another Worker receives from, or a dead letter queue
 // nobody reads here) is kept, up to KEPT of them, and said so.
 //
 // Bindings: SITE (the entrypoint HermetDevQueue of the site), CONSUMERS ({ "<queue>": { consumer, maxBatchSize,
-// maxRetries, deadLetterQueue } }).
+// maxRetries, deadLetterQueue, retryDelay } }).
 // POST /put with props { admin: true } (the admin door, for hermet dev queue): { consumer, body } puts one JSON message
 // into the consumer's queue and answers when it is finished: { queue, id, deliveries, end }.
 
@@ -105,7 +107,7 @@ async function deliver(env, queue, consumer) {
       console.log(`${said}: done`);
       end("done");
     } else if (message.attempts < tries) {
-      console.log(`${said}: retried`);
+      console.log(consumer.retryDelay > 0 ? `${said}: retried (retry_delay ${consumer.retryDelay} s is not waited for here)` : `${said}: retried`);
       waiting(queue).push(message);
     } else if (consumer.deadLetterQueue) {
       console.log(`${said}: not done; moved to the dead letter queue ${consumer.deadLetterQueue}`);
