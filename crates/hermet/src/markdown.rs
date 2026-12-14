@@ -343,6 +343,8 @@ mod read {
         let bytes = fs::read(dir.join(rel)).map_err(|e| vec![(0, format!("cannot read: {e}"))])?;
         let hash = hermet_syntax::hex(&hermet_syntax::sha256(&bytes));
         let text = String::from_utf8(bytes).map_err(|_| vec![(0, "the file is not UTF-8".to_string())])?.replace("\r\n", "\n");
+        // A UTF-8 signature precedes both front matter and Markdown. Keep hashing the original bytes.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let stem = rel.strip_suffix(".md").unwrap_or(rel);
         let path = match stem.strip_suffix("index") {
             Some(folder) if folder.is_empty() || folder.ends_with('/') => folder.to_string(),
@@ -353,7 +355,7 @@ mod read {
         if !path.bytes().all(url_byte) {
             problems.push((0, format!("the page's URL would be {url}, and a generated URL holds letters and digits, -._~ and / only: rename the file")));
         }
-        let (front, body, lines_before) = split_front(&text).map_err(|why| vec![(1, why)])?;
+        let (front, body, lines_before) = split_front(text).map_err(|why| vec![(1, why)])?;
         let info = match front {
             Some(front) => page_info(front),
             None => Ok(Info::default()),
@@ -527,6 +529,20 @@ mod read {
         let mut in_html_block = false;
         for (event, range) in Parser::new_ext(&source.body, options()).into_offset_iter() {
             let line = line_of(range.start);
+            // The parser can also produce controls from character references. Check decoded text
+            // before escaping it, while the source position is still available.
+            let value = match &event {
+                Event::Text(value) | Event::Code(value) => Some(value),
+                Event::Start(Tag::Link { title, .. } | Tag::Image { title, .. }) => Some(title),
+                _ => None,
+            };
+            if let Some(value) = value {
+                for (offset, part) in value.split('\n').enumerate() {
+                    if let Some(c) = part.chars().find(|c| c.is_control() && *c != '\t') {
+                        problems.push((line + offset, format!("remove the control character U+{:04X} from the Markdown", c as u32)));
+                    }
+                }
+            }
             if in_html_block {
                 if let Event::End(TagEnd::HtmlBlock) = event {
                     in_html_block = false;
@@ -973,6 +989,14 @@ mod tests {
     }
 
     #[test]
+    fn control_characters_name_the_source_line() {
+        let found = refused("+++\ntitle = \"T\"\n+++\nA\u{c}B\n\n```\nok\na\u{7f}b\n```\n\n![a\u{7f}b](/x.png)\n", &[]);
+        assert_eq!(found.iter().map(|(line, _)| *line).collect::<Vec<_>>(), [4, 8, 11]);
+        assert!(found[0].1.contains("U+000C"));
+        ok("# A\n\n```\na\tb\n```\n");
+    }
+
+    #[test]
     fn html_and_what_is_not_read_stop_with_the_line() {
         let found = refused("# T\n\nText <span>x</span>.\n\n<div>\nblock\n</div>\n\n```c++\nx\n```\n", &[]);
         let lines: Vec<usize> = found.iter().map(|(line, _)| *line).collect();
@@ -1092,7 +1116,8 @@ mod tests {
             std::fs::write(file, body).unwrap();
         };
         write("index.md", "+++\ntitle = \"Home\"\ndescription = \"The start\"\norder = 1\n+++\nSee [b](b.md).\n");
-        write("b.md", "# B\n");
+        write("b.md", "\u{feff}# B\n");
+        write("hidden.md", "\u{feff}+++\r\ndraft = true\r\n+++\r\n# Hidden\r\n");
         write("a.md", "# A\n");
         write("y/index.md", "# Y\n");
         write("y/a.md", "# Y A\n");
@@ -1108,6 +1133,8 @@ mod tests {
         assert_eq!(home.body().as_str(), "<p>See <a href=\"/docs/b/\">b</a>.</p>\n");
         assert_eq!(home.previous(), None);
         assert_eq!(home.next().map(|e| e.title()), Some("Z"));
+        assert_eq!(pages[3].title(), "B");
+        assert_eq!(pages[3].entry().source_hash(), sha("\u{feff}# B\n"));
         assert_eq!(pages[5].next(), None);
         assert_eq!(pages[2].previous().map(|e| e.source()), Some("z.md"));
         assert_eq!(pages[1].entry().order(), Some(2));
