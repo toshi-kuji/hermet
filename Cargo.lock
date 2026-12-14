@@ -218,6 +218,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+ "unicase",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",

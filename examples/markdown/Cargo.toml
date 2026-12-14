@@ -21,7 +21,7 @@ test = false
 native = "hermet-markdown"
 
 [dependencies]
-hermet = { path = "../../crates/hermet" }
+hermet = { path = "../../crates/hermet", features = ["markdown"] }
 worker = { workspace = true }
 
 [build-dependencies]

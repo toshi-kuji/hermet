@@ -12,7 +12,16 @@ mod download;
 mod flow;
 mod form;
 mod http;
+#[cfg(feature = "markdown")]
 mod markdown;
+/// Without the `markdown` feature, `hermet::markdown!` says what to turn on, instead of "cannot find macro"
+#[cfg(not(feature = "markdown"))]
+#[macro_export]
+macro_rules! markdown {
+    ($($any:tt)*) => {
+        compile_error!("hermet::markdown! needs the markdown feature: features = [\"markdown\"] on the hermet dependency in the site's Cargo.toml")
+    };
+}
 mod prerender;
 mod redirect;
 mod registry;
@@ -36,6 +45,7 @@ pub use prerender::prerender_refusal;
 #[cfg(not(target_arch = "wasm32"))]
 pub use prerender::{render_main, write_prerendered, write_sitemap, write_sitemap_dated, PUBLIC_ORIGIN_ENV};
 pub use prerender::PrerenderUrl;
+#[cfg(feature = "markdown")]
 pub use markdown::{Markdown, MarkdownEntry, MarkdownPage};
 pub use redirect::{resolve as resolve_redirect, Go, Resolved, REDIRECT_MAX_HOPS};
 pub use route::{best_match, fixed_file_refusal, normalize_path, reserved_path, MissingRouteParam, Pattern, RouteParams, RESERVED_SEGMENTS};

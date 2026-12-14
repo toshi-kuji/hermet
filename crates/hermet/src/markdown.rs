@@ -193,6 +193,8 @@ mod read {
 
     use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
+    use unicase::UniCase;
+
     use super::{Markdown, MarkdownEntry, MarkdownPage};
 
     /// What is read: CommonMark, tables and footnotes. Nothing else is turned on, so `~~a~~`, `- [ ]`, `$x$` and
@@ -661,7 +663,14 @@ mod read {
                     TagEnd::FootnoteDefinition => {
                         let html = w.out.pop().unwrap_or_default();
                         if let Some((label, line)) = w.defining.take() {
-                            w.definitions.insert(label, (html, line));
+                            // The same case-insensitive comparison as the parser. A second definition is
+                            // reported with its own spelling and the line of the first.
+                            let key = UniCase::new(label);
+                            if let Some((_, first)) = w.definitions.get(&key) {
+                                problems.push((line, format!("the footnote [^{key}] is defined twice (first on line {first})")));
+                            } else {
+                                w.definitions.insert(key, (html, line));
+                            }
                         }
                     }
                     TagEnd::Table => {
@@ -713,7 +722,7 @@ mod read {
                 Event::Html(html) | Event::InlineHtml(html) => problems.push((line, html_refused(&html))),
                 Event::FootnoteReference(label) => {
                     let next = w.numbers.len() + 1;
-                    let n = *w.numbers.entry(label.to_string()).or_insert(next);
+                    let n = *w.numbers.entry(UniCase::new(label.to_string())).or_insert(next);
                     let count = w.references.entry(n).or_insert(0);
                     *count += 1;
                     let id = if *count == 1 { format!("c-fnref:{n}") } else { format!("c-fnref:{n}-{count}") };
@@ -727,7 +736,7 @@ mod read {
         }
         let mut html = w.out.swap_remove(0);
         // The notes, in the order of their first reference, each with a link back to it
-        let mut numbered: Vec<(&String, &usize)> = w.numbers.iter().collect();
+        let mut numbered: Vec<(&UniCase<String>, &usize)> = w.numbers.iter().collect();
         numbered.sort_by_key(|(_, n)| **n);
         if !numbered.is_empty() {
             html.push_str("<section class=\"footnotes\" role=\"doc-endnotes\">\n<ol>\n");
@@ -771,9 +780,9 @@ mod read {
         /// The footnote being written: its label and its line
         defining: Option<(String, usize)>,
         /// Each footnote written: its HTML and its line
-        definitions: BTreeMap<String, (String, usize)>,
+        definitions: BTreeMap<UniCase<String>, (String, usize)>,
         /// The number of each footnote referenced, in the order of the first reference
-        numbers: BTreeMap<String, usize>,
+        numbers: BTreeMap<UniCase<String>, usize>,
         /// How many references each number has had
         references: BTreeMap<usize, usize>,
         /// The image being read: its src, its title and its text
@@ -1101,6 +1110,15 @@ mod tests {
         assert_eq!(slug("?!"), "section");
         let html = ok("# A\n\n## Same\n\n## Same\n\n## Same-1\n");
         assert_eq!(html, "<h1 id=\"c-a\">A</h1>\n<h2 id=\"c-same\">Same</h2>\n<h2 id=\"c-same-1\">Same</h2>\n<h2 id=\"c-same-1-1\">Same-1</h2>\n");
+    }
+
+    #[test]
+    fn footnote_labels_match_the_parser() {
+        let html = ok("# A\n\nText[^Note] and [^NOTE].\n\n[^note]: The note.\n");
+        assert_eq!(html.matches("<li id=\"c-fn:").count(), 1);
+        assert!(html.contains("id=\"c-fnref:1-2\""));
+        let found = refused("# A\n\nText[^a].\n\n[^A]: First\n\n[^a]: Second\n", &[]);
+        assert_eq!(found, [(7, "the footnote [^a] is defined twice (first on line 5)".to_string())]);
     }
 
     #[test]
