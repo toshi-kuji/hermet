@@ -745,12 +745,18 @@ with Dev("default") as dev:
     old2.close()
     again = retry(value)
     check("retry_session_disconnect: one of the session's two connections has closed, and the state stays Pending until the room confirms", again.get("closing") == "pending", again)
+    # The logout sent again with the session's own cookie (Issue #308): the record has the end and the room has not
+    # confirmed yet. The answer is the record's, with a value for the retry; the retry below uses that value
+    resent = logout(u9)
+    check("end_with_disconnect sent again while the room still does not confirm: Pending, with a value for the retry, and the session stays ended",
+          resent.get("closing") == "pending" and resent.get("retry") and whoami(u9) == '"guest"', resent)
+    value = resent.get("retry") or value
     fault("deaf2", "")
     again = retry(value)
     old.read(1.0)  # what the room said of the connection that closed
     ok, got = closed_with(old, 4401)
     ok2, got2 = hears(new, "deaf2", "after the retry")
-    check("retry_session_disconnect: once the room answers, the closing is Complete and the old session's connection is closed", again.get("closing") == "complete" and ok, (again, got))
+    check("retry_session_disconnect (with the value of the logout sent again): once the room answers, the closing is Complete and the old session's connection is closed", again.get("closing") == "complete" and ok, (again, got))
     check("retry_session_disconnect: the session made by logging in again is valid, and its connection stays open", ok2 and whoami(u9b) == '"u9 (paid)"', got2)
     check("retry_session_disconnect: text that is not such a value is refused", retry("v1.x").get("error") == "not a value" and retry(u9.split("=")[1]).get("error") == "not a value")
 
