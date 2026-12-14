@@ -223,7 +223,7 @@ You choose when and where HTML is rendered for each page. Static generation is a
 
 | | Rendered on request (the usual case) | Static generation: render program in the site's package | Static generation: render program in a package of its own |
 |---|---|---|---|
-| How to write it | `Page::at(…).cache(…)` or `.until_deploy()` | `Page::at(…).prerender()`, or `.prerender_each(paths)` for a path with a `{param}`, in the manifest, `Build::prerender()` in `cloudflare.rs`, a `[[bin]]` of the site whose program is one line (`hermet::render_main!`), `native = "<the site's package>"` in Cargo.toml | `Build::prerender()` in `cloudflare.rs`, `native = "<render package>"` in Cargo.toml |
+| How to write it | `Page::at(…).cache(…)` or `.until_deploy()` | `Page::at(…).prerender()`, or `.prerender_each(paths)` for a path with a `{param}`, or `App::markdown(…)` for a folder of Markdown, in the manifest, `Build::prerender()` in `cloudflare.rs`, a `[[bin]]` of the site whose program is one line (`hermet::render_main!`), `native = "<the site's package>"` in Cargo.toml | `Build::prerender()` in `cloudflare.rs`, `native = "<render package>"` in Cargo.toml |
 | When HTML is rendered | On request (by the Renderer entrypoint; the result goes into Workers Cache) | At build time (by the program, on the build machine) | At build time (by the program, on the build machine) |
 | Served by | The Worker | Static Assets (the Worker does not run) | Static Assets (the Worker does not run) |
 | Server Islands, members-only pages (`only_for`), `redirect_with` | Supported | Not supported | Not supported |
@@ -1120,7 +1120,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     - In the program the site's items are not a library's: a `pub` item that nothing calls is reported as never used there. Remove it, or mark it `#[allow(dead_code)]` if a test is what uses it.
     - A site that is used as a library keeps `rlib`: an integration test in `tests/` or another crate that writes `use my_site::…`. It is then built without LTO. To have both, move what the other crate uses into a package of its own.
     - **A site made before this** (with `crate-type = ["cdylib", "rlib"]` and `hermet::render_main!(my_site::manifest::app);`) changes two files: `Cargo.toml` and `src/bin/render.rs`, to the forms above. `hermet update` does not change them. Then run `hermet check --full` and `hermet build`: both must end without a new warning.
-  - Only a page whose `load` does not take `Shared` can be declared with `.prerender()` or `.prerender_each(…)` (as for `.until_deploy()`; anything else does not compile). The program runs on the build machine, where there is no D1 or KV: the page uses what is deployed with the code (constants, `include_str!`, functions of the site). To generate pages from other sources, such as Markdown files converted by a tool, use a render package of its own (below). The rule is the same there: a manifest entry with `.prerender()` or `.prerender_each(…)` is optional in that form and its `load` is never called, and it still may not take `Shared`.
+  - Only a page whose `load` does not take `Shared` can be declared with `.prerender()` or `.prerender_each(…)` (as for `.until_deploy()`; anything else does not compile). The program runs on the build machine, where there is no D1 or KV: the page uses what is deployed with the code (constants, `include_str!`, functions of the site). For pages from a folder of Markdown, declare the folder with `App::markdown` (below). To generate pages from other sources, such as Markdown converted by a tool of your choice, use a render package of its own (below). The rule is the same there: a manifest entry with `.prerender()` or `.prerender_each(…)` is optional in that form and its `load` is never called, and it still may not take `Shared`.
   - A `load` called at build time cannot use the Worker runtime either: the time (`worker::Date::now()`), random numbers, `fetch`. There is no Worker there, and such a call stops the generation.
   - The generation stops, with the URL and the page's path in the reason (exit code 1), when:
     - a URL of `paths()` does not match the page's path (`/note/a` for `Page::at("/notes/{slug}", …)`);
@@ -1150,6 +1150,93 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - Until 2026-11-30 the render program repeated the list by hand and rendered a view of its own (`paths()` and `view()` beside `load()`), and nothing checked that it agreed with the manifest.
   - Client Islands work as on any page: the Worker build writes their JS to `.hermet/public`, and the page loads it with the hash the page's CSP allows.
   - The sample's `node tests/prerender.cjs` generates the page with `hermet build`, then serves it with `hermet dev --no-build` and checks the page, its Client Island's JS, the 404 for URLs that were not generated, and the rejection of pages that cannot be prerendered. It also runs in CI.
+- **Pages from a folder of Markdown** (`App::markdown`, `examples/markdown`): a documentation site or a blog writes its pages as Markdown files in a folder of its package. The manifest names the folder and the function that puts a page in the site's template. The render program of the site's own package (above, one line) reads the folder, converts each file, checks it, and writes its page. The site writes no code that reads the files, converts them, rewrites their ids or checks their links.
+
+  ```rust
+  // my-site/src/manifest.rs
+  pub fn app() -> App {
+      App::new(hermet::generated!())
+          // content/index.md is /docs/, content/setup.md is /docs/setup/, content/guide/links.md is /docs/guide/links/
+          .markdown(hermet::markdown!("content").at("/docs/"), pages::doc::page)
+  }
+
+  // my-site/src/pages/doc.rs
+  pub struct Doc { title: String, description: String, nav: Markup, body: TrustedHtml }
+  hermet::template!(Doc, "pages/doc.html");   // a whole document: <title>{title}</title>, <meta name="description" content="{description}">, {nav}, {body}
+
+  pub fn page(page: &MarkdownPage) -> Doc {   // called at build time, once for each file
+      Doc {
+          title: page.title().to_string(),
+          description: page.description().unwrap_or_default().to_string(),
+          nav: Markup::each(page.pages().iter().map(|entry| NavItem { href: Url::local(entry.url()).expect("a path of the site"), title: entry.title().to_string() })),
+          body: page.body(),
+      }
+  }
+  ```
+
+  The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml.
+
+  - **The folder.** `hermet::markdown!("content")` is a folder of the package, from its root (the folder of its `Cargo.toml`). `.at("/docs/")` says where its pages are served (default `/`; it starts and ends with `/`). Each `.md` file is a page, at the URL of its path: `setup.md` is `/docs/setup/` (written as `docs/setup/index.html`), and `index.md` is its folder's own page (`/docs/`, `/docs/guide/`). A URL holds letters and digits, `-._~` and `/`: a file whose name has another character (a space, a letter outside ASCII) stops the build. Names that start with `.` are passed over. Any other file in the folder stops the build: nothing serves it from there. An image or another file goes in `public/`, and a page links to it with its path (`/images/a.png`).
+  - **What a file can say about its page**: a block of TOML at the top, between two lines of `+++`.
+
+    ```markdown
+    +++
+    title = "Setup"
+    description = "Install the tools and make a site"
+    order = 2
+    draft = false
+    +++
+
+    The text of the page.
+    ```
+
+    - `title`: for `<title>` and the navigation. Without it, the title is the text of the first `#` heading; a page with neither stops the build.
+    - `description`: for `<meta name="description">`. A page may have none (`MarkdownPage::description` is `None`).
+    - `order`: a whole number, for the folder's order (below).
+    - `draft = true`: the file has no page, and no list holds it. A link to it from another file stops the build, by the file's name (`setup.md`) or by the path its page would have (`/docs/setup/`, `/docs/setup`, `/docs/setup/#install`), unless another file of the folder has that path.
+    - The block is optional. Another key, a value of another type and a block that is not TOML stop the build, with the line.
+  - **What is read** is a fixed list, so that what the build accepts does not change with a new release of the parser (pulldown-cmark, whose version Hermet pins): CommonMark, tables, footnotes, and the language of a fenced code block. Nothing else is turned on: `~~a~~`, `- [ ] task`, `$x$` and `## Heading {#id}` stay text.
+    - **HTML written in a file stops the build** (`<div>`, `<br>`, `<span>` inside a paragraph), with the file and the line. A page that needs HTML is a page of the site's own (`src/pages/`), with a template.
+    - The page is the HTML of the Markdown and nothing else: `<p>`, `<h1>`…`<h6>`, `<em>`, `<strong>`, `<code>`, `<a>`, `<img>`, `<ul>`, `<ol>`, `<li>`, `<blockquote>`, `<pre>`, `<hr>`, `<br>`, `<table>` and its parts, `<sup>` and `<section>` for the footnotes. It passes the check of [Trusted HTML](#trusted-html), which the build runs on every page as `hermet::built_html` does.
+    - A heading has an `id` made from its text, with the `c-` prefix of trusted HTML: lowercase, a space becomes `-`, ASCII punctuation other than `-` and `_` is left out, and every other character is kept, in any script. `## Step 2: Build` is `c-step-2-build`, `## 見出し 一` is `c-見出し-一`. A second heading with the same text gets `-1`, a third `-2`.
+    - A code block: ` ```rust ` is `<pre><code class="language-rust">`, with the text escaped. The language is letters, digits, `-` and `_` (`c++` stops the build: write `cpp`); what follows it on the line is not read.
+    - A table: the alignment of a column (`:--`, `:-:`, `--:`) is a class on its cells, `align-left`, `align-center` or `align-right` (a page's policy has no inline styles). A cell of the head is `<th scope="col">`.
+    - Footnotes: `[^note]` is a numbered link to the note (`<sup id="c-fnref:1"><a href="#c-fn:1" role="doc-noteref">1</a></sup>`), and the notes are a list at the end, in a `<section class="footnotes" role="doc-endnotes">`, each with a link back. A note written and never referenced stops the build.
+    - An image is a file of the site by its path from the root (`![A cat](/images/cat.png)`), with its text as `alt` (as plain text: an image or a link inside that text is part of the `alt`, as CommonMark has it). A relative path or another site's image stops the build. A page loads images from the site alone, and only when its policy has `img-src 'self'`: the site has images under `static/`, or declares `images = ["self"]` ([Web app manifest and icons](#web-app-manifest-and-icons)).
+  - **Links**, each checked when the page is written:
+
+    | Written in the file | Written in the page |
+    |---|---|
+    | `[a](#install)`: a heading of this page | `#c-install` |
+    | `[a](setup.md)`, `[a](../guide/links.md#install)`: a file of the folder, and one of its headings | `/docs/setup/`, `/docs/guide/links/#c-install` (an id outside ASCII is percent-encoded) |
+    | `[a](/docs/setup/#install)`: a page of the folder by its URL | `/docs/setup/#c-install` |
+    | `[a](/about)`, `[a](/about#team)`: another path of the site | as written |
+    | `[a](https://example.com/)` | as written |
+
+    A link to a heading the page does not have, to a file the folder does not have (or a draft), out of the folder, to a file that is not Markdown by a relative path, or of another kind (`http://`, `mailto:`) stops the build, with the file and the line; for a heading, the message lists the headings the page has. A link to another path of the site is not checked here (a page of the Worker, a file of `public/`).
+  - **Every problem at once.** The build reads every file before it writes a page, and the message lists every problem of every file, each with its file and line: `content/setup.md:12: the link names #instal, and guide/links.md has no heading of that id (its headings are #links, #install)`. Nothing is applied when one is found: the pages of the build before stay as they were.
+  - **The values the template gets** (`MarkdownPage`): `title()`, `description()`, `url()`, and `body()`, the converted HTML as a `TrustedHtml` (a template's `{field}` takes it as element content). `pages()` is the folder's list of pages, for a navigation or a list of posts, and `previous()` and `next()` are the pages before and after this one in it. Each page of the list (`MarkdownEntry`) has `url()`, `title()`, `description()`, `order()`, `source()` (the file, from the folder: `guide/links.md`) and `source_hash()` (the SHA-256 of the file as it is on disk, in hex).
+    - **The folder's order**: the pages with `order`, by it, then those without, each group by URL. A folder's `index.md` comes before the pages in it.
+  - **The trailing slash, and a renamed file.** A page's URL ends with `/`: Static Assets answers `/docs/setup` with a 307 to `/docs/setup/`. A file renamed or removed has no page after the next build: static generation removes the files it applied before, and the old URL gets 404 from the Gate. A link from another file of the folder to the old name stops that build, so the links inside the site follow the rename.
+  - **The CSS** is the site's own: the template's `<style>` and `src/global.css`. The converted HTML has none of the classes of the site's templates, so the template styles it from an element of its own that holds it (`<main class="doc">{body}</main>` with `.doc h2 { … }` in its `<style>`). The classes the conversion writes (`align-right`, `footnotes`, `language-rust`) keep their names, as the classes of `global.css` do: style them there (`.align-right { text-align: right; }`).
+  - **The routes.** A page of the folder at a URL another route of the Worker answers (a page, a public text, a file, a GET API) stops the build, as for `.prerender_each(paths)`. Two files for one URL (`a.md` and `a/index.md`) stop it too, and so does a URL another generated page has.
+  - **Nothing of it is in the Worker.** In the Worker's build, `App::markdown` keeps neither the folder nor the function, and the templates only that function uses are left out with it. The parser is a dependency of the build machine alone. `sitemap.xml` lists the pages when the mode declares its public origin, and each page names its canonical URL.
+  - **Coloring code blocks** is the site's, in the post-processing step of static generation (`[package.metadata.hermet.prerender] assemble`): the pages are written, then the command named there edits them in `HERMET_PRERENDER_OUT`, and then the checks run.
+
+    ```toml
+    # my-site/Cargo.toml
+    [package.metadata.hermet.prerender]
+    native = "my-site"
+    assemble = ["my-highlighter", "--classes"]   # a program of your choice; it is run in the site's folder
+    ```
+
+    - The command finds each `<pre><code class="language-…">` in the HTML files under `HERMET_PRERENDER_OUT`, and puts the parts of the code in elements with classes: `<span class="hl-keyword">fn</span>`. The text is HTML already (`&lt;`, `&amp;`): change only where elements go.
+    - The colors go in `src/global.css`, by those classes (`.hl-keyword { color: #a626a4; }`). Its class names keep their names, so a class the command writes is the one the CSS names.
+    - **Use classes, not `style="…"`.** The page's policy allows styles by hash alone, so a browser ignores a `style` attribute, and the checks after the step do not look for one: the page passes the build and shows no color.
+    - A highlighter that writes its own stylesheet, a `<link>` or a `<style>`, changes what the page's policy allows: its rule in `_headers` then needs the stylesheet's hash or `'self'` too, which the step writes. Putting the colors in `global.css` needs neither.
+    - The same applies to a page that `hermet::built_html` checked, or to any generated page with a `<pre><code class="language-…">`.
+  - **Not in this step**: the language of a site in the path (a folder per language). `App::markdown` is checked with the render program in the site's own package; a render package of its own (`examples/guide`) keeps its own conversion. A site that needs Markdown beyond the list above keeps a render program of its own: that form stays.
+  - The sample is `examples/markdown`: five pages from `content/` (with a draft that is not generated), in one template with a navigation and the pages before and after. `node tests/markdown.cjs` generates them with `hermet build` and checks the pages, their links, `sitemap.xml`, that the Worker's Wasm has nothing of them, and that a link to a heading no page has, HTML in a file and a key the block at the top does not have each stop the build with the file and the line. It runs in CI.
 - **The render program in a package of its own** (`examples/guide`): the code that renders the pages (Load, templates, CSS) is kept out of the production Worker's Wasm. The pages need not be in the production manifest. This is the form `examples/guide` uses (an index and three pages), and its shape is not final.
 
   The minimal setup is the two files below. The render package belongs to the same Cargo workspace as the site (static generation runs `cargo run -p` in the site's folder). **The site (the production Worker) does not need the render package in its `[dependencies]`**; because it is not a dependency, the rendering code stays out of the production Wasm.
@@ -2817,6 +2904,8 @@ The following mistakes stop the Worker when the manifest is built. (The request 
 - A consumer registered twice in one manifest (`App::consumer`)
 - `.keep_across_deploys(version)` on a page with `only_for`, on a page that is not cached with `Cache::Ttl` (`.until_deploy()`, `Cache::None`), or on one generated at build time
 
+The files of a folder of Markdown (`App::markdown`) are checked by the render program too, during static generation: HTML in a file, a link to a heading or a file the folder does not have, a block at the top that cannot be read, a file without a title, a file that is not Markdown, and two files for one URL fail the build, each with its file and line ([Pages from a folder of Markdown](#rendering-and-serving-html)).
+
 A date given with `.modified(date)` in `.prerender_each_dated(paths)` is checked by the render program, during static generation, and not by the Worker (the Worker does not carry the list or its dates). A date `<lastmod>` does not take (`2026-02-30`, a time without its seconds or its zone) fails the build, with the URL and the value.
 
 The following mistakes are caught neither by the build nor by the manifest and fail only at run time:
@@ -3013,6 +3102,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | Site | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|---|
 | `examples/prerender-worker` | `Page::prerender_each` and `Page::prerender` with the render program in the site's own package: one page with a Client Island (JS and CSP), one page at a path without a `{param}`, two pages in one layout (one generated, one rendered on request), two pages made of an HTML file alone (`hermet::html!`: one in the layout, one a whole document), one page whose `load` exists only at build time (`#[hermet::build_time]`, calling `hermet::built_html`), structured data in three of them (`Markup::json_ld`), and 404 for URLs that were not generated | `src/manifest.rs`, `src/pages/note.rs`, `src/pages/about.rs`, `src/pages/framed.rs`, `src/pages/on_request.rs`, `src/pages/built.rs`, `src/pages/plain.html`, `src/pages/terms.html`, `src/bin/render.rs`, `src/components/greet.html` | `tests/prerender.cjs` (`hermet build`, then `hermet dev`; also the `<lastmod>` of the one page that gives a date, `Page::prerender_each_dated`); `tests/json-ld.cjs` (the JSON-LD blocks, in Chromium); `crates/hermet-build/tests/generate.rs` (the generator called as a function) | CI, manual and PR; local |
+| `examples/markdown` | Pages from a folder of Markdown (`App::markdown`): five pages from `content/` in one template, with a navigation from the folder's list and the pages before and after; the title and the description from the block at the top or the first heading; a table, a code block, footnotes, headings in Japanese and Devanagari, links between files with their headings; a draft that is not generated; `sitemap.xml`; nothing of it in the Worker's Wasm; a link to a heading no page has, HTML in a file and a key the block at the top does not have stop the build, with the file and the line | `src/manifest.rs`, `src/pages/doc.rs`, `src/pages/doc.html`, `content/` | `tests/markdown.cjs` (`hermet build`); the unit tests of `crates/hermet/src/markdown.rs` | CI, manual and PR; local |
 | `examples/prerender-refusals` | Pages the manifest refuses stop the Worker at startup: pages that cannot be prerendered (a Server Island, `only_for`), and a page rendered on request whose `load` is marked `#[hermet::build_time]` | `src/lib.rs`, `src/pages/note.rs` | `tests/prerender.cjs` of `examples/prerender-worker` | CI, manual and PR; local |
 | `examples/client-loading` | A library in `src/modules/` (uPlot) loaded by a Client Island with `import()`; JS loaded on the first hover, keyboard focus or touch (`load="hover"`), when its element comes on screen (`load="visible"`), and when a media query matches (`load="media …"`); JS only on the pages that have its element (`for`: rendered on request, generated at build time, and from a Server Island), under the policy every site has | `src/components/chart.html`, `src/modules/uplot.js`, `src/components/reveal.html`, `src/components/seen.html`, `src/components/narrow.html`, `src/pages/late.rs`, `src/pages/generated.rs` | `tests/loading.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
 | `examples/search` | A render package of its own with JavaScript: a search box that is a Client Island of the render package, and the search index, a module the render program makes from the pages (`hermet::built_modules`); the site declares a Service Worker, so the search works offline | `render/src/components/search.html`, `render/src/main.rs`, `content/` | `tests/search.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
@@ -3403,6 +3493,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/law` | Sample site for reading statutes (static files, audio, webhooks, and more) |
 | `examples/guide` | Static generation sample (render program in a package of its own) |
 | `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
+| `examples/markdown` | Test site for pages from a folder of Markdown (`App::markdown`; `tests/markdown.cjs`; never deployed) |
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
 | `examples/queue` | Background jobs with Cloudflare Queues: a form that queues jobs, a consumer that retries, and a second consumer on the dead letter queue |

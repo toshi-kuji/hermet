@@ -14,7 +14,10 @@ const path = require("path");
 
 // For each Hermet crate, the external crates it may use directly
 const ALLOWED = {
-  hermet: ["worker", "futures-util", "serde", "serde_json", "wasm-bindgen", "wasm-bindgen-futures", "url"],
+  // pulldown-cmark and toml are dependencies of the build machine alone (target cfg(not(target_arch = "wasm32"))): the
+  // render program of static generation reads a folder of Markdown with them (App::markdown). The check of the Wasm below
+  // reads the graph for wasm32, where they are not
+  hermet: ["worker", "futures-util", "serde", "serde_json", "wasm-bindgen", "wasm-bindgen-futures", "url", "pulldown-cmark", "toml"],
   "hermet-syntax": [],
   "hermet-macros": [],
   // The site's Cloudflare configuration as Rust (prototype; not used by hermet check yet). The design builds it natively on every check,

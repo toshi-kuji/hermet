@@ -1,0 +1,30 @@
+[package]
+name = "hermet-markdown"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Sample of pages from a folder of Markdown (App::markdown): the files in content/ become pages at build time, in the site's template, served from Static Assets"
+
+[lib]
+# cdylib: the Worker (worker-build). The render program below reads src/lib.rs as a module (as in examples/prerender-worker)
+crate-type = ["cdylib"]
+
+# The render program static generation runs natively (`cargo run --locked -p hermet-markdown -- <dir>`): it reads
+# content/, converts each file and writes its page
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+test = false
+
+# Static generation (cloudflare.rs chooses it with Build::prerender()): the pages are rendered by this package's render program
+[package.metadata.hermet.prerender]
+native = "hermet-markdown"
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

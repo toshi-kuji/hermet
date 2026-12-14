@@ -4173,6 +4173,9 @@ pub struct App {
     pub(crate) websockets: u64,
     /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
     pub(crate) websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
+    /// The folders of Markdown (`App::markdown`), read by the render program. The Worker keeps none
+    #[cfg(not(target_arch = "wasm32"))]
+    markdown: Vec<crate::markdown::MarkdownFolder>,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -4183,7 +4186,36 @@ const ISLAND_FAILED: &str = "<p>Could not load.</p>";
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0) }
+        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(not(target_arch = "wasm32"))] markdown: Vec::new() }
+    }
+
+    /// A folder of Markdown files whose pages are generated at build time (static generation), with the function that
+    /// puts a page in its template: `.markdown(hermet::markdown!("content/docs").at("/docs/"), pages::doc::page)`.
+    ///
+    /// Each file is a page: `setup.md` at `/docs/setup/`, `index.md` at `/docs/`. The render program
+    /// ([`crate::render_main!`]) reads the folder, converts every file, checks every link to a file or a heading of the
+    /// folder, and calls `page` with each page ([`crate::MarkdownPage`]: its title, description and body, and the
+    /// folder's list of pages). What `page` returns is written as a page generated with `.prerender()` is.
+    ///
+    /// The Worker keeps neither the folder nor `page`, nor the templates only `page` uses.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn markdown<F, V>(mut self, folder: crate::Markdown, page: F) -> Self
+    where
+        F: Fn(&crate::MarkdownPage) -> V + 'static,
+        V: Template + DocumentTemplate,
+    {
+        self.markdown.push(crate::markdown::MarkdownFolder { folder, render: Box::new(move |p| page(p).to_html()) });
+        self
+    }
+
+    /// The Worker's build: the pages of a folder of Markdown are generated at build time, so it keeps nothing of them.
+    #[cfg(target_arch = "wasm32")]
+    pub fn markdown<F, V>(self, _folder: crate::Markdown, _page: F) -> Self
+    where
+        F: Fn(&crate::MarkdownPage) -> V + 'static,
+        V: Template + DocumentTemplate,
+    {
+        self
     }
 
     /// The site writes its sitemap itself (`Download::public("/sitemap.xml", …)`, or `public/sitemap.xml`): static
@@ -4291,6 +4323,26 @@ impl App {
                     Ok(Some(Ok(Some(page)))) => page.0.into_html(),
                 };
                 crate::prerender::write_html(out, self.generated, &path, &html, canonical.as_deref())?;
+                written += 1;
+            }
+        }
+        // The pages of the folders of Markdown, in each folder's order
+        for folder in &self.markdown {
+            let pages = crate::markdown::read(&folder.folder)?;
+            for page in &pages {
+                let path = page.url();
+                let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(path) } else { path };
+                if let Some((kind, pattern)) = self.get_owner(route, None) {
+                    return Err(format!("{path}: a page of the Markdown of {} ({}), and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). Rename the file, or change one of the paths", folder.folder.shown(), page.entry().source()));
+                }
+                let canonical = origin.as_deref().map(|origin| format!("{origin}{path}"));
+                let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page)))
+                    .map_err(|panic| format!("{path}: the function given to App::markdown for {} panicked: {}", folder.folder.shown(), crate::prerender::panic_text(&panic)))?;
+                crate::prerender::write_html(out, self.generated, path, &html, canonical.as_deref())
+                    .map_err(|why| format!("{why} (the page of {}/{})", folder.folder.shown(), page.entry().source()))?;
+                if let Some(canonical) = canonical {
+                    listed.push((canonical, None));
+                }
                 written += 1;
             }
         }
