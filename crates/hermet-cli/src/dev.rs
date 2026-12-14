@@ -216,18 +216,20 @@ pub(crate) struct Plan {
 }
 
 /// The consumers as the `CONSUMERS` binding of `queue.js`: `{ "<queue>": { consumer, maxBatchSize, maxRetries,
-/// deadLetterQueue } }`, with Cloudflare's defaults where the configuration gives none (10 messages, 3 retries).
+/// deadLetterQueue, retryDelay } }`, with Cloudflare's defaults where the configuration gives none (10 messages, 3
+/// retries, no wait before a retry). `retryDelay` is only said in the log: a retry is delivered again at once here.
 pub(crate) fn consumers_json(consumers: &[target::QueueConsumer]) -> String {
     let items: Vec<String> = consumers
         .iter()
         .map(|c| {
             format!(
-                "{}:{{\"consumer\":{},\"maxBatchSize\":{},\"maxRetries\":{},\"deadLetterQueue\":{}}}",
+                "{}:{{\"consumer\":{},\"maxBatchSize\":{},\"maxRetries\":{},\"deadLetterQueue\":{},\"retryDelay\":{}}}",
                 json_string(&c.queue),
                 json_string(&c.consumer),
                 c.max_batch_size.unwrap_or(10),
                 c.max_retries.unwrap_or(3),
-                c.dead_letter_queue.as_deref().map(json_string).unwrap_or_else(|| "null".to_string())
+                c.dead_letter_queue.as_deref().map(json_string).unwrap_or_else(|| "null".to_string()),
+                c.retry_delay.unwrap_or(0)
             )
         })
         .collect();
@@ -1729,8 +1731,8 @@ mod tests {
             crons: vec!["0 0 1 1 *".to_string()],
             queues: vec![("JOBS".to_string(), "my-\"jobs".to_string())],
             consumers: vec![
-                target::QueueConsumer { consumer: "NOTIFY".to_string(), queue: "my-\"jobs".to_string(), max_batch_size: Some(5), max_batch_timeout: Some(30), max_retries: Some(2), dead_letter_queue: Some("my-dead".to_string()) },
-                target::QueueConsumer { consumer: "GIVEN_UP".to_string(), queue: "my-dead".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None },
+                target::QueueConsumer { consumer: "NOTIFY".to_string(), queue: "my-\"jobs".to_string(), max_batch_size: Some(5), max_batch_timeout: Some(30), max_retries: Some(2), dead_letter_queue: Some("my-dead".to_string()), max_concurrency: Some(1), retry_delay: Some(60) },
+                target::QueueConsumer { consumer: "GIVEN_UP".to_string(), queue: "my-dead".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None, max_concurrency: None, retry_delay: None },
             ],
             classes: vec![("Counter".to_string(), true), ("Legacy".to_string(), false)],
             objects: vec![("COUNTER".to_string(), "Counter".to_string())],
@@ -1822,7 +1824,7 @@ mod tests {
         // is workerd's queue binding with the queue's name as props; the admin door knows the consumers' names and
         // reaches the Worker as the one that may put a message in (hermet dev queue)
         assert!(text.contains("(name = \"queues\", worker = (modules = [(name = \"queue.js\", esModule = embed \"queue.js\")]"), "{text}");
-        assert!(text.contains("bindings = [(name = \"SITE\", service = (name = \"site\", entrypoint = \"HermetDevQueue\")), (name = \"CONSUMERS\", json = \"{\\\"my-\\\\\\\"jobs\\\":{\\\"consumer\\\":\\\"NOTIFY\\\",\\\"maxBatchSize\\\":5,\\\"maxRetries\\\":2,\\\"deadLetterQueue\\\":\\\"my-dead\\\"},\\\"my-dead\\\":{\\\"consumer\\\":\\\"GIVEN_UP\\\",\\\"maxBatchSize\\\":10,\\\"maxRetries\\\":3,\\\"deadLetterQueue\\\":null}}\")]"), "{text}");
+        assert!(text.contains("bindings = [(name = \"SITE\", service = (name = \"site\", entrypoint = \"HermetDevQueue\")), (name = \"CONSUMERS\", json = \"{\\\"my-\\\\\\\"jobs\\\":{\\\"consumer\\\":\\\"NOTIFY\\\",\\\"maxBatchSize\\\":5,\\\"maxRetries\\\":2,\\\"deadLetterQueue\\\":\\\"my-dead\\\",\\\"retryDelay\\\":60},\\\"my-dead\\\":{\\\"consumer\\\":\\\"GIVEN_UP\\\",\\\"maxBatchSize\\\":10,\\\"maxRetries\\\":3,\\\"deadLetterQueue\\\":null,\\\"retryDelay\\\":0}}\")]"), "{text}");
         assert_eq!(text.matches("HermetDevQueue").count(), 1);
         assert!(text.contains("(name = \"JOBS\", queue = (name = \"queues\", props = (json = \"{\\\"queue\\\":\\\"my-\\\\\\\"jobs\\\"}\")))"), "{text}");
         assert!(text.contains("(name = \"CONSUMERS\", json = \"[\\\"NOTIFY\\\",\\\"GIVEN_UP\\\"]\")"), "{text}");
