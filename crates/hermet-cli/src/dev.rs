@@ -208,7 +208,7 @@ pub(crate) struct Plan {
     /// The bindings that send to a queue: the binding's name and the queue's
     pub(crate) queues: Vec<(String, String)>,
     /// The queues the site receives from (`hermet dev queue` puts a message into one of them)
-    pub(crate) consumers: Vec<target::QueueConsumer>,
+    pub(crate) consumers: Vec<(target::QueueConsumer, target::QueueConsumerSettings)>,
     /// The Durable Object classes the Worker exports: the class's name, and whether its storage is SQLite
     pub(crate) classes: Vec<(String, bool)>,
     /// The Durable Object bindings: the binding's name and the class's
@@ -216,18 +216,20 @@ pub(crate) struct Plan {
 }
 
 /// The consumers as the `CONSUMERS` binding of `queue.js`: `{ "<queue>": { consumer, maxBatchSize, maxRetries,
-/// deadLetterQueue } }`, with Cloudflare's defaults where the configuration gives none (10 messages, 3 retries).
-pub(crate) fn consumers_json(consumers: &[target::QueueConsumer]) -> String {
+/// deadLetterQueue, retryDelay } }`, with Cloudflare's defaults where the configuration gives none (10 messages, 3
+/// retries, no wait before a retry). `retryDelay` is only said in the log: a retry is delivered again at once here.
+pub(crate) fn consumers_json(consumers: &[(target::QueueConsumer, target::QueueConsumerSettings)]) -> String {
     let items: Vec<String> = consumers
         .iter()
-        .map(|c| {
+        .map(|(c, more)| {
             format!(
-                "{}:{{\"consumer\":{},\"maxBatchSize\":{},\"maxRetries\":{},\"deadLetterQueue\":{}}}",
+                "{}:{{\"consumer\":{},\"maxBatchSize\":{},\"maxRetries\":{},\"deadLetterQueue\":{},\"retryDelay\":{}}}",
                 json_string(&c.queue),
                 json_string(&c.consumer),
                 c.max_batch_size.unwrap_or(10),
                 c.max_retries.unwrap_or(3),
-                c.dead_letter_queue.as_deref().map(json_string).unwrap_or_else(|| "null".to_string())
+                c.dead_letter_queue.as_deref().map(json_string).unwrap_or_else(|| "null".to_string()),
+                more.retry_delay.unwrap_or(0)
             )
         })
         .collect();
@@ -256,7 +258,7 @@ pub(crate) fn config(plan: &Plan) -> Result<String, String> {
     let crons = format!("[{}]", plan.crons.iter().map(|c| json_string(c)).collect::<Vec<_>>().join(","));
     let mut admin_bindings =
         format!("    (name = \"TOKEN\", text = {}),\n    (name = \"FRONT\", service = \"front\"),\n    (name = \"CRON\", service = (name = \"site\", entrypoint = \"HermetDevCron\")),\n    (name = \"CRONS\", json = {}),\n", q(&plan.token), q(&crons));
-    let consumer_names = format!("[{}]", plan.consumers.iter().map(|c| json_string(&c.consumer)).collect::<Vec<_>>().join(","));
+    let consumer_names = format!("[{}]", plan.consumers.iter().map(|(c, _)| json_string(&c.consumer)).collect::<Vec<_>>().join(","));
     admin_bindings.push_str(&format!("    (name = \"CONSUMERS\", json = {}),\n", q(&consumer_names)));
     // The Worker's version (Cloudflare's version metadata in production): one value for the run. The Gate names it in
     // what a response is cached under, and the cache stand-in is this run's own, so one deploy is what a run stands for
@@ -1301,7 +1303,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     let (d1_names, kv_names, r2_names) = (bound(&me, "d1_databases"), bound(&me, "kv_namespaces"), bound(&me, "r2_buckets"));
     let email = email_bound(&me);
     let ratelimit = ratelimit_bound(&me);
-    let (queues, consumers) = (me.queue_producers(), me.queue_consumers());
+    let (queues, consumers) = (me.queue_producers(), me.queue_consumer_settings());
     let (classes, objects) = (me.durable_object_classes(), me.durable_object_bindings());
 
     let bin = match workerd::binary() {
@@ -1518,7 +1520,7 @@ fn launch(site: &Site, fresh: bool, live: &mut Option<Live>) -> Result<Launched,
     for (binding, queue) in &queues {
         println!("  Queue {binding}: local ({queue}), kept in memory");
     }
-    for consumer in &consumers {
+    for (consumer, _) in &consumers {
         println!(
             "  Consumer {}: receives from {} here, without waiting (a batch starts at once, a retry is delivered again at once). Put a message in by hand with: hermet dev queue {} '<JSON>'",
             consumer.consumer, consumer.queue, consumer.consumer
@@ -1729,8 +1731,13 @@ mod tests {
             crons: vec!["0 0 1 1 *".to_string()],
             queues: vec![("JOBS".to_string(), "my-\"jobs".to_string())],
             consumers: vec![
-                target::QueueConsumer { consumer: "NOTIFY".to_string(), queue: "my-\"jobs".to_string(), max_batch_size: Some(5), max_batch_timeout: Some(30), max_retries: Some(2), dead_letter_queue: Some("my-dead".to_string()) },
-                target::QueueConsumer { consumer: "GIVEN_UP".to_string(), queue: "my-dead".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None },
+                (target::QueueConsumer { consumer: "NOTIFY".to_string(), queue: "my-\"jobs".to_string(), max_batch_size: Some(5), max_batch_timeout: Some(30), max_retries: Some(2), dead_letter_queue: Some("my-dead".to_string()) }, {
+                    let mut more = target::QueueConsumerSettings::default();
+                    more.max_concurrency = Some(1);
+                    more.retry_delay = Some(60);
+                    more
+                }),
+                (target::QueueConsumer { consumer: "GIVEN_UP".to_string(), queue: "my-dead".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None }, target::QueueConsumerSettings::default()),
             ],
             classes: vec![("Counter".to_string(), true), ("Legacy".to_string(), false)],
             objects: vec![("COUNTER".to_string(), "Counter".to_string())],
@@ -1822,7 +1829,7 @@ mod tests {
         // is workerd's queue binding with the queue's name as props; the admin door knows the consumers' names and
         // reaches the Worker as the one that may put a message in (hermet dev queue)
         assert!(text.contains("(name = \"queues\", worker = (modules = [(name = \"queue.js\", esModule = embed \"queue.js\")]"), "{text}");
-        assert!(text.contains("bindings = [(name = \"SITE\", service = (name = \"site\", entrypoint = \"HermetDevQueue\")), (name = \"CONSUMERS\", json = \"{\\\"my-\\\\\\\"jobs\\\":{\\\"consumer\\\":\\\"NOTIFY\\\",\\\"maxBatchSize\\\":5,\\\"maxRetries\\\":2,\\\"deadLetterQueue\\\":\\\"my-dead\\\"},\\\"my-dead\\\":{\\\"consumer\\\":\\\"GIVEN_UP\\\",\\\"maxBatchSize\\\":10,\\\"maxRetries\\\":3,\\\"deadLetterQueue\\\":null}}\")]"), "{text}");
+        assert!(text.contains("bindings = [(name = \"SITE\", service = (name = \"site\", entrypoint = \"HermetDevQueue\")), (name = \"CONSUMERS\", json = \"{\\\"my-\\\\\\\"jobs\\\":{\\\"consumer\\\":\\\"NOTIFY\\\",\\\"maxBatchSize\\\":5,\\\"maxRetries\\\":2,\\\"deadLetterQueue\\\":\\\"my-dead\\\",\\\"retryDelay\\\":60},\\\"my-dead\\\":{\\\"consumer\\\":\\\"GIVEN_UP\\\",\\\"maxBatchSize\\\":10,\\\"maxRetries\\\":3,\\\"deadLetterQueue\\\":null,\\\"retryDelay\\\":0}}\")]"), "{text}");
         assert_eq!(text.matches("HermetDevQueue").count(), 1);
         assert!(text.contains("(name = \"JOBS\", queue = (name = \"queues\", props = (json = \"{\\\"queue\\\":\\\"my-\\\\\\\"jobs\\\"}\")))"), "{text}");
         assert!(text.contains("(name = \"CONSUMERS\", json = \"[\\\"NOTIFY\\\",\\\"GIVEN_UP\\\"]\")"), "{text}");

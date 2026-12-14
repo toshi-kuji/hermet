@@ -492,6 +492,8 @@ pub mod triggers {
         pub(crate) max_batch_timeout: Option<u32>,
         pub(crate) max_retries: Option<u32>,
         pub(crate) dead_letter_queue: Option<String>,
+        pub(crate) max_concurrency: Option<u32>,
+        pub(crate) retry_delay: Option<u32>,
     }
     /// A cron schedule (`"0 * * * *"`) on which the Worker's scheduled job runs. `triggers.scheduled({ schedule })` at Cloudflare.
     pub fn scheduled(schedule: impl Into<String>) -> Trigger {
@@ -504,7 +506,7 @@ pub mod triggers {
     /// settings are Cloudflare's, each with Cloudflare's default when left out:
     /// `triggers::queue(NOTIFY).name("my-site-jobs").max_retries(3).dead_letter_queue("my-site-jobs-dead")`.
     pub fn queue(consumer: crate::Consumer) -> Trigger {
-        Trigger(Kind::Queue(QueueTrigger { consumer: consumer.name(), queue: None, max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None }))
+        Trigger(Kind::Queue(QueueTrigger { consumer: consumer.name(), queue: None, max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None, max_concurrency: None, retry_delay: None }))
     }
     /// A queue the Worker no longer receives from, by its name at Cloudflare: the next deploy removes this Worker as
     /// the queue's consumer. `triggers::queue_detached("my-site-jobs")`.
@@ -549,6 +551,19 @@ pub mod triggers {
         pub fn dead_letter_queue(self, queue: impl Into<String>) -> Self {
             let queue = queue.into();
             self.queue_setting("dead_letter_queue", |q| q.dead_letter_queue = Some(queue))
+        }
+        /// Of a queue trigger: the most batches of the queue the Worker handles at the same moment (1 to 250). Without
+        /// it, Cloudflare runs more of them as the backlog grows, up to its own maximum (250 at the time of writing).
+        /// `1` handles one batch at a time: for work that must not run in parallel, or an outside service with a limit
+        /// on calls at once.
+        pub fn max_concurrency(self, batches: u32) -> Self {
+            self.queue_setting("max_concurrency", |q| q.max_concurrency = Some(batches))
+        }
+        /// Of a queue trigger: the seconds a message that failed waits before it is delivered again (0 to 86400, one
+        /// day; without it, Cloudflare delivers it again with no wait). For a job that calls an outside service with a
+        /// rate limit: retried at once, it meets the same limit and uses up its retries.
+        pub fn retry_delay(self, seconds: u32) -> Self {
+            self.queue_setting("retry_delay", |q| q.retry_delay = Some(seconds))
         }
     }
 }
@@ -1474,6 +1489,12 @@ pub fn evaluate(ctx: &Ctx, site: &Site) -> Result<Resolved, ConfigError> {
         if c.max_retries.is_some_and(|n| n > 100) {
             return Err(ConfigError::Invalid(format!("max_retries of the consumer {name} is {}. Cloudflare takes 0 to 100", c.max_retries.unwrap_or_default())));
         }
+        if c.max_concurrency.is_some_and(|n| !(1..=250).contains(&n)) {
+            return Err(ConfigError::Invalid(format!("max_concurrency of the consumer {name} is {}. Cloudflare takes 1 to 250", c.max_concurrency.unwrap_or_default())));
+        }
+        if c.retry_delay.is_some_and(|n| n > 86_400) {
+            return Err(ConfigError::Invalid(format!("retry_delay of the consumer {name} is {} seconds. Cloudflare takes 0 to 86400 (one day)", c.retry_delay.unwrap_or_default())));
+        }
     }
     for (i, c) in worker.consumers.iter().enumerate() {
         if worker.consumers[..i].iter().any(|before| before.consumer == c.consumer) {
@@ -2196,7 +2217,7 @@ impl Resolved {
         if !producers.is_empty() || !self.worker.consumers.is_empty() || !self.worker.detached.is_empty() {
             let consumers = self.worker.consumers.iter().map(|c| {
                 let mut item = vec![("consumer", text(c.consumer)), ("queue", text(c.queue.as_deref().unwrap_or_default()))];
-                for (key, value) in [("max_batch_size", c.max_batch_size), ("max_batch_timeout", c.max_batch_timeout), ("max_retries", c.max_retries)] {
+                for (key, value) in [("max_batch_size", c.max_batch_size), ("max_batch_timeout", c.max_batch_timeout), ("max_retries", c.max_retries), ("max_concurrency", c.max_concurrency), ("retry_delay", c.retry_delay)] {
                     if let Some(n) = value {
                         item.push((key, Json::Int(n.into())));
                     }
@@ -2942,12 +2963,12 @@ mod tests {
         // A Worker that only receives has no binding. Settings left out are not written (Cloudflare's defaults apply)
         let json = check(w().triggers([triggers::queue(NOTIFY).name("my-site-jobs")]), "2026-11-13").unwrap().wrangler_json();
         assert!(json.contains(r#""queues":{"producers":[],"consumers":[{"consumer":"NOTIFY","queue":"my-site-jobs"}]}"#), "{json}");
-        let full = triggers::queue(NOTIFY).name("my-site-jobs").max_batch_size(25).max_batch_timeout(0).max_retries(3).dead_letter_queue("my-site-jobs-dead");
+        let full = triggers::queue(NOTIFY).name("my-site-jobs").max_batch_size(25).max_batch_timeout(0).max_retries(3).dead_letter_queue("my-site-jobs-dead").max_concurrency(1).retry_delay(300);
         let json = check(w().env(JOBS, bindings::queue().name("my-site-jobs")).triggers([triggers::scheduled("0 * * * *"), full.clone(), triggers::queue(DEAD).name("my-site-jobs-dead")]), "2026-11-13").unwrap().wrangler_json();
         assert!(
             json.contains(concat!(
                 r#""queues":{"producers":[{"binding":"JOBS","queue":"my-site-jobs"}],"consumers":["#,
-                r#"{"consumer":"NOTIFY","queue":"my-site-jobs","max_batch_size":25,"max_batch_timeout":0,"max_retries":3,"dead_letter_queue":"my-site-jobs-dead"},"#,
+                r#"{"consumer":"NOTIFY","queue":"my-site-jobs","max_batch_size":25,"max_batch_timeout":0,"max_retries":3,"max_concurrency":1,"retry_delay":300,"dead_letter_queue":"my-site-jobs-dead"},"#,
                 r#"{"consumer":"DEAD","queue":"my-site-jobs-dead"}]}"#
             )),
             "{json}"
@@ -2972,6 +2993,10 @@ mod tests {
             (vec![q().max_batch_size(101)], "max_batch_size of the consumer NOTIFY is 101. Cloudflare takes 1 to 100"),
             (vec![q().max_batch_timeout(61)], "max_batch_timeout of the consumer NOTIFY is 61 seconds. Cloudflare takes 0 to 60"),
             (vec![q().max_retries(101)], "max_retries of the consumer NOTIFY is 101. Cloudflare takes 0 to 100"),
+            (vec![q().max_concurrency(0)], "max_concurrency of the consumer NOTIFY is 0. Cloudflare takes 1 to 250"),
+            (vec![q().max_concurrency(251)], "max_concurrency of the consumer NOTIFY is 251. Cloudflare takes 1 to 250"),
+            (vec![q().retry_delay(86_401)], "retry_delay of the consumer NOTIFY is 86401 seconds. Cloudflare takes 0 to 86400 (one day)"),
+            (vec![triggers::scheduled("0 * * * *").retry_delay(60)], "triggers::scheduled(\"0 * * * *\") has .retry_delay(…), which is a setting of triggers::queue(…)"),
             (vec![q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("q")], "the dead letter queues of the consumers NOTIFY, DEAD form a ring (q → d → q): a message that failed its last retry in each of them would be delivered again without end. Name another queue"),
             // A longer ring, entered from a consumer that is not part of it: the ring is named, not the way into it
             (vec![triggers::queue(Consumer::named("IN")).name("in").dead_letter_queue("q"), q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("e"), triggers::queue(Consumer::named("LAST")).name("e").dead_letter_queue("q")], "the dead letter queues of the consumers NOTIFY, DEAD, LAST form a ring (q → d → e → q): a message that failed its last retry in each of them would be delivered again without end. Name another queue"),
@@ -2987,6 +3012,10 @@ mod tests {
         // A chain that ends is not a ring: the dead letter queue of one consumer is received by another, whose own
         // dead letter queue has no consumer here
         assert!(check(w().triggers([q().dead_letter_queue("d"), triggers::queue(DEAD).name("d").dead_letter_queue("e")]), "2026-11-13").is_ok());
+        // The ends of Cloudflare's ranges are taken
+        for t in [q().max_concurrency(1).retry_delay(0), q().max_concurrency(250).retry_delay(86_400)] {
+            assert!(check(w().triggers([t]), "2026-11-13").is_ok());
+        }
         // One name cannot be both: the site's code gets one constant for each
         assert_eq!(
             why(check(w().env(JOBS, bindings::queue().name("q")).triggers([triggers::queue(Consumer::named("JOBS")).name("q")]), "2026-11-13")),

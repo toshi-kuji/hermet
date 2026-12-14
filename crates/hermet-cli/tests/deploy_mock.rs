@@ -1145,9 +1145,27 @@ fn queue_consumers_against_a_mock_api() {
     assert!(ok, "{out}");
     assert!(!mock.routes().iter().any(|r| r.starts_with("DELETE ")), "{:?}", mock.routes());
     assert!(out.contains("  triggers::queue_detached: nothing to remove from hermet-queue-old, someone-elses, hermet-queue-gone (this Worker is not its consumer); the line can go\n"), "{out}");
+
+    // 2d. The wait before a retry and the limit on batches at once reach the consumers API under its names (#306), on
+    // an update as on an attach. Taken out of cloudflare.rs again (the deploy just below), they are not sent: the update
+    // replaces the consumer, so Cloudflare's defaults apply again
+    let run = "triggers::queue(RUN).name(JOBS_QUEUE).max_retries(2).dead_letter_queue(DEAD_QUEUE),";
+    assert_eq!(config.matches(run).count(), 1);
+    fs::write(site.join("cloudflare.rs"), config.replace(run, &run.replace("DEAD_QUEUE),", "DEAD_QUEUE).retry_delay(30).max_concurrency(1),"))).unwrap();
+    let mock = Mock::start_queues(UPDATED);
+    let (ok, out) = deploy(&site, local, &mock);
+    assert!(ok, "{out}");
+    assert_eq!(mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2,"max_concurrency":1,"retry_delay":30},"dead_letter_queue":"hermet-queue-dead"}"#);
+    assert_eq!(mock.find("PUT /queues/q-dead/consumers/c-dead")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{}}"#);
+    let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[]}]"#);
+    let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
+    assert!(ok, "{out}");
+    assert_eq!(mock.find("POST /queues/q-jobs/consumers")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2,"max_concurrency":1,"retry_delay":30},"dead_letter_queue":"hermet-queue-dead"}"#);
     fs::write(site.join("cloudflare.rs"), &config).unwrap();
-    let (ok, out) = deploy(&site, local, &Mock::start_queues(UPDATED));
+    let mock = Mock::start_queues(UPDATED);
+    let (ok, out) = deploy(&site, local, &mock);
     assert!(ok, "the sample's own configuration is built again for the cases below: {out}");
+    assert_eq!(mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#);
 
     // 3. A queue the mode names is not in the account (here the dead letter queue): nothing is written
     let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[]}]"#);
