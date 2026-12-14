@@ -14,6 +14,14 @@ mod form;
 mod http;
 #[cfg(feature = "markdown")]
 mod markdown;
+/// Without the `markdown` feature, `hermet::markdown!` says what to turn on, instead of "cannot find macro"
+#[cfg(not(feature = "markdown"))]
+#[macro_export]
+macro_rules! markdown {
+    ($($any:tt)*) => {
+        compile_error!("hermet::markdown! needs the markdown feature: features = [\"markdown\"] on the hermet dependency in the site's Cargo.toml")
+    };
+}
 mod prerender;
 mod redirect;
 mod registry;

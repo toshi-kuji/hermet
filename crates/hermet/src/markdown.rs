@@ -653,8 +653,8 @@ mod read {
                     TagEnd::FootnoteDefinition => {
                         let html = w.out.pop().unwrap_or_default();
                         if let Some((label, line)) = w.defining.take() {
-                            // Use the same case-insensitive comparison as the parser, keeping
-                            // the spelling of the first definition for diagnostics.
+                            // The same case-insensitive comparison as the parser. A second definition is
+                            // reported with its own spelling and the line of the first.
                             let key = UniCase::new(label);
                             if let Some((_, first)) = w.definitions.get(&key) {
                                 problems.push((line, format!("the footnote [^{key}] is defined twice (first on line {first})")));
