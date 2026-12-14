@@ -2904,7 +2904,7 @@ The following mistakes stop the Worker when the manifest is built. (The request 
 - A consumer registered twice in one manifest (`App::consumer`)
 - `.keep_across_deploys(version)` on a page with `only_for`, on a page that is not cached with `Cache::Ttl` (`.until_deploy()`, `Cache::None`), or on one generated at build time
 
-The files of a folder of Markdown (`App::markdown`) are checked by the render program too, during static generation: HTML in a file, a link to a heading or a file the folder does not have, a block at the top that cannot be read, a file without a title, a file that is not Markdown, and two files for one URL fail the build, each with its file and line ([Pages from a folder of Markdown](#rendering-and-serving-html)).
+The files of a folder of Markdown (`App::markdown`) are checked by the render program too, during static generation: HTML in a file, a link to a heading or a file the folder does not have, a block at the top that cannot be read, a file without a title, a file that is not Markdown, and two files for one URL fail the build, each with its file and line ([Pages from a folder of Markdown](#rendering-and-serving-html)). `hermet::markdown!` in a mode whose `cloudflare.rs` has no `Build::prerender()` does not compile, and the message names the declaration: in that mode, the folder would have no pages.
 
 A date given with `.modified(date)` in `.prerender_each_dated(paths)` is checked by the render program, during static generation, and not by the Worker (the Worker does not carry the list or its dates). A date `<lastmod>` does not take (`2026-02-30`, a time without its seconds or its zone) fails the build, with the URL and the value.
 
