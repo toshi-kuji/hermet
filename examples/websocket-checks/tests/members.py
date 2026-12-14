@@ -113,8 +113,8 @@ def remember(cookie):
     return post("/remember", {}, cookie)[0]
 def made_up(cookie, part=1):
     """A cookie of the right form that the site did not issue: a session's cookie with one part made up (1: the
-    session ID, under the same user tag; 0: the tag; 3: the MAC). The key number and the other parts are the
-    session's own."""
+    session ID, under the same user tag; 0: the tag; 4: the MAC). The key number, the expiry and the other parts are
+    the session's own."""
     name, value = cookie.split("=", 1)
     parts = value.split(".")
     parts[part] = "".join(random.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") for _ in range(22))
@@ -1146,12 +1146,12 @@ with Dev("default") as dev:
     # recorded after them
     n0 = login("n0")
     stays, _ = member("late", n0)
-    answers = [logout_with(made_up(n0, part))[0] for part in (1, 0, 3) for _ in range(70 if part == 1 else 3)]
+    answers = [logout_with(made_up(n0, part))[0] for part in (1, 0, 4) for _ in range(70 if part == 1 else 3)]
     check("logouts with a made-up session ID, tag or MAC are answered 200 (there is no session to end)", answers == [200] * 76, answers)
     check("... a made-up cookie is a guest's, and so is the cookie of before (without a MAC)",
-          whoami(made_up(n0)) == '"guest"' and whoami(made_up(n0, 3)) == '"guest"' and whoami(n0.rsplit(".", 2)[0]) == '"guest"',
-          (whoami(made_up(n0)), whoami(made_up(n0, 3)), whoami(n0.rsplit(".", 2)[0])))
-    c = Client("/members/late/ws", headers=[f"Cookie: {made_up(n0, 3)}"])
+          whoami(made_up(n0)) == '"guest"' and whoami(made_up(n0, 4)) == '"guest"' and whoami(n0.rsplit(".", 2)[0]) == '"guest"',
+          (whoami(made_up(n0)), whoami(made_up(n0, 4)), whoami(n0.rsplit(".", 2)[0])))
+    c = Client("/members/late/ws", headers=[f"Cookie: {made_up(n0, 4)}"])
     check("... and its handshake is a guest's: 401", c.status == 401, (c.status, c.head))
     status, out, cleared = unseen_logout("n0")
     check("... the record kept none of them: a logout of the user's that the session KV does not show is recorded after them (200)",

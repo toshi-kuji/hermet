@@ -117,14 +117,17 @@ enum Answer<T, R> {
 #[serde(try_from = "SessionEndForm", into = "SessionEndForm")]
 struct SessionEnd {
     session: String,
-    /// The last moment at which the session can be used; for a session the store did not show, the latest a
-    /// session can last
+    /// The last moment at which the session can be used; for a session the store did not show, the expiry its
+    /// cookie carried (`signed`), or else the latest a session can last
     expires_ms: u64,
     /// The session store did not show a session for the cookie at the Gate's location. The end is recorded all the
     /// same, so that a registration that comes after it is refused (the session may exist, shown at another
     /// location); the record keeps a bounded number of these (`Record::end_unseen_session`), because anyone can
     /// send such a cookie.
     unseen: bool,
+    /// `expires_ms` is the expiry the cookie carried under the site's MAC (Issue #322): for a session the store did
+    /// not show, the record keeps the end until then, and not for as long as a session can last.
+    signed: bool,
 }
 
 /// [`SessionEnd`] as JSON. One of the two last fields is there, and which one says what the Gate saw:
@@ -141,6 +144,10 @@ struct SessionEnd {
 /// `expires_ms` as now plus the configured TTL for them, which the record does not rely on; it cannot read the
 /// answer `Refused(Full)` and takes it for a record that did not answer), and `unseen: false`. A message with both
 /// fields, or with neither, is not read.
+///
+/// **`signed_expiry: true`** goes with `unseen: true` when `expires_ms` is the expiry the cookie carried (Issue
+/// #322). Absent, the end is kept for as long as a session can last, as before. A record of before does not read the
+/// field and keeps the end that long: longer than needed, never shorter.
 #[derive(Serialize, Deserialize)]
 struct SessionEndForm {
     session: String,
@@ -149,12 +156,14 @@ struct SessionEndForm {
     only_known: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unseen: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    signed_expiry: bool,
 }
 
 impl From<SessionEnd> for SessionEndForm {
     fn from(end: SessionEnd) -> Self {
         let (only_known, unseen) = if end.unseen { (None, Some(true)) } else { (Some(false), None) };
-        SessionEndForm { session: end.session, expires_ms: end.expires_ms, only_known, unseen }
+        SessionEndForm { session: end.session, expires_ms: end.expires_ms, only_known, unseen, signed_expiry: end.signed }
     }
 }
 
@@ -166,7 +175,7 @@ impl TryFrom<SessionEndForm> for SessionEnd {
             (Some(unseen), None) | (None, Some(unseen)) => unseen,
             _ => return Err("the end of a session says one of `only_known` and `unseen`"),
         };
-        Ok(SessionEnd { session: form.session, expires_ms: form.expires_ms, unseen })
+        Ok(SessionEnd { session: form.session, expires_ms: form.expires_ms, unseen, signed: form.signed_expiry })
     }
 }
 
@@ -362,13 +371,14 @@ type Hooked<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 /// The end of a session, told to the record of its user: the state of the closing of its connections, and the value
 /// that goes on with it. `id` is the session ID; the record is given the name made from it ([`crate::session_ref`]).
 ///
-/// `unseen`: the session store did not show a session for the cookie. `Err`: the record holds as many ends of such
-/// sessions as it keeps, and did not record this one.
-pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
+/// `unseen`: the session store did not show a session for the cookie. `signed`: `expires_ms` is the expiry the
+/// cookie carried under the site's MAC. `Err`: the record holds as many ends of such sessions as it keeps, and did
+/// not record this one.
+pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool, signed: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
     Box::pin(async move {
         let session = crate::session_ref(id);
         let value = retry_value(tag, &session, expires_ms, unseen);
-        (end(env, tag, session, expires_ms, unseen).await, value)
+        (end(env, tag, session, expires_ms, unseen, signed).await, value)
     })
 }
 
@@ -383,6 +393,11 @@ pub(crate) fn session_ended<'a>(env: &'a Env, tag: &'a str, id: &'a str, expires
 /// out as the end of a session the store showed: the record keeps it until the expiry in the value (that Gate's:
 /// the logout's time plus the configured TTL) and not for as long as a session can last, and does not count it
 /// among the ends of sessions the store did not show.
+///
+/// The value does not say whether the expiry came signed in a cookie (Issue #322), and a retry is told as one whose
+/// did not: the value is the site's to keep and pass, and nothing in it is signed. Where the first call recorded the
+/// end, the record keeps the expiry it has; where it did not, the retry's end is kept for as long as a session can
+/// last (longer than needed, never shorter).
 fn retry_value(tag: &str, session: &str, expires_ms: u64, unseen: bool) -> String {
     format!("v1.{tag}.{session}.{expires_ms}{}", if unseen { ".u" } else { "" })
 }
@@ -400,13 +415,13 @@ fn retry_parts(value: &str) -> Option<(&str, &str, u64, bool)> {
     Some((tag, session, expires_ms.parse().ok()?, unseen.is_some()))
 }
 
-async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: bool) -> std::result::Result<Closing, EndRefused> {
+async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: bool, signed: bool) -> std::result::Result<Closing, EndRefused> {
     // A Worker that has the record and not the rooms (`Worker::revocation_record` without WebSocket routes): no
     // room of it holds a connection, and the record keeps nothing of a session
     if namespace(env, WEBSOCKET_REGISTRY_BINDING).is_some() && namespace(env, WEBSOCKET_ROOM_BINDING).is_none() {
         return Ok(Closing::Complete);
     }
-    Ok(match tell_closing::<Closing, EndRefused>(env, tag, &Ask::End(SessionEnd { session, expires_ms, unseen }), "the end of a session").await {
+    Ok(match tell_closing::<Closing, EndRefused>(env, tag, &Ask::End(SessionEnd { session, expires_ms, unseen, signed }), "the end of a session").await {
         Told::Done(closing) => closing,
         Told::Refused(refused) => return Err(refused),
         // A Worker without the binding reaches no record: a room can hold a connection all the same (the classes
@@ -430,7 +445,7 @@ async fn end(env: &Env, tag: &str, session: String, expires_ms: u64, unseen: boo
 pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Option<Closing>> {
     Box::pin(async move {
         let (tag, session, expires_ms, unseen) = retry_parts(value)?;
-        Some(match end(env, tag, session.to_string(), expires_ms, unseen).await {
+        Some(match end(env, tag, session.to_string(), expires_ms, unseen, false).await {
             Ok(closing) => closing,
             // The record has not got the end and has no room for it now: the answer of before stands
             Err(EndRefused::Full) => {
@@ -443,7 +458,7 @@ pub(crate) fn session_retry<'a>(env: &'a Env, value: &'a str) -> Hooked<'a, Opti
 
 /// The end of a session where the Worker has the record and no room (`websocket::REVOCATION_RECORD`): there is no
 /// connection to close, and the record is not told.
-pub(crate) fn nothing_to_close<'a>(_env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
+pub(crate) fn nothing_to_close<'a>(_env: &'a Env, tag: &'a str, id: &'a str, expires_ms: u64, unseen: bool, _signed: bool) -> Hooked<'a, (std::result::Result<Closing, EndRefused>, String)> {
     Box::pin(async move { (Ok(Closing::Complete), retry_value(tag, &crate::session_ref(id), expires_ms, unseen)) })
 }
 
@@ -973,9 +988,9 @@ impl WebSocketRegistryObject {
                 }
                 answer(Answer::<(), ()>::Done(()))
             }
-            Ask::End(SessionEnd { session, expires_ms, unseen }) => {
+            Ask::End(SessionEnd { session, expires_ms, unseen, signed }) => {
                 let fixed = if unseen {
-                    match record.end_unseen_session(now, &session, expires_ms) {
+                    match record.end_unseen_session(now, &session, expires_ms, signed) {
                         Ok(fixed) => fixed,
                         // Nothing was changed, and nothing is written
                         Err(refused) => return answer(Answer::<Closing, _>::Refused(refused)),
@@ -1104,11 +1119,13 @@ mod tests {
         holds(&Ask::Enter { number: 3, room: room() }, r#"{"Enter":{"number":3,"room":{"route":"chat","room":"lobby"}}}"#);
         holds(&Ask::Leave { session: "s".into(), room: room(), upto: 4, lifetime: 9 }, r#"{"Leave":{"session":"s","room":{"route":"chat","room":"lobby"},"upto":4,"lifetime":9}}"#);
         // The end of a session: a session the session store showed, and an ID it did not show
-        let end = |unseen| Ask::End(SessionEnd { session: "s".into(), expires_ms: 2, unseen });
+        let end = |unseen, signed| Ask::End(SessionEnd { session: "s".into(), expires_ms: 2, unseen, signed });
         const SHOWN: &str = r#"{"End":{"session":"s","expires_ms":2,"only_known":false}}"#;
         const UNSEEN: &str = r#"{"End":{"session":"s","expires_ms":2,"unseen":true}}"#;
-        holds(&end(false), SHOWN);
-        holds(&end(true), UNSEEN);
+        holds(&end(false, false), SHOWN);
+        holds(&end(true, false), UNSEEN);
+        // ... with the expiry its cookie carried (Issue #322)
+        holds(&end(true, true), r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"signed_expiry":true}}"#);
         // A revocation: as a Gate of before the record wrote the session store says it, and with the request to write
         holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: false }, r#"{"Revoke":{"operation":"o","at_ms":4}}"#);
         holds(&Ask::Revoke { operation: "o".into(), at_ms: 4, store: true }, r#"{"Revoke":{"operation":"o","at_ms":4,"store":true}}"#);
@@ -1160,15 +1177,18 @@ mod tests {
         // What else is read: `only_known: true`, which a Gate of before 2026-12-12 (`main`, no release) wrote for the
         // cookies this Gate writes `unseen: true` for, and `unseen: false`
         for (text, unseen) in [(SHOWN, false), (UNSEEN, true), (r#"{"End":{"session":"s","expires_ms":2,"only_known":true}}"#, true), (r#"{"End":{"session":"s","expires_ms":2,"unseen":false}}"#, false)] {
-            let Ok(Ask::End(SessionEnd { session, expires_ms, unseen: read })) = serde_json::from_str::<Ask>(text) else {
+            let Ok(Ask::End(SessionEnd { session, expires_ms, unseen: read, signed })) = serde_json::from_str::<Ask>(text) else {
                 panic!("{text} is not read as the end of a session");
             };
-            assert_eq!((session.as_str(), expires_ms, read), ("s", 2, unseen), "{text}");
+            assert_eq!((session.as_str(), expires_ms, read, signed), ("s", 2, unseen, false), "{text}");
         }
         // ... and not a message with neither field, or with both
         assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2}}"#).is_err());
         assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":true,"only_known":true}}"#).is_err());
         assert!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"unseen":false,"only_known":false}}"#).is_err());
+        // A message of the version before #322 has no `signed_expiry`: read as without it, and the end is kept for as
+        // long as a session can last. A record of that version passes the field over (below), so it reads the
+        // message of this version the same way
         // A field this version does not know is passed over: what a later version adds does not stop this one
         assert!(matches!(serde_json::from_str::<Ask>(r#"{"End":{"session":"s","expires_ms":2,"only_known":false,"later":1}}"#), Ok(Ask::End(SessionEnd { unseen: false, .. }))));
 
