@@ -1835,11 +1835,14 @@ fn session_keys_against_a_mock_api() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("HERMET_SESSION_KEY_1 is the name of one of Hermet's session keys"), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(mock.routes().len(), before);
 
-    // 7. session-key add: the key of the next number, put as a secret; the earlier key stays
+    // 7. session-key add: the key of the next number, put as a secret; the earlier key stays. (The add refused in 5
+    //    sent one before: only what this one sends is counted)
+    let refused_puts = mock.find("PUT /workers/scripts/keys/secrets").len();
+    assert_eq!(refused_puts, 1);
     let (code, out) = session_key(&["add"]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("Added the session key 2 to keys (mode default), as the secret HERMET_SESSION_KEY_2") && out.contains("the sessions signed with the earlier keys (1) go on as they are"), "{out}");
-    let put = mock.find("PUT /workers/scripts/keys/secrets");
+    let put = mock.find("PUT /workers/scripts/keys/secrets")[refused_puts..].to_vec();
     assert_eq!(put.len(), 1);
     assert!(put[0].text().starts_with(r#"{"name":"HERMET_SESSION_KEY_2","text":""#) && put[0].text().ends_with(r#"","type":"secret_text"}"#), "the form of a secret put");
     let second = sent_secret_value(&put[0].text());
