@@ -364,8 +364,9 @@ fn newest_cookie_key(env: &Env) -> std::result::Result<(u32, String), String> {
 }
 
 /// Reads the session from the request cookie. The session is `None` if there is no cookie, the form is wrong, the cookie's MAC is not one this site's
-/// session keys make, it is not in KV, or the member type is unknown. Nothing is read for a cookie whose MAC is not the site's: such a value
-/// reaches neither KV nor the record of a user's WebSocket connections, and the request goes on as a guest's.
+/// session keys make, the expiry the cookie carries has come, it is not in KV, or the member type is unknown. Nothing is read for a cookie whose MAC
+/// is not the site's, or whose expiry has come: such a value reaches neither KV nor the record of a user's WebSocket connections, and the request
+/// goes on as a guest's (for an expired cookie, a logout then answers at once and deletes the cookie; Issue #322).
 /// The ID is returned whenever the cookie has the right form and the ID is not already logged out, with whether KV showed a session
 /// for it (`stored`). `SessionCtl::start` retires only a stored one; `end` retires a stored one and deletes the others.
 pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_header: Option<&str>) -> Result<(Option<std::rc::Rc<CookieId>>, Option<Session>)> {
@@ -376,6 +377,13 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
     // The MAC is checked before anything is read: only a value this site issued goes further. A key number the
     // Worker has no key for (a removed key, or a number somebody made up) is refused the same way
     if !cookie_key(env, parsed.key).is_some_and(|key| parsed.made_with(&key)) {
+        return Ok((None, None));
+    }
+    // The expiry the cookie carries is the session's own, signed with the rest (a cookie of the form of before has
+    // none, and the session store decides). Past it the session cannot be used and its ID can have no new
+    // connection, so nothing is read or told for it (Issue #322; before, such a cookie cost three KV reads, and at a
+    // logout a deletion and a call to the record, every time it was sent)
+    if parsed.expired(now_secs()) {
         return Ok((None, None));
     }
     let (tag, id) = (parsed.tag, parsed.id);
@@ -394,7 +402,7 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
     }
     // The cookie's ID, made once (nothing below waits): what is learned of its session is written into it, and it
     // is handed on behind one pointer, from one place
-    let mut cookie = CookieId { id: id.to_string(), stored: false, tag: tag.to_string(), times: None };
+    let mut cookie = CookieId { id: id.to_string(), stored: false, tag: tag.to_string(), times: None, signed_expires_ms: parsed.expires.map(|secs| secs.saturating_mul(1000)) };
     let session = 'session: {
         let Some(text) = text.map_err(|e| Error::RustError(e.to_string()))? else {
             break 'session None;
@@ -451,6 +459,9 @@ pub(crate) struct CookieId {
     /// Of a session KV showed and that could be read: when it was created (Unix milliseconds), and the last moment
     /// at which it can be used (Unix milliseconds)
     pub(crate) times: Option<(u64, u64)>,
+    /// The session's expiry the cookie carried under the site's MAC (Unix milliseconds). `None` for a cookie of the
+    /// form of before
+    signed_expires_ms: Option<u64>,
 }
 
 impl CookieId {
@@ -705,7 +716,7 @@ impl SessionCtl {
             }
         };
         *self.started.borrow_mut() = Some(id.clone());
-        let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id, key_number, &key);
+        let value = crate::session_cookie_value(&crate::user_tag(&stored.user), &id, key_number, &key, stored.expires);
         Ok((Cookie::new(crate::SESSION_COOKIE, &value).ok_or(Reject::BadRequest)?.max_age(cfg.ttl_secs() as u32), told))
     }
 
@@ -755,17 +766,23 @@ impl SessionCtl {
     /// handshake had registered it, and wrote nothing otherwise). The session may exist: created elsewhere a
     /// moment ago, and shown by KV at another location, where a handshake with the same cookie can come after this
     /// logout, or overlap it. With the end in the record, that registration is refused. The record keeps the end
-    /// for as long as a session can last (`unseen_end_until_ms`), and keeps a bounded number of such ends for one
-    /// user (`UNSEEN_ENDS_MAX`), since anyone can send a cookie of the right form. `Err` (429) when the record has
-    /// that many: the end was not recorded, and the caller must not answer that the session has ended.
+    /// until the session's expiry the cookie carries (Issue #322), or, for a cookie of the form of before, for as
+    /// long as a session can last (`unseen_end_until_ms`), and keeps a bounded number of such ends for one user
+    /// (`UNSEEN_ENDS_MAX`). `Err` (429) when the record has that many: the end was not recorded, and the caller must
+    /// not answer that the session has ended.
     async fn closing_of(&self, cookie: &CookieId) -> std::result::Result<Told, Reject> {
         // A Worker without the rooms' class holds no connection (one that has the record alone as well)
         let Some(hooks) = self.websockets.filter(|hooks| hooks.rooms) else {
             return Ok((crate::Closing::Complete, None));
         };
-        // The last moment at which the session could be used; for one KV did not show, the latest a session can last
-        let expires_ms = cookie.times.map_or_else(|| crate::unseen_end_until_ms(now_ms()), |(_, expires_ms)| expires_ms);
-        let (closing, value) = (hooks.session_ended)(&self.env, &cookie.tag, &cookie.id, expires_ms, !cookie.stored).await;
+        // The last moment at which the session could be used; for one KV did not show, the expiry the cookie
+        // carries, or else the latest a session can last
+        let (expires_ms, signed) = match (cookie.times, cookie.signed_expires_ms) {
+            (Some((_, expires_ms)), _) => (expires_ms, false),
+            (None, Some(signed_ms)) => (signed_ms, true),
+            (None, None) => (crate::unseen_end_until_ms(now_ms()), false),
+        };
+        let (closing, value) = (hooks.session_ended)(&self.env, &cookie.tag, &cookie.id, expires_ms, !cookie.stored, signed).await;
         let Ok(closing) = closing else {
             // The ID is not logged: it may be a credential
             console_warn!(
@@ -6619,12 +6636,12 @@ mod tests {
 
     #[test]
     fn closing_uses_the_stored_owner_even_when_the_cookie_is_refused() {
-        let mut cookie = CookieId { id: "session".into(), stored: true, tag: crate::user_tag("other"), times: None };
+        let mut cookie = CookieId { id: "session".into(), stored: true, tag: crate::user_tag("other"), times: None, signed_expires_ms: None };
         assert!(!cookie.bind_owner("owner"));
         assert_eq!(cookie.tag, crate::user_tag("owner"));
         assert_eq!(cookie.id, "session");
 
-        let mut matching = CookieId { id: "another".into(), stored: true, tag: crate::user_tag("owner"), times: None };
+        let mut matching = CookieId { id: "another".into(), stored: true, tag: crate::user_tag("owner"), times: None, signed_expires_ms: None };
         assert!(matching.bind_owner("owner"));
         assert_eq!(matching.tag, crate::user_tag("owner"));
     }

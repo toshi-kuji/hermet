@@ -14,6 +14,9 @@
 #    show (the first, and the same one sent again: the record is called and writes nothing)
 #  - a cookie the site did not issue (a made-up ID, tag or MAC, and the value of before without a MAC): its logout
 #    and its handshake reach no record, also of a user who has none yet
+#  - a cookie whose session has expired (the cookie carries the session's expiry, signed with the rest; Issue #322):
+#    its logout and its handshake reach no record and write or delete nothing in the session KV, whether the session
+#    KV still shows the session or not
 #  - rooms a session left: a session in two rooms that visited 0, 10 and 50 other rooms before (a handshake and a
 #    close in each). The room tells the record when the session's last connection in it closes, so the size of the
 #    record, the rooms its logout tells and the time of the logout stay those of two rooms; a version that kept
@@ -48,7 +51,7 @@ def member(room, cookie):
     client = Client(f"/members/{urllib.parse.quote(room)}/ws", headers=[f"Cookie: {cookie}"])
     return client, (client.line() if client.status == 101 else None)
 def made_up(cookie, part):
-    """A session's cookie with one part made up (0: the user tag, 1: the session ID, 3: the MAC)."""
+    """A session's cookie with one part made up (0: the user tag, 1: the session ID, 4: the MAC)."""
     name, value = cookie.split("=", 1)
     parts = value.split(".")
     parts[part] = "".join(random.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") for _ in range(22))
@@ -135,7 +138,7 @@ with Dev("default") as dev:
     # The second session's last connection in room one closed: the room tells the record, after the close
     settle(user, 3)
     before = keys("")
-    forged = [made_up(live, 1) for _ in range(10)] + [made_up(live, 3) for _ in range(5)] + [live.rsplit(".", 2)[0]]
+    forged = [made_up(live, 1) for _ in range(10)] + [made_up(live, 4) for _ in range(5)] + [live.rsplit(".", 2)[0]]
     statuses = [logout(value) for value in forged]
     check("(logouts with a made-up ID or MAC under the user's tag, and with the value of before without a MAC, are answered 200: there is no session to end)", statuses == [200] * len(forged), statuses)
     handshakes = [Client("/members/one/ws", headers=[f"Cookie: {value}"]).status for value in forged[:3] + forged[-1:]]
@@ -151,6 +154,26 @@ with Dev("default") as dev:
     statuses = [logout(crossed) for _ in range(5)] + [logout(made_up(live, 0)) for _ in range(5)]
     step("10 logouts with another user's tag or a made-up tag: that user's record is not called, and none is made", stranger, {"calls": 0, "record_writes": 0, "alarm_writes": 0, "stored_bytes": 0})
     check("... each answered 200, and the user's own session is as it was", statuses == [200] * 10 and whoami(live) == f"{user} (paid)", (statuses, whoami(live)))
+
+    # --- A cookie whose session has expired ---------------------------------------------------------------------------
+    # Two sessions of 3 seconds: the session KV still shows the first after its expiry (KV keeps a key for 60 seconds
+    # at least), and no longer shows the second (taken out, as KV drops a session at its expiry)
+    user = "cost-1"
+    expiring = post("/login", {"user": user, "seconds": 3})[2]
+    dropped = post("/login", {"user": user, "seconds": 3})[2]
+    forget(dropped)
+    check("(the two sessions are accepted before their expiry, as long as KV shows them)", whoami(expiring) == f"{user} (paid)" and whoami(dropped) == "guest", (whoami(expiring), whoami(dropped)))
+    time.sleep(4)
+    counts(user)
+    before = keys("")
+    answers = [post("/logout", {"with": True}, value) for value in [expiring] * 5 + [dropped] * 5]
+    step("10 logouts with the cookies of two sessions that have expired, one the session KV still shows and one it does not: the record is not called", user, {"calls": 0, "record_writes": 0, "alarm_writes": 0})
+    check("... each answered 200 with the cookie deleted, and the session KV is as it was: nothing written, nothing deleted",
+          [a[0] for a in answers] == [200] * 10 and all(a[2] is not None and a[2].split("=", 1)[1] == "" for a in answers) and keys("") == before,
+          ([a[0] for a in answers], [a[2] for a in answers][:2], sorted(set(keys("")) ^ set(before))))
+    handshakes = [Client("/members/one/ws", headers=[f"Cookie: {value}"]).status for value in (expiring, dropped)]
+    check("... their handshakes are a guest's (401), and so are their pages", handshakes == [401, 401] and whoami(expiring) == whoami(dropped) == "guest", (handshakes, whoami(expiring), whoami(dropped)))
+    step("... and the handshakes reach no record either", user, {"calls": 0, "record_writes": 0, "alarm_writes": 0})
 
     # --- Rooms a session left ------------------------------------------------------------------------------------------
     # Three sessions (of three users), in two rooms each, that visited 0, 10 and 50 other rooms before

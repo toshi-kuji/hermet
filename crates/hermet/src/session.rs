@@ -1,13 +1,17 @@
 //! Session rules (plan 7.3, D9, D28). They also run outside Workers, so they are tested natively.
 //!
 //! A session ID is an unguessable random value (128 bits). The contents live in KV.
-//! The cookie holds "user tag.session ID.key number.MAC". The user tag is the first 16 bytes of the SHA-256 of the user ID;
+//! The cookie holds "user tag.session ID.key number.expiry.MAC". The user tag is the first 16 bytes of the SHA-256 of the user ID;
 //! the user ID string itself is not put in the cookie (but it is not a secret; see `user_tag`). With the tag, the Gate can read the session, the logout marker, and the marker that revoked that user,
 //! all three in parallel at once (plan 7.3).
 //!
-//! The MAC is made with one of the site's session keys (secrets, `HERMET_SESSION_KEY_<number>`), over the tag and
-//! the ID. The Gate checks it before it reads or writes anything for the cookie: a value this site did not issue
-//! reaches neither the session store nor the record of a user's WebSocket connections.
+//! The MAC is made with one of the site's session keys (secrets, `HERMET_SESSION_KEY_<number>`), over the tag, the
+//! ID and the expiry. The Gate checks it before it reads or writes anything for the cookie: a value this site did not
+//! issue reaches neither the session store nor the record of a user's WebSocket connections. The expiry is the
+//! session's own (Unix seconds, as at login; a session is not extended), so a cookie whose session has expired is
+//! refused there too, before anything is read (Issue #322). The form of before, without the expiry
+//! ("user tag.session ID.key number.MAC", from 2026-12-13), is still read, so that nobody signs in again: the Gate
+//! reads the session store for it as before.
 
 /// The session cookie name. With `__Host-`, the browser accepts it only with Secure, Path=/, and no Domain
 /// (other subdomains cannot overwrite it).
@@ -115,7 +119,7 @@ pub fn session_ref(id: &str) -> String {
 }
 
 /// What a session cookie's value holds, by its form alone ([`parse_session_cookie`]). Nothing is known of who made
-/// it until [`SessionCookie::made_with`] has said so.
+/// it until [`SessionCookie::made_with`] has said so, and the expiry is not to be relied on before that either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionCookie<'a> {
     /// The user tag
@@ -124,40 +128,78 @@ pub struct SessionCookie<'a> {
     pub id: &'a str,
     /// The number of the session key the MAC names
     pub key: u32,
+    /// The session's expiry (Unix seconds), signed with the rest. `None`: a cookie of the form of before, which has
+    /// none
+    pub expires: Option<u64>,
     mac: &'a str,
 }
 
 impl SessionCookie<'_> {
-    /// Whether the cookie's MAC is the one this key makes for its tag, ID and key number: whether this site issued
-    /// the value. The comparison takes the same time wherever the two differ.
+    /// Whether the cookie's MAC is the one this key makes for its tag, ID, key number and expiry (or, in the form of
+    /// before, for its tag, ID and key number): whether this site issued the value. The comparison takes the same
+    /// time wherever the two differ.
     pub fn made_with(&self, key: &str) -> bool {
-        let made = session_cookie_mac(key, self.key, self.tag, self.id);
+        let made = match self.expires {
+            Some(expires) => session_cookie_mac(key, self.key, self.tag, self.id, expires),
+            None => session_cookie_mac_before(key, self.key, self.tag, self.id),
+        };
         made.len() == self.mac.len() && made.bytes().zip(self.mac.bytes()).fold(0u8, |differs, (a, b)| differs | (a ^ b)) == 0
+    }
+
+    /// Whether the expiry the cookie carries has come (at `now_secs`, Unix seconds): the session cannot be used, and
+    /// nothing is read for it. A session expires at its expiry, as [`session_expired`] has it. A cookie of the form
+    /// of before carries no expiry: `false`, and the session store decides. Ask only once [`Self::made_with`] said
+    /// the site issued the value.
+    pub fn expired(&self, now_secs: u64) -> bool {
+        self.expires.is_some_and(|expires| expires <= now_secs)
     }
 }
 
-/// The MAC of a session cookie: the first 16 bytes of the HMAC-SHA256 of the key number, the user tag and the
-/// session ID under a session key, as 22 base64url characters. `key` is the secret's value
-/// ([`hermet_syntax::session_key_value`]).
-pub fn session_cookie_mac(key: &str, key_number: u32, tag: &str, id: &str) -> String {
+/// The MAC of a session cookie: the first 16 bytes of the HMAC-SHA256 of the key number, the user tag, the session
+/// ID and the session's expiry (Unix seconds) under a session key, as 22 base64url characters. `key` is the secret's
+/// value ([`hermet_syntax::session_key_value`]). The text it is made over starts with another name than the form of
+/// before has, so that a MAC of one form is never one of the other.
+pub fn session_cookie_mac(key: &str, key_number: u32, tag: &str, id: &str, expires_secs: u64) -> String {
+    let mac = hermet_syntax::hmac_sha256(key.as_bytes(), format!("hermet-session-cookie-2:{key_number}:{tag}.{id}.{expires_secs}").as_bytes());
+    hermet_syntax::base64url(&mac[..16])
+}
+
+/// The MAC of a cookie of the form of before (no expiry; issued from 2026-12-13 until Issue #322), read until those
+/// cookies have expired. No cookie of this form is made any more.
+fn session_cookie_mac_before(key: &str, key_number: u32, tag: &str, id: &str) -> String {
     let mac = hermet_syntax::hmac_sha256(key.as_bytes(), format!("hermet-session-cookie:{key_number}:{tag}.{id}").as_bytes());
     hermet_syntax::base64url(&mac[..16])
 }
 
-/// The cookie value (`user tag.session ID.key number.MAC`), made with the session key of that number.
-pub fn session_cookie_value(tag: &str, id: &str, key_number: u32, key: &str) -> String {
-    format!("{tag}.{id}.{key_number}.{}", session_cookie_mac(key, key_number, tag, id))
+/// The cookie value (`user tag.session ID.key number.expiry.MAC`), made with the session key of that number.
+/// `expires_secs` is the session's expiry as stored (Unix seconds).
+pub fn session_cookie_value(tag: &str, id: &str, key_number: u32, key: &str, expires_secs: u64) -> String {
+    format!("{tag}.{id}.{key_number}.{expires_secs}.{}", session_cookie_mac(key, key_number, tag, id, expires_secs))
 }
 
-/// Splits a cookie value into its four parts. `None` if the form is wrong: nothing is read for it. The form says
-/// nothing of who made the value; [`SessionCookie::made_with`] does.
-pub fn parse_session_cookie(value: &str) -> Option<SessionCookie<'_>> {
-    let mut parts = value.split('.');
-    let (tag, id, key, mac) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() || !valid_session_id(tag) || !valid_session_id(id) || !valid_session_id(mac) {
+/// The expiry of a cookie, as Hermet writes it: a positive whole number of seconds in decimal, without a leading
+/// zero, of at most 12 digits (later than any session can last for a long time to come).
+fn expiry_digits(text: &str) -> Option<u64> {
+    if text.is_empty() || text.len() > 12 || text.starts_with('0') || !text.bytes().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    Some(SessionCookie { tag, id, key: hermet_syntax::session_key_digits(key)?, mac })
+    text.parse().ok()
+}
+
+/// Splits a cookie value into its parts: five (`tag.ID.key number.expiry.MAC`), or the four of the form of before
+/// (`tag.ID.key number.MAC`). `None` if the form is wrong: nothing is read for it. The form says nothing of who made
+/// the value; [`SessionCookie::made_with`] does.
+pub fn parse_session_cookie(value: &str) -> Option<SessionCookie<'_>> {
+    let parts: Vec<&str> = value.splitn(6, '.').collect();
+    let (tag, id, key, expires, mac) = match parts[..] {
+        [tag, id, key, mac] => (tag, id, key, None, mac),
+        [tag, id, key, expires, mac] => (tag, id, key, Some(expiry_digits(expires)?), mac),
+        _ => return None,
+    };
+    if !valid_session_id(tag) || !valid_session_id(id) || !valid_session_id(mac) {
+        return None;
+    }
+    Some(SessionCookie { tag, id, key: hermet_syntax::session_key_digits(key)?, expires, mac })
 }
 
 /// Whether the marker that revoked the user (the `revoked:` value: the revocation time in Unix milliseconds) refuses this session.
@@ -341,31 +383,41 @@ mod tests {
         assert!(valid_session_id(&tag) && !tag.contains("alice"));
     }
 
-    /// The cookie is "user tag.ID.key number.MAC", and only the key of that number makes its MAC.
+    /// The cookie is "user tag.ID.key number.expiry.MAC", and only the key of that number makes its MAC, over all of
+    /// the other parts.
     #[test]
     fn the_cookie_and_its_mac() {
         let (tag, id) = (user_tag("alice"), session_id_from(&[9u8; 16]));
         let (key, other) = (hermet_syntax::session_key_value(&[1u8; 32]), hermet_syntax::session_key_value(&[2u8; 32]));
-        let value = session_cookie_value(&tag, &id, 1, &key);
+        let expires = 1_800_000_000;
+        let value = session_cookie_value(&tag, &id, 1, &key, expires);
         let cookie = parse_session_cookie(&value).expect("the form Hermet makes");
-        assert_eq!((cookie.tag, cookie.id, cookie.key), (tag.as_str(), id.as_str(), 1));
-        assert_eq!(value, format!("{tag}.{id}.1.{}", session_cookie_mac(&key, 1, &tag, &id)));
+        assert_eq!((cookie.tag, cookie.id, cookie.key, cookie.expires), (tag.as_str(), id.as_str(), 1, Some(expires)));
+        let mac = session_cookie_mac(&key, 1, &tag, &id, expires);
+        assert_eq!(value, format!("{tag}.{id}.1.{expires}.{mac}"));
         assert!(cookie.made_with(&key) && !cookie.made_with(&other) && !cookie.made_with(""));
-        // Another tag, another ID or another key number under the same MAC is not this site's value
-        let mac = session_cookie_mac(&key, 1, &tag, &id);
-        for forged in [format!("{}.{id}.1.{mac}", user_tag("bob")), format!("{tag}.{}.1.{mac}", session_id_from(&[8u8; 16])), format!("{tag}.{id}.2.{mac}")] {
+        // Another tag, another ID, another key number or another expiry under the same MAC is not this site's value:
+        // a later expiry cannot be written into a cookie
+        for forged in [
+            format!("{}.{id}.1.{expires}.{mac}", user_tag("bob")),
+            format!("{tag}.{}.1.{expires}.{mac}", session_id_from(&[8u8; 16])),
+            format!("{tag}.{id}.2.{expires}.{mac}"),
+            format!("{tag}.{id}.1.{}.{mac}", expires + 1),
+            format!("{tag}.{id}.1.{}.{mac}", expires - 1),
+            format!("{tag}.{id}.1.{mac}"),
+        ] {
             let forged = parse_session_cookie(&forged).expect("the form is right");
             assert!(!forged.made_with(&key), "{forged:?}");
         }
         // A MAC that differs in its last character only
         let last = if mac.ends_with('A') { "B" } else { "A" };
-        let near = format!("{tag}.{id}.1.{}{last}", &mac[..21]);
+        let near = format!("{tag}.{id}.1.{expires}.{}{last}", &mac[..21]);
         assert!(!parse_session_cookie(&near).unwrap().made_with(&key));
         // The key of number 2 makes another value for the same session, and each is read with its own key
-        let second = session_cookie_value(&tag, &id, 2, &other);
+        let second = session_cookie_value(&tag, &id, 2, &other, expires);
         assert_ne!(second, value);
         assert!(parse_session_cookie(&second).is_some_and(|c| c.key == 2 && c.made_with(&other) && !c.made_with(&key)));
-        // Forms that are not read: the value of before (no MAC), a part missing or added, a number in another form
+        // Forms that are not read: no MAC, a part missing or added, a number or an expiry in another form
         let a = "AAAAAAAAAAAAAAAAAAAAAA";
         for bad in [
             String::new(),
@@ -378,13 +430,52 @@ mod tests {
             format!("{a}.{a}.01.{a}"),
             format!("{a}.{a}.10000.{a}"),
             format!("{a}.{a}.+1.{a}"),
-            format!("{a}.{a}.1.{a}.x"),
+            format!("{a}.{a}.1.1.{a}.x"),
             format!("x.{a}.1.{a}"),
             format!("{a}.x.1.{a}"),
             format!("{a}.{a}.1.{a}A"),
+            format!("{a}.{a}.1..{a}"),
+            format!("{a}.{a}.1.0.{a}"),
+            format!("{a}.{a}.1.01.{a}"),
+            format!("{a}.{a}.1.+1.{a}"),
+            format!("{a}.{a}.1.-1.{a}"),
+            format!("{a}.{a}.1.1e9.{a}"),
+            format!("{a}.{a}.1.1000000000000.{a}"),
+            format!("{a}.{a}.1.1.x"),
         ] {
             assert!(parse_session_cookie(&bad).is_none(), "{bad}");
         }
+    }
+
+    /// The form of before (no expiry) is still read with its own MAC, and carries no expiry: the session store
+    /// decides for it. A MAC of one form is not one of the other.
+    #[test]
+    fn the_cookie_of_before() {
+        let (tag, id) = (user_tag("alice"), session_id_from(&[9u8; 16]));
+        let key = hermet_syntax::session_key_value(&[1u8; 32]);
+        let before = format!("{tag}.{id}.1.{}", session_cookie_mac_before(&key, 1, &tag, &id));
+        let cookie = parse_session_cookie(&before).expect("the form of before");
+        assert_eq!((cookie.key, cookie.expires), (1, None));
+        assert!(cookie.made_with(&key) && !cookie.expired(u64::MAX));
+        // The MAC of before with an expiry added, and the MAC of now without its expiry, are not this site's values
+        let mac_before = session_cookie_mac_before(&key, 1, &tag, &id);
+        assert!(!parse_session_cookie(&format!("{tag}.{id}.1.1800000000.{mac_before}")).unwrap().made_with(&key));
+        let mac_now = session_cookie_mac(&key, 1, &tag, &id, 1_800_000_000);
+        assert!(!parse_session_cookie(&format!("{tag}.{id}.1.{mac_now}")).unwrap().made_with(&key));
+    }
+
+    /// A cookie has expired at its expiry, as a stored session does (`session_expired`): from that second on.
+    #[test]
+    fn a_cookie_expires_with_its_session() {
+        let (tag, id) = (user_tag("alice"), session_id_from(&[9u8; 16]));
+        let key = hermet_syntax::session_key_value(&[1u8; 32]);
+        let (created_ms, expires) = (1_800_000_000_000, 1_800_086_400);
+        let value = session_cookie_value(&tag, &id, 1, &key, expires);
+        let cookie = parse_session_cookie(&value).unwrap();
+        for now in [expires - 86_400, expires - 1, expires, expires + 1] {
+            assert_eq!(cookie.expired(now), session_expired(expires, created_ms, 86_400, now), "{now}");
+        }
+        assert!(!cookie.expired(expires - 1) && cookie.expired(expires));
     }
 
     #[test]
