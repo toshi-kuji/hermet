@@ -1560,6 +1560,16 @@ mod tests {
         connected(&mut record, T0, "s", "a");
         record.end_unseen_session(T0 + 1, "s", T0 + 2 * HOUR, true).unwrap();
         assert_eq!(record.sessions["s"].expires_ms, T0 + 24 * HOUR);
+        // A retry of the closing says nothing signed (the site keeps and passes its value). Where the logout's call
+        // reached the record and only the answer was lost, the retry finds the end and keeps its signed expiry...
+        let mut record = Record::default();
+        record.end_unseen_session(T0, "lost-answer", T0 + 24 * HOUR, true).unwrap();
+        record.end_unseen_session(T0 + 1, "lost-answer", T0 + 24 * HOUR, false).unwrap();
+        assert_eq!((record.sessions["lost-answer"].expires_ms, record.sessions["lost-answer"].unseen), (T0 + 24 * HOUR, true));
+        // ... where the call never reached it, the retry writes the end first, and it is kept for as long as a
+        // session can last
+        record.end_unseen_session(T0 + 1, "lost-call", T0 + 24 * HOUR, false).unwrap();
+        assert_eq!((record.sessions["lost-call"].expires_ms, record.sessions["lost-call"].unseen), (crate::unseen_end_until_ms(T0 + 1), true));
 
         // A record stored before an entry said whether it was of this kind is read, as not of this kind
         let old = r#"{"last":0,"revoked_at_ms":null,"sessions":{"s":{"created_ms":0,"expires_ms":1800000003600000,"ended":true,"rooms":[]}},"registrations":{},"operations":{},"open":[],"last_closing":0}"#;
