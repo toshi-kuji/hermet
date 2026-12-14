@@ -310,7 +310,9 @@ mod read {
                 continue;
             }
             let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            if path.is_dir() {
+            if path.is_symlink() && path.is_dir() {
+                problems.push(format!("{written}/{rel}: a linked directory is not read here. Put the Markdown files in the folder itself"));
+            } else if path.is_dir() {
                 list(base, &path, written, out, problems);
             } else if rel.ends_with(".md") {
                 out.push(rel);
@@ -637,8 +639,9 @@ mod read {
                         // and its file is not shown
                     Tag::Image { .. } if w.image.is_some() => w.inner_images += 1,
                     Tag::Image { dest_url, title, .. } => {
-                        let src = if dest_url.starts_with('/') && hermet_syntax::trusted_href_ok(&dest_url.replace('&', "&amp;")) {
-                            dest_url.replace('&', "&amp;")
+                        let src = url_attribute(&dest_url);
+                        let src = if dest_url.starts_with('/') && hermet_syntax::trusted_href_ok(&src) {
+                            src
                         } else {
                             problems.push((line, format!("an image is a file of the site, written with its path from the root (a file in public/: /images/a.png), and this one is not: {dest_url}")));
                             String::new()
@@ -799,6 +802,20 @@ mod read {
         }
     }
 
+    // Preserve delimiters and existing percent escapes. The trusted URL check still
+    // decides which hosts, schemes and characters are allowed after encoding.
+    fn url_attribute(value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        for b in value.bytes() {
+            match b {
+                b'&' => out.push_str("&amp;"),
+                b' ' | 128..=255 => out.push_str(&format!("%{b:02X}")),
+                _ => out.push(b as char),
+            }
+        }
+        out
+    }
+
     /// The `href` of a link, as trusted HTML takes it:
     /// - `#heading`: a heading of this page, as `#c-heading`;
     /// - `setup.md`, `../guide/setup.md#install`: a file of the folder, as its URL (`/docs/setup/`, `/docs/guide/setup/#c-install`);
@@ -807,7 +824,7 @@ mod read {
     ///
     /// A heading that the page does not have, a file that is not in the folder or is a draft, and anything else stop the build.
     fn link(dest: &str, source: &Source, site: &Site) -> Result<String, String> {
-        let escaped = dest.replace('&', "&amp;");
+        let escaped = url_attribute(dest);
         let refused = || {
             format!(
                 "the link {dest} is not one the page can have: a heading of this page (#heading), a Markdown file of the folder (setup.md, ../guide/setup.md#heading), a path of the site (/about), or https://…"
@@ -824,7 +841,7 @@ mod read {
         }
         let (before, fragment) = dest.split_once('#').map_or((dest, None), |(b, f)| (b, Some(f)));
         let (path, query) = before.split_once('?').map_or((before, ""), |(p, q)| (p, q));
-        let query = if before.contains('?') { format!("?{}", query.replace('&', "&amp;")) } else { String::new() };
+        let query = if before.contains('?') { format!("?{}", url_attribute(query)) } else { String::new() };
         if path.starts_with('/') {
             let ids = site.urls.get(path).or_else(|| site.urls.get(format!("{path}/").as_str()));
             // A draft's URL, when no page of the folder has it: the link would lead nowhere, as one to the file does
@@ -1056,6 +1073,15 @@ mod tests {
     }
 
     #[test]
+    fn unicode_and_spaces_in_urls() {
+        let html = ok("# A\n\n[Tokyo](https://ja.wikipedia.org/wiki/東京) ![figure](</図 1.png>) [file](/file%20a?q=図&x=1)");
+        assert!(html.contains("href=\"https://ja.wikipedia.org/wiki/%E6%9D%B1%E4%BA%AC\""), "{html}");
+        assert!(html.contains("src=\"/%E5%9B%B3%201.png\""), "{html}");
+        assert!(html.contains("href=\"/file%20a?q=%E5%9B%B3&amp;x=1\""), "{html}");
+        refused("# A\n\n![figure](//example.com/図.png)", &[]);
+    }
+
+    #[test]
     fn an_image_inside_the_text_of_an_image_is_text() {
         // The outer image keeps its file, and its alt is the whole text (CommonMark's rendering of the same)
         let html = ok("# A\n\n![outer ![inner](/inner.png) *tail* [link](missing.md) `c`](/outer.png \"T\") after\n");
@@ -1104,6 +1130,19 @@ mod tests {
         assert_eq!(found, [(1, "the block of page information that starts with +++ on the first line has no closing +++ line".to_string())]);
         let found = convert("a.md", "Text without a heading.\n", &[]).unwrap_err();
         assert!(found[0].1.starts_with("the page has no title"), "{found:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_directories_are_not_followed() {
+        let dir = std::env::temp_dir().join(format!("hermet-md-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink(".", dir.join("loop")).unwrap();
+        let folder = crate::Markdown::__folder(Box::leak(dir.to_string_lossy().into_owned().into_boxed_str()), "content");
+        let error = super::read(&folder).err().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(error.contains("content/loop: a linked directory"), "{error}");
     }
 
     #[test]
