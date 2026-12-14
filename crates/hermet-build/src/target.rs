@@ -629,6 +629,21 @@ impl Resolved {
         self.upload_metadata_with_secrets(main_module, assets, &[])
     }
 
+    /// The text variables (`vars`) the Worker upload sends, each with the size of its value as sent (bytes of UTF-8:
+    /// the text of a string, the JSON text of any other value), in the order they are sent. No secret is among them.
+    pub fn var_sizes(&self) -> Vec<(String, usize)> {
+        let Some(vars) = self.table.get("vars").and_then(|v| v.as_table()) else { return Vec::new() };
+        vars.iter()
+            .map(|(name, value)| {
+                let size = match value {
+                    toml::Value::String(text) => text.len(),
+                    other => to_json(other).len(),
+                };
+                (name.clone(), size)
+            })
+            .collect()
+    }
+
     /// [`Resolved::upload_metadata`] with Secrets the upload itself sets (name and value): each becomes a
     /// `secret_text` binding of the Worker in the same step as its code, and the Worker's other Secrets are kept
     /// (`keep_bindings`). `hermet deploy` sends a Worker's first session key this way, so no version of the Worker
@@ -1331,6 +1346,8 @@ id = "kv-alice"
                 r#""keep_bindings":["secret_text","secret_key"]}"#
             )
         );
+        // The variables' sizes as sent (bytes of UTF-8: the text, or the JSON text), for the explanation of a refusal
+        assert_eq!(me.var_sizes(), [("GREETING".to_string(), "héllo".len()), ("LIMITS".to_string(), r#"{"max":3}"#.len())]);
         // A secret the upload itself sets: one more binding, before the others, and the Worker's other secrets are
         // still kept. Without one, the metadata is the same text as above
         let with_key = me.upload_metadata_with_secrets("index.js", None, &[("HERMET_SESSION_KEY_1", "k\"1")]);

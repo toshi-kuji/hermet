@@ -19,6 +19,7 @@
 mod agents;
 mod api;
 mod assets;
+mod codes;
 mod config_runner;
 mod d1;
 mod deploy;
