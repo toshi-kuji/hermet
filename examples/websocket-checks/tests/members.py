@@ -16,7 +16,8 @@
 #  - a user taken out of one room (disconnect_member), its operation IDs and its retries
 #  - a room that does not confirm: Pending, the retry by the site, the retry by the record's alarm (and when it
 #    comes), and the time at which the record gives up
-#  - a record that does not answer: the tries within the call, Unrecorded and the errors, an answer that is lost
+#  - a record that does not answer: the tries within the call, Unrecorded and the errors, an answer that is lost, and
+#    the logout sent again, which asks the record whatever the earlier one told it
 #  - a session whose end never reached the record: the room's own check of the session store closes its connection
 #    (after a minute, and at once under a fault that makes every send check), a session store that cannot be read,
 #    and how many keys a check reads (also more than the 100 of one KV operation)
@@ -841,6 +842,28 @@ with Dev("default") as dev:
     ok, got = hears(old, "rec", "end() could not tell the record")
     check("end (the call of before), the record fails three times: the session is ended and the connection stays open", ok and whoami(v3) == '"guest"', (got, whoami(v3)))
     check("... and the log says that the record did not answer, and that nothing is guaranteed to try again", "did not answer to the end of a session in 3 tries" in dev.said() and "not guaranteed that anything tries again" in dev.said(), dev.said()[-1500:])
+
+    # The logout sent again (Issue #308): the ID has its logout marker, and the record is asked all the same. Above,
+    # the logout ended the session and did not reach the record, so the record is told now. Before, the logout sent
+    # again answered Complete without asking, and the connection stayed open
+    again = logout(v3)
+    ok, got = closed_with(old, 4401)
+    check("the logout sent again after the record did not answer: the record is told now (Complete), and the connection is closed",
+          again.get("closing") == "complete" and not again.get("retry") and ok, (again, got))
+    # While the record still does not answer, the logout sent again says so, with the value to go on with
+    v3b = login("v3b")
+    old, _ = member("rec", v3b)
+    record_fault("v3b", "fail:6")
+    logout(v3b, with_state=False)
+    again = logout(v3b)
+    check("the logout sent again while the record still does not answer: Unrecorded with the value for a retry, and the session stays ended",
+          again.get("closing") == "unrecorded" and again.get("retry") and whoami(v3b) == '"guest"', (again, whoami(v3b)))
+    again = retry(again.get("retry") or "")
+    ok, got = closed_with(old, 4401)
+    check("... retry_session_disconnect with that value once the record answers: Complete, and the connection is closed", again.get("closing") == "complete" and ok, (again, got))
+    # Sent once more, the record has the end: it answers the state it has
+    again = logout(v3b)
+    check("... and the logout sent once more answers Complete, with nothing to retry", again.get("closing") == "complete" and not again.get("retry"), again)
 
     # An answer that is lost: the record has the end and has told the room; the next try finds that
     v4 = login("v4")
