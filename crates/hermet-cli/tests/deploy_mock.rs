@@ -90,6 +90,10 @@ struct Mock {
     /// 1: a refusal of the Durable Object classes (400, code 100402) that repeats them in its message and in the
     /// class and scenario of its details
     upload_status: Arc<std::sync::atomic::AtomicU16>,
+    /// While not 0, the code of a refused upload (`upload_status` 2 to 599) and of a refused `PUT …/secrets` (any
+    /// name): the code Cloudflare's documentation gives for a cause Hermet explains. Each message repeats the values
+    /// that were sent. 0: an upload gets 10021 (4xx) or 10013 (5xx), and a secret is taken
+    refusal_code: Arc<std::sync::atomic::AtomicI64>,
     /// While set, the list of a Worker's secrets answers these names, whatever the Worker has: a command that read
     /// the list before another command's write
     stale_secret_names: Arc<Mutex<Option<Vec<String>>>>,
@@ -126,6 +130,8 @@ impl Mock {
         let names_fail = fail_secret_names.clone();
         let upload_status = Arc::new(std::sync::atomic::AtomicU16::new(0));
         let upload_answers = upload_status.clone();
+        let refusal_code = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let refusal_answers = refusal_code.clone();
         let secrets = Arc::new(Mutex::new(std::collections::BTreeMap::<String, Vec<String>>::new()));
         let kept = secrets.clone();
         let stale_secret_names = Arc::new(Mutex::new(None::<Vec<String>>));
@@ -150,12 +156,17 @@ impl Mock {
                 let is_upload = req.method == "PUT" && route.starts_with("PUT /workers/scripts/") && route.matches('/').count() == 3;
                 let worker = req.path.split_once("/workers/scripts/").map(|(_, rest)| rest.split(['/', '?']).next().unwrap_or_default().to_string()).unwrap_or_default();
                 let upload_refusal = upload_answers.load(std::sync::atomic::Ordering::SeqCst);
+                let refused_with = refusal_answers.load(std::sync::atomic::Ordering::SeqCst);
                 let (status, body) = if is_upload && upload_refusal == 1 {
                     let sent = secret_bindings(&metadata(&req)).into_iter().map(|(_, text)| text).collect::<Vec<_>>().join(" ");
                     (400, format!("{{\"success\":false,\"errors\":[{{\"code\":100402,\"message\":\"reconciliation failed ({sent})\",\"meta\":{{\"details\":[{{\"class\":\"{sent}\",\"scenario\":\"orphaned_provisioned_namespace\",\"message\":\"class '{sent}' is not in code\"}},{{\"class\":\"HermetWebSocketRoom\",\"scenario\":\"{sent}\",\"message\":\"{sent}\"}}]}}}}],\"result\":null}}"))
                 } else if is_upload && upload_refusal != 0 {
                     // A failed upload whose message repeats the secret values it was sent
-                    let code = if upload_refusal < 500 { 10021 } else { 10013 };
+                    let code = match refused_with {
+                        0 if upload_refusal < 500 => 10021,
+                        0 => 10013,
+                        code => code,
+                    };
                     (upload_refusal, format!("{{\"success\":false,\"errors\":[{{\"code\":{code},\"message\":\"mock: the upload was not taken ({})\"}}],\"result\":null}}", secret_bindings(&metadata(&req)).iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>().join(" ")))
                 } else if req.method == "GET" && route.ends_with("/secrets") && names_fail.load(std::sync::atomic::Ordering::SeqCst) {
                     (403, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"mock: the token cannot read this\"}],\"result\":null}".to_string())
@@ -308,6 +319,9 @@ impl Mock {
                     (500, "{\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"mock failure\"}],\"result\":null}".to_string())
                 } else if route == "GET /workers/subdomain" {
                     (200, "{\"success\":true,\"errors\":[],\"result\":{\"subdomain\":\"mock\"}}".to_string())
+                } else if req.method == "PUT" && route.ends_with("/secrets") && refused_with != 0 {
+                    // A refusal with a code Hermet explains, whose message repeats the value it was sent
+                    (400, format!("{{\"success\":false,\"errors\":[{{\"code\":{refused_with},\"message\":\"mock: the secret was not taken ({})\"}}],\"result\":null}}", sent_secret_text(&req.text())))
                 } else if req.method == "PUT" && route.ends_with("/secrets") && req.text().contains("\"name\":\"ECHOED\"") {
                     // An answer that repeats the value it was sent, as the JSON of the request wrote it
                     (400, format!("{{\"success\":false,\"errors\":[{{\"code\":10053,\"message\":\"the value is not accepted: {}\"}}],\"result\":null}}", sent_secret_text(&req.text())))
@@ -348,7 +362,7 @@ impl Mock {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             }
         });
-        Mock { base, log, fail_cron, fail_secret_names, upload_status, stale_secret_names, secrets }
+        Mock { base, log, fail_cron, fail_secret_names, upload_status, refusal_code, stale_secret_names, secrets }
     }
     /// From now on, the list of a Worker's secrets answers these names (`None`: what the Worker has)
     fn stale_secret_names(&self, names: Option<&[&str]>) {
@@ -361,6 +375,10 @@ impl Mock {
     /// From now on, a Worker upload gets this status (0: it is taken)
     fn upload_status(&self, status: u16) {
         self.upload_status.store(status, std::sync::atomic::Ordering::SeqCst);
+    }
+    /// From now on, a refused upload, and every `PUT …/secrets`, get this code (0: as before)
+    fn refusal_code(&self, code: i64) {
+        self.refusal_code.store(code, std::sync::atomic::Ordering::SeqCst);
     }
     /// The Worker has these secrets from now on (it exists)
     fn set_secrets(&self, worker: &str, names: &[&str]) {
@@ -1551,6 +1569,18 @@ fn secret_put_failure_does_not_show_the_value() {
     let sent = mock.find("PUT /workers/scripts/acc/secrets");
     assert_eq!(sent.len(), 6);
     assert!(sent.iter().all(|r| r.text().contains(r#"s3cret-\"quoted\"-back\\slash-0123456789"#)), "{}", sent[0].text());
+
+    // A code Hermet explains (Issue #325): its own line after the others, chosen by the code, with nothing of the
+    // answer (whose message repeats the value)
+    mock.refusal_code(10054);
+    let (code, stdout, stderr) = put("TOOBIG");
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(hidden(&stdout) && hidden(&stderr) && !stdout.contains("not taken"), "{stdout}{stderr}");
+    assert!(stdout.ends_with(&format!("Failed: setting the secret (HTTP 400, error code 10054)\n{NOT_SHOWN}  code 10054: the value is larger than Cloudflare takes for a secret (5 KB). Make it smaller; a credential that cannot be made smaller belongs in a secret manager suited to it, not in a store for the site's data\n")), "{stdout}");
+    mock.refusal_code(10035);
+    let (_, stdout, _) = put("BUSY");
+    assert!(stdout.ends_with("Run hermet secret put BUSY again once that has finished\n") && hidden(&stdout), "{stdout}");
+    mock.refusal_code(0);
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -1724,6 +1754,22 @@ fn session_keys_against_a_mock_api() {
     assert!(key_ok(&unknown_key) && unknown_key != refused_key, "a key is made anew for each upload");
     assert!(out.contains("Failed: Worker upload (HTTP 500, error code 10013; the API's message is not shown, because this upload carried the Worker's new session key)"), "{out}");
     assert!(!out.contains(&unknown_key) && !out.contains("not taken"), "{out}");
+    //    A code Hermet explains (Issue #325): a line of its own, from the code and from what was sent, also where the
+    //    answer is not shown; it takes the place of the line that says to run the command again
+    mock.upload_status(400);
+    mock.refusal_code(10027);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    let large_key = secret_bindings(&metadata(uploads().last().unwrap())).remove(0).1;
+    assert!(out.contains("Failed: Worker upload (HTTP 400, error code 10027; the API's message is not shown, because this upload carried the Worker's new session key)\n  code 10027: the Worker is larger than Cloudflare takes (64 MiB uncompressed, on every plan; the public files do not count). The modules of this upload came to "), "{out}");
+    assert!(out.contains(", the largest ") && out.contains("Make the Worker's code smaller, then deploy again\n  steps already applied: none\n"), "{out}");
+    assert!(!out.contains("run the same command again") && !out.contains(&large_key) && !out.contains("not taken"), "{out}");
+    mock.refusal_code(10055);
+    let (ok, out) = deploy(&site, None, &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("  code 10055: the Worker would have more variables and secrets than Cloudflare takes") && out.contains(" text variables and 1 secret, and the Worker's secrets count too"), "{out}");
+    assert!(hidden(&out) && !out.contains("not taken"), "{out}");
+    mock.refusal_code(0);
     mock.upload_status(1);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(!ok, "{out}");
@@ -1755,6 +1801,23 @@ fn session_keys_against_a_mock_api() {
     // 5. A deploy again: the Worker has a key, so the upload carries none and nothing is said of one
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
+    //    ... a code Hermet explains, with the answer shown (the upload carries no key): Cloudflare's message, then
+    //    Hermet's line, which says to run the command again for this code
+    mock.upload_status(409);
+    mock.refusal_code(10035);
+    let (ok, busy) = deploy(&site, None, &mock);
+    assert!(!ok, "{busy}");
+    assert!(busy.contains("Failed: Worker upload (HTTP 409: mock: the upload was not taken () (10035))\n  code 10035: Cloudflare was changing the Worker keys for another request at the same time (another deploy, or a change in the dashboard). Run the same command again once that has finished\n  steps already applied: none\n"), "{busy}");
+    assert!(!busy.contains("to complete all steps"), "{busy}");
+    mock.upload_status(0);
+    //    ... and session-key add refused with a code Hermet explains: the line, and nothing of the answer or the key
+    mock.refusal_code(10055);
+    let (code, refused) = session_key(&["add"]);
+    assert_eq!(code, Some(1), "{refused}");
+    assert!(refused.contains("Failed: adding the session key 2 (HTTP 400, error code 10055)\n  the API's message is not shown by this command, because a message can repeat the value that was sent\n  code 10055: the Worker keys has as many variables and secrets as Cloudflare takes"), "{refused}");
+    assert!(refused.contains("then run hermet session-key add again") && hidden(&refused) && !refused.contains("not taken"), "{refused}");
+    assert_eq!(mock.secrets("keys"), Some(vec!["HERMET_SESSION_KEY_1".to_string()]));
+    mock.refusal_code(0);
     assert!(secret_bindings(&metadata(uploads().last().unwrap())).is_empty(), "{}", metadata(uploads().last().unwrap()));
     assert!(!out.contains("Session key:") && out.contains("  secrets: HERMET_SESSION_KEY_1\n"), "{out}");
     //    ... also when the names cannot be read then: nothing is sent
@@ -1772,11 +1835,14 @@ fn session_keys_against_a_mock_api() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("HERMET_SESSION_KEY_1 is the name of one of Hermet's session keys"), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(mock.routes().len(), before);
 
-    // 7. session-key add: the key of the next number, put as a secret; the earlier key stays
+    // 7. session-key add: the key of the next number, put as a secret; the earlier key stays. (The add refused in 5
+    //    sent one before: only what this one sends is counted)
+    let refused_puts = mock.find("PUT /workers/scripts/keys/secrets").len();
+    assert_eq!(refused_puts, 1);
     let (code, out) = session_key(&["add"]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("Added the session key 2 to keys (mode default), as the secret HERMET_SESSION_KEY_2") && out.contains("the sessions signed with the earlier keys (1) go on as they are"), "{out}");
-    let put = mock.find("PUT /workers/scripts/keys/secrets");
+    let put = mock.find("PUT /workers/scripts/keys/secrets")[refused_puts..].to_vec();
     assert_eq!(put.len(), 1);
     assert!(put[0].text().starts_with(r#"{"name":"HERMET_SESSION_KEY_2","text":""#) && put[0].text().ends_with(r#"","type":"secret_text"}"#), "the form of a secret put");
     let second = sent_secret_value(&put[0].text());

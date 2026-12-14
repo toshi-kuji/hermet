@@ -49,7 +49,7 @@ use hermet_build::{
 
 use crate::{
     api::{Api, Body, Credentials, Reply},
-    assets,
+    assets, codes,
     json::Json,
     print_text,
     record::{self, Record},
@@ -528,6 +528,20 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         println!("  run the same command again to complete all steps");
         Ok(ExitCode::from(1))
     };
+    // A failure Hermet explains by its code (`codes`): the explanation takes the place of the line that says to run
+    // the same command again, as each says what to change first (or, for a change that ran beside this one, to run
+    // it again)
+    let fail_explained = |step: &str, why: String, explained: &[String], done: &[&str]| {
+        println!("Failed: {step} ({why})");
+        for line in explained {
+            println!("  {line}");
+        }
+        println!("  steps already applied: {}", if done.is_empty() { "none".to_string() } else { done.join(", ") });
+        if explained.is_empty() {
+            println!("  run the same command again to complete all steps");
+        }
+        Ok(ExitCode::from(1))
+    };
     let step = |r: Result<Reply, String>| match r {
         Ok(reply) if reply.ok() => Ok(reply),
         Ok(reply) => Err(reply.describe()),
@@ -597,14 +611,20 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         println!("  nothing was created, renamed or deleted. Change {} or the code, and deploy again", hermet_build::CONFIG_RS);
         return Ok(ExitCode::from(1));
     }
+    // What Hermet knows of the codes of a refusal (`codes`), from the codes and what was sent: no text of the answer,
+    // so it is said also where the answer is not shown
+    let explained = |reply: &Reply| {
+        let sent = codes::Upload { worker: &name, modules: modules.iter().map(|(name, module)| (name.as_str(), module.bytes.len())).collect(), vars: me.var_sizes(), secrets: key_sent.len() };
+        codes::upload(&reply.codes(), &sent)
+    };
     let classes = match sent {
         Ok(reply) if reply.ok() => ClassChanges::of(reply.result()),
         Ok(reply) if first_key.is_some() => {
-            let failed = fail("Worker upload", reply.describe_upload(true), &done);
+            let failed = fail_explained("Worker upload", reply.describe_upload(true), &explained(&reply), &done);
             println!("{}", key_hint(&words.flag));
             return failed;
         }
-        Ok(reply) => return fail("Worker upload", reply.describe_upload(false), &done),
+        Ok(reply) => return fail_explained("Worker upload", reply.describe_upload(false), &explained(&reply), &done),
         Err(why) => return fail("Worker upload", why, &done),
     };
     done.push("Worker upload");
@@ -1247,6 +1267,10 @@ pub(crate) fn secret(args: &[String]) -> Result<ExitCode, String> {
         // The status and the numeric codes only, whatever the answer holds and however it writes it
         println!("Failed: setting the secret ({})", reply.describe_codes());
         println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
+        // What Hermet knows of the code: chosen by the code alone, so it holds nothing of the answer
+        for line in codes::secret(&reply.codes(), &name, &format!("hermet secret put {key}{}", words.flag)) {
+            println!("  {line}");
+        }
     }
     Ok(ExitCode::from(1))
 }
@@ -1300,6 +1324,9 @@ pub(crate) fn session_key(args: &[String]) -> Result<ExitCode, String> {
             // Not `describe()`: the request carried the key (see `secret`)
             println!("Failed: adding the session key {next} ({})", reply.describe_codes());
             println!("  the API's message is not shown by this command, because a message can repeat the value that was sent");
+            for line in codes::secret(&reply.codes(), &name, &format!("hermet session-key add{}", words.flag)) {
+                println!("  {line}");
+            }
             println!("  the Worker's session keys before this command: {}", list(&numbers));
             return Ok(ExitCode::from(1));
         }
