@@ -234,6 +234,13 @@ check("so is what answered it", kept("hermet_login_answers", "login") == ["open"
 code, out = dev("d1", "DB", "SELECT COUNT(*) AS n FROM hermet_logins WHERE address = 'over@example.com'")
 none = code == 0 and re.search(r'"n"\s*:\s*0\b', out) is not None
 check("no row holds the address of the request that is over", none, "" if none else out[-200:])
+for name, sql in [
+    ("sweep answers uses hermet_logins_expires index", f"EXPLAIN QUERY PLAN DELETE FROM hermet_login_answers WHERE login IN (SELECT id FROM hermet_logins WHERE expires <= {now})"),
+    ("sweep logins uses hermet_logins_expires index", f"EXPLAIN QUERY PLAN DELETE FROM hermet_logins WHERE expires <= {now}"),
+]:
+    code, out = dev("d1", "DB", sql)
+    indexed = code == 0 and "SEARCH hermet_logins USING INDEX hermet_logins_expires" in out and "SCAN hermet_logins" not in out
+    check(name, indexed, "" if indexed else out[-300:])
 dev("d1", "DB", "DELETE FROM hermet_logins WHERE id = 'open'; DELETE FROM hermet_login_answers WHERE login = 'open'")
 
 print("NG:", ng)
