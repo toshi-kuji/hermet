@@ -1,0 +1,8 @@
+/* The CSS of the pages of this folder (/blog/). With a layout.html, the standard CSS is not used: this file styles
+   the page as a whole, the content, and what {nav} and {pagination} write (nav.md-nav and nav.md-pagination). The
+   layout's own classes are styled in the <style> of layout.html */
+body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1.0625rem/1.7 Georgia, serif; }
+.md-nav ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.md-nav a[aria-current="page"] { font-weight: bold; text-decoration: none; }
+.md-pagination { display: flex; justify-content: space-between; gap: 1rem; margin: 2rem 0; }
+.md-pagination span { display: block; font-size: .8125rem; }

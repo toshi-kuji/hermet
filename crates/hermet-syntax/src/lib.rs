@@ -9,6 +9,7 @@ mod anchors;
 pub mod prerender;
 pub mod css;
 pub mod js;
+pub mod markdown_layout;
 pub use css::{layer_of, local_class_name, scope_file, site_css, Scoped};
 pub use trusted::{check_trusted_html, fragment_name_ok, trusted_href_ok, validate_trusted_html};
 pub use anchors::{collect_content_ids, rewrite_content_anchors};
@@ -2199,8 +2200,135 @@ pub fn add_modules(head: &str, csp: &str, modules: &[BuiltModule]) -> Result<(St
     Ok((head, directives.join("; ")))
 }
 
+/// Where the CSS of one folder of pages goes in a `<head>` the build wrote: before the site's own CSS (its `<style>`, or
+/// the `<link>` of its CSS file or of its font CSS), so that the order of layers the folder's CSS declares is the first
+/// one a browser reads. In a head without CSS, the start.
+fn folder_css_position(head: &str) -> usize {
+    let mut at = 0;
+    while at < head.len() {
+        let rest = &head[at..];
+        if rest.starts_with("<style") {
+            return at;
+        }
+        // The elements a head of the build holds, each skipped whole: what is inside a <script> is not read as tags
+        let skip = if rest.starts_with("<script") {
+            rest.find("</script>").map(|end| end + "</script>".len())
+        } else if rest.starts_with("<noscript>") {
+            rest.find("</noscript>").map(|end| end + "</noscript>".len())
+        } else if rest.starts_with("<link ") {
+            let end = rest.find('>').map(|end| end + 1);
+            let tag = &rest[..end.unwrap_or(rest.len())];
+            if tag.contains("rel=\"stylesheet\"") || tag.contains("as=\"style\"") {
+                return at;
+            }
+            end
+        } else {
+            None
+        };
+        match skip {
+            Some(len) => at += len,
+            None => return 0,
+        }
+    }
+    0
+}
+
+/// Whether the site's own CSS is a file the pages link to (`css = "external"` in the site's Cargo.toml, on a site that
+/// has CSS), read from a `<head>` the build wrote: the `<link>` of `/assets/site.<hash>.css`, with its integrity.
+/// `style-src` then has `'self'`.
+pub fn site_css_is_file(head: &str) -> bool {
+    head.match_indices("<link rel=\"stylesheet\" href=\"/assets/site.").any(|(at, _)| head[at..].find('>').is_some_and(|end| head[at..at + end].contains(" integrity=\"sha256-")))
+}
+
+/// The URL and the integrity of the file the CSS of one folder of pages is served as, on a site whose own CSS is a
+/// file ([`site_css_is_file`]): `/assets/markdown.<hash>.css`, named by its contents.
+pub fn folder_css_asset(css: &str) -> (String, String) {
+    let digest = sha256(css.as_bytes());
+    (format!("/assets/markdown.{}.css", &hex(&digest)[..16]), base64(&digest))
+}
+
+/// `head` and `csp` as the build wrote them, for the pages of one folder that has CSS of its own (`css`): the CSS is
+/// added to the head before the site's own CSS, and the policy allows it. Nothing else of the policy changes, and
+/// `style-src` gets no `'self'` it did not have.
+/// - On a site whose own CSS is a file ([`site_css_is_file`]), the folder's CSS is a file too: a `<link>` with its
+///   integrity, allowed by the `'self'` that is there. The second value says so, with the URL to write the file at.
+/// - On every other site it is a `<style>`, and its hash is added to `style-src`.
+pub fn add_folder_css(head: &str, csp: &str, css: &str) -> Result<(String, String, Option<String>), String> {
+    if css.to_ascii_lowercase().contains("</style") {
+        return Err("the CSS holds the text </style, which cannot be written inside <style>".to_string());
+    }
+    let at = folder_css_position(head);
+    let style_src = csp.split(';').map(|d| d.split_ascii_whitespace().collect::<Vec<&str>>()).find(|words| words.first() == Some(&"style-src"));
+    if site_css_is_file(head) && style_src.as_ref().is_some_and(|words| words.contains(&"'self'")) {
+        let (path, integrity) = folder_css_asset(css);
+        let head = format!("{}<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\">{}", &head[..at], &head[at..]);
+        return Ok((head, csp.to_string(), Some(path)));
+    }
+    let head = format!("{}<style>{css}</style>{}", &head[..at], &head[at..]);
+    let token = format!("'sha256-{}'", base64(&sha256(css.as_bytes())));
+    let mut found = false;
+    let directives: Vec<String> = csp
+        .split(';')
+        .map(|d| {
+            let mut words: Vec<&str> = d.split_ascii_whitespace().collect();
+            if words.first() != Some(&"style-src") {
+                return d.trim().to_string();
+            }
+            found = true;
+            words.retain(|w| *w != "'none'");
+            if !words.contains(&token.as_str()) {
+                words.push(&token);
+            }
+            words.join(" ")
+        })
+        .collect();
+    if !found {
+        return Err("the Content-Security-Policy has no style-src to allow the CSS in".to_string());
+    }
+    Ok((head, directives.join("; "), None))
+}
+
 #[cfg(test)]
 mod tests {
+    /// The CSS of one folder of pages joins the head before the site's own CSS, and the policy allows it without
+    /// gaining 'self' (Issue #347)
+    #[test]
+    fn the_css_of_a_folder_joins_the_head_and_the_policy() {
+        use super::{add_folder_css, base64, folder_css_asset, sha256};
+        let css = "@layer markdown {\nh1{color:green}\n}\n";
+        let hash = format!("'sha256-{}'", base64(&sha256(css.as_bytes())));
+        let rest = "default-src 'none'; script-src 'sha256-P='";
+        // A site with CSS in its pages: before the site's <style>, after the script that comes first
+        let head = "<script>patch('<style>')</script><style>@layer global, layout, components, pages;</style><script type=\"module\" src=\"/assets/a.1.js\" integrity=\"sha256-A=\"></script>";
+        let (new, csp, file) = add_folder_css(head, &format!("{rest}; style-src 'sha256-S='; base-uri 'none'"), css).unwrap();
+        assert_eq!(new, head.replacen("</script><style>", &format!("</script><style>{css}</style><style>"), 1));
+        assert_eq!(csp, format!("{rest}; style-src 'sha256-S=' {hash}; base-uri 'none'"));
+        assert_eq!(file, None);
+        // A site without CSS: at the start, and 'none' goes
+        let (new, csp, _) = add_folder_css("<script>patch()</script>", &format!("{rest}; style-src 'none'"), css).unwrap();
+        assert_eq!(new, format!("<style>{css}</style><script>patch()</script>"));
+        assert_eq!(csp, format!("{rest}; style-src {hash}"));
+        let (new, csp, _) = add_folder_css("", "default-src 'none'; style-src 'none'", css).unwrap();
+        assert_eq!((new, csp), (format!("<style>{css}</style>"), format!("default-src 'none'; style-src {hash}")));
+        // The font CSS in a file of its own (style-src has 'self') with the site's CSS in the pages: a <style> still,
+        // before the font's <link>
+        let fonts = "<link rel=\"stylesheet\" href=\"/assets/fonts.1.css\"><style>a{}</style>";
+        let (new, csp, file) = add_folder_css(fonts, "style-src 'self' 'sha256-S='", css).unwrap();
+        assert_eq!((new, csp, file), (format!("<style>{css}</style>{fonts}"), format!("style-src 'self' 'sha256-S=' {hash}"), None));
+        // The site's CSS in a file (css = "external"): the folder's CSS is a file too, and the policy stays as it is
+        let external = "<script>patch()</script><link rel=\"stylesheet\" href=\"/assets/site.0123456789abcdef.css\" integrity=\"sha256-S=\">";
+        let (path, integrity) = folder_css_asset(css);
+        assert!(path.starts_with("/assets/markdown.") && path.ends_with(".css") && path.len() == "/assets/markdown..css".len() + 16, "{path}");
+        let (new, csp, file) = add_folder_css(external, "style-src 'self'", css).unwrap();
+        assert_eq!(new, external.replacen("<link", &format!("<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\"><link"), 1));
+        assert_eq!((csp.as_str(), file), ("style-src 'self'", Some(path)));
+        // Without 'self' in the policy, never a file
+        assert_eq!(add_folder_css(external, "style-src 'sha256-S='", css).unwrap().2, None);
+        // What cannot be written, and a policy with nowhere to allow it
+        assert!(add_folder_css("", "style-src 'none'", "a{} </STYLE>").unwrap_err().contains("</style"));
+        assert!(add_folder_css("", "default-src 'none'", css).unwrap_err().contains("no style-src"));
+    }
+
     /// Modules made at build time join the import map and the policy the build wrote (Issue #125)
     /// Every placeholder comes with the position of its `{` in the source, in the order of the parts: text, an
     /// attribute value, a URL attribute, the content of `<title>`, and `{hermet:head}`. The same text in a comment or in

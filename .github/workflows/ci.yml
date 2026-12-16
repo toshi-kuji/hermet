@@ -4,8 +4,9 @@
 # - Build of the shop sample: do the templates pass the macro and build checks (with Client Island JS bundled into one file, as in production)
 # - Static generation sample with the render program in the site's own package (examples/prerender-worker): generates one page
 #   natively with hermet build, serves it with hermet dev, and checks it (plan 5.8, 6.1)
-# - Pages from a folder of Markdown (examples/markdown, App::markdown; Issue #301): hermet build generates them, and
-#   tests/markdown.cjs checks the pages, their links, the sitemap, the Worker's Wasm, and the files that stop the build
+# - Pages from folders of Markdown (examples/markdown, App::markdown; Issues #301 and #347): hermet build generates them, and
+#   tests/markdown.cjs checks the pages, their links, the sitemap, the Worker's Wasm, and the files that stop the build;
+#   tests/browser.cjs opens them in Chromium (the CSS of a layout.html, and the Client Island in it)
 # - Static generation sample (examples/guide): render unit tests, hermet build (static generation; body converted with fhl),
 #   through hermet-check-public (plan 5.8, 6.1), then served by hermet dev and asked for (tests/dev.cjs; Node.js runs that
 #   script only). Deploys are in deploy-guide.yml (manual runs)
@@ -24,8 +25,8 @@
 name: CI
 
 # When it runs (2026-11-23, to cut usage time): not on pushes or PRs that change only files unrelated to these checks.
-# Unrelated: docs (README.md and so on; but the body text in examples/guide/content and examples/markdown/content is input
-# to the generation of those samples, so it counts),
+# Unrelated: docs (README.md and so on; but the body text in examples/guide/content, examples/markdown/content and
+# examples/offline/content is input to the generation of those samples, so it counts),
 # and other workflows. Two things under .github do count: ci.yml itself and .github/actions. release.yml is read by
 # publish-crates.test.sh and release-checks.test.sh, and a change to it alone is checked by release-steps.yml, which runs those two tests (from
 # 2026-12-02 to 2026-12-05 release.yml was in the lists below, and a change to it ran all three jobs here).
@@ -43,6 +44,7 @@ on:
       - "!**/*.md"
       - "examples/guide/content/**"
       - "examples/markdown/content/**"
+      - "examples/offline/content/**"
       - "!.github/workflows/**"
       - ".github/workflows/ci.yml"
       - "!website/**"
@@ -53,6 +55,7 @@ on:
       - "!**/*.md"
       - "examples/guide/content/**"
       - "examples/markdown/content/**"
+      - "examples/offline/content/**"
       - "!.github/workflows/**"
       - ".github/workflows/ci.yml"
       - "!website/**"
@@ -433,6 +436,16 @@ jobs:
         run: |
           hermet build
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8799 / default node tests/footnotes.cjs http://127.0.0.1:8799
+      # The pages of folders of Markdown (examples/markdown; Issue #347), in Chromium against hermet dev, under the
+      # policy each page is served with: on the pages of the folder with a layout.html, the <style> of the layout and
+      # the folder's style.css apply, and the Client Island whose element the layout holds (src/components/menu.html)
+      # runs (its button hides and shows the navigation). The pages of the other folders and the page that is not from
+      # Markdown load no script. No page raises an error
+      - name: Markdown - the CSS of a layout.html and a Client Island in it, in Chromium (tests/browser.cjs)
+        working-directory: examples/markdown
+        run: |
+          hermet build
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8809 / default node tests/browser.cjs http://127.0.0.1:8809
       # Structured data (Markup::json_ld; Issue #145) in three pages of examples/prerender-worker, in Chromium against
       # hermet dev: a block in the <head> of a generated page, one in a page whose load exists only at build time, and
       # two in a page the Worker renders. JSON.parse of each gives the value the page wrote (one has "</script>" in a
@@ -443,10 +456,10 @@ jobs:
           hermet build
           NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../../scripts/with-hermet-dev.sh 8798 /on-request default node tests/json-ld.cjs http://127.0.0.1:8798
       # The site's Service Worker (examples/offline, Issue #39), in Chromium against hermet dev, which the test starts
-      # itself: it makes eight deploys by editing the site's files and puts them back. Generated pages open offline with
+      # itself: it makes ten deploys by editing the site's files and puts them back. Generated pages open offline with
       # their font, images and a Client Island loaded later; a version whose files are not all of it is not installed;
       # a new version waits for the open pages; another scope and ServiceWorker::removed() remove the earlier registration
-      - name: Offline - the site's Service Worker in Chromium, across eight deploys (tests/offline.cjs)
+      - name: Offline - the site's Service Worker in Chromium, across ten deploys (tests/offline.cjs)
         working-directory: examples/offline
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node tests/offline.cjs
       # A render package of its own with JavaScript (examples/search, Issue #125), in Chromium against hermet dev, which
@@ -522,12 +535,20 @@ jobs:
       - name: Static generation sample (examples/prerender-worker) - generate one page natively, serve it, and check it
         working-directory: examples/prerender-worker
         run: node tests/prerender.cjs
-      # Pages from a folder of Markdown (App::markdown; Issue #301): hermet build generates a page for each file of
-      # content/ in the site's template. The script checks the pages and their links, sitemap.xml, that nothing of the
-      # folder or the template is in the Worker's Wasm (the same markers are found there when App::markdown keeps the
-      # function on wasm32, and the folder's path when hermet::markdown! passes it there: checked 2026-12-14), and that a
-      # link to a heading no page has, HTML in a file, and a key the block at the top does not have stop the build, each
-      # with its file and line
+      # Pages from folders of Markdown (App::markdown; Issues #301 and #347): hermet build generates a page for each
+      # file of the three folders of content/: Markdown alone with the standard page (hermet::markdown::page), the
+      # standard page with a layout.html and a style.css, and a page function of the site's own. The script checks the
+      # pages and their links, {nav} and {pagination}, sitemap.xml, the CSS and the policy of each page (the pages of a
+      # folder have its CSS and its hash, the other pages have neither), that nothing of the folders, the standard page
+      # or the templates is in the Worker's Wasm (the same markers are found there when App::markdown keeps the
+      # function on wasm32, and the folder's path when hermet::markdown! passes it there: checked 2026-12-14), and what
+      # stops the build, each with its file and line: a link to a heading no page has, HTML in a file, a key the block
+      # at the top does not have, <script>, an unknown value and a value after </body> in layout.html, a rule in its
+      # <style> for a class the file does not have or with the name of a class of global.css, url(…) and @import in
+      # style.css. The <style> of a layout.html is
+      # its own CSS (classes renamed in the CSS and in the page), and the Client Island whose element it holds is loaded
+      # on that folder's pages alone. Then a folder of more than 100 pages (the limit of _headers rules), and
+      # css = "external" (the CSS of a folder is a file)
       - name: Pages from a folder of Markdown (examples/markdown/tests/markdown.cjs)
         working-directory: examples/markdown
         run: node tests/markdown.cjs

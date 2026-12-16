@@ -1,10 +1,18 @@
-//! Sample of pages from a folder of Markdown (`App::markdown`; Issue #301). Each file in `content/` becomes a page at
-//! build time, in the site's own template (`src/pages/doc.html`), and is served from Static Assets. Used locally and in
-//! CI (not deployed).
+//! Sample of pages from folders of Markdown (`App::markdown`; Issues #301 and #347). Each file in a folder of
+//! `content/` becomes a page at build time, served from Static Assets. Used locally and in CI (not deployed).
 //!
-//! The site writes no code that reads the files, converts them or checks their links: the manifest names the folder
+//! Three folders, one for each form:
+//! - `content/notes/`: Markdown alone, with the standard page (`hermet::markdown::page`): the standard layout and CSS.
+//! - `content/blog/`: the standard page with a `layout.html` and a `style.css` of the folder. The layout has a
+//!   `<style>` of its own, and holds the element of a Client Island (`src/components/menu.html`): JavaScript without
+//!   a page function.
+//! - `content/docs/`: a page function of the site's own (`src/pages/doc.rs`), in the site's template, with a `style.css`.
+//!
+//! `/` is a page that is not from Markdown: it has the CSS and the policy of the site, and none of a folder.
+//!
+//! The site writes no code that reads the files, converts them or checks their links: the manifest names each folder
 //! and the function that puts a page in its template, and the render program (`src/bin/render.rs`, one line) does the
-//! rest. Nothing of the folder or of the conversion is in the Worker.
+//! rest. Nothing of the folders, of the standard page or of the conversion is in the Worker.
 
 pub mod manifest;
 pub mod pages;

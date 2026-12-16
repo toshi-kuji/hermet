@@ -7,7 +7,7 @@
 <meta name="description" content="{description}">
 {hermet:head}
 </head>
-<body>
+<body class="page">
 <nav class="pages" aria-label="Pages">
 <ul>{nav}</ul>
 </nav>
@@ -19,6 +19,7 @@
 </body>
 </html>
 <style>
+  .page { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; font: 16px/1.8 system-ui, sans-serif; }
   .pages ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 1rem; }
   .pages a[aria-current="page"] { font-weight: bold; }
   .doc h2 { border-bottom: 1px solid #ddd; }

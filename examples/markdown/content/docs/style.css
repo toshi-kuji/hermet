@@ -1,0 +1,4 @@
+/* The CSS of the pages of this folder (/docs/), and of no other page of the site. The pages are made by a page
+   function of the site's own (src/pages/doc.rs), and this file applies to them all the same: it is in the layer
+   markdown, the last one, so its rules win over src/global.css and over the <style> of the template */
+.footnotes { font-style: italic; }

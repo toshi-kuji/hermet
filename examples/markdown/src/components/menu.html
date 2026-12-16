@@ -1,0 +1,17 @@
+<!-- A Client Island for the layout of content/blog (content/blog/layout.html holds its element, x-menu): the button
+     shows and hides the navigation. A layout.html has no JavaScript of its own: the JS is a file here, as for every
+     template of a site. for="x-menu" loads it on the pages that have the element, so the pages of the other folders do
+     not get it. HERMET_MARKDOWN_MENU_JS -->
+<script type="module" for="x-menu">
+customElements.define("x-menu", class extends HTMLElement {
+  connectedCallback() {
+    const button = this.querySelector("button");
+    const nav = this.querySelector("nav");
+    button.addEventListener("click", () => {
+      nav.hidden = !nav.hidden;
+      button.setAttribute("aria-expanded", String(!nav.hidden));
+    });
+    this.dataset.ready = "";
+  }
+});
+</script>
