@@ -36,7 +36,12 @@ pub trait Template: Islands {
     note = "a page passed to `Page::at` as it is (a `PageBody`, or a `load`) needs a view that `hermet::template!` made from a whole document; a `load` cannot return `Markup`",
     note = "`PageBody::map(f)` closes the page, so `f` returns a whole document: the site's layout"
 )]
-pub trait DocumentTemplate {}
+pub trait DocumentTemplate {
+    /// Whether this is the standard page of a folder of Markdown (`hermet::markdown::page`): its pages get Hermet's
+    /// standard CSS. `false` for every template of a site
+    #[doc(hidden)]
+    const __MARKDOWN_STANDARD: bool = false;
+}
 
 /// The Server Islands a template wires to its own placeholders (`data-island`), from `hermet::template!(View, "…", islands {
 /// "cart": cart::render, … })` (2026-11-26).

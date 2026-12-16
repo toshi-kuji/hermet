@@ -329,6 +329,74 @@ pub fn check_global(css: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The checks on the `style.css` of a folder of Markdown (Issue #347), which is wrapped in `@layer markdown { … }` as
+/// `global.css` is in its layer, without parsing its content. The error is the line and the reason.
+/// - Strings and comments are closed, and `{}`, `()` and `[]` are balanced ([`check_brackets`])
+/// - No `@import`, `@charset`, or `@namespace` (they are invalid inside `@layer` and silently ignored)
+/// - No `url(…)`: the build does not read the files of `static/` for this file. A font or an image is named in
+///   `src/global.css`
+/// - Not the text `</style`, which would end the `<style>` the CSS is written in
+///
+/// As in [`check_global`], what a string or a comment holds is not read.
+pub fn check_folder(css: &str) -> Result<(), String> {
+    check_brackets(css)?;
+    let line = |at: usize| css[..at].matches('\n').count() + 1;
+    if let Some(at) = css.to_ascii_lowercase().find("</style") {
+        return Err(format!("line {}: the text </style cannot be written here (the CSS goes inside a <style>)", line(at)));
+    }
+    let plain = blank_strings_and_comments(css).to_ascii_lowercase();
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for at in ["@import", "@charset", "@namespace"] {
+        if let Some(i) = plain.find(at) {
+            found.push((i, format!("{at} is not allowed (it is invalid inside @layer and would be silently ignored)")));
+        }
+    }
+    if let Some(i) = plain.find("url(") {
+        found.push((i, "url(…) is not allowed in style.css. Name a font or an image in src/global.css, which reads it from static/".to_string()));
+    }
+    found.sort();
+    match found.first() {
+        Some((at, why)) => Err(format!("line {}: {why}", line(*at))),
+        None => Ok(()),
+    }
+}
+
+/// `css` with what its strings and comments hold blanked, byte for byte: a position in it is the same position in `css`.
+fn blank_strings_and_comments(css: &str) -> String {
+    let mut out = css.as_bytes().to_vec();
+    let b = css.as_bytes();
+    let mut blank = |from: usize, to: usize| {
+        for byte in &mut out[from..to.min(b.len())] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+    };
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            q @ (b'"' | b'\'') => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i = (i + 1).min(b.len());
+                blank(start, i);
+            }
+            b'/' if b[i..].starts_with(b"/*") => {
+                let end = css[i + 2..].find("*/").map_or(b.len(), |e| i + 2 + e + 2);
+                blank(i, end);
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    // Only ASCII bytes were kept or written over whole runs of a string or a comment
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// One `url(…)` in the CSS. The range is from the start of `url(` to just after `)`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlRef {
@@ -1535,6 +1603,20 @@ fn lenient_names(css: &str) -> (BTreeSet<String>, BTreeSet<String>) {
 
 #[cfg(test)]
 mod tests {
+    /// The style.css of a folder of Markdown: what is refused comes with its line, and strings and comments are not read
+    #[test]
+    fn the_css_of_a_folder_of_markdown_is_checked() {
+        assert_eq!(check_folder("h1 { color: green }\n/* url(a.png) @import */\n.a::before { content: \"@import url(x)\" }\n"), Ok(()));
+        assert_eq!(check_folder("h1 { color: green }\n@IMPORT \"a.css\";\n").unwrap_err(), "line 2: @import is not allowed (it is invalid inside @layer and would be silently ignored)");
+        assert_eq!(check_folder("@charset \"utf-8\";").unwrap_err(), "line 1: @charset is not allowed (it is invalid inside @layer and would be silently ignored)");
+        for css in ["\n\nbody { background: url(\"bg.png\") }", "\n\nbody { background: URL(bg.png) }", "/* é */\n\n@font-face { font-family: A; src: url('a.woff2') }"] {
+            assert_eq!(check_folder(css).unwrap_err(), "line 3: url(…) is not allowed in style.css. Name a font or an image in src/global.css, which reads it from static/", "{css}");
+        }
+        assert!(check_folder("h1 { color: green }\n}\n").unwrap_err().starts_with("line 2: unmatched }"));
+        assert!(check_folder("h1 { color: green\n").unwrap_err().starts_with("line 1: this { is not closed"));
+        assert_eq!(check_folder(".a { }\n/* </STYLE> */").unwrap_err(), "line 2: the text </style cannot be written here (the CSS goes inside a <style>)");
+    }
+
     use super::*;
 
     fn scope(src: &str) -> Result<Scoped, SyntaxError> {

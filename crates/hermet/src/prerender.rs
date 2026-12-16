@@ -136,7 +136,38 @@ pub fn built_modules(generated: &crate::Generated, modules: &[(&str, &str)]) -> 
     })))
 }
 
-/// Writes the JS files of `generated` ([`crate::Generated::files`]) to `out`, each once: a file that is there with the same body is left.
+/// `generated` for the pages of one folder that has CSS of its own (a folder of Markdown with the standard page or a
+/// `style.css`): the CSS is in their `<head>`, and their policy allows it. The pages of the folder are rendered and
+/// written with it, under [`crate::with_head`]; every other page keeps the site's head and policy.
+///
+/// The CSS reaches the pages as the site's own CSS does (`hermet_syntax::add_folder_css`): a `<style>` allowed by its
+/// hash, or, on a site whose CSS is a file (`css = "external"`), a file of its own written with the pages.
+#[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
+pub(crate) fn with_folder_css(generated: &'static crate::Generated, css: &str) -> Result<&'static crate::Generated, String> {
+    // The site's head as the templates write it (crate::head), not generated.head: the two are one in a render program
+    let (head, csp, file) = hermet_syntax::add_folder_css(crate::head(), generated.csp, css)?;
+    if csp.len() > hermet_syntax::CSP_LIMIT {
+        return Err(format!("the CSP header is {} bytes with it, over the limit of {} bytes", csp.len(), hermet_syntax::CSP_LIMIT));
+    }
+    let mut files = generated.files.to_vec();
+    if let Some(path) = file {
+        files.push((path.leak(), css.to_string().leak()));
+    }
+    // A render program runs once and ends: the values live as long as it does
+    Ok(Box::leak(Box::new(crate::Generated {
+        head: head.leak(),
+        csp: csp.leak(),
+        form_redirects: generated.form_redirects,
+        fixed_files: generated.fixed_files,
+        public_origin: generated.public_origin,
+        page_scripts: generated.page_scripts,
+        files: files.leak(),
+        html_key: generated.html_key,
+        websocket_classes: generated.websocket_classes,
+    })))
+}
+
+/// Writes the files of `generated` ([`crate::Generated::files`]) to `out`, each once: a file that is there with the same body is left.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_files(out: &std::path::Path, generated: &crate::Generated) -> Result<(), String> {
     for (path, body) in generated.files {

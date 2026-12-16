@@ -4204,7 +4204,7 @@ impl App {
         F: Fn(&crate::MarkdownPage) -> V + 'static,
         V: Template + DocumentTemplate,
     {
-        self.markdown.push(crate::markdown::MarkdownFolder { folder, render: Box::new(move |p| page(p).to_html()) });
+        self.markdown.push(crate::markdown::MarkdownFolder { folder, standard: V::__MARKDOWN_STANDARD, render: Box::new(move |p| page(p).to_html()) });
         self
     }
 
@@ -4329,17 +4329,27 @@ impl App {
         // The pages of the folders of Markdown, in each folder's order
         #[cfg(feature = "markdown")]
         for folder in &self.markdown {
-            let pages = crate::markdown::read(&folder.folder)?;
-            for page in &pages {
+            let read = crate::markdown::read(&folder.folder, folder.standard)?;
+            for warning in &read.warnings {
+                eprintln!("{warning}");
+            }
+            // A folder with CSS of its own: its pages get another <head> and another policy than the rest of the site
+            let generated = match &read.css {
+                Some(css) => crate::prerender::with_folder_css(self.generated, css).map_err(|why| format!("the CSS of the pages of {}: {why}", folder.folder.shown()))?,
+                None => self.generated,
+            };
+            let head = read.css.is_some().then_some(generated.head);
+            for page in &read.pages {
                 let path = page.url();
                 let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(path) } else { path };
                 if let Some((kind, pattern)) = self.get_owner(route, None) {
                     return Err(format!("{path}: a page of the Markdown of {} ({}), and {kind} at {pattern} answers it. The generated file would be served in its place (Static Assets answers before the Gate). Rename the file, or change one of the paths", folder.folder.shown(), page.entry().source()));
                 }
                 let canonical = origin.as_deref().map(|origin| format!("{origin}{path}"));
-                let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page)))
+                // The template writes {hermet:head} as it renders, and the written page is checked against the same head
+                let html = crate::with_head(head, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page))))
                     .map_err(|panic| format!("{path}: the function given to App::markdown for {} panicked: {}", folder.folder.shown(), crate::prerender::panic_text(&panic)))?;
-                crate::prerender::write_html(out, self.generated, path, &html, canonical.as_deref())
+                crate::with_head(head, || crate::prerender::write_html(out, generated, path, &html, canonical.as_deref()))
                     .map_err(|why| format!("{why} (the page of {}/{})", folder.folder.shown(), page.entry().source()))?;
                 if let Some(canonical) = canonical {
                     listed.push((canonical, None));

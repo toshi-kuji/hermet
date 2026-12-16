@@ -13,7 +13,7 @@ mod flow;
 mod form;
 mod http;
 #[cfg(feature = "markdown")]
-mod markdown;
+pub mod markdown;
 /// Without the `markdown` feature, `hermet::markdown!` says what to turn on, instead of "cannot find macro"
 #[cfg(not(feature = "markdown"))]
 #[macro_export]
@@ -119,9 +119,36 @@ pub use hermet_syntax::{collect_content_ids, rewrite_content_anchors};
 
 static HEAD: OnceLock<&'static str> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// The `<head>` of the pages being written, when it is not the site's (`with_head`). Only static generation sets it
+    static HEAD_OF_PAGES: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// The contents of `{hermet:head}`. Called by templates.
 pub fn head() -> &'static str {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(head) = HEAD_OF_PAGES.get() {
+        return head;
+    }
     HEAD.get().copied().unwrap_or("")
+}
+
+/// Runs `f` with `head` as the contents of `{hermet:head}`, and puts back what it was: static generation renders and
+/// writes the pages of a folder that has CSS of its own with it. A template writes [`head`] into the page as it is
+/// rendered, so the head has to be the folder's then, and again when the rendered page is checked against it.
+/// `None` is the site's head. The Worker has no such thing: its pages have one head.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(feature = "markdown"), allow(dead_code))]
+pub(crate) fn with_head<T>(head: Option<&'static str>, f: impl FnOnce() -> T) -> T {
+    struct PutBack(Option<&'static str>);
+    impl Drop for PutBack {
+        fn drop(&mut self) {
+            HEAD_OF_PAGES.set(self.0);
+        }
+    }
+    let _put_back = PutBack(HEAD_OF_PAGES.replace(head));
+    f()
 }
 
 #[doc(hidden)]

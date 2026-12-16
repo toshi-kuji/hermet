@@ -1,11 +1,17 @@
-//! Pages from a folder of Markdown, generated at build time (`App::markdown`; Issue #301).
+//! Pages from a folder of Markdown, generated at build time (`App::markdown`; Issues #301 and #347).
 //!
-//! The site declares a folder in its manifest, with the function that puts a page in its template:
+//! The site declares a folder in its manifest, with the function that puts a page in its template: Hermet's standard
+//! page ([`page`]), or a function of the site's own.
 //!
 //! ```ignore
 //! App::new(hermet::generated!())
-//!     .markdown(hermet::markdown!("content/docs").at("/docs/"), pages::doc::page)
+//!     .markdown(hermet::markdown!("content/docs").at("/docs/"), hermet::markdown::page)
+//!     .markdown(hermet::markdown!("content/blog").at("/blog/"), pages::post::page)
 //! ```
+//!
+//! A site starts from Markdown alone, and adds one thing at each step: a `style.css` at the folder's root changes how
+//! the pages look, a `layout.html` there changes the HTML around the content, and a page function of its own changes
+//! what a page is made of.
 //!
 //! The render program of static generation (`hermet::render_main!`) reads the folder, converts each file and writes
 //! the page, with the same checks as every generated page. Nothing of this is in the Worker: on wasm32,
@@ -129,6 +135,9 @@ pub struct MarkdownPage {
     pages: std::rc::Rc<[MarkdownEntry]>,
     index: usize,
     body: crate::TrustedHtml,
+    /// What the standard page is made with, for a folder given to `App::markdown` with [`page`]
+    #[cfg(not(target_arch = "wasm32"))]
+    standard: Option<std::rc::Rc<read::Standard>>,
 }
 
 impl MarkdownPage {
@@ -179,7 +188,85 @@ impl MarkdownPage {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct MarkdownFolder {
     pub(crate) folder: Markdown,
+    /// The function is Hermet's standard page ([`page`]): the pages get the standard CSS
+    pub(crate) standard: bool,
     pub(crate) render: Box<dyn Fn(&MarkdownPage) -> String>,
+}
+
+/// The standard page of a folder of Markdown, to give to `App::markdown`: the site writes no Rust for its pages.
+///
+/// ```ignore
+/// .markdown(hermet::markdown!("content").at("/docs/"), hermet::markdown::page)
+/// ```
+///
+/// Each page is put in the standard layout: the title and the description in `<head>`, a navigation from the folder's
+/// pages that follows its subfolders, the content, and links to the pages before and after. Two files at the folder's
+/// root change it, and both are optional:
+///
+/// - `style.css`: the CSS of the folder's pages. It applies to those pages alone, and its rules win over the standard
+///   CSS and over the site's own CSS (the layers are ordered
+///   `markdown-default, global, layout, components, pages, markdown`).
+/// - `layout.html`: the HTML around the content, in place of the standard layout (and of the standard CSS). A whole
+///   document with the values `{title}`, `{description}`, `{body}`, `{nav}`, `{pagination}` and `{hermet:head}`.
+///
+/// The order of the navigation is the order of the links to the pages before and after: at each level by `order`, then
+/// the pages without one by URL, with a subfolder's pages under its own page.
+pub fn page(page: &MarkdownPage) -> StandardPage {
+    #[cfg(not(target_arch = "wasm32"))]
+    return StandardPage { page: page.clone() };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = page;
+        StandardPage {}
+    }
+}
+
+/// What [`page`] returns: a page of a folder of Markdown in the standard layout, or in the folder's `layout.html`.
+pub struct StandardPage {
+    #[cfg(not(target_arch = "wasm32"))]
+    page: MarkdownPage,
+}
+
+impl crate::Islands for StandardPage {}
+impl crate::DocumentTemplate for StandardPage {
+    const __MARKDOWN_STANDARD: bool = true;
+}
+impl crate::Template for StandardPage {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn __hermet_render(&self, out: &mut String) {
+        use hermet_syntax::markdown_layout::{Piece, Value};
+        let page = &self.page;
+        // A MarkdownPage has it when its folder was given to App::markdown with this function
+        let standard = page.standard.as_ref().expect("hermet::markdown::page is given to App::markdown as it is: .markdown(folder, hermet::markdown::page). A page function of the site's own puts the page in a template of the site");
+        let value = |value: &Value| match value {
+            Value::Title => page.title(),
+            Value::Description => page.description().unwrap_or(""),
+        };
+        for piece in &standard.layout {
+            match piece {
+                Piece::Lit(text) => out.push_str(text),
+                Piece::Text(v) => crate::TextValue::write_text(value(v), out),
+                Piece::Attr(v) => crate::AttrValue::write_attr(value(v), out),
+                Piece::Body => out.push_str(page.body.as_str()),
+                Piece::Nav => standard.write_nav(&page.pages, page.index, out),
+                Piece::Pagination => standard.write_pagination(&page.pages, page.index, out),
+                Piece::Head => out.push_str(crate::head()),
+            }
+        }
+    }
+
+    /// The Worker's build renders no page of a folder of Markdown
+    #[cfg(target_arch = "wasm32")]
+    fn __hermet_render(&self, _out: &mut String) {}
+}
+
+/// A folder, read: its pages, the CSS of its own as it goes in their `<head>` (the standard CSS and the folder's
+/// `style.css`), and what the site should know without the build stopping.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct FolderRead {
+    pub(crate) pages: Vec<MarkdownPage>,
+    pub(crate) css: Option<String>,
+    pub(crate) warnings: Vec<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -195,6 +282,8 @@ mod read {
 
     use unicase::UniCase;
 
+    use hermet_syntax::markdown_layout::Piece;
+
     use super::{Markdown, MarkdownEntry, MarkdownPage};
 
     /// What is read: CommonMark, tables and footnotes. Nothing else is turned on, so `~~a~~`, `- [ ]`, `$x$` and
@@ -208,7 +297,7 @@ mod read {
 
     /// The generated pages of a folder, in the folder's order. The error lists every problem of every file, each with
     /// the file (and the line, where there is one).
-    pub(crate) fn read(folder: &Markdown) -> Result<Vec<MarkdownPage>, String> {
+    pub(crate) fn read(folder: &Markdown, standard: bool) -> Result<super::FolderRead, String> {
         let mut problems = Vec::new();
         if let Err(why) = check_at(folder.at) {
             return Err(format!("{}: .at({:?}): {why}", folder.written, folder.at));
@@ -220,6 +309,31 @@ mod read {
         let mut files = Vec::new();
         list(dir, dir, folder.written, &mut files, &mut problems);
         files.sort();
+        // The two files at the folder's root that are not Markdown
+        let mut warnings = Vec::new();
+        let own_layout = match fs::read_to_string(dir.join("layout.html")) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                problems.push(format!("{}/layout.html: cannot read: {e}", folder.written));
+                None
+            }
+        };
+        let layout = match (&own_layout, standard) {
+            (Some(text), true) => match hermet_syntax::markdown_layout::parse(text) {
+                Ok(layout) => layout,
+                Err(found) => {
+                    problems.extend(found.into_iter().map(|e| at_line(&format!("{}/layout.html", folder.written), e.line, &e.msg)));
+                    Vec::new()
+                }
+            },
+            (Some(_), false) => {
+                warnings.push(format!("warning: {0}/layout.html is not used: the pages of {0} are made by a page function of the site's own, which puts them in a template of the site. The file is read with hermet::markdown::page. Take the file out, or give hermet::markdown::page to App::markdown", folder.written));
+                Vec::new()
+            }
+            (None, _) => standard_layout(),
+        };
+        let css = folder_css(dir, folder.written, standard && own_layout.is_none(), &mut problems);
 
         let mut sources = Vec::new();
         for rel in files {
@@ -267,7 +381,198 @@ mod read {
             .iter()
             .map(|(s, _)| MarkdownEntry { url: s.url.clone(), title: s.title.clone(), description: s.description.clone(), order: s.order, source: s.rel.clone(), source_hash: s.hash.clone() })
             .collect();
-        Ok(converted.into_iter().enumerate().map(|(index, (_, body))| MarkdownPage { pages: entries.clone(), index, body }).collect())
+        let standard = standard.then(|| std::rc::Rc::new(Standard::new(layout, &entries, folder.at)));
+        let pages = converted.into_iter().enumerate().map(|(index, (_, body))| MarkdownPage { pages: entries.clone(), index, body, standard: standard.clone() }).collect();
+        Ok(super::FolderRead { pages, css, warnings })
+    }
+
+    /// The standard layout: what a page of the standard page is put in when the folder has no `layout.html`.
+    pub(super) const STANDARD_LAYOUT: &str = include_str!("markdown/layout.html");
+
+    /// The standard CSS, for the pages in the standard layout.
+    pub(super) const STANDARD_CSS: &str = include_str!("markdown/style.css");
+
+    fn standard_layout() -> Vec<Piece> {
+        hermet_syntax::markdown_layout::parse(STANDARD_LAYOUT).expect("Hermet's standard layout is a layout")
+    }
+
+    /// What the standard page of a folder is made with: the layout, and the folder's pages as `{nav}` shows them.
+    #[derive(Debug)]
+    pub(crate) struct Standard {
+        pub(super) layout: Vec<Piece>,
+        /// The entries at the top of `{nav}`
+        nav: Vec<Node>,
+        /// The pages in the order of `{nav}`, top to bottom: indexes into the folder's list
+        order: Vec<usize>,
+    }
+
+    /// An entry of `{nav}`: a page, or a subfolder with the pages in it.
+    #[derive(Debug, Default)]
+    struct Node {
+        /// Its URL: the page's, or the one a subfolder's own page would have
+        url: String,
+        /// The subfolder's name as it is on disk, for a subfolder without a page of its own
+        name: String,
+        /// The page, as an index into the folder's list. `None` for a subfolder without an `index.md`
+        page: Option<usize>,
+        children: Vec<Node>,
+    }
+
+    impl Standard {
+        fn new(layout: Vec<Piece>, entries: &[MarkdownEntry], at: &str) -> Standard {
+            let mut root = Node { url: at.to_string(), ..Node::default() };
+            for (index, entry) in entries.iter().enumerate() {
+                // content/guide/setup.md is the page /docs/guide/setup/: one name on disk for each part of the URL
+                let stem = entry.source.strip_suffix(".md").unwrap_or(&entry.source);
+                let names: Vec<&str> = stem.split('/').collect();
+                let names = if names.last() == Some(&"index") { &names[..names.len() - 1] } else { &names[..] };
+                let mut node = &mut root;
+                for (name, part) in names.iter().zip(entry.url[at.len()..].split('/')) {
+                    let url = format!("{}{part}/", node.url);
+                    let found = match node.children.iter().position(|child| child.url == url) {
+                        Some(found) => found,
+                        None => {
+                            node.children.push(Node { url, name: name.to_string(), ..Node::default() });
+                            node.children.len() - 1
+                        }
+                    };
+                    node = &mut node.children[found];
+                }
+                node.page = Some(index);
+            }
+            // At each level as the folder's list is ordered: by order, then the entries without one, each by URL. A
+            // subfolder stands where its own page does; one without a page has no order
+            fn sort(nodes: &mut [Node], entries: &[MarkdownEntry]) {
+                nodes.sort_by(|a, b| {
+                    let order = |node: &Node| node.page.and_then(|page| entries[page].order);
+                    (order(a).is_none(), order(a), &a.url).cmp(&(order(b).is_none(), order(b), &b.url))
+                });
+                for node in nodes {
+                    sort(&mut node.children, entries);
+                }
+            }
+            sort(&mut root.children, entries);
+            // The folder's own page (index.md at its root) is the first entry, beside the others
+            let mut nav = Vec::new();
+            if let Some(page) = root.page {
+                nav.push(Node { url: root.url.clone(), page: Some(page), ..Node::default() });
+            }
+            nav.append(&mut root.children);
+            fn walk(nodes: &[Node], order: &mut Vec<usize>) {
+                for node in nodes {
+                    order.extend(node.page);
+                    walk(&node.children, order);
+                }
+            }
+            let mut order = Vec::new();
+            walk(&nav, &mut order);
+            Standard { layout, nav, order }
+        }
+
+        /// `{nav}`: the folder's pages as nested lists that follow its subfolders, with the page being read marked.
+        /// The elements and the class name are fixed: a site's CSS relies on them.
+        pub(super) fn write_nav(&self, entries: &[MarkdownEntry], current: usize, out: &mut String) {
+            fn list(nodes: &[Node], entries: &[MarkdownEntry], current: usize, out: &mut String) {
+                out.push_str("<ul>\n");
+                for node in nodes {
+                    out.push_str("<li>");
+                    match node.page {
+                        Some(page) => {
+                            out.push_str("<a href=\"");
+                            crate::AttrValue::write_attr(entries[page].url.as_str(), out);
+                            out.push_str(if page == current { "\" aria-current=\"page\">" } else { "\">" });
+                            crate::TextValue::write_text(entries[page].title.as_str(), out);
+                            out.push_str("</a>");
+                        }
+                        None => {
+                            out.push_str("<span>");
+                            crate::TextValue::write_text(node.name.as_str(), out);
+                            out.push_str("</span>");
+                        }
+                    }
+                    if !node.children.is_empty() {
+                        out.push('\n');
+                        list(&node.children, entries, current, out);
+                    }
+                    out.push_str("</li>\n");
+                }
+                out.push_str("</ul>\n");
+            }
+            out.push_str("<nav class=\"md-nav\" aria-label=\"Pages\">\n");
+            list(&self.nav, entries, current, out);
+            out.push_str("</nav>");
+        }
+
+        /// `{pagination}`: the links to the pages before and after, in the order of `{nav}`. Nothing for a folder of
+        /// one page. The elements and the class name are fixed, as those of `{nav}` are.
+        pub(super) fn write_pagination(&self, entries: &[MarkdownEntry], current: usize, out: &mut String) {
+            let Some(at) = self.order.iter().position(|page| *page == current) else { return };
+            let previous = at.checked_sub(1).map(|i| self.order[i]);
+            let next = self.order.get(at + 1).copied();
+            if previous.is_none() && next.is_none() {
+                return;
+            }
+            out.push_str("<nav class=\"md-pagination\" aria-label=\"Previous and next\">\n");
+            for (page, rel, label) in [(previous, "prev", "Previous"), (next, "next", "Next")] {
+                let Some(page) = page else { continue };
+                out.push_str("<a href=\"");
+                crate::AttrValue::write_attr(entries[page].url.as_str(), out);
+                out.push_str(&format!("\" rel=\"{rel}\"><span>{label}</span> "));
+                crate::TextValue::write_text(entries[page].title.as_str(), out);
+                out.push_str("</a>\n");
+            }
+            out.push_str("</nav>");
+        }
+    }
+
+    /// The statement that orders the layers of a page of a folder: Hermet's standard CSS first, so anything of the
+    /// site wins over it, and the folder's own CSS last, so it wins over the rest. It is the first CSS of the page;
+    /// the site's own CSS names its four layers again, in the same order.
+    pub(crate) const LAYERS: &str = "@layer markdown-default, global, layout, components, pages, markdown;\n";
+
+    /// The CSS of the folder's pages: the standard CSS (`standard`: the pages are in the standard layout) and the
+    /// folder's `style.css`, each in its layer, after the statement that orders the layers. `None` when there is
+    /// neither: the pages then have the site's head.
+    fn folder_css(dir: &Path, written: &str, standard: bool, problems: &mut Vec<String>) -> Option<String> {
+        let own = match fs::read(dir.join("style.css")) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => {
+                    // A browser reads CRLF and a lone CR in a <style> as LF before it compares the hash
+                    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+                    let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
+                    match hermet_syntax::css::check_folder(&text) {
+                        Ok(()) => Some(hermet_syntax::css::minify(&text)),
+                        Err(why) => {
+                            // "line 3: why" from the check, as file:3: why
+                            let (line, why) = why.strip_prefix("line ").and_then(|rest| rest.split_once(": ")).and_then(|(n, why)| Some((n.parse().ok()?, why))).unwrap_or((0, why.as_str()));
+                            problems.push(at_line(&format!("{written}/style.css"), line, why));
+                            None
+                        }
+                    }
+                }
+                Err(_) => {
+                    problems.push(format!("{written}/style.css: the file is not UTF-8"));
+                    None
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                problems.push(format!("{written}/style.css: cannot read: {e}"));
+                None
+            }
+        };
+        let own = own.filter(|own| !own.is_empty());
+        if !standard && own.is_none() {
+            return None;
+        }
+        let mut css = String::from(LAYERS);
+        if standard {
+            css.push_str(&format!("@layer markdown-default {{\n{}\n}}\n", hermet_syntax::css::minify(STANDARD_CSS)));
+        }
+        if let Some(own) = own {
+            css.push_str(&format!("@layer markdown {{\n{own}\n}}\n"));
+        }
+        Some(css)
     }
 
     fn at_line(file: &str, line: usize, why: &str) -> String {
@@ -318,6 +623,10 @@ mod read {
                 list(base, &path, written, out, problems);
             } else if rel.ends_with(".md") {
                 out.push(rel);
+            } else if rel == "layout.html" || rel == "style.css" {
+                // The two files at the folder's root that are not Markdown: read by `read`
+            } else if rel.ends_with("/layout.html") || rel.ends_with("/style.css") {
+                problems.push(format!("{written}/{rel}: layout.html and style.css are read at the folder's root only ({written}/{}), for all the pages of the folder", rel.rsplit('/').next().unwrap_or(&rel)));
             } else {
                 problems.push(format!("{written}/{rel}: only Markdown files (.md) are read in this folder, and nothing else in it is served. Put an image or another file in public/, and link to it with its path (/images/a.png)"));
             }
@@ -1158,7 +1467,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::os::unix::fs::symlink(".", dir.join("loop")).unwrap();
         let folder = crate::Markdown::__folder(Box::leak(dir.to_string_lossy().into_owned().into_boxed_str()), "content");
-        let error = super::read(&folder).err().unwrap();
+        let error = super::read(&folder, false).err().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(error.contains("content/loop: a linked directory"), "{error}");
     }
@@ -1182,7 +1491,7 @@ mod tests {
         write("draft.md", "+++\ndraft = true\n+++\nNo title is needed in a draft.\n");
         write(".hidden", "passed over");
         let folder = crate::Markdown::__folder(Box::leak(dir.to_string_lossy().into_owned().into_boxed_str()), "content").at("/docs/");
-        let pages = super::read(&folder).unwrap();
+        let pages = super::read(&folder, false).unwrap().pages;
         let urls: Vec<&str> = pages.iter().map(|p| p.url()).collect();
         assert_eq!(urls, ["/docs/", "/docs/z/", "/docs/a/", "/docs/b/", "/docs/y/", "/docs/y/a/"]);
         let home = &pages[0];
@@ -1202,12 +1511,12 @@ mod tests {
         write("a/index.md", "# A again\n");
         write("cat.png", "");
         write("bad.md", "# Bad\n\n<br>\n");
-        let why = super::read(&folder).unwrap_err();
+        let why = super::read(&folder, false).err().unwrap();
         assert!(why.starts_with("3 problem(s) in the Markdown of content:\n"), "{why}");
         assert!(why.contains("\n  content/cat.png: only Markdown files (.md) are read"), "{why}");
         assert!(why.contains("\n  content/a.md and content/a/index.md are both the page /docs/a/: rename one"), "{why}");
         assert!(why.contains("\n  content/bad.md:3: HTML in Markdown is not read (<br>"), "{why}");
-        let why = super::read(&crate::Markdown::__folder(folder.dir, "content").at("docs")).unwrap_err();
+        let why = super::read(&crate::Markdown::__folder(folder.dir, "content").at("docs"), false).err().unwrap();
         assert_eq!(why, "content: .at(\"docs\"): it starts and ends with /");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1263,6 +1572,259 @@ mod tests {
         let why = crate::App::new(&WITH_ORIGIN).page(crate::Page::at("/docs/{slug}", home).until_deploy()).markdown(folder, wrapped).write_prerendered(&other).unwrap_err();
         assert!(why.starts_with("/docs/a/: a page of the Markdown of content (a.md), and the page at /docs/{slug} answers it"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A whole document that writes {hermet:head}, as a template of a site does
+    struct WithHead(String);
+    impl crate::Islands for WithHead {}
+    impl crate::DocumentTemplate for WithHead {}
+    impl crate::Template for WithHead {
+        fn __hermet_render(&self, out: &mut String) {
+            out.push_str(&format!("<!doctype html><html><head><title>t</title>{}</head><body><main>{}</main></body></html>", crate::head(), self.0));
+        }
+    }
+
+    fn with_head(page: &crate::MarkdownPage) -> WithHead {
+        WithHead(page.body().as_str().to_string())
+    }
+
+    async fn plain() -> crate::Result<WithHead> {
+        Ok(WithHead("plain".into()))
+    }
+
+    static WITH_STYLE_SRC: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'; style-src 'none'; base-uri 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+
+    /// A folder in a temporary directory, with these files: what `hermet::markdown!` gives for it
+    fn folder_of(dir: &std::path::Path, name: &str, files: &[(&str, &str)]) -> crate::Markdown {
+        for (rel, text) in files {
+            let file = dir.join(name).join(rel);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        crate::Markdown::__folder(Box::leak(dir.join(name).to_string_lossy().into_owned().into_boxed_str()), Box::leak(name.to_string().into_boxed_str()))
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("hermet-md-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("out")).unwrap();
+        dir
+    }
+
+    fn styles(html: &str) -> Vec<String> {
+        html.split("<style>").skip(1).map(|rest| rest.split("</style>").next().unwrap().to_string()).collect()
+    }
+
+    /// A site with standard pages, pages from a function of the site's own (with and without a style.css) and a page
+    /// that is not from Markdown: each has the CSS meant for it in its <head>, and a policy that allows that CSS and
+    /// no other
+    #[test]
+    fn the_pages_of_a_folder_have_its_css_and_its_policy() {
+        let dir = temp("css");
+        let out = dir.join("out");
+        let layout = "<!doctype html><html><head><title>{title}</title>{hermet:head}</head><body>{body}</body></html>";
+        let app = crate::App::new(&WITH_STYLE_SRC)
+            .page(crate::Page::at("/", plain).prerender())
+            .markdown(folder_of(&dir, "docs", &[("index.md", "# Docs\n"), ("style.css", "\u{feff}h1 { color: green }\r\n")]).at("/docs/"), super::page)
+            .markdown(folder_of(&dir, "bare", &[("index.md", "# Bare\n")]).at("/bare/"), super::page)
+            .markdown(folder_of(&dir, "own", &[("index.md", "# Own\n"), ("layout.html", layout), ("style.css", "h1 { color: red }")]).at("/own/"), super::page)
+            .markdown(folder_of(&dir, "plain", &[("index.md", "# Plain\n"), ("layout.html", layout)]).at("/plain/"), super::page)
+            .markdown(folder_of(&dir, "blog", &[("index.md", "# Blog\n"), ("style.css", "h1 { color: blue }")]).at("/blog/"), with_head)
+            .markdown(folder_of(&dir, "notes", &[("index.md", "# Notes\n"), ("style.css", "/* nothing yet */\n")]).at("/notes/"), with_head);
+        // The site's head is the one of this test, whatever another test of this process set first
+        assert_eq!(crate::with_head(Some(""), || app.write_prerendered(&out)), Ok(7));
+
+        let html = |at: &str| std::fs::read_to_string(out.join(at).join("index.html")).unwrap();
+        let rules = hermet_syntax::prerender::parse_headers(&std::fs::read_to_string(out.join("_headers")).unwrap());
+        let policy = |at: &str| rules.iter().find(|(path, _)| path == at).unwrap().1.iter().find(|(name, _)| name == "content-security-policy").unwrap().1.clone();
+        let allowed = |css: &str| format!("default-src 'none'; script-src 'none'; style-src 'sha256-{}'; base-uri 'none'", hermet_syntax::base64(&hermet_syntax::sha256(css.as_bytes())));
+        let order = super::read::LAYERS;
+        let standard = format!("@layer markdown-default {{\n{}\n}}\n", hermet_syntax::css::minify(super::read::STANDARD_CSS));
+        let own = |css: &str| format!("@layer markdown {{\n{css}\n}}\n");
+
+        // The standard page with a style.css: both, each in its layer, after the order of the layers
+        let docs = format!("{order}{standard}{}", own("h1{color:green}"));
+        assert_eq!((styles(&html("docs")), policy("/docs/")), (vec![docs.clone()], allowed(&docs)));
+        // The standard page alone: the standard CSS
+        let bare = format!("{order}{standard}");
+        assert_eq!((styles(&html("bare")), policy("/bare/")), (vec![bare.clone()], allowed(&bare)));
+        // With a layout.html the standard CSS is not there: the folder's style.css alone
+        let own_css = format!("{order}{}", own("h1{color:red}"));
+        assert_eq!((styles(&html("own")), policy("/own/")), (vec![own_css.clone()], allowed(&own_css)));
+        // A function of the site's own with a style.css: the folder's CSS, and no standard CSS
+        let blog = format!("{order}{}", own("h1{color:blue}"));
+        assert_eq!((styles(&html("blog")), policy("/blog/")), (vec![blog.clone()], allowed(&blog)));
+        // A layout.html alone, a style.css with no rule, and a page that is not from Markdown: the site's head and policy
+        for at in ["plain", "notes", ""] {
+            assert!(styles(&html(at)).is_empty(), "{at}");
+            assert_eq!(policy(&format!("/{at}{}", if at.is_empty() { "" } else { "/" })), WITH_STYLE_SRC.csp);
+        }
+        // The check static generation runs on every finished page passes: each <style> is allowed by its page's policy
+        for at in ["/docs/", "/bare/", "/own/", "/plain/", "/blog/", "/notes/", "/"] {
+            assert_eq!(hermet_syntax::prerender::check_page(at, &html(at.trim_matches('/')), &rules, &|_| true), Vec::<String>::new(), "{at}");
+        }
+        // And it is that page's policy that allows it: the docs page under the policy of the blog does not pass
+        let mut swapped = rules.clone();
+        let blog_headers = swapped.iter().find(|(path, _)| path == "/blog/").unwrap().1.clone();
+        swapped.iter_mut().find(|(path, _)| path == "/docs/").unwrap().1 = blog_headers;
+        assert_eq!(hermet_syntax::prerender::check_page("/docs/", &html("docs"), &swapped, &|_| true).len(), 1);
+        // No policy gained 'self', and no file was written for the CSS
+        assert!(!std::fs::read_to_string(out.join("_headers")).unwrap().contains("'self'") && !out.join("assets").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    static WITH_CSS_FILE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'; style-src 'self'; base-uri 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+
+    /// On a site whose own CSS is a file (css = "external"), the CSS of a folder is a file too: written once with the
+    /// pages, linked with its integrity before the site's CSS, under the policy the site had
+    #[test]
+    fn on_a_site_with_its_css_in_a_file_the_css_of_a_folder_is_a_file() {
+        let dir = temp("css-file");
+        let out = dir.join("out");
+        let site = "<link rel=\"stylesheet\" href=\"/assets/site.0123456789abcdef.css\" integrity=\"sha256-S=\">";
+        let app = crate::App::new(&WITH_CSS_FILE)
+            .page(crate::Page::at("/", plain).prerender())
+            .markdown(folder_of(&dir, "docs", &[("index.md", "# Docs\n"), ("a.md", "# A\n"), ("style.css", "h1 { color: green }")]).at("/docs/"), super::page);
+        assert_eq!(crate::with_head(Some(site), || app.write_prerendered(&out)), Ok(3));
+        let css = format!("{}@layer markdown-default {{\n{}\n}}\n@layer markdown {{\nh1{{color:green}}\n}}\n", super::read::LAYERS, hermet_syntax::css::minify(super::read::STANDARD_CSS));
+        let (path, integrity) = hermet_syntax::folder_css_asset(&css);
+        assert_eq!(std::fs::read_to_string(out.join(path.trim_start_matches('/'))).unwrap(), css);
+        let link = format!("<link rel=\"stylesheet\" href=\"{path}\" integrity=\"sha256-{integrity}\">{site}");
+        for at in ["docs/index.html", "docs/a/index.html"] {
+            let html = std::fs::read_to_string(out.join(at)).unwrap();
+            assert!(html.contains(&link) && styles(&html).is_empty(), "{html}");
+        }
+        let home = std::fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(home.contains(&format!("<title>t</title>{site}</head>")), "{home}");
+        let rules = std::fs::read_to_string(out.join("_headers")).unwrap();
+        assert_eq!(rules.matches(WITH_CSS_FILE.csp).count(), 3, "{rules}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The standard page: {nav} follows the subfolders, a subfolder without an index.md is its name as text, and the
+    /// pages before and after are the ones above and below in {nav}. The folder's list keeps the order of 0.12.0
+    #[test]
+    fn the_standard_page_has_a_navigation_that_follows_the_subfolders() {
+        let dir = temp("nav");
+        let folder = folder_of(
+            &dir,
+            "content",
+            &[
+                ("index.md", "+++\ntitle = \"Home\"\ndescription = \"Where <it> starts\"\n+++\n# Welcome\n"),
+                ("zebra.md", "+++\norder = 1\n+++\n# Zebra & co\n"),
+                ("guide/index.md", "+++\ntitle = \"Guide\"\norder = 2\n+++\ntext\n"),
+                ("guide/setup.md", "# Setup\n"),
+                ("guide/deep/more.md", "# More\n"),
+                ("api/one.md", "# One\n"),
+                ("about.md", "# About\n"),
+            ],
+        )
+        .at("/docs/");
+        let read = super::read(&folder, true).unwrap();
+        assert!(read.warnings.is_empty());
+        // The folder's list, as a page function of the site's own gets it: by order, then by URL
+        let listed: Vec<&str> = read.pages[0].pages().iter().map(|entry| entry.url()).collect();
+        assert_eq!(listed, ["/docs/zebra/", "/docs/guide/", "/docs/", "/docs/about/", "/docs/api/one/", "/docs/guide/deep/more/", "/docs/guide/setup/"]);
+        let html = |url: &str| crate::Template::to_html(&super::page(read.pages.iter().find(|page| page.url() == url).unwrap()));
+
+        let setup = html("/docs/guide/setup/");
+        let nav = concat!(
+            "<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n",
+            "<li><a href=\"/docs/\">Home</a></li>\n",
+            "<li><a href=\"/docs/zebra/\">Zebra &amp; co</a></li>\n",
+            "<li><a href=\"/docs/guide/\">Guide</a>\n<ul>\n",
+            "<li><span>deep</span>\n<ul>\n<li><a href=\"/docs/guide/deep/more/\">More</a></li>\n</ul>\n</li>\n",
+            "<li><a href=\"/docs/guide/setup/\" aria-current=\"page\">Setup</a></li>\n",
+            "</ul>\n</li>\n",
+            "<li><a href=\"/docs/about/\">About</a></li>\n",
+            "<li><span>api</span>\n<ul>\n<li><a href=\"/docs/api/one/\">One</a></li>\n</ul>\n</li>\n",
+            "</ul>\n</nav>",
+        );
+        assert!(setup.contains(nav), "{setup}");
+        assert_eq!(setup.matches("aria-current").count(), 1);
+        let turn = "<nav class=\"md-pagination\" aria-label=\"Previous and next\">\n<a href=\"/docs/guide/deep/more/\" rel=\"prev\"><span>Previous</span> More</a>\n<a href=\"/docs/about/\" rel=\"next\"><span>Next</span> About</a>\n</nav>";
+        assert!(setup.contains(turn), "{setup}");
+        // The first and the last page of {nav} have one link each
+        let home = html("/docs/");
+        assert!(home.contains("aria-label=\"Previous and next\">\n<a href=\"/docs/zebra/\" rel=\"next\"><span>Next</span> Zebra &amp; co</a>\n</nav>"), "{home}");
+        assert!(html("/docs/api/one/").contains("aria-label=\"Previous and next\">\n<a href=\"/docs/about/\" rel=\"prev\"><span>Previous</span> About</a>\n</nav>"));
+        // The standard layout: the title and the description, escaped, and the content in <main>
+        assert!(home.starts_with("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Home</title>\n<meta name=\"description\" content=\"Where &lt;it&gt; starts\">\n"), "{home}");
+        assert!(home.contains("<main class=\"md-content\">\n<h1 id=\"c-welcome\">Welcome</h1>\n\n</main>"), "{home}");
+        assert!(html("/docs/zebra/").contains("<title>Zebra &amp; co</title>\n<meta name=\"description\" content=\"\">"));
+
+        // When guide/deep gets an index.md, its entry is a link with that file's title
+        std::fs::write(dir.join("content/guide/deep/index.md"), "# Going deeper\n").unwrap();
+        let read = super::read(&folder, true).unwrap();
+        let more = crate::Template::to_html(&super::page(read.pages.iter().find(|page| page.url() == "/docs/guide/deep/more/").unwrap()));
+        assert!(more.contains("<li><a href=\"/docs/guide/deep/\">Going deeper</a>\n<ul>\n<li><a href=\"/docs/guide/deep/more/\" aria-current=\"page\">More</a></li>\n</ul>\n</li>\n"), "{more}");
+        assert!(more.contains("<a href=\"/docs/guide/deep/\" rel=\"prev\"><span>Previous</span> Going deeper</a>"), "{more}");
+
+        // A folder of one page has no links to other pages
+        let one = folder_of(&dir, "one", &[("index.md", "# One\n")]);
+        let read = super::read(&one, true).unwrap();
+        let only = crate::Template::to_html(&super::page(&read.pages[0]));
+        assert!(!only.contains("md-pagination") && only.contains("<li><a href=\"/\" aria-current=\"page\">One</a></li>"), "{only}");
+        // a.md with a folder a/ beside it is that folder's own page
+        let beside = folder_of(&dir, "beside", &[("a.md", "# A\n"), ("a/b.md", "# B\n")]);
+        let read = super::read(&beside, true).unwrap();
+        assert!(crate::Template::to_html(&super::page(&read.pages[0])).contains("<li><a href=\"/a/\" aria-current=\"page\">A</a>\n<ul>\n<li><a href=\"/a/b/\">B</a></li>\n</ul>\n</li>\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// layout.html takes the place of the standard layout; what it cannot hold stops the build with the file and the
+    /// line, in the list of the problems of the Markdown files, and so does what style.css cannot hold
+    #[test]
+    fn layout_html_and_style_css_at_the_root_of_the_folder() {
+        let dir = temp("layout");
+        let layout = "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>{title} | Site</title>\n{hermet:head}\n</head>\n<body>\n<header>{nav}</header>\n<article>{body}</article>\n</body>\n</html>\n";
+        let folder = folder_of(&dir, "content", &[("index.md", "# 文書\n"), ("layout.html", layout)]);
+        let read = super::read(&folder, true).unwrap();
+        assert_eq!(read.css, None);
+        let html = crate::with_head(Some("<style>a{}</style>"), || crate::Template::to_html(&super::page(&read.pages[0])));
+        assert_eq!(
+            html,
+            "<!doctype html>\n<html lang=\"ja\">\n<head>\n<title>文書 | Site</title>\n<style>a{}</style>\n</head>\n<body>\n<header><nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n<li><a href=\"/\" aria-current=\"page\">文書</a></li>\n</ul>\n</nav></header>\n<article><h1 id=\"c-文書\">文書</h1>\n</article>\n</body>\n</html>\n"
+        );
+        // A page function of the site's own does not read it: a warning, and the build goes on
+        let read = super::read(&folder, false).unwrap();
+        assert_eq!(read.warnings.len(), 1);
+        assert!(read.warnings[0].starts_with("warning: content/layout.html is not used: the pages of content are made by a page function of the site's own"), "{:?}", read.warnings);
+
+        std::fs::write(dir.join("content/layout.html"), layout.replace("{nav}", "{menu}").replace("<article>{body}</article>", "<script>go()</script>")).unwrap();
+        std::fs::write(dir.join("content/style.css"), "h1 { color: red }\nbody { background: url(\"bg.png\") }\n").unwrap();
+        std::fs::write(dir.join("content/bad.md"), "# Bad\n\n<br>\n").unwrap();
+        std::fs::create_dir_all(dir.join("content/guide")).unwrap();
+        std::fs::write(dir.join("content/guide/style.css"), "h1 { color: red }\n").unwrap();
+        let why = super::read(&folder, true).err().unwrap();
+        assert!(why.starts_with("4 problem(s) in the Markdown of content:\n"), "{why}");
+        assert!(why.contains("\n  content/guide/style.css: layout.html and style.css are read at the folder's root only (content/style.css), for all the pages of the folder"), "{why}");
+        assert!(why.contains("\n  content/layout.html:9: <script> is not allowed in layout.html"), "{why}");
+        assert!(why.contains("\n  content/style.css:2: url(…) is not allowed in style.css. Name a font or an image in src/global.css"), "{why}");
+        assert!(why.contains("\n  content/bad.md:3: HTML in Markdown is not read (<br>"), "{why}");
+        std::fs::remove_file(dir.join("content/guide/style.css")).unwrap();
+        std::fs::remove_file(dir.join("content/bad.md")).unwrap();
+        std::fs::write(dir.join("content/style.css"), "@import \"a.css\";\n").unwrap();
+        std::fs::write(dir.join("content/layout.html"), layout.replace("{nav}", "{menu}").replace("<article>{body}</article>", "")).unwrap();
+        let why = super::read(&folder, true).err().unwrap();
+        assert!(why.starts_with("3 problem(s) in the Markdown of content:\n"), "{why}");
+        assert!(why.contains("\n  content/layout.html: {body} is missing: write it once"), "{why}");
+        assert!(why.contains("\n  content/layout.html:8: {menu} is not a value of layout.html. Its values are {title}, {description}, {body}, {nav}, {pagination} and {hermet:head}"), "{why}");
+        assert!(why.contains("\n  content/style.css:1: @import is not allowed"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Hermet's own layout and CSS pass what a site's files are checked with
+    #[test]
+    fn the_standard_layout_and_css_pass_the_checks_of_a_folder() {
+        assert!(hermet_syntax::markdown_layout::parse(super::read::STANDARD_LAYOUT).is_ok());
+        assert_eq!(hermet_syntax::css::check_folder(super::read::STANDARD_CSS), Ok(()));
+        // Every rule of the standard CSS has no specificity: a selector of the site wins over it in the same layer too
+        let css = hermet_syntax::css::minify(super::read::STANDARD_CSS);
+        let rules = css.replace("@media (min-width:64rem){", "");
+        for rule in rules.split('}').filter(|rule| !rule.trim().is_empty()) {
+            assert!(rule.trim_start().starts_with(":where("), "{rule}");
+        }
     }
 
     pub(super) fn sha(text: &str) -> String {
