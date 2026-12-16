@@ -4898,45 +4898,169 @@ impl App {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+mod incoming_headers {
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    use worker::Headers;
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+    thread_local! {
+        /// Holds cloned `worker::Headers` handles for in-flight `Incoming` values on
+        /// guaranteed single-threaded `wasm32` targets (without `atomics`). This preserves
+        /// `Incoming: Send + Sync` (via `Arc` + `OnceLock`) without storing `!Send`/`!Sync`
+        /// JS handles in `IncomingInner`, while deferring JS/WASM header iteration until
+        /// first `header()` / `cookie()` / `ip()` lookup.
+        static TABLE: RefCell<Vec<(u64, Headers)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) struct HeaderStorage {
+        id: u64,
+        loaded: OnceLock<Vec<(String, String)>>,
+    }
+
+    impl HeaderStorage {
+        pub(super) fn from_worker(headers: &Headers) -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            TABLE.with(|slot| slot.borrow_mut().push((id, headers.clone())));
+            Self {
+                id,
+                loaded: OnceLock::new(),
+            }
+        }
+
+        pub(super) fn get(&self) -> &[(String, String)] {
+            self.loaded.get_or_init(|| {
+                take(self.id)
+                    .map(|headers| headers.entries().collect())
+                    .unwrap_or_default()
+            })
+        }
+    }
+
+    impl Drop for HeaderStorage {
+        fn drop(&mut self) {
+            if self.loaded.get().is_none() {
+                let _ = take(self.id);
+            }
+        }
+    }
+
+    fn take(id: u64) -> Option<Headers> {
+        TABLE
+            .try_with(|slot| {
+                let mut entries = slot.borrow_mut();
+                let pos = entries.iter().position(|(entry_id, _)| *entry_id == id)?;
+                Some(entries.swap_remove(pos).1)
+            })
+            .ok()
+            .flatten()
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
+mod incoming_headers {
+    use worker::Headers;
+
+    /// Transferable owned header snapshot for multi-threaded targets (including `wasm32`
+    /// with `atomics`). Storing owned pairs directly inside `Arc<IncomingInner>` keeps
+    /// `Incoming: Send + Sync` genuinely thread-independent even when first accessed or
+    /// dropped on another thread.
+    pub(super) struct HeaderStorage {
+        headers: Vec<(String, String)>,
+    }
+
+    impl HeaderStorage {
+        pub(super) fn from_worker(headers: &Headers) -> Self {
+            Self::from_snapshot(headers.entries().collect())
+        }
+
+        pub(super) fn from_snapshot(headers: Vec<(String, String)>) -> Self {
+            Self { headers }
+        }
+
+        pub(super) fn get(&self) -> &[(String, String)] {
+            &self.headers
+        }
+    }
+}
+
+struct IncomingInner {
+    method: String,
+    path: String,
+    query: Option<String>,
+    headers: incoming_headers::HeaderStorage,
+    country: Option<String>,
+}
+
 /// The request middleware can read (plan 5.6). Read-only; there is no way to change it.
 /// It does not hold the destination (which page), Member, or User. The App decides those.
 #[derive(Clone)]
 pub struct Incoming {
-    method: String,
-    path: String,
-    query: Option<String>,
-    headers: Vec<(String, String)>,
-    country: Option<String>,
+    inner: std::sync::Arc<IncomingInner>,
 }
 
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Incoming>();
+};
+
 impl Incoming {
-    fn from(req: &Request) -> Result<Self> {
+    fn from(req: &Request) -> Result<(Self, worker::Url)> {
         let url = req.url()?;
-        Ok(Incoming {
-            method: req.method().to_string(),
-            path: url.path().to_string(),
-            query: url.query().map(str::to_string),
-            headers: req.headers().entries().collect(),
-            country: req.cf().and_then(|cf| cf.country()),
-        })
+        let incoming = Incoming {
+            inner: std::sync::Arc::new(IncomingInner {
+                method: req.method().to_string(),
+                path: url.path().to_string(),
+                query: url.query().map(str::to_string),
+                headers: incoming_headers::HeaderStorage::from_worker(req.headers()),
+                country: req.cf().and_then(|cf| cf.country()),
+            }),
+        };
+        Ok((incoming, url))
+    }
+
+    #[cfg(all(test, not(all(target_arch = "wasm32", not(target_feature = "atomics")))))]
+    fn from_snapshot(
+        method: impl Into<String>,
+        path: impl Into<String>,
+        query: Option<String>,
+        headers: Vec<(String, String)>,
+        country: Option<String>,
+    ) -> Self {
+        Incoming {
+            inner: std::sync::Arc::new(IncomingInner {
+                method: method.into(),
+                path: path.into(),
+                query,
+                headers: incoming_headers::HeaderStorage::from_snapshot(headers),
+                country,
+            }),
+        }
     }
 
     pub fn method(&self) -> &str {
-        &self.method
+        &self.inner.method
     }
 
     pub fn path(&self) -> &str {
-        &self.path
+        &self.inner.path
     }
 
     pub fn query(&self) -> Option<&str> {
-        self.query.as_deref()
+        self.inner.query.as_deref()
     }
 
-    /// A header value (names are compared in lowercase).
+    /// A header value (names are compared case-insensitively).
     pub fn header(&self, name: &str) -> Option<&str> {
-        let name = name.to_ascii_lowercase();
-        self.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+        self.inner
+            .headers
+            .get()
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn cookie(&self, name: &str) -> Option<&str> {
@@ -4950,7 +5074,7 @@ impl Incoming {
 
     /// The country (ISO 3166-1, 2 letters). Can be None in local wrangler dev.
     pub fn country(&self) -> Option<&str> {
-        self.country.as_deref()
+        self.inner.country.as_deref()
     }
 }
 
@@ -5079,7 +5203,7 @@ pub fn cached_middleware(build: fn() -> Middleware) -> std::rc::Rc<Middleware> {
 
 /// Gate: the default entrypoint. Cache disabled; runs every time (plan 5.2). No middleware.
 pub async fn gate(app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
-    gate_with_inner(&Middleware::new(), app.borrow(), req, env, ctx).await
+    run_app(app.borrow(), req, env, ctx, None).await
 }
 
 /// Gate: goes through middleware, then into the App (plan 5.6).
@@ -5088,7 +5212,10 @@ pub async fn gate_with(middleware: impl std::borrow::Borrow<Middleware>, app: im
 }
 
 async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: Env, ctx: Context) -> Result<Response> {
-    let incoming = Incoming::from(&req)?;
+    if middleware.before.is_empty() && middleware.after.is_empty() {
+        return run_app(app, req, env, ctx, None).await;
+    }
+    let (incoming, url) = Incoming::from(&req)?;
     let mut stopped = None;
     for before in &middleware.before {
         match before(incoming.clone(), app.bindings(&env)).await? {
@@ -5121,7 +5248,7 @@ async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: 
     }
     let mut response = match stopped {
         Some(response) => response,
-        None => run_app(app, req, env, ctx).await?,
+        None => run_app(app, req, env, ctx, Some(url)).await?,
     };
     for after in &middleware.after {
         let extra = after(incoming.clone()).await?;
@@ -5529,10 +5656,13 @@ fn page_response_headers(app: &App, renderer_res: &Response, session_timing: Ses
     Ok(headers)
 }
 
-async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Response> {
+async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Option<worker::Url>) -> Result<Response> {
     // Measurement (Server-Timing; V12): the time the request was received
     let t0 = now_ms();
-    let url = req.url()?;
+    let url = match parsed_url {
+        Some(url) => url,
+        None => req.url()?,
+    };
     let path = url.path().to_string();
 
     // Paths Hermet uses (/assets/…, /__hermet/…) end here. They go to neither page matching nor forms
@@ -8430,6 +8560,233 @@ mod tests {
         assert!(err.contains("session"), "expected error to mention session kind, got: {err}");
         assert!(!err.contains(sample_id), "error must not leak session id, got: {err}");
         assert!(!err.contains(sample_tag), "error must not leak user tag, got: {err}");
+    }
+
+    #[test]
+    fn incoming_is_send_and_sync_with_first_access_on_different_thread() {
+        fn check<T: Send + Sync>() {}
+        check::<crate::Incoming>();
+
+        // Create Incoming on the main thread via the transferable snapshot storage path
+        // (the same HeaderStorage used by Incoming::from on multi-threaded targets) and
+        // perform the very first header/cookie/ip lookups on a different thread.
+        let incoming = Incoming::from_snapshot(
+            "GET",
+            "/health",
+            None,
+            vec![
+                ("x-check".to_string(), "ok".to_string()),
+                ("cookie".to_string(), "session=abc123; theme=dark".to_string()),
+                ("cf-connecting-ip".to_string(), "203.0.113.10".to_string()),
+            ],
+            Some("JP".to_string()),
+        );
+        let moved = incoming.clone();
+        let handle = std::thread::spawn(move || {
+            (
+                moved.header("x-check").map(str::to_string),
+                moved.cookie("session").map(str::to_string),
+                moved.ip().map(str::to_string),
+            )
+        });
+        let (hdr, cookie, ip) = handle.join().unwrap();
+        assert_eq!(hdr.as_deref(), Some("ok"));
+        assert_eq!(cookie.as_deref(), Some("abc123"));
+        assert_eq!(ip.as_deref(), Some("203.0.113.10"));
+        assert_eq!(incoming.header("X-Check"), Some("ok"));
+
+        // Dropping the creator's handle before another thread performs the first lookup
+        // must also retain all headers.
+        let dropped_on_creator = Incoming::from_snapshot(
+            "POST",
+            "/checkout",
+            None,
+            vec![("sec-fetch-mode".to_string(), "navigate".to_string())],
+            None,
+        );
+        let moved_only = dropped_on_creator.clone();
+        drop(dropped_on_creator);
+        let handle = std::thread::spawn(move || moved_only.header("SEC-FETCH-MODE").map(str::to_string));
+        assert_eq!(handle.join().unwrap().as_deref(), Some("navigate"));
+    }
+
+    #[test]
+    fn incoming_clone_shares_arc_allocation() {
+        let incoming = Incoming::from_snapshot(
+            "GET",
+            "/products/42",
+            Some("sort=price".to_string()),
+            Vec::new(),
+            Some("JP".to_string()),
+        );
+        let cloned_a = incoming.clone();
+        let cloned_b = cloned_a.clone();
+
+        assert!(std::sync::Arc::ptr_eq(&incoming.inner, &cloned_a.inner));
+        assert!(std::sync::Arc::ptr_eq(&incoming.inner, &cloned_b.inner));
+        assert_eq!(incoming.path().as_ptr(), cloned_a.path().as_ptr());
+        assert_eq!(incoming.path().as_ptr(), cloned_b.path().as_ptr());
+        assert_eq!(incoming.method().as_ptr(), cloned_a.method().as_ptr());
+        assert_eq!(incoming.query(), Some("sort=price"));
+        assert_eq!(incoming.country(), Some("JP"));
+    }
+
+    #[test]
+    fn incoming_header_lookup_is_case_insensitive() {
+        let incoming = Incoming::from_snapshot(
+            "POST",
+            "/checkout",
+            None,
+            vec![
+                ("Sec-Fetch-Mode".to_string(), "navigate".to_string()),
+                ("x-custom-token".to_string(), "tok-99".to_string()),
+                ("CF-Connecting-IP".to_string(), "198.51.100.7".to_string()),
+                ("Cookie".to_string(), "sid=xyz".to_string()),
+            ],
+            None,
+        );
+
+        assert_eq!(incoming.header("sec-fetch-mode"), Some("navigate"));
+        assert_eq!(incoming.header("SEC-FETCH-MODE"), Some("navigate"));
+        assert_eq!(incoming.header("X-Custom-Token"), Some("tok-99"));
+        assert_eq!(incoming.header("X-CUSTOM-TOKEN"), Some("tok-99"));
+        assert_eq!(incoming.ip(), Some("198.51.100.7"));
+        assert_eq!(incoming.cookie("sid"), Some("xyz"));
+        assert_eq!(incoming.header("missing"), None);
+    }
+
+    #[test]
+    fn incoming_middleware_microbenchmark() {
+        // Repeatable native microbenchmark matching examples/shop/src/middleware.rs
+        // (20 request headers, 3 before hooks + 1 after hook).
+        // Defaults to 1,000 iterations for fast `cargo test` runs; set
+        // `HERMET_INCOMING_BENCH_ITERS=100000` with `--release -- --nocapture`
+        // for full measurements.
+        // Compares the prior eager + deep-clone Incoming behavior against the
+        // gated / Arc-shared transferable Incoming on native targets for:
+        //   1. no middleware (fast-path skipping Incoming construction),
+        //   2. path-only middleware (4 hooks reading path/method),
+        //   3. header-reading middleware (4 hooks reading header/cookie/ip).
+        let iterations: usize = std::env::var("HERMET_INCOMING_BENCH_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1_000);
+        const HOOKS: usize = 4;
+
+        #[derive(Clone)]
+        struct EagerIncoming {
+            method: String,
+            path: String,
+            _query: Option<String>,
+            headers: Vec<(String, String)>,
+            _country: Option<String>,
+        }
+
+        impl EagerIncoming {
+            fn header(&self, name: &str) -> Option<&str> {
+                let name = name.to_ascii_lowercase();
+                self.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+            }
+        }
+
+        let sample_headers: Vec<(String, String)> = (0..17)
+            .map(|i| (format!("x-header-{i:02}"), format!("value-payload-{i:02}-abcdefghij")))
+            .chain([
+                ("sec-fetch-mode".to_string(), "navigate".to_string()),
+                ("cookie".to_string(), "session=abc123; locale=en".to_string()),
+                ("cf-connecting-ip".to_string(), "203.0.113.42".to_string()),
+            ])
+            .collect();
+        assert_eq!(sample_headers.len(), 20);
+
+        // 1. No middleware
+        let t_eager_none = std::time::Instant::now();
+        for _ in 0..iterations {
+            let inc = EagerIncoming {
+                method: "GET".to_string(),
+                path: "/products".to_string(),
+                _query: None,
+                headers: sample_headers.clone(),
+                _country: Some("JP".to_string()),
+            };
+            std::hint::black_box(&inc);
+        }
+        let d_eager_none = t_eager_none.elapsed();
+
+        let t_gated_none = std::time::Instant::now();
+        for _ in 0..iterations {
+            let empty_before = std::hint::black_box(true);
+            let empty_after = std::hint::black_box(true);
+            if !(empty_before && empty_after) {
+                let _ = Incoming::from_snapshot("GET", "/products", None, sample_headers.clone(), Some("JP".to_string()));
+            }
+        }
+        let d_gated_none = t_gated_none.elapsed();
+
+        // 2. Path-only middleware (4 hooks matching examples/shop/src/middleware.rs)
+        let t_eager_path = std::time::Instant::now();
+        for _ in 0..iterations {
+            let inc = EagerIncoming {
+                method: "GET".to_string(),
+                path: "/products".to_string(),
+                _query: None,
+                headers: sample_headers.clone(),
+                _country: Some("JP".to_string()),
+            };
+            for _ in 0..HOOKS {
+                let c = inc.clone();
+                std::hint::black_box((c.path.as_str(), c.method.as_str()));
+            }
+        }
+        let d_eager_path = t_eager_path.elapsed();
+
+        let t_shared_path = std::time::Instant::now();
+        for _ in 0..iterations {
+            let inc = Incoming::from_snapshot("GET", "/products", None, sample_headers.clone(), Some("JP".to_string()));
+            for _ in 0..HOOKS {
+                let c = inc.clone();
+                std::hint::black_box((c.path(), c.method()));
+            }
+        }
+        let d_shared_path = t_shared_path.elapsed();
+
+        // 3. Header-reading middleware (4 hooks reading header/cookie/ip)
+        let t_eager_hdr = std::time::Instant::now();
+        for _ in 0..iterations {
+            let inc = EagerIncoming {
+                method: "GET".to_string(),
+                path: "/products".to_string(),
+                _query: None,
+                headers: sample_headers.clone(),
+                _country: Some("JP".to_string()),
+            };
+            for _ in 0..HOOKS {
+                let c = inc.clone();
+                std::hint::black_box((
+                    c.header("sec-fetch-mode"),
+                    c.header("cf-connecting-ip"),
+                    c.header("cookie"),
+                ));
+            }
+        }
+        let d_eager_hdr = t_eager_hdr.elapsed();
+
+        let t_shared_hdr = std::time::Instant::now();
+        for _ in 0..iterations {
+            let inc = Incoming::from_snapshot("GET", "/products", None, sample_headers.clone(), Some("JP".to_string()));
+            for _ in 0..HOOKS {
+                let c = inc.clone();
+                std::hint::black_box((c.header("sec-fetch-mode"), c.ip(), c.cookie("session")));
+            }
+        }
+        let d_shared_hdr = t_shared_hdr.elapsed();
+
+        eprintln!(
+            "incoming_middleware_microbenchmark ({iterations} iters, 20 headers, {HOOKS} hooks, native snapshot path):\n\
+             - no middleware:     before={d_eager_none:?}, after={d_gated_none:?}\n\
+             - path-only hooks:   before={d_eager_path:?}, after={d_shared_path:?}\n\
+             - header-read hooks: before={d_eager_hdr:?}, after={d_shared_hdr:?}"
+        );
     }
 
     #[test]
