@@ -3,7 +3,7 @@
     <ol class="hm-workflow">
       <li data-role="human"><b>Human</b><span>designs.</span></li>
       <li data-role="ai"><b>AI</b><span>implements.</span></li>
-      <li data-role="ci" data-current><b>Compiler &amp; CI</b><span>check.</span></li>
+      <li data-role="ci" data-current aria-current="step"><b>Compiler &amp; CI</b><span>check.</span></li>
     </ol>
     <div class="check-bar">{play}</div>
     <div class="hm-code-switch">
@@ -41,7 +41,7 @@
 <script type="module">
 // <x-code-check>: one mistake, from start to fix. A human declares the page, AI writes it reading the session, the
 // check stops it, AI moves the per-user part into a Server Island, and the check passes. The three roles light up
-// in turn (data-current); the editor shows one frame at a time (data-on, data-reveal); data-scan runs the check
+// in turn (data-current, aria-current="step"); the editor shows one frame at a time (data-on, data-reveal); data-scan runs the check
 // line, data-flag marks the error, and an earlier result is dimmed (data-old).
 customElements.define("x-code-check", class extends HTMLElement {
   connectedCallback() {
@@ -59,7 +59,14 @@ customElements.define("x-code-check", class extends HTMLElement {
       if (on) this.querySelector("[data-file-name]").textContent = frame.dataset.file;
     }
   }
-  role(name) { for (const step of this.querySelectorAll("[data-role]")) step.toggleAttribute("data-current", step.dataset.role === name); }
+  role(name) {
+    for (const step of this.querySelectorAll("[data-role]")) {
+      const current = step.dataset.role === name;
+      step.toggleAttribute("data-current", current);
+      if (current) step.setAttribute("aria-current", "step");
+      else step.removeAttribute("aria-current");
+    }
+  }
   report(error, success) {
     const failed = this.querySelector('[data-result="error"]');
     failed.toggleAttribute("data-on", error);

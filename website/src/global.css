@@ -13,7 +13,7 @@
   --accent: #FF9828; --accent-ink: #FF9828; --accent-hover: #FFA144; --accent-pressed: #DD7811; --on-accent: #0B101B;
   --nav-active: #172132;
   --success: #34D399; --success-surface: rgba(52, 211, 153, 0.10);
-  --error: #EF6773; --error-surface: rgba(239, 103, 115, 0.10);
+  --error: #F7818C; --error-surface: rgba(247, 129, 140, 0.10);
   --window-bar: #2B374B; --window-body: #1B2638; --window-edge: #4A5870;
   --light-red: rgba(255, 95, 87, 0.5); --light-yellow: rgba(254, 188, 46, 0.5); --light-green: rgba(40, 200, 64, 0.5);
   --highlight-stroke: rgba(255, 152, 40, 0.8);
@@ -339,11 +339,17 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 @keyframes hm-island-land-second { 0%, 15% { opacity: 0; transform: translate(70px, -90px); } 23%, 100% { opacity: 1; transform: none; } }
 @keyframes hm-island-land-third { 0%, 24% { opacity: 0; transform: translate(70px, -90px); } 32%, 100% { opacity: 1; transform: none; } }
 
-/* Workflow: data-current marks the step */
+/* Workflow: data-current and aria-current="step" mark the active step */
 .hm-workflow { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-24); font-family: var(--font-sans); }
-.hm-workflow li { display: grid; gap: var(--space-4); padding-top: var(--space-16); border-top: 4px solid var(--divider); color: var(--muted); }
+.hm-workflow li { display: grid; align-content: start; justify-items: start; gap: var(--space-4); padding-top: calc(var(--space-16) + 2px); border-top: 2px solid var(--divider); color: var(--muted); }
+.hm-workflow li::before { content: "Active"; content: "Active" / ""; visibility: hidden; display: inline-flex; align-items: center; padding: 2px var(--space-8); border: 1px solid currentColor; border-radius: var(--radius-pill); font: var(--text-caption-mono); letter-spacing: 0.06em; text-transform: uppercase; }
 .hm-workflow b { font: 700 clamp(24px, 3.2vw, 40px)/1.1 var(--font-sans); letter-spacing: -0.03em; }
-.hm-workflow li[data-current] { border-top-color: var(--accent-ink); color: var(--text); }
+.hm-workflow li[data-current], .hm-workflow li[aria-current="step"] { padding-top: var(--space-16); border-top: 4px solid var(--accent-ink); color: var(--text); }
+.hm-workflow li[data-current]::before, .hm-workflow li[aria-current="step"]::before { visibility: visible; border-color: var(--accent-ink); color: var(--accent-ink); }
+@media (forced-colors: active) {
+  .hm-workflow li[data-current], .hm-workflow li[aria-current="step"] { border-top-color: Highlight; }
+  .hm-workflow li[data-current]::before, .hm-workflow li[aria-current="step"]::before { border-color: Highlight; }
+}
 
 /* CodeSwitch: data-on shows a frame or a result, data-reveal brings a frame's lines in, data-scan runs the check line,
    data-flag marks the error, data-old dims an earlier result */
