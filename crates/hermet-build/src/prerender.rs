@@ -346,14 +346,16 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
 pub(crate) const ASSETS_RULE: &str = "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n";
 
 /// Adds [`ASSETS_RULE`] to `out/_headers` when the output has a file under `assets/` named by the hash of its contents
-/// (the Client Island JS and the modules a render package writes with its pages) and no rule for `/assets/*` is there
-/// yet: the site's own build writes the rule only when the site's package has JS of its own.
+/// (the Client Island JS and the modules a render package writes with its pages, and the JS of a folder of Markdown's
+/// `layout.html`, which is in a folder of its own: `assets/hermet/`) and no rule for `/assets/*` is there yet: the
+/// site's own build writes the rule only when the site's package has JS of its own.
 fn assets_rule(out: &Path, public: &Path) -> Result<(), String> {
-    let Ok(entries) = fs::read_dir(out.join("assets")) else { return Ok(()) };
-    let named = entries.flatten().any(|e| {
-        let rel = format!("assets/{}", e.file_name().to_string_lossy());
-        fs::read(e.path()).is_ok_and(|bytes| crate::service_worker::names_its_contents(&rel, &hermet_syntax::hex(&hermet_syntax::sha256(&bytes))))
-    });
+    // What walk refuses (a symbolic link) is reported by the checks that follow, with their step
+    let mut files = Vec::new();
+    if !out.join("assets").is_dir() || walk(out, &out.join("assets"), &mut files).is_err() {
+        return Ok(());
+    }
+    let named = files.iter().any(|rel| fs::read(out.join(rel)).is_ok_and(|bytes| crate::service_worker::names_its_contents(rel, &hermet_syntax::hex(&hermet_syntax::sha256(&bytes)))));
     let staged = fs::read_to_string(out.join("_headers")).unwrap_or_default();
     let has_rule = |text: &str| parse_headers(text).iter().any(|(url, _)| url == "/assets/*");
     if !named || has_rule(&staged) || has_rule(&fs::read_to_string(public.join("_headers")).unwrap_or_default()) {
@@ -1837,6 +1839,15 @@ mod tests {
         write(&public.join("_headers"), ASSETS_RULE);
         assets_rule(&out, &public).unwrap();
         assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), "/a/\n  Cache-Control: no-cache\n");
+        // The JS of a folder of Markdown's layout.html is in a folder of its own under assets/ (Issue #350): it counts
+        let d = tmp("assets-rule-folder");
+        let (out, public) = (d.join("out"), d.join("public"));
+        fs::create_dir_all(&public).unwrap();
+        let (path, _) = hermet_syntax::folder_script_asset(body);
+        assert!(path.starts_with("/assets/hermet/markdown."), "{path}");
+        write(&out.join(path.trim_start_matches('/')), body);
+        assets_rule(&out, &public).unwrap();
+        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), ASSETS_RULE);
     }
 
     /// Do not merge when Static Assets also answers URLs with no static file (not_found_handling)

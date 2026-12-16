@@ -3,7 +3,7 @@
 //! templates are read with, so where a value may stand and how it is escaped are the same rules.
 
 use crate::css::{check_layout_style, light_styles, scope_file};
-use crate::{check_comments, check_head_placement, data_islands, find_tag, is_document, mask_html, parse_template_with_offsets, rfind_tag, Part, SyntaxError};
+use crate::{check_comments, check_head_placement, check_scripts, data_islands, extract_scripts_mapped, find_tag, is_document, mask_html, parse_template_with_offsets, rfind_tag, Extracted, Part, SyntaxError};
 
 /// A value of the page that is text: escaped where it is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,9 +33,10 @@ pub enum Piece {
 /// The values a layout has, for the messages.
 pub const VALUES: &str = "{title}, {description}, {body}, {nav}, {pagination} and {hermet:head}";
 
-/// A layout as it is read: where its values go, and the CSS of its `<style>`.
+/// A layout as it is read: where its values go, the CSS of its `<style>`, and its `<script>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
+    /// The file without its `<script>`, split at its values
     pub pieces: Vec<Piece>,
     /// The CSS of the file's `<style>` elements, with the file's own classes renamed as they are in `pieces`. Empty for
     /// a layout without a `<style>`
@@ -44,6 +45,12 @@ pub struct Layout {
     /// site's ([`crate::css::name_problems`])
     pub classes: std::collections::BTreeSet<String>,
     pub keyframes: std::collections::BTreeSet<String>,
+    /// The file's `<script>` elements as they were taken out of it ([`extract_scripts_mapped`]), for the reader of a
+    /// Client Island's `<script>` (`client::Scripts::read_beside`, where a site is built): this function reads how
+    /// the element is written, and not its JS or its attributes
+    pub scripts: Extracted,
+    /// The line of each `<script>` in the file, in the order of `scripts.scripts`
+    pub script_lines: Vec<usize>,
 }
 
 /// Reads a layout. `rel` names the file among the files of the site (`content/blog/layout.html`): the names its own
@@ -55,8 +62,10 @@ pub struct Layout {
 ///   it names is the file's own, renamed in the CSS and in the file's `class` attributes, and it must be in one of
 ///   them. Like the folder's `style.css`, it has no `url(…)` and no `@import` ([`check_layout_style`]). A `<style>`
 ///   inside a declarative Shadow DOM is not read: its hash would have to join the policy of the pages.
-/// - It has no `<script>` and no placeholder of a Server Island (`data-island`). JavaScript is a Client Island of the
-///   site (`src/components/`), whose element the layout can hold.
+/// - A `<script>` is the JavaScript of the folder's pages (Issue #350), written as the `<script>` of a file under
+///   `src/components/` is ([`check_scripts`]: an end tag, not inside `<template>`). It is taken out of the file and
+///   returned as it is; what it may say is checked where the site is built, with the rules of a Client Island's.
+/// - It has no placeholder of a Server Island (`data-island`).
 /// - Its values are the ones of [`VALUES`]. `{body}` and `{hermet:head}` are there once each. `{body}`, `{nav}` and
 ///   `{pagination}` are HTML: they stand in the content of an element, not in an attribute and not in `<title>`.
 ///   No value is the URL of an attribute.
@@ -65,16 +74,47 @@ pub struct Layout {
 ///   stand inside `<body>`.
 pub fn parse(rel: &str, src: &str) -> Result<Layout, Vec<SyntaxError>> {
     check_comments(src).map_err(|e| vec![e])?;
-    let mut problems = Vec::new();
-    if let Some(at) = find_tag(&mask_html(src, true, false).to_ascii_lowercase(), "<script", 0) {
-        let line = src[..at].matches('\n').count() + 1;
-        problems.push(SyntaxError { line, msg: "<script> is not allowed in layout.html. Put the JavaScript in a Client Island, a file under src/components/ with its <script>, and write its element here (<x-menu>…</x-menu>)".to_string() });
+    check_scripts(src).map_err(|mut e| {
+        e.msg = e.msg.replace("the component's file", "layout.html");
+        vec![e]
+    })?;
+    // The <script> out of the file, as the build takes it out of a file under src/components/. The rest is read as
+    // before, and a line found in it is said as the line of the file
+    let scripts = extract_scripts_mapped(src);
+    let script_lines = script_lines(src, scripts.scripts.len());
+    let (pieces, css, classes, keyframes) = parse_html(rel, &scripts.html, &|line| scripts.original_line(line))?;
+    Ok(Layout { pieces, css, classes, keyframes, scripts, script_lines })
+}
+
+/// The line of each of the first `count` `<script>` start tags of `src`, outside comments, `<style>` and attribute values.
+fn script_lines(src: &str, count: usize) -> Vec<usize> {
+    let lower = mask_html(src, true, false).to_ascii_lowercase();
+    let mut lines = Vec::with_capacity(count);
+    let mut from = 0;
+    while lines.len() < count {
+        let Some(at) = find_tag(&lower, "<script", from) else { break };
+        lines.push(src[..at].matches('\n').count() + 1);
+        from = at + 1;
     }
+    lines
+}
+
+type Read = (Vec<Piece>, String, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>);
+
+/// [`parse`] for a file without `<script>`: the pieces, the CSS, the file's own classes and its `@keyframes`.
+/// `file_line` gives the line in the file as it was written for a line of `src` (not 0, the file as a whole): every
+/// line said, in a problem or in its message, is one of the file.
+fn parse_html(rel: &str, src: &str, file_line: &dyn Fn(usize) -> usize) -> Result<Read, Vec<SyntaxError>> {
+    let in_file = |mut e: SyntaxError| {
+        e.line = file_line(e.line);
+        e
+    };
+    let mut problems = Vec::new();
     // What the folder's style.css cannot have, a <style> here cannot have either, with the line in this file
-    for (css, first) in light_styles(src).map_err(|e| vec![e])? {
+    for (css, first) in light_styles(src).map_err(|e| vec![in_file(e)])? {
         if let Err(why) = check_layout_style(&css) {
             let (line, why) = why.strip_prefix("line ").and_then(|rest| rest.split_once(": ")).and_then(|(n, why)| Some((n.parse::<usize>().ok()?, why))).map_or((first, why.as_str()), |(n, why)| (first + n - 1, why));
-            problems.push(SyntaxError { line, msg: why.to_string() });
+            problems.push(SyntaxError { line: file_line(line), msg: why.to_string() });
         }
     }
     if !problems.is_empty() {
@@ -88,17 +128,17 @@ pub fn parse(rel: &str, src: &str) -> Result<Layout, Vec<SyntaxError>> {
         if e.msg.starts_with("the CSS class .") {
             e.msg.push_str(". The classes of {nav}, {pagination} and the content (md-nav, md-pagination, footnotes) are not of this file: write their rules in the folder's style.css");
         }
-        vec![e]
+        vec![in_file(e)]
     })?;
     if !scoped.inline_styles.is_empty() {
         let at = src.to_ascii_lowercase().find("shadowrootmode").unwrap_or(0);
-        return Err(vec![SyntaxError { line: src[..at].matches('\n').count() + 1, msg: "a <style> inside a declarative Shadow DOM (<template shadowrootmode>) is not read in layout.html: the policy of the pages would not allow it".to_string() }]);
+        return Err(vec![SyntaxError { line: file_line(src[..at].matches('\n').count() + 1), msg: "a <style> inside a declarative Shadow DOM (<template shadowrootmode>) is not read in layout.html: the policy of the pages would not allow it".to_string() }]);
     }
     let (css, classes, keyframes) = (scoped.css, scoped.classes, scoped.keyframes);
     let src = scoped.html.as_str();
-    let line = |at: usize| src[..at.min(src.len())].matches('\n').count() + 1;
+    let line = |at: usize| file_line(src[..at.min(src.len())].matches('\n').count() + 1);
     let lower = mask_html(src, true, false).to_ascii_lowercase();
-    let (parts, offsets) = parse_template_with_offsets(src).map_err(|e| vec![e])?;
+    let (parts, offsets) = parse_template_with_offsets(src).map_err(|e| vec![in_file(e)])?;
     if let Some(name) = data_islands(src).first() {
         let at = name.as_ptr() as usize - src.as_ptr() as usize;
         problems.push(SyntaxError { line: line(at), msg: format!("data-island=\"{name}\" is a Server Island's placeholder, and a page generated at build time has none") });
@@ -195,7 +235,7 @@ pub fn parse(rel: &str, src: &str) -> Result<Layout, Vec<SyntaxError>> {
         }
     }
     if problems.is_empty() {
-        Ok(Layout { pieces, css, classes, keyframes })
+        Ok((pieces, css, classes, keyframes))
     } else {
         problems.sort_by_key(|p| p.line);
         Err(problems)
@@ -230,7 +270,7 @@ mod tests {
     #[test]
     fn the_style_of_a_layout_is_scoped_as_a_template_s_is() {
         let styled = OK.replacen("<main>{body}</main>", "<main class=\"article wide\">{body}</main>", 1) + "\n<style>\n.article { max-width: 48rem }\n.article h1 { color: blue }\n</style>\n";
-        let Layout { pieces, css, classes, keyframes } = parse(REL, &styled.replacen(".article h1 { color: blue }", ".article h1 { color: blue; animation: fade 1s }\n@keyframes fade { from { opacity: 0 } }", 1)).unwrap();
+        let Layout { pieces, css, classes, keyframes, .. } = parse(REL, &styled.replacen(".article h1 { color: blue }", ".article h1 { color: blue; animation: fade 1s }\n@keyframes fade { from { opacity: 0 } }", 1)).unwrap();
         // The names the check against the site's CSS needs: the class as written, and the @keyframes (not renamed)
         assert_eq!((classes.iter().map(String::as_str).collect::<Vec<_>>(), keyframes.iter().map(String::as_str).collect::<Vec<_>>()), (vec!["article"], vec!["fade"]));
         assert!(css.contains("@keyframes fade"), "{css}");
@@ -276,9 +316,7 @@ mod tests {
         assert!(problems(&with("content=\"{description}\"", "content=\"{body}\""))[0].1.starts_with("{body} is HTML, and cannot be the value of an attribute"));
         assert_eq!(problems(&with("{title} | Site", "{nav}"))[0], (4, "{nav} is HTML, and <title> holds text: write it in the content of an element in <body>".to_string()));
         assert_eq!(problems(&with("{nav}", "<a href=\"{title}\">x</a>"))[0], (9, "{title} cannot be the URL of an attribute: no value of layout.html is a URL".to_string()));
-        // <script> and a Server Island's placeholder
-        let script = problems(&with("{nav}", "<script>let a = 1;</script>"));
-        assert!(script[0].0 == 9 && script[0].1.starts_with("<script> is not allowed in layout.html. Put the JavaScript in a Client Island, a file under src/components/"), "{script:?}");
+        // A Server Island's placeholder
         assert!(problems(&with("{nav}", "<div data-island=\"cart\"></div>"))[0].1.starts_with("data-island=\"cart\" is a Server Island's placeholder"));
         // A fragment, and {hermet:head} outside <head>
         assert_eq!(problems("<main>{body}</main>{hermet:head}"), [(0, "layout.html is a whole document: <head>…</head> and then <body>".to_string())]);
@@ -295,5 +333,42 @@ mod tests {
         assert!(parse(REL, &with("<body>", "<body><!-- </body> --><p title=\"</body>\">x</p>")).is_ok());
         // What the parser of the site's templates refuses is refused here, with its message
         assert!(problems(&with("{nav}", "<p class={title}>x</p>")).len() == 1);
+    }
+
+    /// A `<script>` is the JS of the folder's pages (Issue #350): it is not in what the pages are written from, and it
+    /// is returned as it was written, with its attributes and its line.
+    #[test]
+    fn a_script_is_taken_out_and_returned_as_it_is() {
+        let js = "\ncustomElements.define(\"x-toc\", class extends HTMLElement {});\n";
+        let src = OK.replacen("{pagination}\n", &format!("{{pagination}}\n<script for=\"x-toc\" load=\"visible\">{js}</script>\n"), 1);
+        let layout = parse(REL, &src).unwrap();
+        assert_eq!(layout.scripts.scripts, [js]);
+        assert_eq!(layout.scripts.attrs, [vec![("for".to_string(), Some("x-toc".to_string())), ("load".to_string(), Some("visible".to_string()))]]);
+        assert_eq!(layout.script_lines, [12]);
+        // The pages are written from the file without it: the pieces are the ones of the file that never had it, but
+        // for the line break that followed it
+        let lit = |layout: &Layout| layout.pieces.iter().filter_map(|piece| if let Piece::Lit(text) = piece { Some(text.as_str()) } else { None }).collect::<String>();
+        assert!(!lit(&layout).contains("<script") && !lit(&layout).contains("x-toc"), "{}", lit(&layout));
+        assert_eq!(lit(&layout), lit(&parse(REL, OK).unwrap()).replacen("\n</body>", "\n\n</body>", 1));
+        // A file without one: nothing
+        let none = parse(REL, OK).unwrap();
+        assert!(none.scripts.scripts.is_empty() && none.script_lines.is_empty());
+        // Every <script> is returned: that a file has one only is a rule of the reader of the JS, as it is for a Client Island
+        let two = parse(REL, &src.replacen("{nav}", "<script>one()</script>", 1)).unwrap();
+        assert_eq!((two.scripts.scripts.len(), two.script_lines.as_slice()), (2, &[9, 12][..]));
+        // "<script" in an attribute value is not one, and in a comment it is refused as it is in every template
+        let text = parse(REL, &OK.replacen("{nav}", "<p title=\"<script>\">x</p>", 1)).unwrap();
+        assert!(text.scripts.scripts.is_empty() && text.script_lines.is_empty());
+        assert!(problems(&OK.replacen("{nav}", "<!-- <script>a()</script> -->", 1))[0].1.starts_with("<script> is not allowed inside an HTML comment"));
+
+        // A problem after the <script> comes with its line in the file, not in the file without the <script>
+        let before = OK.replacen("<body>\n", &format!("<body>\n<script>{js}</script>\n"), 1);
+        assert_eq!(problems(&before.replacen("{pagination}", "{sidebar}", 1))[0].0, 14);
+        assert_eq!(problems(&before.replacen("{pagination}", "{body}", 1)), [(14, "{body} is already at line 13: write it once".to_string())]);
+        // How a <script> is written, as in a file under src/components/
+        let inside = problems(&OK.replacen("{nav}", "<template><script>a()</script></template>", 1));
+        assert_eq!(inside, [(9, "<script> is not allowed inside <template> (it would escape extraction and the build checks). Write it at the top level of layout.html".to_string())]);
+        assert!(problems(&OK.replacen("{nav}", "<script>a()", 1))[0].1.starts_with("<script> has no end tag"));
+        assert!(problems(&OK.replacen("{nav}", "<script src=\"/a.js\"/>", 1))[0].1.starts_with("<script/> is not allowed"));
     }
 }

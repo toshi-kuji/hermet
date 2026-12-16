@@ -170,6 +170,11 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 <td data-label="You write">HTML</td>
 </tr>
 <tr>
+<td data-label="To change">What the pages do in the browser</td>
+<td data-label="You add">a <code>&lt;script&gt;</code> in that <code>layout.html</code></td>
+<td data-label="You write">JavaScript</td>
+</tr>
+<tr>
 <td data-label="To change">What a page is made of</td>
 <td data-label="You add">a page function of your own</td>
 <td data-label="You write">Rust</td>
@@ -279,10 +284,26 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 <li><strong>A <code>&lt;style&gt;</code> is the layout's own CSS,</strong> read as the <code>&lt;style&gt;</code> of your templates is. A class it names is the file's own: it is renamed in the CSS and in the file's <code>class</code> attributes, so the layouts of two folders can each have a <code>.top</code>. The CSS is on the pages of the folder alone, in the layer <code>layout</code>.</li>
 <li>A class of the <code>&lt;style&gt;</code> must be in a <code>class</code> attribute of the file. The classes Hermet writes (<code>md-nav</code>, <code>md-pagination</code>, <code>footnotes</code>) are not of the file: a rule for one of them stops the build, and goes in <code>style.css</code>. From the layout, reach the content through an element of the layout: <code>.article h1 &#123; … }</code>.</li>
 <li>Like <code>style.css</code>, the <code>&lt;style&gt;</code> cannot have <code>url(…)</code> or <code>@import</code>. Its names are checked against your site's CSS, as those of a template are: a class with the name of a class of <code>src/global.css</code> stops the build, and so does a <code>@keyframes</code> name that <code>global.css</code> or one of your templates has.</li>
-<li><strong>JavaScript is a Client Island:</strong> a file under <code>src/components/</code> with its <code>&lt;script&gt;</code>, whose element the layout holds (<code>&lt;x-menu&gt;</code> above). You write no Rust for it. With <code>for="x-menu"</code> on that <code>&lt;script&gt;</code>, the JS is loaded on the pages that have the element, so on the pages of this folder alone. A <code>&lt;script&gt;</code> in <code>layout.html</code> itself stops the build.</li>
+<li><strong>A <code>&lt;script&gt;</code> is the JavaScript of the folder's pages:</strong> see <a href="#layout-script">JavaScript in <code>layout.html</code></a> below.</li>
 <li>With a <code>layout.html</code>, the standard CSS is not used: the folder's <code>style.css</code> and the layout's <code>&lt;style&gt;</code> style the whole page.</li>
 <li>A problem stops the build with the file and the line, in the same list as the problems of the Markdown files.</li>
-</ul><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre><code>&lt;script type="module" for="x-menu"&gt;
+</ul><h3 id="layout-script">JavaScript in <code>layout.html</code></h3><p>A <code>&lt;script&gt;</code> in <code>layout.html</code> is the JavaScript of the folder's pages. Write it as the <code>&lt;script&gt;</code> of a <a href="/guide/client">Client Island</a>: the rules are the same. You write no Rust for it.</p><x-code class="doc-code" data-file><span class="doc-file">content/layout.html (after &lt;/html&gt;)</span><pre><code>&lt;script for="x-reading-time"&gt;
+customElements.define("x-reading-time", class extends HTMLElement &#123;
+  connectedCallback() &#123;
+    const words = (this.closest("main").textContent.match(/\S+/g) || []).length;
+    this.textContent = `$&#123;words} words`;
+  }
+});
+&lt;/script&gt;</code></pre></x-code><p>The layout holds the element where the text goes: <code>&lt;x-reading-time&gt;&lt;/x-reading-time&gt;</code>.</p><ul>
+<li><strong>The rules of a Client Island's <code>&lt;script&gt;</code>:</strong> one <code>&lt;script&gt;</code> in the file, not inside a <code>&lt;template&gt;</code>. Build elements without HTML from strings (<code>innerHTML</code> stops the build). <code>for</code> and <code>load</code> mean what they mean there. Load a module of your site (<code>src/modules/</code>) with <code>await import("name")</code>; a static <code>import</code> stops the build on a site that has modules.</li>
+<li><strong>How it reaches the browser:</strong> the <code>&lt;script&gt;</code> is not in the pages as you wrote it. Its JS is a file, <code>/assets/hermet/markdown.&lt;hash&gt;.js</code>, named by its contents and cached for a year. The pages of the folder load it, and their policy allows it by its hash.</li>
+<li><strong>The other pages do not change:</strong> the pages of your other folders, your other generated pages and the pages the Worker renders do not load the file, and their policy stays as it was. Nothing of it is in the Worker.</li>
+<li><strong>When it is loaded:</strong> without <code>for</code> and <code>load</code>, with every page of the folder. With <code>for="x-…"</code>, with the pages of the folder that have the element. With <code>load</code>, later, as for a Client Island: a small loader of the folder's pages loads the file, beside your site's own loader if it has one, and the page still has one import map.</li>
+<li><strong>Element names:</strong> the <code>&lt;script&gt;</code> of a layout cannot name, in <code>for</code>, an element that a Client Island of your site is for: both would be on the folder's pages, and the build stops. Two folders can name the same element, because no page has both.</li>
+<li><code>/assets/hermet/</code> holds the files Hermet names itself, so a Client Island or a module of your site can still be named <code>markdown</code>. Two folders with the same <code>&lt;script&gt;</code> share one file.</li>
+<li>On a site with a Service Worker, the file is stored with the pages of the folder, also when it is loaded later.</li>
+<li>A folder that you give to a page function of your own does not read <code>layout.html</code>, so its <code>&lt;script&gt;</code> is not read either. Put the JavaScript of those pages in a Client Island.</li>
+</ul><p><strong>The layout can also hold the element of a Client Island of your site</strong> (<code>&lt;x-menu&gt;</code> above): a file under <code>src/components/</code> with its <code>&lt;script&gt;</code>. Use this form for JavaScript that pages outside the folder need too. With <code>for="x-menu"</code> on that <code>&lt;script&gt;</code>, the JS is loaded on the pages that have the element.</p><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre><code>&lt;script type="module" for="x-menu"&gt;
 customElements.define("x-menu", class extends HTMLElement &#123;
   connectedCallback() &#123;
     const nav = this.querySelector("nav");
@@ -344,7 +365,7 @@ pub fn page(page: &amp;MarkdownPage) -&gt; Doc &#123;   // called at build time,
 <td data-label="A page function of your own">used</td>
 </tr>
 <tr>
-<td data-label="File"><code>layout.html</code></td>
+<td data-label="File"><code>layout.html</code> (with its <code>&lt;style&gt;</code> and its <code>&lt;script&gt;</code>)</td>
 <td data-label="hermet::markdown::page">used</td>
 <td data-label="A page function of your own">not used: the build warns that the file is there</td>
 </tr>

@@ -4376,12 +4376,13 @@ impl App {
             for warning in &read.warnings {
                 eprintln!("{warning}");
             }
-            // A folder with CSS of its own: its pages get another <head> and another policy than the rest of the site
-            let generated = match &read.css {
-                Some(css) => crate::prerender::with_folder_css(self.generated, css).map_err(|why| format!("the CSS of the pages of {}: {why}", folder.folder.shown()))?,
-                None => self.generated,
+            // A folder with CSS or JS of its own: its pages get another <head> and another policy than the rest of the site
+            let own = read.css.is_some() || read.script.is_some();
+            let generated = match own {
+                true => crate::prerender::with_folder(self.generated, read.css.as_deref(), read.script.as_ref()).map_err(|why| format!("the pages of {}: {why}", folder.folder.shown()))?,
+                false => self.generated,
             };
-            let head = read.css.is_some().then_some(generated.head);
+            let head = own.then_some(generated.head);
             for page in &read.pages {
                 let path = page.url();
                 let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(path) } else { path };

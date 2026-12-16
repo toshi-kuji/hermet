@@ -685,6 +685,9 @@ Add the file `content/layout.html`: a whole HTML document, with the places where
 a `layout.html`, the standard look is not applied any more: the look is what you write in `content/style.css`, and
 in a `<style>` in `layout.html` for the elements of the layout itself.
 
+To make the pages do something in the browser, add a `<script>` after `</html>` in `layout.html`. Hermet serves its
+JavaScript as a file of its own, and the pages load it.
+
 ## More than Markdown
 
 This is a Hermet site like any other. `src/manifest.rs` lists what it serves, and today that is this folder. A page
@@ -704,7 +707,8 @@ const MARKDOWN_AGENTS: &str = r#"
   is `/about/`. `src/manifest.rs` declares the folder with `.markdown(…)` and Hermet's standard page
   (`hermet::markdown::page`).
 - It has no template, no component and no page function of its own. To change the look, add `content/style.css`;
-  to change the HTML around the content, add `content/layout.html`. `content/about.md` says how.
+  to change the HTML around the content, add `content/layout.html` (a `<script>` in it is the JavaScript of the
+  pages). `content/about.md` says how.
 "#;
 
 /// The template itself, as the Rust it is (for the test below).

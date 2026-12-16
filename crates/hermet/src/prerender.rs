@@ -136,22 +136,48 @@ pub fn built_modules(generated: &crate::Generated, modules: &[(&str, &str)]) -> 
     })))
 }
 
-/// `generated` for the pages of one folder that has CSS of its own (a folder of Markdown with the standard page or a
-/// `style.css`): the CSS is in their `<head>`, and their policy allows it. The pages of the folder are rendered and
-/// written with it, under [`crate::with_head`]; every other page keeps the site's head and policy.
+/// `generated` for the pages of one folder of Markdown that has CSS of its own (the standard page, or a `style.css`),
+/// a `<script>` in its `layout.html`, or both: the CSS and the JS are in their `<head>`, and their policy allows them.
+/// The pages of the folder are rendered and written with it, under [`crate::with_head`]; every other page keeps the
+/// site's head and policy.
 ///
-/// The CSS reaches the pages as the site's own CSS does (`hermet_syntax::add_folder_css`): a `<style>` allowed by its
-/// hash, or, on a site whose CSS is a file (`css = "external"`), a file of its own written with the pages.
+/// - The CSS reaches the pages as the site's own CSS does (`hermet_syntax::add_folder_css`): a `<style>` allowed by
+///   its hash, or, on a site whose CSS is a file (`css = "external"`), a file of its own written with the pages.
+/// - The JS reaches them as a Client Island's does (`hermet_syntax::add_folder_script`; Issue #350): a file written
+///   with the pages, named by its contents (`/assets/hermet/markdown.<hash>.js`), allowed by its hash. With `for`, the
+///   pages that do not have the element lose its `<script>`, as for a Client Island of the site
+///   ([`crate::Generated::page_scripts`]). With `load`, the file is in the import map by its integrity, and a loader
+///   with this file alone (`hermet_syntax::client::loader`) loads it.
 #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
-pub(crate) fn with_folder_css(generated: &'static crate::Generated, css: &str) -> Result<&'static crate::Generated, String> {
-    // The site's head as the templates write it (crate::head), not generated.head: the two are one in a render program
-    let (head, csp, file) = hermet_syntax::add_folder_css(crate::head(), generated.csp, css)?;
-    if csp.len() > hermet_syntax::CSP_LIMIT {
-        return Err(format!("the CSP header is {} bytes with it, over the limit of {} bytes", csp.len(), hermet_syntax::CSP_LIMIT));
-    }
+pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str>, script: Option<&crate::markdown::FolderScript>) -> Result<&'static crate::Generated, String> {
+    use hermet_syntax::client::{loader, Later};
     let mut files = generated.files.to_vec();
-    if let Some(path) = file {
-        files.push((path.leak(), css.to_string().leak()));
+    // The site's head as the templates write it (crate::head), not generated.head: the two are one in a render program
+    let (mut head, mut csp) = (crate::head().to_string(), generated.csp.to_string());
+    if let Some(css) = css {
+        let (with_css, policy, file) = hermet_syntax::add_folder_css(&head, &csp, css).map_err(|why| format!("the CSS: {why}"))?;
+        (head, csp) = (with_css, policy);
+        if let Some(path) = file {
+            files.push((path.leak(), css.to_string().leak()));
+        }
+    }
+    let mut page_scripts = generated.page_scripts.to_vec();
+    if let Some(script) = script {
+        let (path, integrity) = hermet_syntax::folder_script_asset(&script.body);
+        let (path, integrity): (&'static str, &'static str) = (path.leak(), integrity.leak());
+        let later = script.loading.when.clone().map(|when| {
+            loader(&[Later { elements: script.loading.elements.clone(), when, path: path.to_string(), integrity: integrity.to_string(), body: String::new() }])
+        });
+        (head, csp) = hermet_syntax::add_folder_script(&head, &csp, path, integrity, later.as_deref()).map_err(|why| format!("the JS: {why}"))?;
+        // for="x-…" without load: on the pages of the folder that have the element
+        if later.is_none() && !script.loading.elements.is_empty() {
+            let elements: Vec<&'static str> = script.loading.elements.iter().map(|name| &*name.clone().leak()).collect();
+            page_scripts.push(crate::ElementScript { elements: elements.leak(), src: path, integrity });
+        }
+        files.push((path, script.body.clone().leak()));
+    }
+    if csp.len() > hermet_syntax::CSP_LIMIT {
+        return Err(format!("the CSP header is {} bytes with them, over the limit of {} bytes", csp.len(), hermet_syntax::CSP_LIMIT));
     }
     // A render program runs once and ends: the values live as long as it does
     Ok(Box::leak(Box::new(crate::Generated {
@@ -160,7 +186,7 @@ pub(crate) fn with_folder_css(generated: &'static crate::Generated, css: &str) -
         form_redirects: generated.form_redirects,
         fixed_files: generated.fixed_files,
         public_origin: generated.public_origin,
-        page_scripts: generated.page_scripts,
+        page_scripts: page_scripts.leak(),
         files: files.leak(),
         html_key: generated.html_key,
         websocket_classes: generated.websocket_classes,
@@ -271,8 +297,11 @@ fn write_html_with(out: &std::path::Path, generated: &crate::Generated, path: &s
     let page_scripts = if scripts_list.is_some() { &[][..] } else { generated.page_scripts };
     let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), page_scripts, canonical)
         .map_err(|why| format!("{path}: {why}"))?;
+    // The list is of every page written so far: the pages of a folder of Markdown can have a script the pages written
+    // before them, or after them, do not (Issue #350)
     if let Some(file) = scripts_list {
-        std::fs::write(file, hermet_syntax::page_scripts_list(generated.page_scripts))
+        let listed = std::fs::read_to_string(file).unwrap_or_default();
+        std::fs::write(file, hermet_syntax::join_page_scripts_list(&listed, generated.page_scripts))
             .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     }
     write_files(out, generated)?;
@@ -480,6 +509,13 @@ mod tests {
         write_html_with(&out, &with_scripts, "/listed", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n");
         assert_eq!(std::fs::read_to_string(out.join("listed.html")).unwrap(), "<!doctype html><html><head></head><body>c</body></html>\n");
+        // The list is of every page written so far (Issue #350): the pages of a folder of Markdown can have a script
+        // of their own, and a page of the site written after them does not take it off the list
+        static FOLDER: [crate::ElementScript<'static>; 2] = [SCRIPTS[0], crate::ElementScript { elements: &["x-toc"], src: "/assets/hermet/markdown.2.js", integrity: "BBB=" }];
+        let with_folder = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &FOLDER, files: &[], html_key: "", websocket_classes: None };
+        write_html_with(&out, &with_folder, "/folder/", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
+        write_html_with(&out, &with_scripts, "/after", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n/assets/hermet/markdown.2.js\tBBB=\tx-toc\n");
         let _ = std::fs::remove_dir_all(&out);
     }
 

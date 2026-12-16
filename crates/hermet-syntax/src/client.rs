@@ -87,6 +87,11 @@ impl Scripts {
         self.names.get(name).map(String::as_str)
     }
 
+    /// The file whose `<script>` names `element` in its `for`, if one was read.
+    pub fn file_for(&self, element: &str) -> Option<&str> {
+        self.elements.get(element).map(String::as_str)
+    }
+
     /// Reads the `<script>` of one file under `src/components/`. `file` is the file as messages name it, `name` its
     /// file name (`menu.html`), `extracted` what [`crate::extract_scripts_mapped`] took out of it.
     ///
@@ -97,6 +102,39 @@ impl Scripts {
     /// one `<script>`; what the JS cannot have ([`check_script`]); a static `import`, on a site with modules; the name
     /// of the file, which the asset URL uses; `for` and `load` ([`loading`]); an element another file's `<script>` names.
     pub fn read<'a>(&mut self, file: &str, name: &str, extracted: &'a Extracted) -> Result<Option<Script<'a>>, Problem> {
+        let Some((script, attrs)) = self.checked(extracted)? else {
+            return Ok(None);
+        };
+        // The asset URL uses the file name in lowercase (/assets/<name>.<hash>.js), whatever folder under components/ it is in
+        let stem = name.trim_end_matches(".html").to_ascii_lowercase();
+        if !asset_name_ok(&stem) {
+            return Err(Problem::new("html.client_name", "the name cannot be used in an asset URL (use only letters, digits, -, and _)"));
+        }
+        if let Some(first) = self.names.get(&stem) {
+            return Err(Problem::new("html.client_name_taken", format!("{first} and {file} both have a <script>, and both would be served as /assets/{stem}.<hash>.js. Rename one of the files")));
+        }
+        self.names.insert(stem.clone(), file.to_string());
+        let loading = self.declared(attrs)?;
+        self.elements.extend(loading.elements.iter().map(|e| (e.clone(), file.to_string())));
+        Ok(Some(Script { stem, body: script, loading }))
+    }
+
+    /// Reads the `<script>` of a file whose JS is on some pages of the site only, beside the JS of the files read with
+    /// [`Scripts::read`]: the `layout.html` of a folder of Markdown. The same rules, but for the name: the JS is served
+    /// under a name of Hermet's own ([`crate::folder_script_asset`]), so the file takes none.
+    ///
+    /// An element a `<script>` of the site names cannot be named again: both would be on the folder's pages. Nothing
+    /// is kept of what is read here: two folders are on no page together, so each can name the same element.
+    pub fn read_beside<'a>(&self, extracted: &'a Extracted) -> Result<Option<(&'a str, Loading)>, Problem> {
+        let Some((script, attrs)) = self.checked(extracted)? else {
+            return Ok(None);
+        };
+        Ok(Some((script, self.declared(attrs)?)))
+    }
+
+    /// The one `<script>` of a file and its attributes, with its JS checked: more than one `<script>`, what the JS
+    /// cannot have ([`check_script`]), and a static `import` on a site with modules are problems.
+    fn checked<'a>(&self, extracted: &'a Extracted) -> Result<Option<(&'a str, &'a [(String, Option<String>)])>, Problem> {
         if extracted.scripts.len() > 1 {
             return Err(Problem::new("html.client_many_scripts", "only one <script> is allowed"));
         }
@@ -119,23 +157,17 @@ impl Scripts {
         if let Some(found) = self.has_modules.then(|| crate::js::static_imports(script)).and_then(|all| all.into_iter().next()) {
             return Err(Problem::new("html.client_import", format!("line {} of the <script>: {}", found.line, static_import_problem(&found, "a Client Island <script>"))));
         }
-        // The asset URL uses the file name in lowercase (/assets/<name>.<hash>.js), whatever folder under components/ it is in
-        let stem = name.trim_end_matches(".html").to_ascii_lowercase();
-        if !asset_name_ok(&stem) {
-            return Err(Problem::new("html.client_name", "the name cannot be used in an asset URL (use only letters, digits, -, and _)"));
-        }
-        if let Some(first) = self.names.get(&stem) {
-            return Err(Problem::new("html.client_name_taken", format!("{first} and {file} both have a <script>, and both would be served as /assets/{stem}.<hash>.js. Rename one of the files")));
-        }
-        self.names.insert(stem.clone(), file.to_string());
-        // What the <script> declares about when its JS loads (Issue #53): for="x-…" load="hover"|"visible"|"media …"
+        Ok(Some((script, attrs)))
+    }
+
+    /// What a `<script>` declares about when its JS loads (Issue #53): for="x-…" load="hover"|"visible"|"media …".
+    /// An element is named by one `<script>`: its JS is the one loaded for it.
+    fn declared(&self, attrs: &[(String, Option<String>)]) -> Result<Loading, Problem> {
         let loading = loading(attrs).map_err(|problem| Problem::new("html.client_load", problem))?;
-        // An element is named by one <script>: its JS is the one loaded for it
         if let Some((element, first)) = loading.elements.iter().find_map(|e| self.elements.get(e).map(|first| (e, first))) {
             return Err(Problem::new("html.client_load", format!("for=\"{element}\" is also on the <script> of {first}: one <script> per element name")));
         }
-        self.elements.extend(loading.elements.iter().map(|e| (e.clone(), file.to_string())));
-        Ok(Some(Script { stem, body: script, loading }))
+        Ok(loading)
     }
 }
 
@@ -445,6 +477,31 @@ mod tests {
         assert!(Scripts::new(false).read("src/components/part.html", "part.html", &of(import)).is_ok());
         let (code, message) = problem(&mut Scripts::new(true), "src/components/part.html", "part.html", import);
         assert!(code == "html.client_import" && message.starts_with("line 2 of the <script>: ") && message.contains("is a static import, and a Client Island <script> cannot have one"), "{message}");
+    }
+
+    /// A <script> read beside the site's (a folder's layout.html): the rules of a Client Island's, without a name of
+    /// the file, and with the site's elements taken
+    #[test]
+    fn a_script_beside_the_site_s_follows_the_same_rules_and_takes_nothing() {
+        let of = |src: &str| crate::extract_scripts_mapped(src);
+        let mut site = Scripts::new(true);
+        site.read("src/components/menu.html", "menu.html", &of("<script type=\"module\" for=\"x-menu\">a()</script>")).unwrap();
+        assert_eq!(site.file_for("x-menu"), Some("src/components/menu.html"));
+        assert_eq!(site.read_beside(&of("<main>{body}</main>")), Ok(None));
+        let fold = of("<x-fold>{nav}</x-fold>\n<script type=\"module\" for=\"x-fold\" load=\"visible\">b()</script>");
+        let read = site.read_beside(&fold).unwrap().unwrap();
+        assert_eq!(read, ("b()", Loading { elements: vec!["x-fold".into()], when: Some(When::Visible) }));
+        // Nothing is kept: read again (another folder), the same element is free, and the site's files see no name taken
+        assert_eq!(site.read_beside(&fold).unwrap().unwrap().1.elements, ["x-fold"]);
+        assert_eq!((site.file_for("x-fold"), site.file_named("layout")), (None, None));
+        let code = |src: &str| site.read_beside(&of(src)).unwrap_err();
+        assert_eq!(code("<script type=\"module\">a()</script><script type=\"module\">b()</script>").code, "html.client_many_scripts");
+        assert_eq!(code("<script type=\"module\">document.write(s)</script>").code, "html.client_script");
+        assert_eq!(code("<script type=\"module\">\nimport { a } from \"./a.js\";</script>").code, "html.client_import");
+        assert_eq!(code("<script type=\"module\" load=\"hover\">a()</script>").code, "html.client_load");
+        // An element of the site: both scripts would be on the folder's pages
+        let taken = code("<script type=\"module\" for=\"x-menu\">a()</script>");
+        assert_eq!((taken.code, taken.message.as_str()), ("html.client_load", "for=\"x-menu\" is also on the <script> of src/components/menu.html: one <script> per element name"));
     }
 
     /// The import map: the modules by name, URL and integrity; the JS loaded later by URL and integrity alone
