@@ -132,7 +132,7 @@
 /* Elements */
 body { margin: 0; background: var(--canvas); color: var(--text); font: var(--text-body); }
 h1, h2, h3, p, ol, ul { margin: 0; }
-h1 { font: var(--text-display); font-size: var(--fluid-display); letter-spacing: -0.045em; }
+h1 { font: var(--text-display); font-size: var(--fluid-display); letter-spacing: -0.045em; overflow-wrap: break-word; }
 h2 { font: var(--text-section-display); font-size: var(--fluid-section-display); letter-spacing: -0.035em; text-wrap: balance; }
 img { max-width: 100%; }
 code { font-family: var(--font-mono); }
@@ -250,8 +250,8 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .hm-status svg { flex: none; width: var(--space-24); height: var(--space-24); }
 
 /* One phrase of the hero headline over a quiet, dry-brush underline */
-.hm-highlight { position: relative; isolation: isolate; padding: 0 .06em; margin: 0 -.06em; background: none; color: inherit; white-space: nowrap; }
-.hm-highlight__stroke { position: absolute; z-index: -1; left: 0; bottom: .09em; width: 100%; height: .3em; color: var(--selection-mark); }
+.hm-highlight { position: relative; isolation: isolate; display: inline-block; box-sizing: border-box; max-width: 100%; padding: 0 .06em; margin: 0 -.06em; background: none; color: inherit; overflow-wrap: break-word; }
+.hm-highlight__stroke { position: absolute; z-index: -1; left: 0; bottom: .09em; width: 100%; max-width: 100%; height: .3em; color: var(--selection-mark); pointer-events: none; }
 
 /* SectionHead */
 .hm-section-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; gap: var(--space-16) var(--space-32); }
@@ -278,13 +278,14 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 
 /* Window: a browser, a terminal or an editor */
 .hm-window { box-sizing: border-box; min-width: 0; overflow: hidden; background: var(--window-body); border: 1px solid var(--window-edge); border-radius: var(--radius-control); color: var(--text); }
-.hm-window__bar { display: flex; align-items: center; gap: var(--space-8); padding: var(--space-8) var(--space-16); background: var(--window-bar); border-bottom: 1px solid var(--window-edge); color: var(--muted); font: var(--text-code); }
+.hm-window__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); padding: var(--space-8) var(--space-16); background: var(--window-bar); border-bottom: 1px solid var(--window-edge); color: var(--muted); font: var(--text-code); }
+.hm-window__bar > span:not(.hm-window__lights) { min-width: 0; overflow-wrap: anywhere; }
 .hm-window__lights { flex: none; display: inline-flex; gap: 6px; margin-right: var(--space-8); }
 .hm-window__lights i { width: var(--window-light); height: var(--window-light); border-radius: 50%; }
 .hm-window__lights i:nth-child(1) { background: var(--light-red); }
 .hm-window__lights i:nth-child(2) { background: var(--light-yellow); }
 .hm-window__lights i:nth-child(3) { background: var(--light-green); }
-.hm-window__address { flex: 1; min-width: 0; height: var(--window-address); padding: 0 var(--space-16); border-radius: var(--radius-pill); background: var(--canvas); color: var(--text); font: var(--text-code); line-height: var(--window-address); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hm-window__address { box-sizing: border-box; flex: 1; display: flex; align-items: center; min-width: 0; min-height: var(--window-address); padding: 2px var(--space-16); border-radius: var(--radius-pill); background: var(--canvas); color: var(--text); font: var(--text-code); overflow-wrap: anywhere; }
 
 .hm-play {
   flex: none; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
@@ -341,7 +342,7 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 
 /* Workflow: data-current marks the step */
 .hm-workflow { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-24); font-family: var(--font-sans); }
-.hm-workflow li { display: grid; gap: var(--space-4); padding-top: var(--space-16); border-top: 4px solid var(--divider); color: var(--muted); }
+.hm-workflow li { display: grid; gap: var(--space-4); min-width: 0; padding-top: var(--space-16); border-top: 4px solid var(--divider); color: var(--muted); overflow-wrap: break-word; }
 .hm-workflow b { font: 700 clamp(24px, 3.2vw, 40px)/1.1 var(--font-sans); letter-spacing: -0.03em; }
 .hm-workflow li[data-current] { border-top-color: var(--accent-ink); color: var(--text); }
 
@@ -386,8 +387,8 @@ main[tabindex="-1"]:focus:not(:focus-visible),
   .hm-feature-nav__item { border-left: 0; border-top: 1px solid var(--divider); padding: var(--space-24) max(var(--space-16), env(safe-area-inset-right, 0px)) var(--space-24) max(var(--space-24), env(safe-area-inset-left, 0px)); }
   .hm-feature-nav__item:first-child { border-top: 0; }
   .hm-feature-nav__item:last-child { border-right: 0; }
-  .hm-window__address { padding: 0 var(--space-8); }
-  .hm-workflow { gap: var(--space-16); }
+  .hm-window__address { padding-inline: var(--space-8); }
+  .hm-workflow { grid-template-columns: minmax(0, 1fr); gap: var(--space-16); }
   .hm-code-switch__editor, .hm-code-switch__output { padding: var(--space-16); }
 }
 @media (prefers-reduced-motion: reduce) {

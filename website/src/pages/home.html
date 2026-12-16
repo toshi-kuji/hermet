@@ -161,7 +161,7 @@
 <style>
 /* Hero: the headline runs the full width; under it the copy, and the page whose islands arrive */
 .hero-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-48); padding-block: var(--space-64) calc(var(--space-64) + var(--space-48)); }
-.stack { display: grid; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); }
 .stack > * { grid-area: 1 / 1; visibility: hidden; }
 .stack > [data-on] { visibility: visible; }
 .hero-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 520px); gap: var(--space-48); align-items: start; }
