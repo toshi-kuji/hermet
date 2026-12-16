@@ -444,7 +444,7 @@ const HOME_HTML: &str = r#"<h1>{name}</h1>
 <p>{message}</p>
 <ol>{steps}</ol>
 {counter}
-<div data-island="visit"><p>Loading…</p></div>
+<div data-island="visit" aria-busy="true"><p>Loading…</p></div>
 "#;
 
 const STEP_HTML: &str = "<li>{text}</li>\n";

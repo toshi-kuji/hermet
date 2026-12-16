@@ -4224,7 +4224,7 @@ pub struct App {
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
 pub const ISLAND_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::from_secs(5);
 /// What is shown in place of a failed or timed-out Island (plan 8.1).
-const ISLAND_FAILED: &str = "<p>Could not load.</p>";
+const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
 
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
@@ -5195,6 +5195,15 @@ fn page_session_need(page: &Page, is_head: bool) -> PageSessionNeed {
     }
 }
 
+/// Maps a Server Island outcome (`None` = timed out, `Some(res)` = finished) to the HTML to stream, or `None` when the placeholder is kept (`Ok(None)`).
+fn island_outcome_html(outcome: Option<Result<Option<String>>>) -> Option<String> {
+    match outcome {
+        Some(Ok(Some(html))) => Some(html),
+        Some(Ok(None)) => None,
+        Some(Err(_)) | None => Some(ISLAND_FAILED.to_string()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_islands(
     islands: &[Island],
@@ -5221,19 +5230,22 @@ fn spawn_islands(
         fragments.push(Box::pin(async move {
             let started = now_ms().saturating_sub(t0);
             // The time is counted from when the Gate starts processing this Island (plan 8.1). On timeout, the Island's Future is dropped
-            let html = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
-                futures_util::future::Either::Left((Ok(Some(html)), _)) => html,
-                // The Island keeps its placeholder as the Renderer rendered it: nothing is sent for it (the empty result is
-                // dropped below, before the body is put together: not a byte is added to the response)
-                futures_util::future::Either::Left((Ok(None), _)) => return Ok(Vec::new()),
-                futures_util::future::Either::Left((Err(e), _)) => {
-                    console_error!("island {name}: {e}");
-                    ISLAND_FAILED.to_string()
+            let outcome = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
+                futures_util::future::Either::Left((res, _)) => {
+                    if let Err(ref e) = res {
+                        console_error!("island {name}: {e}");
+                    }
+                    Some(res)
                 }
                 futures_util::future::Either::Right(_) => {
                     console_warn!("island {name}: timed out after {} ms (App::island_timeout)", timeout.as_millis());
-                    ISLAND_FAILED.to_string()
+                    None
                 }
+            };
+            // The Island keeps its placeholder as the Renderer rendered it: nothing is sent for it (the empty result is
+            // dropped below, before the body is put together: not a byte is added to the response)
+            let Some(html) = island_outcome_html(outcome) else {
+                return Ok(Vec::new());
             };
             // Measurement (V12): when this Island started and finished, relative to receiving the request (milliseconds)
             let ended = now_ms().saturating_sub(t0);
@@ -6007,17 +6019,20 @@ async fn invalid_response(
             Query(crate::island_query(if island.query_keys.is_empty() { "" } else { url.query().unwrap_or("") }, island.query_keys)),
         );
         async move {
-            let html = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
-                futures_util::future::Either::Left((Ok(Some(html)), _)) => html,
-                futures_util::future::Either::Left((Ok(None), _)) => return String::new(),
-                futures_util::future::Either::Left((Err(e), _)) => {
-                    console_error!("island {name}: {e}");
-                    ISLAND_FAILED.to_string()
+            let outcome = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
+                futures_util::future::Either::Left((res, _)) => {
+                    if let Err(ref e) = res {
+                        console_error!("island {name}: {e}");
+                    }
+                    Some(res)
                 }
                 futures_util::future::Either::Right(_) => {
                     console_warn!("island {name}: timed out after {} ms (App::island_timeout)", timeout.as_millis());
-                    ISLAND_FAILED.to_string()
+                    None
                 }
+            };
+            let Some(html) = island_outcome_html(outcome) else {
+                return String::new();
             };
             let scripts = hermet_syntax::fragment_scripts(&html, page_scripts);
             format!("{scripts}<hermet-patch for=\"{name}\" data-ms=\"0-{}\" hidden>{html}<hermet-end></hermet-end></hermet-patch>\n", now_ms() - t0)
@@ -7530,8 +7545,17 @@ mod tests {
         assert_eq!(patches.len(), 2);
         let first = String::from_utf8(patches[0].as_ref().unwrap().clone()).unwrap();
         let second = String::from_utf8(patches[1].as_ref().unwrap().clone()).unwrap();
-        assert_eq!(first, format!("<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n"));
-        assert_eq!(second, format!("<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden>{ISLAND_FAILED}<hermet-end></hermet-end></hermet-patch>\n"));
+        assert_eq!(ISLAND_FAILED, r#"<p role="alert">Could not load.</p>"#);
+        assert_eq!(first, "<hermet-patch for=\"cart\" data-ms=\"42-42\" hidden><p role=\"alert\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
+        assert_eq!(second, "<hermet-patch for=\"recent\" data-ms=\"42-42\" hidden><p role=\"alert\">Could not load.</p><hermet-end></hermet-end></hermet-patch>\n");
+    }
+
+    #[test]
+    fn island_outcome_html_emits_alert_for_error_and_timeout() {
+        assert_eq!(island_outcome_html(Some(Ok(Some("<p>ok</p>".to_string())))), Some("<p>ok</p>".to_string()));
+        assert_eq!(island_outcome_html(Some(Ok(None))), None);
+        assert_eq!(island_outcome_html(Some(Err(Error::RustError("boom".into())))), Some(r#"<p role="alert">Could not load.</p>"#.to_string()));
+        assert_eq!(island_outcome_html(None), Some(r#"<p role="alert">Could not load.</p>"#.to_string()));
     }
 
     #[test]
