@@ -9,7 +9,8 @@
       <button class="hm-search__close" type="button">Esc</button>
     </div>
     <ul class="hm-search__results" hidden></ul>
-    <p class="hm-search__empty" role="status" hidden></p>
+    <p class="hm-search__empty" hidden></p>
+    <p class="sr" data-status role="status" aria-live="polite" aria-atomic="true"></p>
   </dialog>
 </x-guide-search>
 <style>
@@ -24,15 +25,22 @@ customElements.define("x-guide-search", class extends HTMLElement {
     if (this.dataset.ready) return;
     this.dataset.ready = "1";
     const dialog = this.querySelector("dialog"), input = this.querySelector("input");
-    const list = this.querySelector("ul"), empty = this.querySelector("p");
+    const list = this.querySelector("ul"), empty = this.querySelector(".hm-search__empty"), status = this.querySelector("[data-status]");
     const chapters = [...document.querySelectorAll(".hm-nav-item")];
     const filter = () => {
-      const query = input.value.trim().toLowerCase();
+      const raw = input.value.trim();
+      const query = raw.toLowerCase();
       const matches = query ? chapters.filter(a => a.textContent.toLowerCase().includes(query)).slice(0, 8) : [];
+      const noMatch = 'No pages match "' + raw + '".';
       list.replaceChildren();
       list.hidden = !matches.length;
       empty.hidden = !query || matches.length > 0;
-      empty.textContent = empty.hidden ? "" : 'No pages match "' + input.value.trim() + '".';
+      empty.textContent = empty.hidden ? "" : noMatch;
+      status.textContent = !query
+        ? ""
+        : matches.length
+          ? `${matches.length} ${matches.length === 1 ? "result" : "results"} for "${raw}".`
+          : noMatch;
       for (const chapter of matches) {
         const li = document.createElement("li"), link = document.createElement("a");
         link.href = chapter.href;
@@ -74,8 +82,12 @@ customElements.define("x-guide-search", class extends HTMLElement {
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       event.preventDefault();
       const items = [input, ...list.querySelectorAll("a")];
+      const index = items.indexOf(document.activeElement);
       const step = event.key === "ArrowDown" ? 1 : -1;
-      items[(items.indexOf(document.activeElement) + step + items.length) % items.length].focus();
+      const next = index === -1
+        ? (items.length > 1 ? (step > 0 ? 1 : items.length - 1) : 0)
+        : (index + step + items.length) % items.length;
+      items[next].focus();
     });
   }
 });
