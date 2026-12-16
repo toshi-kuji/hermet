@@ -1915,16 +1915,31 @@ thread_local! {
 /// The batch the site's `#[event(queue)]` receives and hands to `hermet::queue`.
 pub type QueueBatch = MessageBatch<JsValue>;
 
+/// Maximum number of queue batch messages dispatched concurrently so async I/O overlaps without
+/// exceeding Cloudflare Workers' 6-concurrent-subrequests-per-invocation limit.
+const QUEUE_BATCH_CONCURRENCY: usize = 6;
+
+async fn dispatch_queue_batch<I, T, F, Fut>(messages: I, concurrency: usize, handle: F)
+where
+    I: IntoIterator<Item = T>,
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    stream::iter(messages).for_each_concurrent(concurrency.max(1), handle).await;
+}
+
 /// The queue entry point. Called from the site's `#[event(queue)]`, with the batch Cloudflare delivers.
 ///
-/// Calls the consumer registered for the batch's queue (`App::consumer`) once per message, in order, and answers
-/// Cloudflare for each message separately: a message whose handler returned `Ok(())` is acknowledged, one whose
-/// handler returned `Err` is retried, and the other messages of the batch are not affected by it. A message that
-/// cannot be read as the handler's type is retried too (it ends in the dead letter queue), and so is every message of
-/// a queue the manifest has no consumer for. Each retry is logged with the message's id and the reason.
+/// Calls the consumer registered for the batch's queue (`App::consumer`) once per message, running up to 6 messages
+/// concurrently, and answers Cloudflare for each message separately: a message whose handler returned `Ok(())` is
+/// acknowledged, one whose handler returned `Err` is retried, and the other messages of the batch are not affected by
+/// it. A message that cannot be read as the handler's type is retried too (it ends in the dead letter queue), and so
+/// is every message of a queue the manifest has no consumer for. Each retry is logged with the message's id and the
+/// reason.
 ///
 /// Cloudflare delivers a message at least once: the same message can arrive again after it was handled, so a
-/// consumer must be safe to run twice for one message.
+/// consumer must be safe to run twice for one message. Because messages in a batch run concurrently, a consumer must
+/// also treat each message independently.
 pub async fn queue(app: impl std::borrow::Borrow<App>, batch: QueueBatch, env: Env, ctx: Context) -> Result<()> {
     queue_inner(app.borrow(), batch, env, ctx).await
 }
@@ -1938,9 +1953,13 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
         return Ok(());
     };
     let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
-    for message in batch.raw_iter() {
+    let env = &env;
+    let renderer = &renderer;
+    let name = &name;
+    let handle = &handle;
+    dispatch_queue_batch(batch.raw_iter(), QUEUE_BATCH_CONCURRENCY, |message| async move {
         let deps = QueueDeps {
-            inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer: renderer.clone(), sessions: app.session_ctl(&env, None, None), queue: app.purge_queue, ip: None },
+            inner: Deps { bindings: app.bindings(env), cookie_header: None, renderer: renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.purge_queue, ip: None },
         };
         let done = match js_sys::JSON::stringify(&message.body()).ok().and_then(|text| text.as_string()) {
             Some(text) => handle(&text, deps).await,
@@ -1953,7 +1972,8 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
                 message.retry();
             }
         }
-    }
+    })
+    .await;
     Ok(())
 }
 
@@ -7503,6 +7523,135 @@ mod tests {
         assert!(late_404_errors.is_empty());
         assert_eq!(early_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
         assert_eq!(late_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
+    }
+
+    #[test]
+    fn queue_batch_dispatch_bounds_concurrency_isolates_failures_and_outperforms_serial() {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+            task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+        };
+
+        fn noop_waker() -> Waker {
+            unsafe fn clone(_: *const ()) -> RawWaker {
+                RawWaker::new(std::ptr::null(), &VTABLE)
+            }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+        }
+
+        // Cooperative tick-based driver: each outer poll advances all currently in-flight futures by one I/O tick.
+        fn drive_ticks<F: Future>(fut: F, pending_wakers: &Rc<RefCell<Vec<Waker>>>) -> (F::Output, usize) {
+            let waker = noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            let mut fut = Box::pin(fut);
+            for tick in 1..=256 {
+                if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+                    return (out, tick);
+                }
+                let wakers = std::mem::take(&mut *pending_wakers.borrow_mut());
+                for w in wakers {
+                    w.wake();
+                }
+            }
+            panic!("test future did not complete within 256 ticks");
+        }
+
+        struct SimIo {
+            remaining_ticks: usize,
+            pending_wakers: Rc<RefCell<Vec<Waker>>>,
+        }
+        impl Unpin for SimIo {}
+        impl Future for SimIo {
+            type Output = ();
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                if self.remaining_ticks > 0 {
+                    self.remaining_ticks -= 1;
+                    self.pending_wakers.borrow_mut().push(cx.waker().clone());
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            }
+        }
+
+        let run_batch = |messages: Vec<(usize, bool, usize)>, concurrency: usize| {
+            let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+            let in_flight = Rc::new(Cell::new(0usize));
+            let peak = Rc::new(Cell::new(0usize));
+            let acked = Rc::new(RefCell::new(Vec::new()));
+            let retried = Rc::new(RefCell::new(Vec::new()));
+
+            let fut = {
+                let pending_wakers = pending_wakers.clone();
+                let in_flight = in_flight.clone();
+                let peak = peak.clone();
+                let acked = acked.clone();
+                let retried = retried.clone();
+                dispatch_queue_batch(messages, concurrency, move |(id, should_fail, ticks)| {
+                    let pending_wakers = pending_wakers.clone();
+                    let in_flight = in_flight.clone();
+                    let peak = peak.clone();
+                    let acked = acked.clone();
+                    let retried = retried.clone();
+                    async move {
+                        let current = in_flight.get() + 1;
+                        in_flight.set(current);
+                        if current > peak.get() {
+                            peak.set(current);
+                        }
+                        SimIo { remaining_ticks: ticks, pending_wakers }.await;
+                        in_flight.set(in_flight.get() - 1);
+                        let outcome: std::result::Result<(), Retry> = if should_fail { Err(Retry::because("simulated failure")) } else { Ok(()) };
+                        match outcome {
+                            Ok(()) => acked.borrow_mut().push(id),
+                            Err(_) => retried.borrow_mut().push(id),
+                        }
+                    }
+                })
+            };
+
+            let ((), ticks) = drive_ticks(fut, &pending_wakers);
+            assert_eq!(in_flight.get(), 0);
+            let mut acked = acked.borrow().clone();
+            let mut retried = retried.borrow().clone();
+            acked.sort_unstable();
+            retried.sort_unstable();
+            (peak.get(), ticks, acked, retried)
+        };
+
+        // Empty batch completes without running any task.
+        let (empty_peak, _, empty_acked, empty_retried) = run_batch(vec![], QUEUE_BATCH_CONCURRENCY);
+        assert_eq!(empty_peak, 0);
+        assert!(empty_acked.is_empty());
+        assert!(empty_retried.is_empty());
+
+        // Single-message batch completes cleanly with peak concurrency 1.
+        let (single_peak, _, single_acked, single_retried) = run_batch(vec![(42, false, 2)], QUEUE_BATCH_CONCURRENCY);
+        assert_eq!(single_peak, 1);
+        assert_eq!(single_acked, vec![42]);
+        assert!(single_retried.is_empty());
+
+        // 12-message batch with mixed successes and failures:
+        // peak concurrency stays within 2..=6 (hits 6), failures do not cancel siblings,
+        // and bounded concurrent dispatch finishes strictly faster than serial execution.
+        let batch: Vec<(usize, bool, usize)> = (0..12).map(|id| (id, id % 4 == 1, 3)).collect();
+        let (peak, concurrent_ticks, acked, retried) = run_batch(batch.clone(), QUEUE_BATCH_CONCURRENCY);
+        let (serial_peak, serial_ticks, serial_acked, serial_retried) = run_batch(batch, 1);
+
+        assert!((2..=QUEUE_BATCH_CONCURRENCY).contains(&peak), "expected peak concurrency in 2..={QUEUE_BATCH_CONCURRENCY}, got {peak}");
+        assert_eq!(peak, QUEUE_BATCH_CONCURRENCY);
+        assert_eq!(serial_peak, 1);
+        assert_eq!(acked, vec![0, 2, 3, 4, 6, 7, 8, 10, 11]);
+        assert_eq!(retried, vec![1, 5, 9]);
+        assert_eq!(acked, serial_acked);
+        assert_eq!(retried, serial_retried);
+        assert!(
+            concurrent_ticks < serial_ticks,
+            "expected bounded concurrent batch ({concurrent_ticks} ticks) to finish faster than serial ({serial_ticks} ticks)"
+        );
     }
 
 }
