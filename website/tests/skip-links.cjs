@@ -176,6 +176,81 @@ const isVisibleSkipLink = (state, href, text) =>
         await page.close();
       }
     }
+
+    const expectedNavLinks = ["Guide", "Q&A", "Docs", "GitHub"];
+    for (const path of ["/", "/guide", "/guide/pages", "/faq"]) {
+      const page = await browser.newPage({ viewport: { width: 320, height: 568 } });
+      const errors = [];
+      page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+      page.on("pageerror", (e) => errors.push(String(e)));
+
+      try {
+        const res = await page.goto(`${base}${path}`);
+        check(`${path} (320x568): answers 200`, res !== null && res.status() === 200, res && res.status());
+
+        const layout = await page.evaluate(() => {
+          const links = [...document.querySelectorAll('header nav[aria-label="Site"] a')].map((a) => {
+            const s = getComputedStyle(a);
+            const r = a.getBoundingClientRect();
+            return {
+              text: a.textContent.trim(),
+              href: a.getAttribute("href"),
+              display: s.display,
+              visibility: s.visibility,
+              width: r.width,
+              height: r.height,
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+            };
+          });
+          const brand = document.querySelector("header a[href='/']");
+          const tools = document.querySelector("header button");
+          const brandRect = brand ? brand.getBoundingClientRect() : null;
+          const toolsRect = tools ? tools.getBoundingClientRect() : null;
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            links,
+            brandAndToolsShareRow: Boolean(
+              brandRect && toolsRect && toolsRect.top < brandRect.bottom && brandRect.top < toolsRect.bottom,
+            ),
+          };
+        });
+
+        check(
+          `${path} (320x568): no horizontal overflow`,
+          layout.scrollWidth <= layout.innerWidth,
+          { scrollWidth: layout.scrollWidth, innerWidth: layout.innerWidth },
+        );
+        check(
+          `${path} (320x568): all four header nav links are visible and within viewport`,
+          layout.links.length === expectedNavLinks.length &&
+            expectedNavLinks.every((label, i) => {
+              const link = layout.links[i];
+              return (
+                link &&
+                link.text === label &&
+                link.display !== "none" &&
+                link.visibility === "visible" &&
+                link.width > 0 &&
+                link.height >= 44 &&
+                link.left >= 0 &&
+                link.right <= layout.innerWidth
+              );
+            }),
+          layout.links,
+        );
+        check(
+          `${path} (320x568): brand and tools remain on the top row`,
+          layout.brandAndToolsShareRow,
+        );
+        check(`${path} (320x568): raised no error`, errors.length === 0, errors);
+      } finally {
+        await page.close();
+      }
+    }
   } finally {
     await browser.close();
   }
