@@ -180,6 +180,23 @@ mod tests {
         }
     }
 
+    /// A chapter's title is the page's `<h1>`, so its first heading must be `<h2>` and no `<h3>` may precede an `<h2>`.
+    #[test]
+    fn chapter_headings_do_not_skip_h2() {
+        use hermet::Template;
+        for chapter in &CHAPTERS {
+            let html = (chapter.body)().to_html();
+            let mut seen_h2 = false;
+            for (level, _, title) in crate::llms::headings(&html).unwrap() {
+                match level {
+                    "2" => seen_h2 = true,
+                    "3" => assert!(seen_h2, "{}: <h3> appears before any <h2>: {title}", chapter.slug),
+                    other => panic!("{}: unexpected heading level {other}: {title}", chapter.slug),
+                }
+            }
+        }
+    }
+
     /// Nothing of a chapter is lost on the way to llms-full.txt: every chapter is there once, and it has as many code
     /// samples and tables as the chapters' HTML.
     #[test]
