@@ -141,10 +141,13 @@ jobs:
         working-directory: website
       - run: hermet build
         working-directory: website
-      # Node.js runs the browser regression test script only
+      # Node.js runs the regression test scripts only
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: Scoped Client Island scripts on prerendered pages (tests/island-scripts.cjs)
+        working-directory: website
+        run: node tests/island-scripts.cjs
       - name: Playwright and Chromium
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
