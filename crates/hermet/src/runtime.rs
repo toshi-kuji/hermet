@@ -5196,10 +5196,14 @@ type PatchStream = Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>>>>>;
 
 /// Drives `second` concurrently while `first` is streaming, buffering ready items from `second`
 /// in FIFO order so all items from `first` emit before any item from `second`.
+///
+/// Until `first` yields its first item, `first` is polled before `second` so an immediately ready
+/// first HTML chunk is returned without running synchronous patch work ahead of it.
 struct OverlapStream<A, B, T> {
     first: Option<Pin<Box<A>>>,
     second: Option<Pin<Box<B>>>,
     buffered: std::collections::VecDeque<T>,
+    first_chunk_emitted: bool,
 }
 
 impl<A, B, T> Unpin for OverlapStream<A, B, T> {}
@@ -5210,6 +5214,20 @@ impl<A, B, T> OverlapStream<A, B, T> {
             first: Some(Box::pin(first)),
             second: Some(Box::pin(second)),
             buffered: std::collections::VecDeque::new(),
+            first_chunk_emitted: false,
+        }
+    }
+
+    fn poll_second_into_buffer(&mut self, cx: &mut std::task::Context<'_>)
+    where
+        B: futures_util::Stream<Item = T>,
+    {
+        while let Some(second) = self.second.as_mut() {
+            match second.as_mut().poll_next(cx) {
+                std::task::Poll::Ready(Some(item)) => self.buffered.push_back(item),
+                std::task::Poll::Ready(None) => self.second = None,
+                std::task::Poll::Pending => break,
+            }
         }
     }
 }
@@ -5224,28 +5242,40 @@ where
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Self::Item>> {
         let this = self.as_mut().get_mut();
         if this.first.is_some() {
-            // Advance `second` while `first` is active, buffering ready items for FIFO emission after `first` EOF.
-            while let Some(second) = this.second.as_mut() {
-                match second.as_mut().poll_next(cx) {
-                    std::task::Poll::Ready(Some(item)) => this.buffered.push_back(item),
-                    std::task::Poll::Ready(None) => this.second = None,
-                    std::task::Poll::Pending => break,
-                }
-            }
-            match this.first.as_mut().expect("first is Some").as_mut().poll_next(cx) {
-                std::task::Poll::Ready(Some(item)) => return std::task::Poll::Ready(Some(item)),
-                std::task::Poll::Ready(None) => {
-                    this.first = None;
-                    if let Some(item) = this.buffered.pop_front() {
+            if !this.first_chunk_emitted {
+                // Poll `first` before `second` until the first chunk is emitted so an immediately
+                // ready HTML chunk is returned without draining patches ahead of it.
+                match this.first.as_mut().expect("first is Some").as_mut().poll_next(cx) {
+                    std::task::Poll::Ready(Some(item)) => {
+                        this.first_chunk_emitted = true;
                         return std::task::Poll::Ready(Some(item));
                     }
-                    return if this.second.is_some() {
-                        std::task::Poll::Pending
-                    } else {
-                        std::task::Poll::Ready(None)
-                    };
+                    std::task::Poll::Ready(None) => {
+                        this.first = None;
+                    }
+                    std::task::Poll::Pending => {
+                        this.poll_second_into_buffer(cx);
+                        return std::task::Poll::Pending;
+                    }
                 }
-                std::task::Poll::Pending => return std::task::Poll::Pending,
+            } else {
+                // Advance `second` while `first` is active, buffering ready items for FIFO emission after `first` EOF.
+                this.poll_second_into_buffer(cx);
+                match this.first.as_mut().expect("first is Some").as_mut().poll_next(cx) {
+                    std::task::Poll::Ready(Some(item)) => return std::task::Poll::Ready(Some(item)),
+                    std::task::Poll::Ready(None) => {
+                        this.first = None;
+                        if let Some(item) = this.buffered.pop_front() {
+                            return std::task::Poll::Ready(Some(item));
+                        }
+                        return if this.second.is_some() {
+                            std::task::Poll::Pending
+                        } else {
+                            std::task::Poll::Ready(None)
+                        };
+                    }
+                    std::task::Poll::Pending => return std::task::Poll::Pending,
+                }
             }
         }
 
@@ -7859,7 +7889,8 @@ mod tests {
         drop(overlapped);
         assert!(dropped.get(), "dropping OverlapStream must drop in-flight second futures");
 
-        // 2. Empty `second` (non-200 or PageSessionNeed::None) clears on the first poll with zero buffered patches.
+        // 2. Empty `second` (non-200 or PageSessionNeed::None) is untouched before the first ready HTML chunk
+        //    and clears on the subsequent poll with zero buffered patches.
         let html = stream::iter(VecDeque::from([
             Ok::<Vec<u8>, Error>(b"<html>".to_vec()),
             Ok::<Vec<u8>, Error>(b"</html>".to_vec()),
@@ -7867,13 +7898,109 @@ mod tests {
         let mut empty_overlap = OverlapStream::new(html, stream::empty::<Result<Vec<u8>>>());
         let first_chunk = Pin::new(&mut empty_overlap).poll_next(&mut cx);
         assert!(matches!(first_chunk, Poll::Ready(Some(Ok(ref b))) if b == b"<html>"));
-        assert!(empty_overlap.second.is_none(), "empty second stream must clear on the first poll");
+        assert!(empty_overlap.second.is_some(), "second stream must not be polled before an immediately ready first chunk");
         assert!(empty_overlap.buffered.is_empty(), "empty second stream must buffer zero items");
 
         let second_chunk = Pin::new(&mut empty_overlap).poll_next(&mut cx);
         assert!(matches!(second_chunk, Poll::Ready(Some(Ok(ref b))) if b == b"</html>"));
+        assert!(empty_overlap.second.is_none(), "empty second stream must clear once polled");
+        assert!(empty_overlap.buffered.is_empty(), "empty second stream must buffer zero items");
         let done = Pin::new(&mut empty_overlap).poll_next(&mut cx);
         assert!(matches!(done, Poll::Ready(None)));
+    }
+
+    #[test]
+    fn overlap_stream_returns_immediately_ready_first_html_chunk_before_polling_patches() {
+        use futures_util::Stream;
+        use std::{
+            cell::Cell,
+            collections::VecDeque,
+            rc::Rc,
+            task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+        };
+
+        fn noop_waker() -> Waker {
+            unsafe fn clone(_: *const ()) -> RawWaker {
+                RawWaker::new(std::ptr::null(), &VTABLE)
+            }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+        }
+
+        struct CountingStream<S> {
+            inner: S,
+            polls: Rc<Cell<usize>>,
+            yielded: Rc<Cell<usize>>,
+        }
+        impl<S: Unpin> Unpin for CountingStream<S> {}
+        impl<S: Stream + Unpin> Stream for CountingStream<S> {
+            type Item = S::Item;
+
+            fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+                self.polls.set(self.polls.get() + 1);
+                let out = Pin::new(&mut self.inner).poll_next(cx);
+                if matches!(out, Poll::Ready(Some(_))) {
+                    self.yielded.set(self.yielded.get() + 1);
+                }
+                out
+            }
+        }
+
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+
+        // 1. Immediately ready first HTML chunk + 32 ready patches: first poll must return the HTML chunk
+        //    without polling or buffering any patches; subsequent polls drive and buffer patches in FIFO order.
+        let patch_polls = Rc::new(Cell::new(0usize));
+        let patch_yielded = Rc::new(Cell::new(0usize));
+        let patches: VecDeque<Result<Vec<u8>>> = (0..32)
+            .map(|i| Ok(format!("<hermet-patch for=\"p{i}\">{i}</hermet-patch>\n").into_bytes()))
+            .collect();
+        let counting_patches = CountingStream {
+            inner: stream::iter(patches),
+            polls: patch_polls.clone(),
+            yielded: patch_yielded.clone(),
+        };
+        let html = stream::iter(VecDeque::from([
+            Ok::<Vec<u8>, Error>(b"<!doctype html><html><head></head>".to_vec()),
+            Ok::<Vec<u8>, Error>(b"<body>body".to_vec()),
+        ]));
+
+        let mut overlapped = OverlapStream::new(html, counting_patches);
+
+        // First poll returns the immediately ready HTML chunk without touching the patch stream.
+        let first = Pin::new(&mut overlapped).poll_next(&mut cx);
+        assert!(matches!(first, Poll::Ready(Some(Ok(ref b))) if b == b"<!doctype html><html><head></head>"));
+        assert_eq!(patch_polls.get(), 0, "patch stream must not be polled before the first ready HTML chunk");
+        assert_eq!(patch_yielded.get(), 0, "no patches may be consumed before the first ready HTML chunk");
+        assert!(overlapped.buffered.is_empty());
+
+        // Second poll drives patches while emitting the next HTML chunk.
+        let second = Pin::new(&mut overlapped).poll_next(&mut cx);
+        assert!(matches!(second, Poll::Ready(Some(Ok(ref b))) if b == b"<body>body"));
+        assert_eq!(patch_yielded.get(), 32, "subsequent polls should drive ready patches while HTML streams");
+        assert_eq!(overlapped.buffered.len(), 32);
+
+        // Remaining polls emit all 32 patches in exact FIFO order and then terminate.
+        for i in 0..32 {
+            let expected = format!("<hermet-patch for=\"p{i}\">{i}</hermet-patch>\n");
+            let item = Pin::new(&mut overlapped).poll_next(&mut cx);
+            assert!(
+                matches!(item, Poll::Ready(Some(Ok(ref b))) if b == expected.as_bytes()),
+                "expected patch {i} in FIFO order"
+            );
+        }
+        assert!(matches!(Pin::new(&mut overlapped).poll_next(&mut cx), Poll::Ready(None)));
+
+        // 2. Empty `first` stream falls through immediately to `second` without an extra Pending poll.
+        let mut empty_first = OverlapStream::new(
+            stream::empty::<Result<Vec<u8>>>(),
+            stream::iter(vec![Ok::<Vec<u8>, Error>(b"<hermet-patch for=\"only\">1</hermet-patch>\n".to_vec())]),
+        );
+        let item = Pin::new(&mut empty_first).poll_next(&mut cx);
+        assert!(matches!(item, Poll::Ready(Some(Ok(ref b))) if b == b"<hermet-patch for=\"only\">1</hermet-patch>\n"));
+        assert!(matches!(Pin::new(&mut empty_first).poll_next(&mut cx), Poll::Ready(None)));
     }
 
 }
