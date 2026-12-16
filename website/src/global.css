@@ -21,10 +21,13 @@
   --action-primary: var(--accent);
   --link-color: var(--accent-ink);
   --focus-ring: var(--accent-ink);
-  --island-live: var(--accent);
+  --island-live: var(--accent-ink);
   --island-live-ink: var(--accent-ink);
-  --live-mark: var(--accent);
-  --warning-mark: var(--accent);
+  --live-mark: var(--accent-ink);
+  --warning-mark: var(--accent-ink);
+  --on-warning-mark: #0B101B;
+  --scrollbar-thumb: #6E7E97;
+  --scrollbar-thumb-hover: var(--accent-ink);
   --selection-mark: var(--highlight-stroke);
   --scrim: rgba(11, 16, 27, .72); --table-shadow: rgba(0, 0, 0, .35);
   --hl-text: #E3E8F0; --hl-comment: #8C97AA; --hl-keyword: #F4F6FA; --hl-type: #C9D6EA; --hl-fn: #F4F6FA; --hl-string: #9DDCB8; --hl-literal: #FFB15C; --hl-punct: #A7B1C3; --hl-error: #EF6773;
@@ -102,6 +105,8 @@
     --canvas: #FAF8F4; --surface: #FFFFFF; --raised: #F2EEE8; --divider: #DED7CE; --control-border: #827B71;
     --text: #161A22; --muted: #535D6D;
     --accent-ink: #A84400; --accent-hover: #FFA74F; --accent-pressed: #E17B13;
+    --on-warning-mark: #FFFFFF;
+    --scrollbar-thumb: #767067; --scrollbar-thumb-hover: var(--accent-ink);
     --nav-active: #FDECDD;
     --success: #08794C; --success-surface: #ECFDF5;
     --error: #B41128; --error-surface: #FEF2F2;
@@ -116,6 +121,8 @@
   --canvas: #FAF8F4; --surface: #FFFFFF; --raised: #F2EEE8; --divider: #DED7CE; --control-border: #827B71;
   --text: #161A22; --muted: #535D6D;
   --accent-ink: #A84400; --accent-hover: #FFA74F; --accent-pressed: #E17B13;
+  --on-warning-mark: #FFFFFF;
+  --scrollbar-thumb: #767067; --scrollbar-thumb-hover: var(--accent-ink);
   --nav-active: #FDECDD;
   --success: #08794C; --success-surface: #ECFDF5;
   --error: #B41128; --error-surface: #FEF2F2;
@@ -425,7 +432,7 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .doc-note p { max-width: none; }
 .doc-note > :last-child { margin-bottom: 0; }
 .doc-note[data-kind="warn"] { border-color: var(--window-edge); }
-.doc-note[data-kind="warn"] > b::before { content: "!"; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: var(--space-8); border-radius: 50%; background: var(--warning-mark); color: var(--on-accent); font: 700 13px/1 var(--font-mono); vertical-align: 2px; }
+.doc-note[data-kind="warn"] > b::before { content: "!"; display: inline-grid; place-items: center; width: 20px; height: 20px; margin-right: var(--space-8); border-radius: 50%; background: var(--warning-mark); color: var(--on-warning-mark); font: 700 13px/1 var(--font-mono); vertical-align: 2px; }
 .doc-note[data-kind="example"] { background: var(--raised); }
 .doc-note[data-kind="example"] > b::before { content: "Example"; display: inline-block; margin-right: var(--space-8); padding: 0 var(--space-8); border: 1px solid var(--window-edge); border-radius: var(--space-4); font: 500 12px/1.7 var(--font-sans); color: var(--muted); vertical-align: 2px; }
 
@@ -469,13 +476,13 @@ main[tabindex="-1"]:focus:not(:focus-visible),
     radial-gradient(farthest-side at 100% 50%, var(--table-shadow), transparent) right center / 14px 100% no-repeat scroll,
     var(--surface);
   scrollbar-width: thin;
-  scrollbar-color: var(--window-edge) var(--raised);
+  scrollbar-color: var(--scrollbar-thumb) var(--raised);
 }
 .doc-table:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 .doc-table::-webkit-scrollbar { height: 6px; }
 .doc-table::-webkit-scrollbar-track { background: var(--raised); border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
-.doc-table::-webkit-scrollbar-thumb { background: var(--window-edge); border-radius: 9999px; }
-.doc-table::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+.doc-table::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 9999px; }
+.doc-table::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-hover); }
 .doc-table table { width: 100%; border-collapse: collapse; font: var(--text-table-cell); }
 .doc-table th, .doc-table td { padding: 12px var(--space-16); border-bottom: 1px solid var(--divider); text-align: left; vertical-align: top; }
 .doc-table tr:last-child td { border-bottom: 0; }
