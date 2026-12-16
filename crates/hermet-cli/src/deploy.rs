@@ -11,10 +11,10 @@
 //!
 //! Deploy steps: build -> (with [assets]) public directory check -> the account's queues are read, and a queue the
 //! mode names that is missing, or a queue the Worker receives from that the mode does not name, stops here -> public
-//! file upload -> the Worker is removed from the queues the mode declares as detached -> Worker upload (with it,
-//! Cloudflare creates, renames and deletes the Durable Object classes as the mode declares them) -> cron
-//! settings -> declared queue consumers attached or updated -> custom domains (only when the mode lists any) ->
-//! workers.dev settings.
+//! file upload -> the Worker is removed from the queues the mode declares as detached (concurrently) -> Worker upload
+//! (with it, Cloudflare creates, renames and deletes the Durable Object classes as the mode declares them) -> in
+//! parallel: cron settings, declared queue consumers attached or updated, and custom domains (only when the mode lists
+//! any) -> workers.dev settings.
 //!
 //! How the build runs depends on the site's setup (2026-11-22):
 //! - No public files: worker-build only
@@ -29,7 +29,9 @@
 //!
 //! If the configuration checks stop, no Cloudflare API is called. When the account is looked up from the token, GET requests that read the list
 //! are sent before the build, so if the build, generation, or checks stop after that, nothing is written to Cloudflare (only GETs were sent). If the public file upload fails,
-//! the new Worker is not published. If only a later step fails, the steps already applied and the failed step are printed, and the exit code is 1.
+//! the new Worker is not published. Because cron settings, queue consumer attaches/updates, and custom domains run concurrently after the Worker upload,
+//! any of those changes can take effect even if another fails; on partial failure, the steps already applied, any removed custom domains, and the failed step
+//! are printed (and workers.dev settings are not changed), and the exit code is 1.
 //! Running the same command again completes every step (each step replaces its settings wholesale).
 
 use std::{
@@ -527,9 +529,7 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 
     let mut done: Vec<&str> = Vec::new();
     let fail = |step: &str, why: String, done: &[&str]| {
-        println!("Failed: {step} ({why})");
-        println!("  steps already applied: {}", if done.is_empty() { "none".to_string() } else { done.join(", ") });
-        println!("  run the same command again to complete all steps");
+        print_failure(step, &why, done, &[]);
         Ok(ExitCode::from(1))
     };
     // A failure Hermet explains by its code (`codes`): the explanation takes the place of the line that says to run
@@ -647,6 +647,8 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // Steps 2 & 3 (independent post-upload writes): cron triggers, declared queue consumers, and custom domains run
     // concurrently before step 4 (workers.dev settings). Each branch's success is recorded in `done`, and failures are
     // reported in deterministic precedence order: cron triggers -> queue consumers -> custom domains.
+    // Any custom domains removed by a succeeding `set_domains` call are surfaced even on partial failure, because a
+    // retry will no longer see those removals.
     let domains = me.domains();
     let domains_json = (!domains.is_empty()).then(|| me.domains_json());
     let post = apply_post_upload(&api, &script, &name, &schedules, &queue_plan.attach, domains_json.as_deref());
@@ -656,28 +658,49 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     if matches!(post.queues, Some(Ok(()))) {
         done.push("queue consumers");
     }
-    if matches!(post.domains, Some(Ok(_))) {
-        done.push("custom domains");
-    }
+    let (removed, domains_err) = match post.domains {
+        Some(Ok(removed)) => {
+            done.push("custom domains");
+            (removed, None)
+        }
+        Some(Err(why)) => (Vec::new(), Some(why)),
+        None => (Vec::new(), None),
+    };
+    let fail_with_removed = |step: &str, why: String, done: &[&str]| {
+        print_failure(step, &why, done, &removed);
+        Ok(ExitCode::from(1))
+    };
     if let Err(why) = post.cron {
-        return fail("cron triggers", why, &done);
+        return fail_with_removed("cron triggers", why, &done);
     }
     if let Some(Err((consumer, queue, why))) = post.queues {
-        return fail(&format!("queue consumers: {consumer} on {queue}"), why, &done);
+        return fail_with_removed(&format!("queue consumers: {consumer} on {queue}"), why, &done);
     }
-    let removed = match post.domains {
-        Some(Ok(removed)) => removed,
-        Some(Err(why)) => return fail("custom domains (workers.dev and the preview URLs were not changed)", why, &done),
-        None => Vec::new(),
-    };
+    if let Some(why) = domains_err {
+        return fail("custom domains (workers.dev and the preview URLs were not changed)", why, &done);
+    }
 
     // Step 4: workers.dev and preview URLs
     if let Err(why) = step(api.call("POST", &format!("{script}/subdomain"), &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"], Body::Json(&me.subdomain_json()))) {
-        return fail("workers.dev settings", why, &done);
+        return fail_with_removed("workers.dev settings", why, &done);
     }
 
     report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan);
     Ok(ExitCode::SUCCESS)
+}
+
+fn format_failure(step: &str, why: &str, done: &[&str], removed_domains: &[String]) -> String {
+    let mut out = format!("Failed: {step} ({why})\n");
+    out.push_str(&format!("  steps already applied: {}\n", if done.is_empty() { "none".to_string() } else { done.join(", ") }));
+    if !removed_domains.is_empty() {
+        out.push_str(&format!("  domains removed (not in Worker::domains): {}\n", removed_domains.join(", ")));
+    }
+    out.push_str("  run the same command again to complete all steps\n");
+    out
+}
+
+fn print_failure(step: &str, why: &str, done: &[&str], removed_domains: &[String]) {
+    print!("{}", format_failure(step, why, done, removed_domains));
 }
 
 /// Maximum number of independent Cloudflare API requests run concurrently in one batch.
@@ -1949,21 +1972,30 @@ mod tests {
         // Serial would be 5 calls x 90ms = 450ms; parallel should complete in ~2 x 90ms (domains has changeset + records).
         assert!(elapsed < Duration::from_millis(DELAY_MS * 4), "expected parallel post-upload speedup, elapsed={elapsed:?}");
 
-        // Partial failure: domains succeeds while cron fails -> outcome records domains=Ok, cron=Err.
+        // Partial failure: domains succeeds and removes a hostname while cron fails -> outcome preserves removed
+        // hostnames and format_failure surfaces them alongside steps already applied.
         let server = MockServer::start(|method, path| {
             if method == "PUT" && path.ends_with("/schedules") {
                 std::thread::sleep(Duration::from_millis(40));
                 (500, r#"{"success":false,"errors":[{"code":10000,"message":"cron boom"}],"result":null}"#.to_string())
             } else if method == "POST" && path.contains("/domains/changeset") {
-                (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[],"conflicting":[]}}"#.to_string())
+                (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"hostname":"old.example.com"}],"conflicting":[]}}"#.to_string())
             } else {
                 (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
             }
         });
         let api = Api::for_test(server.base.clone(), "acc", "tok");
         let outcome = apply_post_upload(&api, "/workers/scripts/app", "app", "[]", &[], Some(r#"[{"hostname":"a.example.com"}]"#));
-        assert!(outcome.cron.is_err());
-        assert!(matches!(outcome.domains, Some(Ok(_))));
+        let cron_err = outcome.cron.unwrap_err();
+        let removed = outcome.domains.unwrap().unwrap();
+        assert_eq!(removed, vec!["old.example.com".to_string()]);
+        let msg = format_failure("cron triggers", &cron_err, &["Worker upload", "custom domains"], &removed);
+        assert!(msg.contains("Failed: cron triggers (HTTP 500: cron boom (10000))\n"), "{msg}");
+        assert!(msg.contains("  steps already applied: Worker upload, custom domains\n"), "{msg}");
+        assert!(msg.contains("  domains removed (not in Worker::domains): old.example.com\n"), "{msg}");
+        assert!(msg.contains("  run the same command again to complete all steps\n"), "{msg}");
+        let msg_no_removed = format_failure("cron triggers", &cron_err, &["Worker upload"], &[]);
+        assert!(!msg_no_removed.contains("domains removed"), "{msg_no_removed}");
     }
 
     #[test]

@@ -950,6 +950,23 @@ fn custom_domains_against_a_mock_api() {
     // What the Worker had and the list does not is removed by Cloudflare, and said
     assert!(out.contains("  domains removed (not in Worker::domains): old.example.com\n"), "{out}");
 
+    // 1b. Cron triggers fail while custom domains succeed concurrently: the deploy fails on cron triggers,
+    // workers.dev is not changed, custom domains are recorded as applied, and the removed hostname is still surfaced
+    // (a retry would no longer see that removal)
+    let mock = Mock::start(false);
+    mock.fail_cron(true);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("Failed: cron triggers (HTTP 500: mock failure (10000))\n"), "{out}");
+    assert!(out.contains("  steps already applied: Worker upload, custom domains\n"), "{out}");
+    assert!(out.contains("  domains removed (not in Worker::domains): old.example.com\n"), "{out}");
+    assert!(out.contains("  run the same command again to complete all steps\n"), "{out}");
+    assert!(!out.contains("Deployed:"), "{out}");
+    let routes = mock.routes();
+    assert!(routes.contains(&format!("PUT {script}/schedules")), "{routes:?}");
+    assert!(routes.contains(&format!("PUT {script}/domains/records")), "{routes:?}");
+    assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "workers.dev must not change when cron fails: {routes:?}");
+
     // 2. Names the Worker has already, unchanged: nothing is looked up, and the list is sent as it is. workers.dev stays
     // on when the site says so
     with(".domains([\"same.example.com\", \"old.example.com\"]).workers_dev(true)");
