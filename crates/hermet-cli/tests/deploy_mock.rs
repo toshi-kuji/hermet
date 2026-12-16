@@ -922,7 +922,17 @@ fn custom_domains_against_a_mock_api() {
     assert_eq!(template.matches("Worker::new(\"with-domains\")").count(), 1);
     let with = |calls: &str| fs::write(site.join("cloudflare.rs"), template.replace("Worker::new(\"with-domains\")", &format!("Worker::new(\"with-domains\"){calls}"))).unwrap();
     let script = "/workers/scripts/with-domains";
-    let after_cron = |mock: &Mock| -> Vec<String> { mock.routes().into_iter().skip_while(|r| r != &format!("PUT {script}/schedules")).skip(1).collect() };
+    let assert_domains_phase = |mock: &Mock, expected_domain_steps: &[String]| {
+        let routes = mock.routes();
+        let upload = routes.iter().position(|r| r == &format!("PUT {script}")).unwrap_or_else(|| panic!("missing PUT {script}: {routes:?}"));
+        let subdomain = routes.iter().position(|r| r == &format!("POST {script}/subdomain")).unwrap_or_else(|| panic!("missing POST {script}/subdomain: {routes:?}"));
+        assert!(upload < subdomain, "{routes:?}");
+        let wave = &routes[upload + 1..subdomain];
+        let schedules = format!("PUT {script}/schedules");
+        assert!(wave.iter().any(|r| r == &schedules), "cron must run between upload and subdomain: {routes:?}");
+        let domain_steps: Vec<String> = wave.iter().filter(|r| **r != schedules).cloned().collect();
+        assert_eq!(domain_steps, expected_domain_steps, "{routes:?}");
+    };
     let records = |origins: &str| format!(r#"{{"override_scope":true,"override_existing_origin":false,"override_existing_dns_record":false,"origins":{origins}}}"#);
 
     // 1. New names only: the plan is asked for, then the list is sent, and workers.dev is set after the domains.
@@ -931,7 +941,7 @@ fn custom_domains_against_a_mock_api() {
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
-    assert_eq!(after_cron(&mock)[..3], [format!("POST {script}/domains/changeset?replace_state=true"), format!("PUT {script}/domains/records"), format!("POST {script}/subdomain")], "{:?}", mock.routes());
+    assert_domains_phase(&mock, &[format!("POST {script}/domains/changeset?replace_state=true"), format!("PUT {script}/domains/records")]);
     assert_eq!(mock.find(&format!("POST {script}/subdomain"))[0].text(), r#"{"enabled":false,"previews_enabled":false}"#);
     let origins = r#"[{"hostname":"shop.example.com"},{"hostname":"www.shop.example.com"}]"#;
     assert_eq!(mock.find(&format!("POST {script}/domains/changeset"))[0].text(), origins);
@@ -940,13 +950,30 @@ fn custom_domains_against_a_mock_api() {
     // What the Worker had and the list does not is removed by Cloudflare, and said
     assert!(out.contains("  domains removed (not in Worker::domains): old.example.com\n"), "{out}");
 
+    // 1b. Cron triggers fail while custom domains succeed concurrently: the deploy fails on cron triggers,
+    // workers.dev is not changed, custom domains are recorded as applied, and the removed hostname is still surfaced
+    // (a retry would no longer see that removal)
+    let mock = Mock::start(false);
+    mock.fail_cron(true);
+    let (ok, out) = deploy_with(&site, None, &["--no-build"], &mock);
+    assert!(!ok, "{out}");
+    assert!(out.contains("Failed: cron triggers (HTTP 500: mock failure (10000))\n"), "{out}");
+    assert!(out.contains("  steps already applied: Worker upload, custom domains\n"), "{out}");
+    assert!(out.contains("  domains removed (not in Worker::domains): old.example.com\n"), "{out}");
+    assert!(out.contains("  run the same command again to complete all steps\n"), "{out}");
+    assert!(!out.contains("Deployed:"), "{out}");
+    let routes = mock.routes();
+    assert!(routes.contains(&format!("PUT {script}/schedules")), "{routes:?}");
+    assert!(routes.contains(&format!("PUT {script}/domains/records")), "{routes:?}");
+    assert!(!routes.iter().any(|r| r.ends_with("/subdomain")), "workers.dev must not change when cron fails: {routes:?}");
+
     // 2. Names the Worker has already, unchanged: nothing is looked up, and the list is sent as it is. workers.dev stays
     // on when the site says so
     with(".domains([\"same.example.com\", \"old.example.com\"]).workers_dev(true)");
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
-    assert_eq!(after_cron(&mock)[..3], [format!("POST {script}/domains/changeset?replace_state=true"), format!("PUT {script}/domains/records"), format!("POST {script}/subdomain")], "{:?}", mock.routes());
+    assert_domains_phase(&mock, &[format!("POST {script}/domains/changeset?replace_state=true"), format!("PUT {script}/domains/records")]);
     assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"same.example.com"},{"hostname":"old.example.com"}]"#));
     assert!(out.contains("  workers.dev URL: https://with-domains.mock.workers.dev\n") && out.contains("  domains: https://same.example.com, https://old.example.com\n"), "{out}");
     assert!(!out.contains("domains removed"), "{out}");
@@ -1000,11 +1027,9 @@ fn custom_domains_against_a_mock_api() {
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
-    assert_eq!(
-        after_cron(&mock)[..4],
-        [format!("POST {script}/domains/changeset?replace_state=true"), "GET /workers/domains/records/rec-unsaid".to_string(), format!("PUT {script}/domains/records"), format!("POST {script}/subdomain")],
-        "{:?}",
-        mock.routes()
+    assert_domains_phase(
+        &mock,
+        &[format!("POST {script}/domains/changeset?replace_state=true"), "GET /workers/domains/records/rec-unsaid".to_string(), format!("PUT {script}/domains/records")],
     );
     assert_eq!(mock.find(&format!("PUT {script}/domains/records"))[0].text(), records(r#"[{"hostname":"unsaid.example.com"}]"#));
     // ... and when Cloudflare refuses such a list as needing an override, its words come first and the unmarked domain is
@@ -1061,19 +1086,24 @@ fn queue_consumers_against_a_mock_api() {
     // The sample has public files, so each deploy also uploads them. The steps below are the requests without those;
     // where a queue step stands among the uploads is checked on its own in case 2
     let steps = |mock: &Mock| mock.routes().into_iter().filter(|r| !r.contains("/assets")).collect::<Vec<_>>();
+    let assert_same_set = |actual: &[String], expected: &[String], all: &[String]| {
+        let mut a = actual.to_vec();
+        let mut e = expected.to_vec();
+        a.sort();
+        e.sort();
+        assert_eq!(a, e, "{all:?}");
+    };
 
     // 1. Both queues are there and have no consumer. They are read first; the Worker is sent with the binding that
-    // sends; after the cron triggers, the Worker is attached to each queue with the declared settings under the API's names
+    // sends; after the Worker upload, cron triggers and queue consumers run before workers.dev
     let mock = Mock::start_queues(r#"[{"queue_id":"q-jobs","queue_name":"hermet-queue-jobs","consumers":[]},{"queue_id":"q-dead","queue_name":"hermet-queue-dead","consumers":[]},{"queue_id":"q-other","queue_name":"someone-elses","consumers":[{"consumer_id":"c-other","script":"other-worker","type":"worker"}]}]"#);
     let (ok, out) = deploy(&site, local, &mock);
     assert!(ok, "{out}");
     let routes = steps(&mock);
     assert_eq!(mock.routes()[0], read, "the queues are read before anything is written: {:?}", mock.routes());
-    assert_eq!(
-        routes[..7],
-        [read.clone(), format!("GET {script}/secrets"), format!("PUT {script}"), format!("PUT {script}/schedules"), "POST /queues/q-jobs/consumers".to_string(), "POST /queues/q-dead/consumers".to_string(), format!("POST {script}/subdomain")],
-        "{routes:?}"
-    );
+    assert_eq!(routes[..3], [read.clone(), format!("GET {script}/secrets"), format!("PUT {script}")], "{routes:?}");
+    assert_same_set(&routes[3..6], &[format!("PUT {script}/schedules"), "POST /queues/q-jobs/consumers".to_string(), "POST /queues/q-dead/consumers".to_string()], &routes);
+    assert_eq!(routes[6], format!("POST {script}/subdomain"), "{routes:?}");
     assert!(metadata(&mock.find(&format!("PUT {script}"))[0]).contains(r#"{"name":"JOBS","type":"queue","queue_name":"hermet-queue-jobs"}"#), "{}", metadata(&mock.find(&format!("PUT {script}"))[0]));
     assert_eq!(mock.find("POST /queues/q-jobs/consumers")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#);
     assert_eq!(mock.find("POST /queues/q-dead/consumers")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{}}"#);
@@ -1103,11 +1133,9 @@ fn queue_consumers_against_a_mock_api() {
     let (ok, out) = deploy_with(&site, local, &["--no-build"], &mock);
     assert!(ok, "{out}");
     let routes = steps(&mock);
-    assert_eq!(
-        routes[..7],
-        [read.clone(), format!("GET {script}/secrets"), format!("PUT {script}"), format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string(), format!("POST {script}/subdomain")],
-        "{routes:?}"
-    );
+    assert_eq!(routes[..3], [read.clone(), format!("GET {script}/secrets"), format!("PUT {script}")], "{routes:?}");
+    assert_same_set(&routes[3..6], &[format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string()], &routes);
+    assert_eq!(routes[6], format!("POST {script}/subdomain"), "{routes:?}");
     assert_eq!(mock.find("PUT /queues/q-jobs/consumers/c-jobs")[0].text(), r#"{"type":"worker","script_name":"hermet-queue-local","settings":{"max_retries":2},"dead_letter_queue":"hermet-queue-dead"}"#);
     assert!(!mock.routes().iter().any(|r| r.starts_with("DELETE ")), "{:?}", mock.routes());
     assert!(!out.contains("queue consumers removed") && !out.contains("someone-elses"), "{out}");
@@ -1127,11 +1155,9 @@ fn queue_consumers_against_a_mock_api() {
     let uploads = all.iter().rposition(|r| r.contains("/assets")).expect("the sample's public files are uploaded");
     assert!(uploads < at("DELETE /queues/q-old/consumers/c-old") && at("DELETE /queues/q-old/consumers/c-old") < at(&format!("PUT {script}")), "detached after the public files and before the Worker: {all:?}");
     let routes = steps(&mock);
-    assert_eq!(
-        routes[..8],
-        [read.clone(), format!("GET {script}/secrets"), "DELETE /queues/q-old/consumers/c-old".to_string(), format!("PUT {script}"), format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string(), format!("POST {script}/subdomain")],
-        "{routes:?}"
-    );
+    assert_eq!(routes[..4], [read.clone(), format!("GET {script}/secrets"), "DELETE /queues/q-old/consumers/c-old".to_string(), format!("PUT {script}")], "{routes:?}");
+    assert_same_set(&routes[4..7], &[format!("PUT {script}/schedules"), "PUT /queues/q-jobs/consumers/c-jobs".to_string(), "PUT /queues/q-dead/consumers/c-dead".to_string()], &routes);
+    assert_eq!(routes[7], format!("POST {script}/subdomain"), "{routes:?}");
     assert_eq!(all.iter().filter(|r| r.starts_with("DELETE ")).count(), 1, "{all:?}");
     assert!(out.contains("  queue consumers removed (triggers::queue_detached): hermet-queue-old\n"), "{out}");
     assert!(!out.contains("nothing to remove"), "{out}");
@@ -1202,7 +1228,7 @@ fn queue_consumers_against_a_mock_api() {
     assert!(!ok, "{out}");
     assert!(out.contains("Failed: queue consumers: RUN on hermet-queue-jobs (HTTP 400: mock refusal of the consumer"), "{out}");
     assert!(out.contains("  steps already applied: public file upload, Worker upload, cron triggers\n"), "{out}");
-    assert!(!mock.routes().iter().any(|r| r.ends_with("/subdomain") || r.contains("q-dead")), "{:?}", mock.routes());
+    assert!(!mock.routes().iter().any(|r| r.ends_with("/subdomain")), "{:?}", mock.routes());
 
     // (A mode that names no queue at all is the test below.)
     let _ = fs::remove_dir_all(&site);
@@ -1266,7 +1292,11 @@ fn a_mode_without_queues_is_checked_too() {
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
     let routes = mock.routes();
-    assert_eq!(routes[..7], [read, &format!("GET {script}/secrets"), "DELETE /queues/q-1/consumers/c-1", "DELETE /queues/q-3/consumers/c-3", &format!("PUT {script}"), &format!("PUT {script}/schedules"), &format!("POST {script}/subdomain")], "{routes:?}");
+    assert_eq!(routes[..2], [read, &format!("GET {script}/secrets")], "{routes:?}");
+    let mut detaches = routes[2..4].to_vec();
+    detaches.sort();
+    assert_eq!(detaches, ["DELETE /queues/q-1/consumers/c-1", "DELETE /queues/q-3/consumers/c-3"], "{routes:?}");
+    assert_eq!(routes[4..7], [format!("PUT {script}"), format!("PUT {script}/schedules"), format!("POST {script}/subdomain")], "{routes:?}");
     assert_eq!(routes.iter().filter(|r| r.starts_with("DELETE ")).count(), 2, "{routes:?}");
     assert!(out.contains("  queue consumers removed (triggers::queue_detached): jobs, kept\n"), "{out}");
 

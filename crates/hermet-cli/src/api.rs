@@ -184,8 +184,13 @@ impl Credentials {
     /// The ID of the account visible to the token, if there is only one.
     fn only_visible_account(&self, client: &Client, in_config: &str) -> Result<String, String> {
         let hint = format!("Set {in_config} or the CLOUDFLARE_ACCOUNT_ID environment variable. GitHub Actions Variables become environment variables only when listed under env: in the workflow (for example CLOUDFLARE_ACCOUNT_ID: ${{{{ vars.CLOUDFLARE_ACCOUNT_ID }}}})");
-        let accounts = self.list(client, "/accounts", &["id"]).map_err(|e| format!("cannot determine the account: neither {in_config} nor CLOUDFLARE_ACCOUNT_ID is set, and the list of accounts visible to the token could not be read ({}). {hint}", e.text()))?;
-        let usable: Vec<String> = match self.list(client, "/memberships", &["account", "id"]) {
+        let (accounts_res, memberships_res) = std::thread::scope(|s| {
+            let memberships = s.spawn(|| self.list(client, "/memberships", &["account", "id"]));
+            let accounts = self.list(client, "/accounts", &["id"]);
+            (accounts, memberships.join().expect("memberships lookup thread panicked"))
+        });
+        let accounts = accounts_res.map_err(|e| format!("cannot determine the account: neither {in_config} nor CLOUDFLARE_ACCOUNT_ID is set, and the list of accounts visible to the token could not be read ({}). {hint}", e.text()))?;
+        let usable: Vec<String> = match memberships_res {
             Ok(members) => accounts.into_iter().filter(|a| members.contains(a)).collect(),
             // A token that cannot read /memberships (error code 9106 or 10000): decide from /accounts alone (same as Wrangler 4.172.1.
             // Fixed in review on 2026-11-22. Before, any failure, including a transient 500, skipped the cross-check)
@@ -482,19 +487,137 @@ mod tests {
         assert_eq!(conns, 1, "expected all sequential Api::call and Api::call_as requests to reuse 1 TCP connection, got {conns}");
     }
 
+    /// Multi-threaded HTTP/1.1 keep-alive server for concurrent request tests.
+    /// Counts accepted TCP connections and records `(request_line, authorization_header)`.
+    struct ParallelKeepAliveServer {
+        base: String,
+        addr: std::net::SocketAddr,
+        accepted: Arc<AtomicUsize>,
+        recorded: Arc<Mutex<Vec<(String, Option<String>)>>>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        accept_thread: Option<thread::JoinHandle<()>>,
+    }
+
+    impl ParallelKeepAliveServer {
+        fn start<F>(respond: F) -> Self
+        where
+            F: Fn(&str) -> (u16, String) + Send + Sync + 'static,
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind local parallel keep-alive listener");
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://127.0.0.1:{}", addr.port());
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let recorded = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let accepted_srv = Arc::clone(&accepted);
+            let recorded_srv = Arc::clone(&recorded);
+            let stop_srv = Arc::clone(&stop);
+            let respond = Arc::new(respond);
+
+            let accept_thread = thread::spawn(move || {
+                let mut workers = Vec::new();
+                while let Ok((mut stream, _)) = listener.accept() {
+                    if stop_srv.load(Ordering::Acquire) {
+                        break;
+                    }
+                    accepted_srv.fetch_add(1, Ordering::SeqCst);
+                    let recorded_conn = Arc::clone(&recorded_srv);
+                    let respond_conn = Arc::clone(&respond);
+                    workers.push(thread::spawn(move || {
+                        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                        loop {
+                            let mut request_line = String::new();
+                            let Ok(n) = reader.read_line(&mut request_line) else {
+                                break;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            let request_line = request_line.trim_end_matches(['\r', '\n']).to_string();
+
+                            let mut content_length = 0usize;
+                            let mut auth = None;
+                            loop {
+                                let mut line = String::new();
+                                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                                    break;
+                                }
+                                let trimmed = line.trim_end_matches(['\r', '\n']);
+                                if trimmed.is_empty() {
+                                    break;
+                                }
+                                if let Some((name, value)) = trimmed.split_once(':') {
+                                    if name.eq_ignore_ascii_case("content-length") {
+                                        content_length = value.trim().parse().unwrap_or(0);
+                                    } else if name.eq_ignore_ascii_case("authorization") {
+                                        auth = Some(value.trim().to_string());
+                                    }
+                                }
+                            }
+                            if content_length > 0 {
+                                let mut body = vec![0u8; content_length];
+                                if reader.read_exact(&mut body).is_err() {
+                                    break;
+                                }
+                            }
+
+                            let (status, resp_body) = respond_conn(&request_line);
+                            recorded_conn.lock().unwrap().push((request_line, auth));
+
+                            let response = format!(
+                                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                                resp_body.len(),
+                                resp_body
+                            );
+                            if stream.write_all(response.as_bytes()).is_err() || stream.flush().is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                }
+                for w in workers {
+                    let _ = w.join();
+                }
+            });
+
+            Self { base, addr, accepted, recorded, stop, accept_thread: Some(accept_thread) }
+        }
+
+        fn shutdown(mut self) -> (usize, Vec<(String, Option<String>)>) {
+            self.stop.store(true, Ordering::Release);
+            let _ = std::net::TcpStream::connect(self.addr);
+            if let Some(t) = self.accept_thread.take() {
+                t.join().expect("server thread finished");
+            }
+            let conns = self.accepted.load(Ordering::SeqCst);
+            let log = self.recorded.lock().unwrap().clone();
+            (conns, log)
+        }
+    }
+
+    impl Drop for ParallelKeepAliveServer {
+        fn drop(&mut self) {
+            if let Some(t) = self.accept_thread.take() {
+                self.stop.store(true, Ordering::Release);
+                let _ = std::net::TcpStream::connect(self.addr);
+                let _ = t.join();
+            }
+        }
+    }
+
     #[test]
-    fn only_visible_account_and_api_calls_reuse_one_tcp_connection() {
-        let (base, accepted, recorded, server) = start_keep_alive_server(3, |req| {
+    fn only_visible_account_and_api_calls_reuse_tcp_connections() {
+        let server = ParallelKeepAliveServer::start(|req| {
             if req.starts_with("GET /accounts?") {
-                r#"{"success":true,"result":[{"id":"acc999"}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string()
+                (200, r#"{"success":true,"result":[{"id":"acc999"}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
             } else if req.starts_with("GET /memberships?") {
-                r#"{"success":true,"result":[{"account":{"id":"acc999"}}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string()
+                (200, r#"{"success":true,"result":[{"account":{"id":"acc999"}}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
             } else {
-                r#"{"success":true,"result":{"ok":true}}"#.to_string()
+                (200, r#"{"success":true,"result":{"ok":true}}"#.to_string())
             }
         });
 
-        let creds = Credentials { token: "acct-token".to_string(), base };
+        let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
         let (api, source) = if env_value("CLOUDFLARE_ACCOUNT_ID").is_none() {
             creds.account(None, IN_CLOUDFLARE_RS).expect("account lookup")
         } else {
@@ -509,14 +632,83 @@ mod tests {
         assert!(reply.ok());
 
         drop(api);
-        server.join().expect("server thread finished");
+        let (conns, log) = server.shutdown();
 
-        let conns = accepted.load(Ordering::SeqCst);
-        let log = recorded.lock().unwrap();
         assert_eq!(log.len(), 3);
-        assert!(log[0].0.starts_with("GET /accounts?"));
-        assert!(log[1].0.starts_with("GET /memberships?"));
-        assert!(log[2].0.starts_with("GET /accounts/acc999/workers/scripts "));
-        assert_eq!(conns, 1, "expected account lookup and subsequent Api::call to reuse 1 TCP connection, got {conns}");
+        let discovery = &log[..2];
+        assert!(discovery.iter().any(|(req, _)| req.starts_with("GET /accounts?")), "{log:?}");
+        assert!(discovery.iter().any(|(req, _)| req.starts_with("GET /memberships?")), "{log:?}");
+        assert!(log[2].0.starts_with("GET /accounts/acc999/workers/scripts "), "{log:?}");
+        assert!(conns >= 1 && conns <= 2, "expected subsequent Api::call to reuse a pooled connection from account lookup (<= 2 total), got {conns}");
+    }
+
+    #[test]
+    fn only_visible_account_fetches_accounts_and_memberships_in_parallel() {
+        const DELAY_MS: u64 = 100;
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let in_flight_srv = Arc::clone(&in_flight);
+        let peak_srv = Arc::clone(&peak);
+
+        let server = ParallelKeepAliveServer::start(move |req| {
+            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_srv.fetch_max(cur, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(DELAY_MS));
+            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+            if req.starts_with("GET /accounts?") {
+                (200, r#"{"success":true,"result":[{"id":"acc999"}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
+            } else {
+                (200, r#"{"success":true,"result":[{"account":{"id":"acc999"}}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
+            }
+        });
+
+        let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
+        let client = build_client(&creds.base).expect("build client");
+        let start = Instant::now();
+        let account = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).expect("only visible account");
+        let elapsed = start.elapsed();
+        drop(client);
+        let _ = server.shutdown();
+
+        assert_eq!(account, "acc999");
+        assert_eq!(peak.load(Ordering::SeqCst), 2, "expected /accounts and /memberships to overlap concurrently");
+        // Serial would take >= 200ms; parallel should finish near 100ms.
+        assert!(elapsed < Duration::from_millis(DELAY_MS * 2 - 20), "expected parallel speedup, elapsed={elapsed:?}");
+    }
+
+    #[test]
+    fn only_visible_account_prefers_accounts_error_and_preserves_fallback() {
+        // Both fail, with /memberships failing immediately and /accounts failing after a delay:
+        // /accounts error must still take precedence.
+        let server = ParallelKeepAliveServer::start(|req| {
+            if req.starts_with("GET /accounts?") {
+                thread::sleep(Duration::from_millis(40));
+                (500, r#"{"success":false,"errors":[{"code":10013,"message":"accounts down"}],"result":null}"#.to_string())
+            } else {
+                (500, r#"{"success":false,"errors":[{"code":10013,"message":"memberships down"}],"result":null}"#.to_string())
+            }
+        });
+        let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
+        let client = build_client(&creds.base).expect("build client");
+        let err = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).unwrap_err();
+        drop(client);
+        let _ = server.shutdown();
+        assert!(err.contains("the list of accounts visible to the token could not be read") && err.contains("accounts down"), "{err}");
+
+        // /memberships fails with 9106 while /accounts succeeds: fallback to /accounts alone still works.
+        let server = ParallelKeepAliveServer::start(|req| {
+            if req.starts_with("GET /accounts?") {
+                thread::sleep(Duration::from_millis(30));
+                (200, r#"{"success":true,"result":[{"id":"solo"}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
+            } else {
+                (403, r#"{"success":false,"errors":[{"code":9106,"message":"forbidden"}],"result":null}"#.to_string())
+            }
+        });
+        let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
+        let client = build_client(&creds.base).expect("build client");
+        let account = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).expect("9106 fallback succeeds");
+        drop(client);
+        let _ = server.shutdown();
+        assert_eq!(account, "solo");
     }
 }
