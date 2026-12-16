@@ -471,6 +471,149 @@ async fn test_fault_of(state: &State) -> String {
     state.storage().get::<String>("hermet:test-fault").await.ok().flatten().unwrap_or_default()
 }
 
+/// Abstraction over a slice of room sockets so `check_members_with` can be tested natively without a JS runtime.
+trait MemberSockets {
+    fn len(&self) -> usize;
+    fn read_kept(&self, index: usize) -> Option<Rc<Kept>>;
+    fn write_kept(&self, index: usize, kept: &Kept) -> bool;
+    fn close_ended(&self, index: usize, kept: Rc<Kept>) -> Result<()>;
+}
+
+struct RoomSockets<'a> {
+    room: &'a RoomInner,
+    sockets: &'a [WebSocket],
+}
+
+impl MemberSockets for RoomSockets<'_> {
+    fn len(&self) -> usize {
+        self.sockets.len()
+    }
+
+    fn read_kept(&self, index: usize) -> Option<Rc<Kept>> {
+        self.room.kept_of(&self.sockets[index])
+    }
+
+    fn write_kept(&self, index: usize, kept: &Kept) -> bool {
+        serde_json::to_string(kept).ok().and_then(|text| self.sockets[index].serialize_attachment(text).ok()).is_some()
+    }
+
+    fn close_ended(&self, index: usize, kept: Rc<Kept>) -> Result<()> {
+        close_member(&self.sockets[index], kept, WEBSOCKET_CLOSE_SESSION_ENDED, "the session has ended")
+    }
+}
+
+struct CheckOutcome {
+    since: u64,
+    kepts: Vec<Option<Rc<Kept>>>,
+    ended: usize,
+    unknown: usize,
+}
+
+async fn check_members_with<S, F, Fut>(
+    sockets: &S,
+    pre_parsed: Option<Vec<Option<Rc<Kept>>>>,
+    now_ms: impl Fn() -> u64,
+    ttl_secs: u64,
+    every: bool,
+    check_failed: &Cell<u64>,
+    read_markers: F,
+) -> CheckOutcome
+where
+    S: MemberSockets,
+    F: FnOnce(Vec<String>) -> Fut,
+    Fut: Future<Output = std::collections::HashMap<String, room_check::Read>>,
+{
+    let now = now_ms();
+    let since = if every { now } else { room_check::checked_since(now) };
+    let mut kepts = match pre_parsed {
+        Some(kepts) => {
+            debug_assert_eq!(kepts.len(), sockets.len());
+            kepts
+        }
+        None => (0..sockets.len()).map(|i| sockets.read_kept(i)).collect(),
+    };
+    let mut is_due = vec![false; sockets.len()];
+    let mut due_count = 0usize;
+    for (i, kept) in kepts.iter().enumerate() {
+        let Some(kept) = kept.as_deref() else { continue };
+        let Some(member) = kept.member.as_ref() else { continue };
+        if !member.ended && now < member.expires_at(ttl_secs) && (every || member.checked_ms < since) {
+            is_due[i] = true;
+            due_count += 1;
+        }
+    }
+    if due_count == 0 {
+        return CheckOutcome { since, kepts, ended: 0, unknown: 0 };
+    }
+    // A read of this room failed less than `CHECK_AGAIN_MS` ago: KV is not asked again yet. The wait is the
+    // room's, not a connection's: every connection that is due receives nothing until the room reads again, also
+    // one that became due after the failure and whose markers nobody has tried to read (`CHECK_AGAIN_MS` says why)
+    if !every && now.saturating_sub(check_failed.get()) < room_check::CHECK_AGAIN_MS {
+        return CheckOutcome { since, kepts, ended: 0, unknown: 0 };
+    }
+    let keys = room_check::keys_of(
+        is_due
+            .iter()
+            .enumerate()
+            .filter(|&(_, &due)| due)
+            .filter_map(|(i, _)| kepts[i].as_deref().and_then(|kept| kept.member.as_ref()))
+            .map(|member| (member.session.as_str(), member.tag.as_str())),
+    );
+    let found = read_markers(keys).await;
+    let (mut ended, mut unknown) = (0, 0);
+    for (i, &due) in is_due.iter().enumerate() {
+        // A terminal event must not be undone by writing an earlier attachment back after a wait.
+        // Non-due sockets are re-read as well so any concurrent close or revocation during the await takes effect.
+        let Some(kept) = sockets.read_kept(i) else {
+            kepts[i] = None;
+            continue;
+        };
+        if !due {
+            kepts[i] = Some(kept);
+            continue;
+        }
+        let Some(member) = kept.member.as_ref() else {
+            kepts[i] = Some(kept);
+            continue;
+        };
+        if member.ended {
+            kepts[i] = Some(kept);
+            continue;
+        }
+        let read = |key: String| room_check::read_of(&found, &key);
+        match room_check::verdict(&read(crate::ended_ref_key(&member.session)), &read(crate::revoked_key(&member.tag)), member.created_ms) {
+            Verdict::Valid => {
+                let mut updated = (*kept).clone();
+                if let Some(member) = updated.member.as_mut() {
+                    member.checked_ms = now;
+                }
+                // A connection whose confirmation cannot be kept stays unconfirmed
+                if sockets.write_kept(i, &updated) {
+                    kepts[i] = Some(Rc::new(updated));
+                } else {
+                    unknown += 1;
+                    kepts[i] = Some(kept);
+                }
+            }
+            Verdict::Ended => {
+                ended += 1;
+                if let Err(e) = sockets.close_ended(i, kept) {
+                    console_error!("WebSocket room: could not finish closing an ended connection: {e}");
+                }
+                kepts[i] = None;
+            }
+            Verdict::Unknown => {
+                unknown += 1;
+                kepts[i] = Some(kept);
+            }
+        }
+    }
+    if unknown > 0 {
+        check_failed.set(now_ms());
+    }
+    CheckOutcome { since, kepts, ended, unknown }
+}
+
 /// The room's own check of members' connections, before a message goes to them or comes from them: each of
 /// `sockets` whose session was last confirmed [`room_check::CHECK_EVERY_MS`] ago or more is checked against the
 /// session store (`room_check.rs`).
@@ -480,102 +623,89 @@ async fn test_fault_of(state: &State) -> String {
 /// - A marker could not be read: the connection stays open and unconfirmed. Nothing is sent to it, and nothing from
 ///   it is passed on, until a later check reads the markers; a failure of KV alone closes nothing.
 ///
-/// Answers the time a connection must have been confirmed at or after to count as checked ([`Kept::current`]).
-/// Where no connection is due for a check, nothing is read and nothing waits.
-async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
-    let now = runtime::now_ms();
+/// Answers the time a connection must have been confirmed at or after to count as checked ([`Kept::current`]),
+/// together with the parsed [`Kept`] attachment for each socket in `sockets` so callers do not deserialize them
+/// again. Where no connection is due for a check, nothing is read and nothing waits.
+async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> (u64, Vec<Option<Rc<Kept>>>) {
+    check_members_parsed(
+        room,
+        sockets,
+        None,
+        #[cfg(feature = "test-faults")]
+        None,
+    )
+    .await
+}
+
+async fn check_members_parsed(
+    room: &RoomInner,
+    sockets: &[WebSocket],
+    pre_parsed: Option<Vec<Option<Rc<Kept>>>>,
+    #[cfg(feature = "test-faults")] pre_fault: Option<String>,
+) -> (u64, Vec<Option<Rc<Kept>>>) {
     // For Hermet's own tests: every connection is due at every send (`check-every-send`; with the notices lost too,
     // `lose-notices-and-check-every-send`), and no marker can be
     // read (`fail-checks`), or the revocation marker of one user cannot (`fail-checks-of:<user ID>`). The same two
     // failures at the room's real interval, where the wait after a failed read applies: `fail-reads`,
     // `fail-reads-of:<user ID>`. `stall-reads`: KV never answers, also at the real interval
     #[cfg(feature = "test-faults")]
-    let (every, unread, unread_of, stalled) = {
-        let fault = if sockets.is_empty() { String::new() } else { test_fault_of(&room.state).await };
+    let (every, unread, unread_of, stalled, pre_parsed) = {
+        let (fault, pre_parsed) = match pre_fault {
+            Some(fault) => (fault, pre_parsed),
+            None if sockets.is_empty() => (String::new(), pre_parsed),
+            // `test_fault_of` awaits storage: discard any pre-parsed attachments so terminal events
+            // during the await are never missed.
+            None => (test_fault_of(&room.state).await, None),
+        };
         (
             fault == "check-every-send" || fault == "lose-notices-and-check-every-send" || fault.starts_with("fail-checks"),
             fault == "fail-checks" || fault == "fail-reads",
             fault.strip_prefix("fail-checks-of:").or_else(|| fault.strip_prefix("fail-reads-of:")).map(crate::user_tag),
             fault == "stall-reads",
+            pre_parsed,
         )
     };
     #[cfg(not(feature = "test-faults"))]
     let (every, unread, unread_of, stalled) = (false, false, None::<String>, false);
-    let since = if every { now } else { room_check::checked_since(now) };
-    let due: Vec<(&WebSocket, Rc<Kept>)> = sockets
-        .iter()
-        .filter_map(|ws| {
-            let kept = kept_of(ws)?;
-            let member = kept.member.as_ref()?;
-            (!member.ended && now < member.expires_at(room.ttl_secs()) && (every || member.checked_ms < since)).then_some((ws, kept))
-        })
-        .collect();
-    if due.is_empty() {
-        return since;
-    }
-    // A read of this room failed less than `CHECK_AGAIN_MS` ago: KV is not asked again yet. The wait is the
-    // room's, not a connection's: every connection that is due receives nothing until the room reads again, also
-    // one that became due after the failure and whose markers nobody has tried to read (`CHECK_AGAIN_MS` says why)
-    if !every && now.saturating_sub(room.check_failed.get()) < room_check::CHECK_AGAIN_MS {
-        return since;
-    }
-    let keys = room_check::keys_of(due.iter().filter_map(|(_, kept)| kept.member.as_ref()).map(|member| (member.session.as_str(), member.tag.as_str())));
-    // For Hermet's own tests: how many keys each check read (`RoomCall::test_checks`)
-    #[cfg(feature = "test-faults")]
-    {
-        let storage = room.state.storage();
-        let mut checks: Vec<usize> = storage.get::<String>("hermet:test-checks").await.ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        checks.push(keys.len());
-        let _ = storage.put("hermet:test-checks", serde_json::to_string(&checks).unwrap_or_default()).await;
-    }
-    let mut found = match room.sessions.as_ref().map(|sessions| sessions.kv) {
-        _ if unread => Default::default(),
-        Some(binding) => room_check::read_markers(&room.state, room.env.kv(binding).ok(), keys, stalled).await,
-        None => Default::default(),
-    };
-    if let Some(tag) = unread_of {
-        found.remove(&crate::revoked_key(&tag));
-    }
-    let (mut ended, mut unknown) = (0, 0);
-    for (ws, _) in due {
-        // A terminal event must not be undone by writing an earlier attachment back after a wait.
-        let Some(kept) = kept_of(ws) else { continue };
-        let Some(member) = kept.member.as_ref() else { continue };
-        if member.ended { continue; }
-        let read = |key: String| room_check::read_of(&found, &key);
-        match room_check::verdict(&read(crate::ended_ref_key(&member.session)), &read(crate::revoked_key(&member.tag)), member.created_ms) {
-            Verdict::Valid => {
-                let mut kept = (*kept).clone();
-                if let Some(member) = kept.member.as_mut() {
-                    member.checked_ms = now;
-                }
-                // A connection whose confirmation cannot be kept stays unconfirmed
-                if serde_json::to_string(&kept).ok().and_then(|text| ws.serialize_attachment(text).ok()).is_none() {
-                    unknown += 1;
-                }
-            }
-            Verdict::Ended => {
-                ended += 1;
-                if let Err(e) = close_member(ws, kept, WEBSOCKET_CLOSE_SESSION_ENDED, "the session has ended") {
-                    console_error!("WebSocket room: could not finish closing an ended connection: {e}");
-                }
-            }
-            Verdict::Unknown => unknown += 1,
+    let room_sockets = RoomSockets { room, sockets };
+    let outcome = check_members_with(&room_sockets, pre_parsed, runtime::now_ms, room.ttl_secs(), every, &room.check_failed, |keys| async move {
+        // For Hermet's own tests: how many keys each check read (`RoomCall::test_checks`)
+        #[cfg(feature = "test-faults")]
+        {
+            let storage = room.state.storage();
+            let mut checks: Vec<usize> = storage.get::<String>("hermet:test-checks").await.ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+            checks.push(keys.len());
+            let _ = storage.put("hermet:test-checks", serde_json::to_string(&checks).unwrap_or_default()).await;
         }
-    }
-    if ended > 0 {
-        console_warn!("WebSocket route {:?}, room {:?}: {ended} connection(s) closed: the session store says their session has ended, and no notice of it had closed them", room.route_id, &*room.name);
-    }
-    if unknown > 0 {
-        room.check_failed.set(runtime::now_ms());
-        console_error!(
-            "WebSocket route {:?}, room {:?}: the session of {unknown} connection(s) could not be confirmed in the session store (KV did not answer, or the room has no session KV). Nothing is sent to them and nothing from them is passed on until a check succeeds; the next is made in {} seconds at the earliest",
+        let mut found = match room.sessions.as_ref().map(|sessions| sessions.kv) {
+            _ if unread => Default::default(),
+            Some(binding) => room_check::read_markers(&room.state, room.env.kv(binding).ok(), keys, stalled).await,
+            None => Default::default(),
+        };
+        if let Some(tag) = unread_of {
+            found.remove(&crate::revoked_key(&tag));
+        }
+        found
+    })
+    .await;
+    if outcome.ended > 0 {
+        console_warn!(
+            "WebSocket route {:?}, room {:?}: {} connection(s) closed: the session store says their session has ended, and no notice of it had closed them",
             room.route_id,
             &*room.name,
+            outcome.ended
+        );
+    }
+    if outcome.unknown > 0 {
+        console_error!(
+            "WebSocket route {:?}, room {:?}: the session of {} connection(s) could not be confirmed in the session store (KV did not answer, or the room has no session KV). Nothing is sent to them and nothing from them is passed on until a check succeeds; the next is made in {} seconds at the earliest",
+            room.route_id,
+            &*room.name,
+            outcome.unknown,
             room_check::CHECK_AGAIN_MS / 1000
         );
     }
-    since
+    (outcome.since, outcome.kepts)
 }
 
 /// A message to every connection of a room that may receive it. The members' connections are checked first
@@ -584,13 +714,13 @@ async fn check_members(room: &RoomInner, sockets: &[WebSocket]) -> u64 {
 /// is not confirmed.
 async fn send_to_all(room: &RoomInner, text: &str) {
     let members = room.state.get_websockets_with_tag(TAG_MEMBER);
-    let since = check_members(room, &members).await;
+    let (since, kepts) = check_members(room, &members).await;
     for ws in room.state.get_websockets_with_tag(TAG_GUEST) {
         send_text(&ws, text);
     }
     let now = runtime::now_ms();
-    for ws in members {
-        if kept_of(&ws).is_some_and(|kept| kept.current(now, since, room.ttl_secs())) {
+    for (ws, kept) in members.into_iter().zip(kepts) {
+        if kept.is_some_and(|kept| kept.current(now, since, room.ttl_secs())) {
             send_text(&ws, text);
         }
     }
@@ -608,11 +738,19 @@ struct RoomInner {
     sessions: Option<Rc<runtime::Sessions>>,
     /// When a check of this room last could not read a marker (Unix milliseconds; 0: never since the object started)
     check_failed: Rc<Cell<u64>>,
+    #[cfg(feature = "test-faults")]
+    deserializations: Rc<Cell<usize>>,
 }
 
 impl RoomInner {
     fn ttl_secs(&self) -> u64 {
         self.sessions.as_ref().map_or(0, |sessions| sessions.ttl_secs())
+    }
+
+    fn kept_of(&self, ws: &WebSocket) -> Option<Rc<Kept>> {
+        #[cfg(feature = "test-faults")]
+        self.deserializations.set(self.deserializations.get().saturating_add(1));
+        kept_of(ws)
     }
 }
 
@@ -757,8 +895,14 @@ impl<S: Serialize> Connection<S> {
     /// callback for a message the connection was checked just before, so the reply does not wait.
     pub async fn reply(&self, message: &S) -> std::result::Result<(), RoomSendError> {
         let text = write_message(message)?;
-        let since = check_members(&self.room, std::slice::from_ref(&self.ws)).await;
-        if kept_of(&self.ws).is_some_and(|kept| kept.current(runtime::now_ms(), since, self.room.ttl_secs())) {
+        if self.kept.member.is_none() {
+            if self.room.kept_of(&self.ws).is_some_and(|kept| kept.current(runtime::now_ms(), 0, self.room.ttl_secs())) {
+                send_text(&self.ws, &text);
+            }
+            return Ok(());
+        }
+        let (since, mut kepts) = check_members(&self.room, std::slice::from_ref(&self.ws)).await;
+        if kepts.pop().flatten().is_some_and(|kept| kept.current(runtime::now_ms(), since, self.room.ttl_secs())) {
             send_text(&self.ws, &text);
         }
         Ok(())
@@ -1547,6 +1691,17 @@ impl<H> RoomCall<H> {
         let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-checks"), Method::Get)?).await?;
         serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
     }
+
+    /// For Hermet's own tests: the number of times this room deserialized a socket's `Kept` attachment since a fault
+    /// was last set on it.
+    #[cfg(feature = "test-faults")]
+    #[doc(hidden)]
+    pub async fn test_deserializations(&self) -> Result<usize> {
+        let name = websocket_object_name(self.route_id, &self.room).map_err(|e| Error::RustError(e.to_string()))?;
+        let rooms = rooms(&self.env).ok_or_else(|| Error::RustError("the WebSocket routes are not on".into()))?;
+        let mut answer = rooms.get_by_name(&name)?.fetch_with_request(Request::new(&format!("{ROOM_ORIGIN}/test-deserializations"), Method::Get)?).await?;
+        serde_json::from_str(&answer.text().await?).map_err(|e| Error::RustError(e.to_string()))
+    }
 }
 
 /// What the class `HermetWebSocketRoom` does: one object is one room of one route.
@@ -1579,6 +1734,8 @@ pub struct WebSocketRoomObject {
     entering: RefCell<std::collections::HashMap<(String, String), (u32, Entered)>>,
     #[cfg(feature = "test-faults")]
     fail_next_clear: Cell<bool>,
+    #[cfg(feature = "test-faults")]
+    deserializations: Rc<Cell<usize>>,
 }
 
 /// How a record's refusal is answered: 401 where the session can no longer be used, 403 where the registration is no
@@ -1600,7 +1757,15 @@ impl WebSocketRoomObject {
             state: Rc::new(state), env, app, route: OnceCell::new(), check_failed: Rc::default(), recent: RefCell::new(Vec::new()), entering: RefCell::default(),
             #[cfg(feature = "test-faults")]
             fail_next_clear: Cell::new(false),
+            #[cfg(feature = "test-faults")]
+            deserializations: Rc::default(),
         }
+    }
+
+    fn kept_of(&self, ws: &WebSocket) -> Option<Rc<Kept>> {
+        #[cfg(feature = "test-faults")]
+        self.deserializations.set(self.deserializations.get().saturating_add(1));
+        kept_of(ws)
     }
 
     /// What the room keeps of the notices it has confirmed.
@@ -1706,7 +1871,7 @@ impl WebSocketRoomObject {
         let mut remaining = Vec::new();
         let mut highest = seen;
         for ws in self.state.get_websockets_with_tag(&format!("{TAG_USER}{tag}")) {
-            let Some(kept) = kept_of(&ws) else { continue };
+            let Some(kept) = self.kept_of(&ws) else { continue };
             if let Some(member) = kept.member.as_ref().filter(|member| member.session == session) {
                 highest = later(highest, member.seen());
                 remaining.push((ws, kept));
@@ -1773,7 +1938,7 @@ impl WebSocketRoomObject {
         };
         let mut result = Ok(());
         for ws in self.state.get_websockets_with_tag(&format!("{TAG_USER}{}", told.user)) {
-            let Some(kept) = kept_of(&ws) else { continue };
+            let Some(kept) = self.kept_of(&ws) else { continue };
             if kept.member.as_ref().is_some_and(|member| told.covers(&member.tag, &member.session, member.number)) {
                 // Attempt every covered connection even when one of them needs a retry.
                 if let Err(e) = close_member(&ws, kept, code, reason) {
@@ -1798,7 +1963,7 @@ impl WebSocketRoomObject {
         let mut next: Option<u64> = None;
         let mut by = |at_ms: u64| next = Some(next.map_or(at_ms, |set| set.min(at_ms)));
         for ws in self.state.get_websockets_with_tag(TAG_MEMBER) {
-            match kept_of(&ws).and_then(|kept| kept.member.as_ref().map(|member| member.expires_at(ttl_secs))) {
+            match self.kept_of(&ws).and_then(|kept| kept.member.as_ref().map(|member| member.expires_at(ttl_secs))) {
                 Some(expires_ms) if expires_ms > now => by(expires_ms),
                 _ => {
                     let _ = ws.close(Some(WEBSOCKET_CLOSE_SESSION_ENDED), Some("the session has expired"));
@@ -1843,6 +2008,8 @@ impl WebSocketRoomObject {
                     members: members.clone(),
                     sessions: sessions.clone(),
                     check_failed: self.check_failed.clone(),
+                    #[cfg(feature = "test-faults")]
+                    deserializations: self.deserializations.clone(),
                 },
                 route.clone(),
             )),
@@ -1870,11 +2037,11 @@ impl WebSocketRoomObject {
             let failed_clear = fault.strip_prefix("failed-clear:");
             if let Some(id) = failed_clear.or_else(|| fault.strip_prefix("connection-error:")) {
                 for ws in self.state.get_websockets() {
-                    if kept_of(&ws).is_some_and(|kept| kept.id == id) {
+                    if self.kept_of(&ws).is_some_and(|kept| kept.id == id) {
                         self.fail_next_clear.set(failed_clear.is_some());
                         let result = self.websocket_error(ws.clone(), Error::RustError("test connection error".into())).await;
                         if failed_clear.is_some() {
-                            if result.is_ok() || kept_of(&ws).is_none() {
+                            if result.is_ok() || self.kept_of(&ws).is_none() {
                                 return Response::error("Expected an unclaimed departure", 500);
                             }
                         } else {
@@ -1890,11 +2057,16 @@ impl WebSocketRoomObject {
             self.state.storage().delete("hermet:test-lost").await?;
             self.state.storage().delete("hermet:test-checks").await?;
             self.check_failed.set(0);
+            self.deserializations.set(0);
             return Ok(Response::empty()?.with_status(204));
         }
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-checks") {
             return Response::ok(self.state.storage().get::<String>("hermet:test-checks").await.ok().flatten().unwrap_or_else(|| "[]".to_string()));
+        }
+        #[cfg(feature = "test-faults")]
+        if (req.method(), url.path()) == (Method::Get, "/test-deserializations") {
+            return Response::ok(self.deserializations.get().to_string());
         }
         #[cfg(feature = "test-faults")]
         if (req.method(), url.path()) == (Method::Get, "/test-lost") {
@@ -2002,7 +2174,9 @@ impl WebSocketRoomObject {
             }
             WebSocketIncomingMessage::String(text) => text,
         };
-        let Some(kept) = kept_of(&ws) else {
+        #[cfg(feature = "test-faults")]
+        let test_fault = test_fault_of(&room.state).await;
+        let Some(kept) = room.kept_of(&ws) else {
             // Not a connection the Gate passed on
             let _ = ws.close(Some(1011), Some("the connection is not known"));
             return Ok(());
@@ -2016,8 +2190,15 @@ impl WebSocketRoomObject {
         // check, due a minute after the session was last confirmed. It has closed the connection of an ended
         // session; one that could not be checked stays open, and this message is dropped
         let kept = if kept.member.is_some() {
-            let since = check_members(&room, std::slice::from_ref(&ws)).await;
-            match kept_of(&ws) {
+            let (since, mut kepts) = check_members_parsed(
+                &room,
+                std::slice::from_ref(&ws),
+                Some(vec![Some(kept)]),
+                #[cfg(feature = "test-faults")]
+                Some(test_fault),
+            )
+            .await;
+            match kepts.pop().flatten() {
                 Some(kept) if kept.current(runtime::now_ms(), since, room.ttl_secs()) => kept,
                 _ => return Ok(()),
             }
@@ -2066,7 +2247,7 @@ impl WebSocketRoomObject {
     // wait so a following close cannot report the same departure a second time.
     // If clearing fails, propagate the error. A later close can still claim the departure.
     fn take_closed(&self, ws: &WebSocket) -> Result<Option<Rc<Kept>>> {
-        let Some(kept) = kept_of(ws) else { return Ok(None) };
+        let Some(kept) = self.kept_of(ws) else { return Ok(None) };
         #[cfg(feature = "test-faults")]
         if self.fail_next_clear.replace(false) {
             return Err(Error::RustError("test attachment clear failure".into()));
@@ -2507,5 +2688,319 @@ mod tests {
         assert_eq!(WebSocketClose::TooLarge.code(), 1009);
         assert_eq!(WebSocketClose::Binary.code(), 1003);
         assert_eq!(WebSocketClose::NotOfTheType.code(), 1008);
+    }
+
+    struct MockSockets {
+        attachments: RefCell<Vec<Option<String>>>,
+        reads: Cell<usize>,
+        fail_write: Cell<bool>,
+        closed: RefCell<Vec<usize>>,
+    }
+
+    impl MockSockets {
+        fn new(kepts: Vec<Option<Kept>>) -> Self {
+            let attachments = kepts.into_iter().map(|k| k.map(|k| serde_json::to_string(&k).unwrap())).collect();
+            Self { attachments: RefCell::new(attachments), reads: Cell::new(0), fail_write: Cell::new(false), closed: RefCell::new(Vec::new()) }
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.get()
+        }
+
+        fn set_attachment(&self, index: usize, kept: Option<&Kept>) {
+            self.attachments.borrow_mut()[index] = kept.map(|k| serde_json::to_string(k).unwrap());
+        }
+
+        fn stored(&self, index: usize) -> Option<Kept> {
+            self.attachments.borrow()[index].as_deref().and_then(|s| serde_json::from_str(s).ok())
+        }
+    }
+
+    impl MemberSockets for MockSockets {
+        fn len(&self) -> usize {
+            self.attachments.borrow().len()
+        }
+
+        fn read_kept(&self, index: usize) -> Option<Rc<Kept>> {
+            self.reads.set(self.reads.get() + 1);
+            let text = self.attachments.borrow()[index].clone()?;
+            serde_json::from_str(&text).ok().map(Rc::new)
+        }
+
+        fn write_kept(&self, index: usize, kept: &Kept) -> bool {
+            if self.fail_write.get() {
+                return false;
+            }
+            let Ok(text) = serde_json::to_string(kept) else { return false };
+            self.attachments.borrow_mut()[index] = Some(text);
+            true
+        }
+
+        fn close_ended(&self, index: usize, kept: Rc<Kept>) -> Result<()> {
+            let text = ended_attachment(kept, true)?;
+            self.attachments.borrow_mut()[index] = Some(text);
+            self.closed.borrow_mut().push(index);
+            Ok(())
+        }
+    }
+
+    fn test_member(id: &str, session: &str, tag: &str, created_ms: u64, expires_ms: u64, checked_ms: u64) -> Kept {
+        Kept {
+            id: id.into(),
+            params: Vec::new(),
+            member: Some(KeptMember {
+                user: format!("user-{id}"),
+                tag: tag.into(),
+                member: "paid".into(),
+                session: session.into(),
+                created_ms,
+                expires_ms,
+                checked_ms,
+                ended: false,
+                number: 1,
+                deadline_ms: 0,
+                entered: 0,
+                lifetime: 0,
+            }),
+        }
+    }
+
+    fn valid_markers(keys: Vec<String>) -> std::collections::HashMap<String, room_check::Read> {
+        keys.into_iter().map(|k| (k, room_check::Read::Absent)).collect()
+    }
+
+    #[test]
+    fn check_members_fast_path_and_due_path_read_counts() {
+        use futures_util::FutureExt;
+
+        let now = 10_000_000;
+        let ttl = 3600;
+        let check_failed = Cell::new(0);
+
+        // 1. Fast-path broadcast (send_to_all): M=3 fresh members -> 1 * M reads, no KV read
+        let sockets = MockSockets::new(vec![
+            Some(test_member("c1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000)),
+            Some(test_member("c2", "s2", "t2", now - 10_000, now + 600_000, now - 2_000)),
+            Some(test_member("c3", "s3", "t3", now - 10_000, now + 600_000, now - 3_000)),
+        ]);
+        let kv_called = Cell::new(false);
+        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| {
+            kv_called.set(true);
+            async move { valid_markers(keys) }
+        })
+        .now_or_never()
+        .unwrap();
+        assert!(!kv_called.get());
+        assert_eq!(sockets.reads(), 3, "fast-path broadcast reads each member once");
+        assert!(outcome.kepts.iter().all(|k| k.as_ref().is_some_and(|k| k.current(now, outcome.since, ttl))));
+
+        // 2. Due broadcast (send_to_all): M=3 due members -> 2 * M reads, all confirmed and updated
+        let sockets = MockSockets::new(vec![
+            Some(test_member("c1", "s1", "t1", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
+            Some(test_member("c2", "s2", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS - 1)),
+            Some(test_member("c3", "s3", "t3", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS - 2)),
+        ]);
+        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert_eq!(sockets.reads(), 6, "due broadcast reads each member twice (before and after await)");
+        assert_eq!((outcome.ended, outcome.unknown), (0, 0));
+        for (i, kept) in outcome.kepts.iter().enumerate() {
+            let kept = kept.as_ref().expect("confirmed member kept");
+            assert!(kept.current(now, outcome.since, ttl));
+            assert_eq!(kept.member.as_ref().unwrap().checked_ms, now);
+            assert_eq!(sockets.stored(i).unwrap().member.unwrap().checked_ms, now);
+        }
+
+        // 3. Connection::reply pattern (1 member): 1 read on fast path, 2 on due path
+        let reply_fast = MockSockets::new(vec![Some(test_member("r1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000))]);
+        let outcome = check_members_with(&reply_fast, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert_eq!(reply_fast.reads(), 1);
+        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+
+        let reply_due = MockSockets::new(vec![Some(test_member("r2", "s2", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS))]);
+        let outcome = check_members_with(&reply_due, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert_eq!(reply_due.reads(), 2);
+        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+
+        // 4. websocket_message pattern (pre-parsed): 1 total read on fast path, 2 total reads on due path
+        let msg_fast = MockSockets::new(vec![Some(test_member("m1", "s1", "t1", now - 10_000, now + 600_000, now - 1_000))]);
+        let initial = msg_fast.read_kept(0);
+        let outcome = check_members_with(&msg_fast, Some(vec![initial]), || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert_eq!(msg_fast.reads(), 1, "websocket_message fast path parses once total");
+        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+
+        let msg_due = MockSockets::new(vec![Some(test_member("m2", "s2", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS))]);
+        let initial = msg_due.read_kept(0);
+        let outcome = check_members_with(&msg_due, Some(vec![initial]), || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert_eq!(msg_due.reads(), 2, "websocket_message due path parses twice total");
+        assert!(outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+    }
+
+    #[test]
+    fn check_members_verdicts_cooldown_write_failure_and_post_await_terminal_events() {
+        use futures_util::FutureExt;
+
+        let now = 10_000_000;
+        let ttl = 3600;
+        let check_failed = Cell::new(0);
+
+        // 1. Verdict::Ended closes the socket and returns None
+        let sockets = MockSockets::new(vec![
+            Some(test_member("ended", "s_ended", "t1", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
+            Some(test_member("valid", "s_valid", "t2", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
+        ]);
+        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move {
+            let mut map = valid_markers(keys);
+            map.insert(crate::ended_ref_key("s_ended"), room_check::Read::Present("1".into()));
+            map
+        })
+        .now_or_never()
+        .unwrap();
+        assert_eq!((outcome.ended, outcome.unknown), (1, 0));
+        assert!(outcome.kepts[0].is_none());
+        assert_eq!(*sockets.closed.borrow(), vec![0]);
+        assert!(sockets.stored(0).unwrap().member.unwrap().ended);
+        assert!(outcome.kepts[1].as_ref().unwrap().current(now, outcome.since, ttl));
+
+        // 2. Verdict::Unknown blocks delivery and arms CHECK_AGAIN_MS cooldown
+        let sockets = MockSockets::new(vec![Some(test_member("unk", "s_unk", "t3", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS))]);
+        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |_keys| async { Default::default() })
+            .now_or_never()
+            .unwrap();
+        assert_eq!((outcome.ended, outcome.unknown), (0, 1));
+        assert_eq!(check_failed.get(), now);
+        assert!(!outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+
+        // 3. During CHECK_AGAIN_MS cooldown: KV is skipped, 1 read per socket, due blocked, fresh allowed
+        let cooldown_now = now + room_check::CHECK_AGAIN_MS - 1;
+        let sockets = MockSockets::new(vec![
+            Some(test_member("due", "s_due", "t4", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS)),
+            Some(test_member("fresh", "s_fresh", "t5", now - 10_000, now + 600_000, now)),
+        ]);
+        let kv_called = Cell::new(false);
+        let outcome = check_members_with(&sockets, None, || cooldown_now, ttl, false, &check_failed, |keys| {
+            kv_called.set(true);
+            async move { valid_markers(keys) }
+        })
+        .now_or_never()
+        .unwrap();
+        assert!(!kv_called.get());
+        assert_eq!(sockets.reads(), 2);
+        assert!(!outcome.kepts[0].as_ref().unwrap().current(cooldown_now, outcome.since, ttl));
+        assert!(outcome.kepts[1].as_ref().unwrap().current(cooldown_now, outcome.since, ttl));
+
+        // 4. serialize_attachment failure on Verdict::Valid returns unconfirmed Kept, blocks delivery, sets check_failed
+        let check_failed = Cell::new(0);
+        let sockets = MockSockets::new(vec![Some(test_member("wf", "s_wf", "t6", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS))]);
+        sockets.fail_write.set(true);
+        let outcome = check_members_with(&sockets, None, || now, ttl, false, &check_failed, |keys| async move { valid_markers(keys) })
+            .now_or_never()
+            .unwrap();
+        assert_eq!((outcome.ended, outcome.unknown), (0, 1));
+        assert_eq!(check_failed.get(), now);
+        assert!(!outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+
+        // 5. Post-await terminal events during read_markers (both due and non-due sockets):
+        //    - index 0 (due): close_notice sets member.ended = true during await -> not overwritten, blocked
+        //    - index 1 (due): take_closed clears attachment to None during await -> returns None, blocked
+        //    - index 2 (non-due): close_notice sets member.ended = true during await -> re-read sees ended, blocked
+        //    - index 3 (non-due): take_closed clears attachment to None during await -> re-read sees None, blocked
+        //    - index 4 (non-due): untouched -> still allowed
+        let check_failed = Cell::new(0);
+        let mut due_ended_after = test_member("d0", "s0", "t0", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS);
+        let due_cleared = test_member("d1", "s1", "t1", now - 120_000, now + 600_000, now - room_check::CHECK_EVERY_MS);
+        let mut fresh_ended_after = test_member("f2", "s2", "t2", now - 10_000, now + 600_000, now - 1_000);
+        let fresh_cleared = test_member("f3", "s3", "t3", now - 10_000, now + 600_000, now - 1_000);
+        let fresh_ok = test_member("f4", "s4", "t4", now - 10_000, now + 600_000, now - 1_000);
+        let sockets = MockSockets::new(vec![
+            Some(due_ended_after.clone()),
+            Some(due_cleared),
+            Some(fresh_ended_after.clone()),
+            Some(fresh_cleared),
+            Some(fresh_ok),
+        ]);
+        let sockets_ref = &sockets;
+        let outcome = check_members_with(sockets_ref, None, || now, ttl, false, &check_failed, |keys| async move {
+            due_ended_after.member.as_mut().unwrap().ended = true;
+            sockets_ref.set_attachment(0, Some(&due_ended_after));
+            sockets_ref.set_attachment(1, None);
+            fresh_ended_after.member.as_mut().unwrap().ended = true;
+            sockets_ref.set_attachment(2, Some(&fresh_ended_after));
+            sockets_ref.set_attachment(3, None);
+            valid_markers(keys)
+        })
+        .now_or_never()
+        .unwrap();
+        assert_eq!(sockets.reads(), 10, "mixed broadcast re-reads all sockets after await (2 * M)");
+        assert!(sockets.closed.borrow().is_empty());
+        assert!(sockets.stored(0).unwrap().member.unwrap().ended, "post-await member.ended must not be overwritten");
+        assert!(!outcome.kepts[0].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(outcome.kepts[1].is_none());
+        assert!(!outcome.kepts[2].as_ref().unwrap().current(now, outcome.since, ttl));
+        assert!(outcome.kepts[3].is_none());
+        assert!(outcome.kepts[4].as_ref().unwrap().current(now, outcome.since, ttl));
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_kept_deserialization() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let make_payload = |target_bytes: usize| -> String {
+            let mut kept = test_member("conn-01940000-0000-7000-8000-000000000001", "s1", "t1", 1_700_000_000_000, 1_700_086_400_000, 1_700_000_000_000);
+            let base_len = serde_json::to_string(&kept).unwrap().len();
+            let pad_len = target_bytes.saturating_sub(base_len + r#"["pad",""]"#.len() + 1);
+            kept.params.push(("pad".into(), "x".repeat(pad_len)));
+            let json = serde_json::to_string(&kept).unwrap();
+            assert!(json.len() <= KEPT_MAX, "payload {} exceeds KEPT_MAX {}", json.len(), KEPT_MAX);
+            json
+        };
+
+        let payloads = [("1 KiB", make_payload(1024)), ("12 KiB (KEPT_MAX)", make_payload(KEPT_MAX))];
+        let iters = 200usize;
+        for (label, json) in &payloads {
+            for sockets in [50usize, 200usize] {
+                for (mode, passes_before, passes_after) in [("fast-path send_to_all", 2usize, 1usize), ("due-path send_to_all", 3usize, 2usize)] {
+                    // Warm up
+                    for _ in 0..10 {
+                        let parsed: Kept = serde_json::from_str(black_box(json.as_str())).unwrap();
+                        black_box(parsed);
+                    }
+                    let start_before = Instant::now();
+                    for _ in 0..iters {
+                        for _ in 0..(sockets * passes_before) {
+                            let parsed: Kept = serde_json::from_str(black_box(json.as_str())).unwrap();
+                            black_box(parsed);
+                        }
+                    }
+                    let before_us = start_before.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
+
+                    let start_after = Instant::now();
+                    for _ in 0..iters {
+                        for _ in 0..(sockets * passes_after) {
+                            let parsed: Kept = serde_json::from_str(black_box(json.as_str())).unwrap();
+                            black_box(parsed);
+                        }
+                    }
+                    let after_us = start_after.elapsed().as_secs_f64() * 1_000_000.0 / iters as f64;
+                    println!(
+                        "{label} ({} B) | {sockets} sockets | {mode}: before ({passes_before}x) = {before_us:.1} us/broadcast, after ({passes_after}x) = {after_us:.1} us/broadcast (saved {:.1} us, {:.1}%)",
+                        json.len(),
+                        before_us - after_us,
+                        (1.0 - after_us / before_us) * 100.0,
+                    );
+                }
+            }
+        }
     }
 }

@@ -60,6 +60,7 @@ CREATE TABLE hermet_login_answers (
   mac TEXT NOT NULL,
   PRIMARY KEY (login, kind)
 );
+CREATE INDEX hermet_logins_expires ON hermet_logins (expires);
 ";
 
 /// Removes the answers of requests that are over. ?1 now (Unix seconds). Run before [`LOGIN_SWEEP_SQL`]. The two run
@@ -287,6 +288,7 @@ mod tests {
     #[test]
     fn the_statements_name_the_tables_of_the_migration() {
         assert!(LOGIN_TABLES_SQL.contains("CREATE TABLE hermet_logins (") && LOGIN_TABLES_SQL.contains("CREATE TABLE hermet_login_answers ("));
+        assert!(LOGIN_TABLES_SQL.contains("CREATE INDEX hermet_logins_expires ON hermet_logins (expires);"));
         for sql in [LOGIN_SWEEP_SQL, LOGIN_ASK_SQL, LOGIN_TRY_SQL, LOGIN_USE_SQL] {
             assert!(sql.contains("hermet_logins"), "{sql}");
         }

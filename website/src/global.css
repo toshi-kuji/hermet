@@ -8,7 +8,7 @@
 
 /* Tokens. Dark is the default theme; light follows the system setting, and the header switch sets data-theme */
 :root {
-  --canvas: #0B101B; --surface: #111827; --raised: #172132; --divider: #2B374B;
+  --canvas: #0B101B; --surface: #111827; --raised: #172132; --divider: #2B374B; --control-border: #66768E;
   --text: #F4F6FA; --muted: #A7B1C3;
   --accent: #FF9828; --accent-ink: #FF9828; --accent-hover: #FFA144; --accent-pressed: #DD7811; --on-accent: #0B101B;
   --nav-active: #172132;
@@ -102,7 +102,7 @@
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --canvas: #FAF8F4; --surface: #FFFFFF; --raised: #F2EEE8; --divider: #DED7CE;
+    --canvas: #FAF8F4; --surface: #FFFFFF; --raised: #F2EEE8; --divider: #DED7CE; --control-border: #827B71;
     --text: #161A22; --muted: #535D6D;
     --accent-ink: #A84400; --accent-hover: #FFA74F; --accent-pressed: #E17B13;
     --on-warning-mark: #FFFFFF;
@@ -118,7 +118,7 @@
   }
 }
 :root[data-theme="light"] {
-  --canvas: #FAF8F4; --surface: #FFFFFF; --raised: #F2EEE8; --divider: #DED7CE;
+  --canvas: #FAF8F4; --surface: #FFFFFF; --raised: #F2EEE8; --divider: #DED7CE; --control-border: #827B71;
   --text: #161A22; --muted: #535D6D;
   --accent-ink: #A84400; --accent-hover: #FFA74F; --accent-pressed: #E17B13;
   --on-warning-mark: #FFFFFF;
@@ -308,7 +308,7 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .hm-segment__label { margin-right: var(--space-8); color: var(--muted); font: var(--text-nav); }
 .hm-segment button {
   box-sizing: border-box; height: var(--control-small); padding: 0 var(--space-16);
-  border: 1px solid var(--divider); border-radius: var(--radius-control);
+  border: 1px solid var(--control-border); border-radius: var(--radius-control);
   background: transparent; color: var(--text); font: var(--text-label-small); cursor: pointer;
 }
 .hm-segment button[aria-pressed="true"] { background: var(--nav-active); border-color: var(--accent-ink); }
@@ -439,9 +439,9 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .doc-code pre:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: calc(-1 * var(--focus-ring-width)); }
 .doc-code[data-file] pre { padding-top: 14px; }
 .doc-code pre code { padding: 0; border: 0; border-radius: 0; background: none; font: inherit; overflow-wrap: normal; }
-.doc-code > button { position: absolute; top: var(--space-8); right: var(--space-8); min-height: 28px; padding: 2px 10px; border: 1px solid var(--divider); border-radius: var(--radius-control); background: var(--surface); color: var(--muted); font: 600 12px var(--font-sans); cursor: pointer; }
+.doc-code > button { position: absolute; top: var(--space-8); right: var(--space-8); min-height: 28px; padding: 2px 10px; border: 1px solid var(--control-border); border-radius: var(--radius-control); background: var(--surface); color: var(--muted); font: 600 12px var(--font-sans); cursor: pointer; }
 .doc-code[data-file] > button { top: 5px; min-height: 26px; }
-.doc-code > button:hover { color: var(--text); border-color: var(--window-edge); }
+.doc-code > button:hover { color: var(--text); border-color: var(--muted); }
 .doc-code > button:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 
 /* The colors of code (the classes are the ones fhl writes) */
@@ -519,10 +519,10 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .hm-doc-pagination { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-16); max-width: var(--measure-panel); font-family: var(--font-sans); }
 .hm-doc-pagination__link {
   display: grid; gap: var(--space-4); align-content: start; box-sizing: border-box; min-width: 0; padding: var(--space-16) var(--space-24);
-  border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--surface);
+  border: 1px solid var(--control-border); border-radius: var(--radius-panel); background: var(--surface);
   color: var(--text); text-decoration: none;
 }
-.hm-doc-pagination__link:hover { border-color: var(--window-edge); }
+.hm-doc-pagination__link:hover { border-color: var(--muted); }
 .hm-doc-pagination__link:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: var(--focus-ring-width); }
 .hm-doc-pagination__link[data-to="next"] { grid-column: 2; text-align: right; }
 .hm-doc-pagination__way { color: var(--muted); font: var(--text-caption-mono); font-size: 13px; }
@@ -546,7 +546,7 @@ main[tabindex="-1"]:focus:not(:focus-visible),
 .hm-search__input::placeholder { color: var(--muted); opacity: 1; }
 .hm-search__input:focus-visible { outline: var(--focus-ring-width) solid var(--focus-ring); outline-offset: 0; }
 .hm-search__close {
-  flex: none; box-sizing: border-box; height: var(--space-24); padding: 0 var(--space-8); border: 1px solid var(--divider); border-radius: var(--space-4);
+  flex: none; box-sizing: border-box; height: var(--space-24); padding: 0 var(--space-8); border: 1px solid var(--control-border); border-radius: var(--space-4);
   background: none; color: var(--muted); font: var(--text-caption-mono); cursor: pointer;
 }
 .hm-search__close:hover { color: var(--text); }
