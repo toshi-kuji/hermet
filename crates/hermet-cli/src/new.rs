@@ -630,8 +630,14 @@ The text of the page.
 
 - `title` is the title of the page and its name in the list of pages. Without it, the first `#` heading is used.
 - `description` is for search engines and link previews.
-- `order` places the page in the list of pages: a smaller number comes first. Pages without it come after, by address.
+- `order` places the page among the pages of its folder: a smaller number comes first. Pages without it come after, by
+  address.
 - `draft = true` keeps the file out of the site while you write it.
+
+The list of pages follows the folders. The home page comes first. Then, in each folder, the pages with an `order` come
+first, lowest number first, and the others follow by address. A subfolder stands where its own page (its `index.md`)
+does, with its pages under it: to move a whole subfolder, set `order` in its `index.md`. A subfolder without an
+`index.md` has no `order`, so it comes after the pages that have one, whatever `order` its pages have.
 
 To link to another page, link to its file: `[the first page](index.md)`. The build stops when a link names a file or
 a heading that does not exist, so a broken link does not reach the site.

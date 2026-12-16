@@ -978,8 +978,19 @@ fn a_new_site_of_markdown_pages_builds_as_it_is_made() {
     // it; the CSS of the example, and no standard CSS (a folder with a layout.html has none)
     assert!(added.contains("<title>Install</title>") && added.contains("<header><nav class=\"md-nav\"") && added.contains("<main class=\"md-content\"><h1 id=\"c-install\">Install</h1>"), "{added}");
     assert!(added.contains("max-width:50rem") && !added.contains("@layer markdown-default {"), "{added}");
-    // `order = 3` in the block: after the two pages the site came with
+    // After the two pages the site came with: guide/ has no index.md, so it has no order and stands after the pages
+    // that have one. The `order = 3` of the block is the page's place among the pages of guide/
     assert!(added.contains("<span>Previous</span> How this site is made</a>"), "{added}");
+    // "To move a whole subfolder, set `order` in its `index.md`": with 1, guide/ and its page stand before /about/
+    assert!(about.contains("to move a whole subfolder, set `order` in its `index.md`"), "{about}");
+    fs::write(site.join("content/guide/index.md"), "+++\ntitle = \"Guide\"\norder = 1\n+++\n\n# Guide\n").unwrap();
+    let (status, output) = run("hermet build", "moved.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("rendered 4 page(s)"), "{output}");
+    let (guide, added, second) = (page("guide/index.html"), page("guide/install/index.html"), page("about/index.html"));
+    assert!(guide.contains("<span>Previous</span> pages</a>") && guide.contains("<span>Next</span> Install</a>"), "{guide}");
+    assert!(added.contains("<span>Previous</span> Guide</a>") && added.contains("<span>Next</span> How this site is made</a>"), "{added}");
+    assert!(second.contains("<span>Previous</span> Install</a>"), "{second}");
     let _ = fs::remove_dir_all(&base);
 }
 
