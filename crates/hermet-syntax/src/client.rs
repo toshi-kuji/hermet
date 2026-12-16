@@ -90,6 +90,9 @@ impl Scripts {
     /// Reads the `<script>` of one file under `src/components/`. `file` is the file as messages name it, `name` its
     /// file name (`menu.html`), `extracted` what [`crate::extract_scripts_mapped`] took out of it.
     ///
+    /// `extracted.attrs` holds the attributes of each of `extracted.scripts`, as the extractor leaves them: a `<script>`
+    /// without its list of attributes is a problem (no panic), and the file takes no name by it.
+    ///
     /// `Ok(None)` for a file without a `<script>`. The first thing that is wrong is returned, in this order: more than
     /// one `<script>`; what the JS cannot have ([`check_script`]); a static `import`, on a site with modules; the name
     /// of the file, which the asset URL uses; `for` and `load` ([`loading`]); an element another file's `<script>` names.
@@ -99,6 +102,11 @@ impl Scripts {
         }
         let Some(script) = extracted.scripts.first() else {
             return Ok(None);
+        };
+        // The extractor gives each <script> its attributes. An `extracted` changed since (its fields are public) is
+        // said as a problem here, before the file takes its name: read again as it was extracted, the file is read
+        let Some(attrs) = extracted.attrs.first() else {
+            return Err(Problem::new("html.client_load", "the <script> has no list of its attributes: pass what extract_scripts_mapped returned for the file, unchanged"));
         };
         if let Some(problem) = check_script(script) {
             return Err(Problem::new("html.client_script", problem));
@@ -121,7 +129,7 @@ impl Scripts {
         }
         self.names.insert(stem.clone(), file.to_string());
         // What the <script> declares about when its JS loads (Issue #53): for="x-…" load="hover"|"visible"|"media …"
-        let loading = loading(&extracted.attrs[0]).map_err(|problem| Problem::new("html.client_load", problem))?;
+        let loading = loading(attrs).map_err(|problem| Problem::new("html.client_load", problem))?;
         // An element is named by one <script>: its JS is the one loaded for it
         if let Some((element, first)) = loading.elements.iter().find_map(|e| self.elements.get(e).map(|first| (e, first))) {
             return Err(Problem::new("html.client_load", format!("for=\"{element}\" is also on the <script> of {first}: one <script> per element name")));
@@ -421,6 +429,16 @@ mod tests {
         assert_eq!((code, message.as_str()), ("html.client_load", "for=\"x-item\" is also on the <script> of src/components/nav/Menu.html: one <script> per element name"));
         assert!(scripts.read("src/components/wait.html", "wait.html", &of("<script type=\"module\" for=\"x-idle\">a()</script>")).is_ok());
         assert_eq!(scripts.file_named("two"), None);
+
+        // An `extracted` whose attributes were taken away: a problem, and the file's name is still free, so the file
+        // is read once it is passed as it was extracted
+        let whole = of("<script type=\"module\" for=\"x-late\">a()</script>");
+        let mut emptied = of("<script type=\"module\" for=\"x-late\">a()</script>");
+        emptied.attrs.clear();
+        let missing = scripts.read("src/components/late.html", "late.html", &emptied).unwrap_err();
+        assert!(missing.code == "html.client_load" && missing.message.starts_with("the <script> has no list of its attributes"), "{missing:?}");
+        assert_eq!(scripts.file_named("late"), None);
+        assert_eq!(scripts.read("src/components/late.html", "late.html", &whole).unwrap().unwrap().loading.elements, ["x-late"]);
 
         // A static import is stopped on a site with modules, and on no other
         let import = "<script type=\"module\">\nimport { a } from \"./a.js\";\na();</script>";
