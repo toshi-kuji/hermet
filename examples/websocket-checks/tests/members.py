@@ -141,6 +141,9 @@ def checks(room):
     """How many keys the room read from the session KV in each check of its members' sessions, since a fault was
     last set on it."""
     return post("/checks", {"room": room})[0]
+def deserializations(room):
+    """How many times the room deserialized a socket's Kept attachment since a fault was last set on it."""
+    return post("/deserializations", {"room": room})[0]
 def record_fault(user, what):
     """Makes the record of a user's connections fail its next calls that tell of a closing: fail:<n> (nothing is
     done), lose-answer:<n> (done, and the answer is lost); ignore-leave:1 keeps the rooms its sessions leave."""
@@ -1024,6 +1027,50 @@ with Dev("default") as dev:
           checks("many") == [102] and all(isinstance(g, dict) and g.get("text") == "to all 51" for g in got) and took < 3, (checks("many"), took, [g for g in got if not isinstance(g, dict)][:3]))
     for client in crowd:
         client.close()
+
+    # Attachment deserialization counts: fast path parses once per socket (1 * M for send_to_all, 1 for reply, 1 for
+    # websocket_message); due path parses twice (2 * M for send_to_all, 2 for reply, 2 for websocket_message).
+    bcast_clients = [member("deser-bcast", login(f"db{i}"))[0] for i in range(5)]
+    fault("deser-bcast", "")
+    notify("members", "deser-bcast", text="fast broadcast")
+    for client in bcast_clients:
+        client.line()
+    fast_bcast = deserializations("deser-bcast")
+    fault("deser-bcast", "check-every-send")
+    notify("members", "deser-bcast", text="due broadcast")
+    for client in bcast_clients:
+        client.line()
+    due_bcast = deserializations("deser-bcast")
+    check("kept_of count, send_to_all (M=5): 1*M on fast path and 2*M on due path",
+          fast_bcast == 5 and due_bcast == 10, (fast_bcast, due_bcast))
+    for client in bcast_clients:
+        client.close()
+
+    dr_user = login("dr1")
+    fault("deser-reply", "")
+    dr_fast, _ = member("deser-reply", dr_user)
+    fast_reply = deserializations("deser-reply")
+    fault("deser-reply", "check-every-send")
+    dr_due, _ = member("deser-reply", dr_user)
+    due_reply = deserializations("deser-reply")
+    check("kept_of count, Connection::reply: 1 on fast path and 2 on due path",
+          fast_reply == 1 and due_reply == 2, (fast_reply, due_reply))
+    dr_fast.close()
+    dr_due.close()
+
+    dm_client, _ = member("deser-msg", login("dm1"))
+    fault("deser-msg", "")
+    dm_client.say({"text": "count"})
+    dm_fast_reply = dm_client.line()
+    fast_msg_and_reply = deserializations("deser-msg")
+    fault("deser-msg", "check-every-send")
+    dm_client.say({"text": "count"})
+    dm_due_reply = dm_client.line()
+    due_msg_and_reply = deserializations("deser-msg")
+    check("kept_of count, websocket_message + reply: 2 (1+1) on fast path and 4 (2+2) on due path",
+          isinstance(dm_fast_reply, dict) and isinstance(dm_due_reply, dict) and fast_msg_and_reply == 2 and due_msg_and_reply == 4,
+          (dm_fast_reply, dm_due_reply, fast_msg_and_reply, due_msg_and_reply))
+    dm_client.close()
 
     # --- A logout whose markers cannot all be written ----------------------------------------------------------
     # A session the session KV shows: two markers, the one a room reads first. The first one fails: nothing changed

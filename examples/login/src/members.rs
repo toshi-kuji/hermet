@@ -67,7 +67,14 @@ mod tests {
     fn the_migrations_make_the_tables_hermet_needs() {
         let limits = include_str!("../db/migrations/DB/0002_hermet_limits.sql");
         assert!(limits.contains(hermet::LIMITS_TABLE_SQL.trim()), "{limits}");
-        let logins = include_str!("../db/migrations/DB/0003_hermet_logins.sql");
+        let logins: String = [
+            include_str!("../db/migrations/DB/0003_hermet_logins.sql"),
+            include_str!("../db/migrations/DB/0004_hermet_logins_expires.sql"),
+        ]
+        .into_iter()
+        .flat_map(|sql| sql.lines().filter(|line| !line.trim_start().starts_with("--")))
+        .collect::<Vec<_>>()
+        .join("\n");
         assert!(logins.contains(hermet::LOGIN_TABLES_SQL.trim()), "{logins}");
     }
 }
