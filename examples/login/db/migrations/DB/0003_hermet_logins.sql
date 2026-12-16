@@ -14,3 +14,4 @@ CREATE TABLE hermet_login_answers (
   mac TEXT NOT NULL,
   PRIMARY KEY (login, kind)
 );
+CREATE INDEX hermet_logins_expires ON hermet_logins (expires);
