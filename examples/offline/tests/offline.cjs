@@ -238,7 +238,9 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     const jsFirst = await folderJs();
     check("offline, the JS of a folder's layout.html that is loaded later runs and loads a module of the site by name; on the same page the site's Client Island is loaded by the site's own loader, on hover and not before (two loaders, one import map, the element set up once)", journalWhole(jsFirst.journal, "counted one", "ready one") && jsFirst.journal.loaded.length === (engine === "chromium" ? 3 : jsFirst.journal.loaded.length), jsFirst.journal);
     check("offline, the JS of another folder's layout.html, loaded with the page, runs", jsFirst.log.log === "logged one" && JSON.stringify(jsFirst.log.scripts) === JSON.stringify(["/assets/hermet/markdown.js"]), jsFirst.log);
-    check("the browser reported nothing on those pages (no double definition of an element, no refusal by the policy)", errors.length === 0, errors.join(" / "));
+    // Of those pages alone: what the browser says of /now, which did not open, can come after its page is given up (WebKit)
+    const onFolders = errors.filter((e) => /^\/(journal|log)\/: /.test(e));
+    check("the browser reported nothing on those pages (no double definition of an element, no refusal by the policy)", onFolders.length === 0, onFolders.join(" / "));
 
     // 3. Online, a page comes from the network: an answer without the version header (as the Worker's, for a URL that is
     //    no longer generated) is shown, and is not stored
