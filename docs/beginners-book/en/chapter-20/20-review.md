@@ -2,74 +2,68 @@
 
 “I just checked the bookstore’s bulletin board, and it still says 2 p.m.”
 
-When the call came, Aki asked, “Could you try reopening the page?” The customer had already tried twice. Which page were they looking at? “The page with today’s news.” Aki had just checked the bulletin board, `/board`. The customer had `/today` open.
+When Aki checked with the caller, the customer had already reloaded twice—and was viewing `/today`, not `/board`. Because the previous save had redirected to `/wait` (“We haven’t confirmed the update on the board yet”), the purge had not completed immediately; `/board` happened to expire first and rebuilt with 3 p.m., while `/today` still had remaining TTL and served 2 p.m. until its own TTL expired less than a minute later.
 
-“Thank you. The reading group starts at 3 p.m. So the old time was still showing in today’s news too.”
+### Checklist for diagnosing cache mismatches
 
-What the customer needed right away was an answer that would tell them when to leave home. Once Aki had given them that, the last save came to mind. Clicking Save had led to `/wait` instead of the editor, with the message “We haven’t confirmed the update on the board yet.” Aki had clicked “Check the saved notice,” read 3 p.m., and opened `/board` too, just to be sure. It said 3 p.m. That seemed to take care of everything.
+When saved data and rendered output disagree, check these six points to isolate the cause:
 
-The copy of `/board` had probably happened to expire a little earlier. Opening the page rebuilt it with 3 p.m. The copy of `/today` still had time left. On a day when the purge doesn’t go through right away, the copies refresh one by one as they reach their own expiration times. That’s the same gap we traced using the minutes after 10 a.m. in 20-2. Aki reopened `/today` too and confirmed that it still said 2 p.m. In less than a minute that page changed to 3 p.m. as well.
-
-### One notice, different places to check
-
-| What we want to know | What we looked at in the local bookstore |
+| Question | What to inspect |
 |---|---|
-| What time we saved | The result of reading row 1 of `notices` again |
-| Where we received the old message | The path of the page and the body that arrived when we reopened it |
-| Whether we used a copy | `x-hermet-renderer-cache` for that request |
-| Which copies we targeted for a purge | `Purge::Page` or `Purge::Tag` after the write |
-| What happened to that request | The return value of `deps.purge` |
-| Whether the customer got the update too | The message they could read when they requested the page again |
+| What is currently saved in the DB? | Direct query of row `id = 1` in `notices` |
+| Which URL served stale output? | The page path and response body after reloading |
+| Was the response served from cache? | `x-hermet-renderer-cache` (`HIT` / `MISS`) for that request |
+| What was targeted for purging? | `Purge::Page` or `Purge::Tag` call inside `save` |
+| Was the purge request accepted? | Return value (`PurgeOutcome`) of `deps.purge` |
+| Did the visitor receive the update? | Response body when the visitor reloads the page |
 
-We put the very same message on `/board` and `/today`. When you decide which row of a table to use, it’s a good idea to jot down which pages you’d like to rebuild the next time that row changes. Our `notice` tag let us leave that reminder right in the program.
+Whenever you design a page that reads a database row, decide at the same time which pages must rebuild when that row changes and express that dependency as a cache tag (such as `notice`) in `manifest.rs`.
 
 ### Check your understanding
 
-1. You change the notice to 3 p.m. and the board still says 2 p.m. even after a reload. Which two records do you check before deciding the save failed?
-2. If you remove a copy before updating the table, what could a customer visiting in between set in motion?
-3. You requested `Purge::Page` for `/board` alone. Why does `/today` show the old time even though it uses the same `notice::read`?
-4. For the sign by the register, you put the same notice on a third page that reuses a copy for 60 seconds. Your purge request line already uses `Purge::Tag`. What do you check on the new page?
-5. The result of the purge after saving was `Ok(PurgeOutcome::Skipped)`. Should you tell the editor the save failed? Which page do you send them to?
-6. When you reopened both local pages right after saving, you could read the new time. Can you say someone far away with the page already open can also read the new time right after you save?
-7. At a bookstore that keeps its book information in D1, you add book 3 to the table. You open `/books/3` right afterward and get a 404. The table definitely has row 3. What could have happened?
+1. After updating the notice to 3 p.m., reloading `/board` still shows 2 p.m. Which two records should you check before assuming the save failed?
+2. If you purge the cache before updating D1, what can happen if another visitor requests the page in between?
+3. Even though `/board` and `/today` both use `notice::read`, why does `/today` stay stale after calling `Purge::Page` for `/board`?
+4. When adding a third page (`Cache::Ttl(60)`) that shows the same notice while `save` already uses `Purge::Tag`, what configuration and verification steps are required?
+5. If `deps.purge` returns `Ok(PurgeOutcome::Skipped)`, should you tell the editor the save failed, and where should you redirect them?
+6. If reloading both pages right after saving locally shows the new time, can you conclude that a distant user’s already-open tab in production also updates right after saving?
+7. In an app storing books in D1, you `INSERT` row `id = 3` and immediately open `/books/3`, getting `404`. What is a likely cause?
 
 ### Answers and explanations
 
-1. Look at the result of reading row 1 of the table directly and the response you got when you reopened the board. If D1 says 3 p.m., the body you received says 2 p.m., and there’s a `HIT`, you know the message came from a copy made earlier. Check before saving the same message again.
-2. Without a copy, the site might read the table while it still says 2 p.m. and make another copy with 2 p.m. Even if you change the value in D1 alone to 3 p.m. immediately afterward, the copy you just made stays in place.
-3. You specified a page path. Even though we make the pages the same way, `/today` falls outside that specification and its copy is still usable.
-4. Give the new copy the `notice` tag too. First check for a `HIT` with a copy you made with the tag. Then change the notice and reopen all three pages before the copies expire to check that the new message arrives.
-5. The table update has already succeeded. `Skipped` means we didn’t run the purge in an environment without a purge mechanism (`wrangler dev` in this version). Send the editor to `/wait` and give them a way to read the saved message again on `/edit`.
-6. No. The open page is one we’ve already handed to that person. Even for the response they’d get on reopening it, our local experiment alone can’t measure when things will change for someone far away. In production, it also takes time for a purge request to reach the different locations.
-7. Someone may have opened `/books/3` shortly before you added the row. The “not found” response from that visit can stick around as a cached copy, for 60 seconds by default. After adding the book, purge `/books/3` with `Purge::Page` or specify a tag like `book:3` to purge, and you can build a fresh page starting with the next visit.
+1. Check the direct D1 query via `hermet dev d1` for `id = 1` and the reloaded `/board` response (body and `x-hermet-renderer-cache`). If D1 has 3 p.m. while `/board` returns 2 p.m. with `HIT`, the save succeeded and a stale cache entry was served.
+2. A request arriving while the cache is empty reads the old 2 p.m. value from D1 and re-caches it. Updating D1 to 3 p.m. immediately afterward leaves the newly cached 2 p.m. page active until TTL expires.
+3. `Purge::Page` targets a specific URL path rather than a handler function, so `/today` is unaffected and keeps serving its cached entry.
+4. Add `.tags(|_| vec![String::from("notice")])` to the new page in `manifest.rs`. Verify by confirming a `HIT` on the new page, updating the notice, and reloading all three pages before TTL expiry to confirm `MISS` and the new message.
+5. Do not report a save failure—the D1 update succeeded. `Skipped` means the environment (`wrangler dev`) has no purge mechanism. Redirect to `/wait` with a link to `/edit` to inspect the saved text.
+6. No. Already-open tabs never update until reloaded, and while local in-memory purges take effect immediately, production Cloudflare purges can take several seconds to over ten seconds to propagate globally.
+7. Someone likely requested `/books/3` shortly before the insert, caching a `404` response (60 seconds by default, configurable with `.not_found_ttl()`). Purging `/books/3` via `Purge::Page` or `book:3` via `Purge::Tag` after inserting clears it immediately.
 
 ### Key terms
 
-| First seen | Term | Memory aid |
+| First seen | Term | Summary |
 |---|---|---|
-| 20-1 | `Shared::first` | Method that reads the first matching row, if any, from a database we can share into the type we specify |
-| 20-3 | Purge | Removing specified copies from a cache |
-| 20-3 | `Deps::purge` | Method that requests a purge of the Renderer cache |
-| 20-3 | `Purge` | Type that specifies which copies to remove |
-| 20-3 | `PurgeOutcome` | Type that tells us what happened to a purge request |
-| 20-4 | `Purge::Page` | Targets the page at a specified path for a purge |
-| 20-4 | `PurgeOutcome::Done` | Here, a value saying the purge request was accepted. In production it doesn’t confirm arrival at every location |
-| 20-4 | Wildcard | Matches any value without giving it a name |
-| 20-5 | Cache tag | Name attached to copies so we can handle ones with the same mark together |
-| 20-5 | `.tags()` | Method that registers how to choose cache tags for copies of a page |
-| 20-5 | Closure | Function you can write in place that can use values from its surroundings |
-| 20-5 | `Purge::Tag` | Targets all copies with the specified cache tag for a purge together |
-| 20-5 | `.not_found_ttl()` | Method that sets how many seconds to keep a copy of a “not found” response (404). Defaults to 60 seconds |
-| 20-6 | `RateLimited` | Value telling us a rate limit caused a purge request to be turned down |
-| 20-6 | `Skipped` | Value telling us nothing was done in an environment with no purge mechanism (`wrangler dev` in this version) |
-| 20-6 | `Queued` | Value telling us a purge that couldn’t run immediately was accepted as a job for later |
+| 20-1 | `Shared::first` | Method reading the first matching row from shared D1 into `Option<T>` |
+| 20-3 | Purge | Explicitly removing/invalidating unexpired entries from a cache |
+| 20-3 | `Deps::purge` | Method requesting a purge of the Renderer cache |
+| 20-3 | `Purge` | Enum specifying purge targets (by path or tag) |
+| 20-3 | `PurgeOutcome` | Enum representing the outcome of a purge request |
+| 20-4 | `Purge::Page` | Variant targeting a single URL path for purging |
+| 20-4 | `PurgeOutcome::Done` | Variant indicating the purge request was accepted (does not confirm global propagation in production) |
+| 20-4 | Wildcard | The `_` pattern in `match` that matches any value without binding it |
+| 20-5 | Cache tag | Identifier attached to cached pages so related entries can be purged together |
+| 20-5 | `.tags()` | Method registering a function/closure that returns cache tags for a page |
+| 20-5 | Closure | Inline anonymous function that can use values from its surrounding scope |
+| 20-5 | `Purge::Tag` | Variant purging all cached entries carrying a given cache tag |
+| 20-5 | `.not_found_ttl()` | Method setting how many seconds 404 responses are cached (default 60s) |
+| 20-6 | `RateLimited` | `PurgeOutcome` variant indicating the purge request was rejected by rate limits |
+| 20-6 | `Skipped` | `PurgeOutcome` variant indicating purging was skipped because the environment lacks a purge mechanism (`wrangler dev`) |
+| 20-6 | `Queued` | `PurgeOutcome` variant indicating a deferred purge was enqueued for later retry |
 
 ### On to the next chapter
 
-Our table this time had just one notice, number 1. Looking at it reminded Aki of the card on top of the shelf that gets replaced every week. Maybe we could put the words on that card on the website too.
+In this chapter, we stored a single notice in `id = 1` of the `notices` table. When you only need to look up small configuration values or short text snippets by name (such as “This week’s feature”), a key-value store is simpler than defining a relational table.
 
-“All I need is to be able to ask for ‘This week’s feature’ and get that one line back.”
-
-We already know how to assign a number and set up a table. Is there a way to give a storage spot a name, ask for it by name, and get back a single card with whatever’s written there?
+In the next chapter, we use Cloudflare KV to read and write small pieces of data by key name.
 
 Next up — Chapter 21 — Storing small pieces of data in KV

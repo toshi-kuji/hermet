@@ -1,16 +1,12 @@
 ## Chapter 40 review — A bookmark that still works tomorrow
 
-It started with a request for one more pickup location. All we added to the table was a single column called `pickup`. On the morning Aki asked, you could almost believe the job would be done as soon as you’d typed one line in your editor.
+It started with a request for one more pickup location. All we added to the table was a single column called `pickup`. On the morning Aki asked, it looked like a one-line edit in the editor, but the critical verification work sat immediately before and after applying that line.
 
-The real discoveries came just before we used that line and just after.
+Before applying it, we put Tanaka’s row in place and verified the new column could not be read yet; afterward, we confirmed Suzuki could still register using the existing flow. From there, we recorded changes in Git, automated checks in GitHub Actions, separated incident logs from billing metrics, and established a baseline procedure for upgrading Hermet. Every check in this chapter ran locally in `local` mode; nothing was deployed to production (`default`).
 
-Before we used it, we put Tanaka’s row in place and checked that we couldn’t read the new column yet. Afterward we could register Suzuki the same way we always had. With those two people in the picture we could work out which change to make first and when to make it.
+### Operations handoff checklist
 
-In the sections that followed, we recorded our changes, wrote down how to automate checks, and separated the records we’d read when something went wrong from the figures we’d watch for increases. Finally we decided what to compare when upgrading our tools. In every section we went only as far as checking things on our computers in `local`. We never sent a release to the store in `default`.
-
-### For the next person to open the store
-
-You add one last table to the handoff notes you’ve been keeping since Section 40-2. It’s a page the person covering for you next week can read and show to Aki.
+The table below consolidates the handoff notes maintained since Section 40-2:
 
 | What someone might ask tomorrow | Today’s notes |
 |---|---|
@@ -24,7 +20,7 @@ You add one last table to the handoff notes you’ve been keeping since Section 
 | What about upgrading? | Note which of the four steps you’ve reached. Compare against the results of the four local commands and three requests. |
 | What’s left to do? | Build the pickup selector, set up the store’s configuration, and run checks where the site will actually be served. Decide how to honor preferences already accepted if we roll back. |
 
-One of the best things about this handoff is that the last row has something in it. If there’s no screen for choosing a location yet, we won’t tell customers “You can choose now.” The next person knows where to pick up the work.
+Keeping remaining work explicit in the final row prevents announcing unfinished features and lets the next operator see immediately where to resume.
 
 ### Check your understanding
 
@@ -39,37 +35,37 @@ One of the best things about this handoff is that the last row has something in 
 
 ### Answers and explanations
 
-#### 1. Only as far as the check got
+#### 1. Verification scope between `local` and `default`
 
-We could check the settings for local use. In `default`, some checks had to be skipped because required settings couldn’t be established. We still haven’t verified that the D1 ID for the live store leads to the members table we intended.
+Only the `local` configuration was verified. Because `default` stopped on a missing required setting and skipped subsequent checks, you have not yet verified that the production D1 ID points to the intended members table.
 
-#### 2. A failed read and a blank field
+#### 2. Missing column error vs. `null` value
 
-The first time, the database couldn’t find a column by that name. The second time we could read one person’s row from a table that had the column. That person had no value there yet.
+The first query failed because no column with that name existed in the table. The second succeeded against the updated schema and returned an existing row whose value in that column is not yet set (`null`).
 
-#### 3. How to make a table and what’s in it
+#### 3. Migration SQL vs. runtime data
 
-No. The four files let you make a table with the same structure. Who gave us a preference is recorded in the database once it’s in use. That’s why we added Tanaka’s `desk` to the handoff notes in Section 40-4.
+No. The four SQL files define the table schema only; individual member preferences (such as Tanaka’s `desk`) live in the runtime database. That is why Section 40-4 recorded Tanaka’s test data separately in the handoff notes.
 
-#### 4. What the tests covered
+#### 4. Unit tests vs. live URL routing checks
 
-The two tests checked email content and setup SQL. Trying the actual URL gives you a chance to catch things like the one-letter difference between `/accounts` and `/account`.
+No. The two unit tests verified email content and setup SQL, not HTTP routing. Testing the live URL directly is what catches issues such as a one-letter mismatch between `/accounts` and `/account`.
 
-#### 5. The second workspace
+#### 5. Why the deploy runner needs matching inputs
 
-Each job starts fresh on a separate runner. The second compares the build record it received with the store’s settings and the files to publish. It needs the same store commit, the same version of `hermet`, the same `--mode`, and the same values for environment variables read by `require_env`. A mismatch during verification stops the job before deployment.
+Each GitHub Actions job starts on a fresh, isolated runner. The deploy job validates the build record against the site configuration and output files, so it requires the same site commit, the same `hermet` CLI version, the same `--mode`, and the same environment variables read by `require_env`; any mismatch aborts before deployment.
 
-#### 6. The US$0.60 that’s still there
+#### 6. Remaining request overage (US$0.60) after halving CPU time
 
-At 18 million milliseconds, CPU time is within the allowance. Requests are still 2 million over, which costs US$0.60. With the US$5 minimum and leaving out other costs, that’s US$5.60. More cache hits won’t bring down the charge for those requests.
+Halving CPU time brings it to 18 million milliseconds—within the 30-million-millisecond allowance—so the CPU overage disappears. The 2-million-request overage (US$0.60) remains, leaving US$5.60 with the US$5 minimum (excluding other services). Higher cache `HIT` rates do not reduce this request charge.
 
-#### 7. The first request after a deployment
+#### 7. `Cache::Ttl` behavior after deployment
 
-The Renderer cache starts empty after deployment. Even though a day hasn’t passed, the first request after deployment assembles the description again. The exception is a page you’ve explicitly kept with `.keep_across_deploys(version)`.
+The Renderer cache starts empty after every deployment. Even though the one-day TTL has not elapsed, the first request after deployment reassembles the page—unless the page explicitly uses `.keep_across_deploys(version)`.
 
-#### 8. Programs and records
+#### 8. Worker rollback vs. D1 data restoration
 
-There may have been perfectly good changes since yesterday morning. A rollback takes the Worker back to an earlier version and leaves D1 and KV contents in place. First check whether the old program can use today’s records. Even if the records themselves need restoring, decide first how to handle the work that came in during the interval.
+Not necessarily. A rollback reverts only the Worker version and leaves D1 and KV contents intact. Because legitimate updates may have arrived since yesterday morning, first verify whether the older Worker can operate on current records; even if data restoration is needed, evaluate what subsequent updates would be lost before restoring.
 
 ### Key terms
 
@@ -100,58 +96,62 @@ There may have been perfectly good changes since yesterday morning. A rollback t
 | 40-8 | Git tag | A name for a point in history that can later be moved |
 | 40-8 | Rollback | Returning to a previous version |
 
-### At the end of Volume 3
+### Volume 3 wrap-up
 
-Back in Chapter 29, at the start of this volume, Aki asked the little printer by the register to print some reading group notices. We began by separating the moment you can say “We’ve received your request” from the moment you can say “It’s ready.” We’ve spent this volume turning a site into a service and learning how to keep it running. Let’s retrace the three stages we set out in Section 29-1.
+Volume 3 worked through the three stages introduced in Section 29-1 for turning a site into an operated service:
 
-In Chapters 29 through 33 we explored some more advanced Cloudflare features. We put time-consuming work on a queue to handle later and built a counter that could keep every press even when several people pressed at once. We delivered reading group messages as people spoke and checked signatures before accepting notifications from another service. We made a saved guide readable even when the connection went down. In every chapter we asked what would happen if work arrived twice or a connection broke halfway through. A service people depend on needs to handle more than the day everything works the first time.
+- **Chapters 29–33 (Advanced Cloudflare features)**: Asynchronous queues, concurrency-safe counters, real-time messaging, signature-verified webhooks, and offline-capable reading, designed to withstand duplicate deliveries and dropped connections.
+- **Chapters 34–36 (Capstone projects)**: An online bookstore, a community contribution site, and an online dictionary combining the Chapter 1 design questions, author/reviewer separation, and rendering-vs.-latency trade-offs.
+- **Chapters 37–40 (Post-launch quality, security, and operations)**: Automated tests, access control and secret management, custom domains, and operational procedures for updating schemas and code without breaking public URLs.
 
-Chapters 34 through 36 were our capstone projects. We built a small online bookstore, a site where people could contribute articles together, and an online dictionary. In Chapter 34 we put the three questions from Chapter 1 to the test again as we finished the bookstore. On the community site we separated writing from reviewing. For the dictionary we made choices about when to create pages and how long readers would wait to start reading. Each project gave us practice combining familiar pieces in one site.
+The four ongoing concerns of service operations were each practiced as far as local verification allows:
 
-In Chapters 37 through 40 we thought about what happens after publication. Tests let us repeat the same checks as often as we wanted. In the security chapter we checked what we could hand to whom and where to keep secrets. We chose a custom domain to give customers an address they could remember. In this chapter we worked out the order for changing a program and its tables while keeping that address.
-
-Running a service means coming back to four concerns over and over. We saw load in the counter people pressed at the same time and in the numbers behind a rising bill. We faced failures when we retried work and when we hunted through logs for a single letter. We handled changes by choosing when to add a column and planning four steps for a version upgrade. And we practiced everyday operations with handoff notes and checks that could run without someone at the keyboard. We followed each as far as we could on our own machines.
+- **Load**: Concurrent counters and per-service cost breakdowns (requests, CPU time, D1, KV)
+- **Failures**: Retry design and isolating status codes or single-character URL typos in logs
+- **Changes**: Backward-compatible schema migrations and the four-step Hermet upgrade flow
+- **Operations**: Handoff notes and automated GitHub Actions checks
 
 #### Before you decide to go live
 
-Everything we checked in this volume used a store running locally with `--mode local` and fictional members. We never deployed to Cloudflare in this chapter, either. At the start of Chapter 29 we asked you to read Chapters 38 and 40 before deciding whether to go live. Now that we’re here, let’s revisit what we said in Chapter 28 about a site that handles real customers’ addresses and records.
+Every exercise in this volume ran locally with `--mode local` and fictional members; nothing was deployed to Cloudflare. As flagged in Chapter 28 and the start of Chapter 29, review these boundaries before launching a site that handles real customer data:
 
-At the top of the README, the developers describe the version of Hermet we’ve used as an early prototype. The way it works will continue to change. Hermet hasn’t undergone an independent security audit. The README describes the protections Hermet offers and Hermet’s own tests check them. That’s as far as the evidence goes. The README asks you to review Hermet yourself before using it in production.
+- **Early prototype status**: The README marks this pinned commit of Hermet as an early prototype whose APIs will continue to change. It has not undergone an independent security audit, and its assurances go no further than the protections documented in the README and checked by Hermet’s own test suite. Review it yourself before production use.
+- **Out-of-scope responsibilities**: Application-level authorization—such as scoping queries with `WHERE member_id = ?1` in Chapter 28—is the site’s own responsibility and is not verified by Hermet’s checks. `SECURITY.md` explicitly excludes site-specific code as well as the looser local substitutes used by `hermet dev`.
+- **Maintenance policy and current docs**: Fixes apply only to the latest tagged release and will not reach the commit pinned in this book. Cloudflare pricing and Workers Logs behavior reflect the dates checked in the text; re-read current official documentation before going live.
 
-Hermet’s assurances also have a limited scope. Choosing which rows to give to which person, as we did with `WHERE member_id = ?1` in Chapter 28, is the store program’s responsibility. Hermet’s checks and tests don’t verify that we made the right choice. SECURITY.md, which explains where to report vulnerabilities, also puts a site’s own code outside its scope. The same goes for the local substitutes in `hermet dev` being less strict than the real services on Cloudflare.
+What you have verified so far is that data stays isolated and planned change sequences work locally with fictional members. Keep that scope in mind when deciding whether to accept real customer information.
 
-We’ve learned two more things in this volume. Fixes go only into the latest tagged version. They won’t reach the commit we pinned for this book. After publication, upgrading and checking again will be ongoing work. And our descriptions of Cloudflare pricing and logs reflect the documentation on the dates we checked it. Read the current documentation again when you’re ready to publish.
+### The core design framework across all 40 chapters (three questions)
 
-What you can do now is check locally with fictional members that their records stay separate and that your planned order of changes works. Keep that scope in mind when deciding whether to open a site that takes responsibility for real members’ information.
-
-### The first line you tried to send
-
-At the beginning of Chapter 1, you double-clicked an `index.html` you’d written yourself. The heading and photo appeared just as you’d hoped. You wondered what would happen if you sent a friend the text from the address bar.
+Chapter 1 opened by showing that a local `index.html` path cannot be shared with another person:
 
 ```text
 file:///Users/you/my-page/index.html
 ```
 
-That line didn’t open your page for your friend. It pointed to a place on your own computer.
-
-Next you asked Tanaka to send you the address of a page at Hidamari Books and forwarded it to your friend.
+A public URL, by contrast, lets any visitor open the same book page:
 
 ```text
 https://hidamari.example/books/1
 ```
 
-This time your friend could open *Rust for Beginners*, too. The title, cover, and price all matched Tanaka’s screen. Only the upper right corner differed. Tanaka saw “Hello, Tanaka” and “Cart (2).” Your friend saw an invitation to sign in.
+On that page, the title, cover, and price are identical for everyone, the greeting, cart count, and sign-in link vary per user, and the quantity `+` button operates entirely in the browser. Chapter 1 captured these boundaries in three questions:
 
-To put that difference into words we asked three questions in Chapter 1. **Sharing** — Is this information the same for everyone? **Personalization** — Does this information vary from one person to the next? **In the browser** — Can the browser handle this entirely on its own? The title and price got a yes for sharing, so they went into the shared HTML. The greeting and cart count were personal, so we prepared them for each visitor in Server Islands. The browser could handle the plus button on its own, so we gave it to a Client Island.
+- **Sharing** (same for everyone?) → Shared HTML (`.prerender()`, `Cache::Ttl`, etc.)
+- **Personalization** (varies per visitor?) → Server Island
+- **In the browser** (handled locally without the server?) → Client Island
 
-The bookmark in this chapter followed the same pattern. The printed `/account` is one line we can hand to anyone. The sign-in screen it leads to is the same page for everyone. Beyond that, the pickup preference we show Tanaka belongs to Tanaka alone. Forty chapters later we still have just three questions. What’s grown is the set of tools we have to check our answers and the work we do to keep those answers true.
-
-So what’s in the `index.html` on your computer?
-
-Pick one thing in it that you’d like to show someone. Could it be the same for everyone who visits? Is there anything beside it that you’d want to send only to that person, or keep entirely to yourself? Is there a decision the page can make on the spot without sending anything anywhere? Put those three answers on paper and you’ve already started building your next small site.
+The `/account` bookmark in Chapter 40 follows the exact same architecture: the printed URL and `/login` screen are shared, while the pickup preference after sign-in is per-member. Across all 40 chapters, those three design questions have stayed constant while the tooling and operational discipline to verify and maintain them have grown. Start every new site by classifying its UI elements against these three questions.
 
 ### On to the appendices
 
-That’s the end of the main text. The twelve appendices that follow are here to help you look up things you’ve met along the way. Dip into them in any order. For the meanings of `404` and `302` from Section 40-6, try Appendix E. For the command options we used in this chapter, turn to Appendix G. Appendix H covers settings for each mode, and Appendix L covers `AGENTS.md` and `hermet agents`. Each appendix gives the numbers of the sections where we used the examples. Look up what you need, then go back to that part of the book.
+That concludes the main text. The twelve appendices that follow serve as a reference you can consult in any order. Key pointers for Chapter 40 include:
+
+- Appendix E: HTTP status codes such as `404` and `302` (Section 40-6)
+- Appendix G: CLI commands and options (Section 40-8 and others)
+- Appendix H: Per-mode configuration settings (Sections 40-2 and 40-8)
+- Appendix L: Working with `AGENTS.md` and `hermet agents` (Section 40-8)
+
+Each appendix lists the section numbers where its items first appeared so you can jump back to the relevant explanation whenever needed.
 
 Next up — A guide to the appendices

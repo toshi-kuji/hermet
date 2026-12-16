@@ -1,12 +1,10 @@
 ## Chapter 13 review — Read a page from Hidamari Books again
 
-Back in Chapter 1, when you wanted a friend to see a page you’d made, telling them the location of a file on your computer didn’t help. Their computer didn’t have that file. If you give them the URL of a website, then, will they get the page exactly as you see it?
+In Chapter 1, we saw that sharing a local file path does not let a friend view your page. Even when you share a website URL, however, the other person does not necessarily see the exact same screen. Using the three mechanisms built in this chapter, we can specify exactly which parts of a page are shared and which parts differ.
 
-By now you can probably ask a question of your own. “Which part?”
+### Classifying Figure 1-1 into Shared HTML, Server Island, and Client Island
 
-### Back to Figure 1-1
-
-Let’s put part of our first product page back on paper. In the figure in Chapter 1, we hadn’t pressed “+” yet. Let’s go one step farther here, to the point where Tanaka has pressed “+” once.
+Consider the Chapter 1 product page (Figure 1-1) after Tanaka clicks “+” once to set the quantity to 2:
 
 ```text
 Hidamari Books                       Hello, Tanaka
@@ -22,49 +20,36 @@ Quantity  [ − ]  2  [ + ]            [ Add to cart ]
 
 Figure 13-9  Tanaka’s screen has a 2 under the greeting and a 2 under the book. Tanaka hasn’t pressed “Add to cart” yet.
 
-Here Tanaka sends the URL for this one book to a friend, Suzuki. Suzuki is signed in under Suzuki’s own name and has five books in the cart.
+When Tanaka sends this URL to Suzuki—who is signed in under Suzuki’s own account with 5 books in the cart—Suzuki’s screen splits into three categories:
 
-Before you read on, try penciling a short note beside each line of Figure 13-9. Put down one of “Shared”, “Server Island”, or “Client Island”. If you hesitate on a line, add a little note about which experiment from this chapter might help you decide.
+- **Shared HTML (Renderer)**: The title (*Rust for Beginners*), author (Taro Yamada), price (¥2,800), and stock label are identical for all visitors and belong in shared cached HTML (as verified in 13-1).
+- **Server Island (Gate)**: “Hello, Suzuki” and “Cart (5)” are generated per request after identifying the user, just like the access time in 13-2. The shared HTML placeholder never contains the previous visitor’s name.
+- **Client Island (Browser)**: The quantity below the book lives only in Tanaka’s browser state and is not in the URL—just as the second tab started at 0 in 13-4. Suzuki starts at the initial default (1 copy).
 
-Once you’ve done that, think about what Suzuki can read first on the screen.
+In Chapter 13 we implemented two books starting at 0 copies plus an access-time Server Island; sign-in and cart persistence are not built yet. In Figure 13-9, the top “2” (cart count) is server-held state, while the bottom “2” (quantity) exists only in Tanaka’s browser until “Add to cart” is pressed.
 
-It’s the same title, *Rust for Beginners*, the name Taro Yamada, and the price of ¥2,800 a copy. Remember in 13-1 how the time we made the shelf was the same on both visits? Just as we put the titles and prices on the shelf then, this store can put this part in the shared HTML made by the Renderer. Tanaka wanted to recommend this particular book, and we managed to get the same book to Suzuki.
+### Verified answers to the three questions from 1-8
 
-At the top, meanwhile, we want a greeting for Suzuki and “Cart (5)”. In 13-2, we wrote the access time afresh for every request. In the same way, the store can check who’s here now, look up just that person’s information, and use a Server Island to make what goes in that spot. We won’t write in the previous visitor’s name ahead of time. That’s for the same reason that in 13-2 we put only a message anyone could read in the spot before the swap.
+We verified the three design questions from Section 1-8 through code and experiments:
 
-How about the quantity below the book? On this page from Chapter 1, we start at 1 copy. Tanaka’s press of “+” brought the quantity under consideration to 2 in a Client Island in Tanaka’s browser. It’s just like the second tab starting with 0 copies in 13-4. What Suzuki got was a URL that takes you to the book. The number Tanaka was still thinking about isn’t in the URL.
+1. **Sharing**: Is this information the same for everyone?
+2. **Personalization**: Does this information vary from one person to the next?
+3. **In the browser**: Can the browser handle this entirely on its own?
 
-What we actually built in Chapter 13 went as far as choosing from two possible books starting with 0 copies each. Here we used a time that changes on each visit in place of a greeting or a cart. We don’t yet have a place to sign in or a way to tell the store what numbers we chose and save them. What we’ve called the quantity in this chapter corresponds to the “Quantity” field in Figure 13-9.
+Key findings and two refinements added in this chapter:
 
-Go back to Figure 13-9 and point to the top 2 and the bottom 2. The top 2 is the cart count, and the bookstore knew it. That’s how many books were already in the cart even before Tanaka started making this choice. The bottom 2 is the quantity, and so far only Tanaka’s end knows it.
+- **Verification results**: Shareable titles and prices were reused from shared HTML cache (13-1); per-request access times were generated in a Server Island (13-2); in-browser quantity updates ran in a Client Island with zero server requests (13-3).
+- **Refinement 1 (broadened personalization)**: Data that varies per request for the same user—not only per user—also belongs in a Server Island.
+- **Refinement 2 (lifecycle transitions in one UI slot)**: The initial `0` lives in shared HTML, post-click quantities live in a Client Island, and cross-device persistence moves the same quantity to server storage + Server Island.
 
-We came to handle those two 2s in separate places by thinking about who gets what on Tanaka’s and Suzuki’s screens, which at first looked like the same book. As long as no one’s pressed “Add to cart” yet, there’s no reason to add the bottom 2 to the top 2.
+### Dividing responsibilities for “Add to cart” between browser and server
 
-### We have answers to the three questions
+Returning to the “Add to cart” workflow from 1-1 and 1-2, responsibilities divide cleanly:
 
-Back in Section 1-8 we came up with three questions to ask whenever we add one thing to a page and promised, “We’ll check in Chapter 13.” Now we have our answers.
+- **Browser**: Captures the click and sends the selected book ID and quantity to the server.
+- **Server**: Identifies the user, validates that the book exists, checks quantity bounds, stock availability, and authoritative price, and updates the cart—never blindly trusting client-submitted display values.
 
-1. **Sharing** — Is this information the same for everyone?
-2. **Personalization** — Does this information vary from one person to the next?
-3. **In the browser** — Can the browser handle this entirely on its own?
-
-We said yes to sharing for the titles and prices, put them on the shelf, and used them for the second request, too. Our evidence was the time we made the shelf, the same both times in 13-1. We made the line that got a yes to personalization in a Server Island for each request. We saw the access time advance with each new request in 13-2. For the quantities that got a yes to the browser question, we changed them just on the screen in a Client Island. However often we pressed in 13-3, we got no more requests to the bookstore.
-
-The predictions we wrote on paper in 1-8 held up when we tried things with our own hands. This chapter also added two things.
-
-First, the personalization question got a little broader. The access time changed each time even though it was still you opening the page. Server Islands take care of things that vary per request as well as things that vary by user.
-
-Second, there were spots where we couldn’t settle on just one answer. The first 0 on the quantity button got a yes to sharing and went on the shelf. The number after a press got a yes to the browser question and stayed in the browser. Even in the same spot, who’s responsible changes depending on which moment the value belongs to. If someone wants to carry on at home, as the organizer did in 13-7, the very same quantity can even move over to the personalization question.
-
-### Whose job is “Add to cart”?
-
-Let’s use the words we have now to return to the question we started thinking about at the end of 1-1 and followed in 1-2. Tanaka presses “Add to cart”. How should the browser and server divide up the job?
-
-The browser receives the click and tells the store which book to add and how many copies. At the bookstore we check whose request we can treat this as. Does the book they chose exist? Is the quantity within the range we can accept? Is it in stock now? How much does it cost? We can’t just trust the numbers that were showing on someone’s screen.
-
-We can say the cart has changed once the bookstore has managed to add the books. Even if Tanaka could select two copies on the screen, if the book sold out and the store couldn’t add them, “Cart (2)” stays as it was. We’d want to make sure Tanaka knows we couldn’t add them, too.
-
-Put it in terms of the three questions. While Tanaka is deciding how many copies to pick, it’s a yes to the browser question. From the moment Tanaka presses “Add to cart”, though, the quantity becomes information about Tanaka’s cart, a yes to the personalization question. We can’t finish this entirely inside the browser, so we need to deliver the request to the bookstore and check it there.
+If an item is out of stock, “Cart (2)” remains unchanged and the server reports the error. In terms of the three questions, choosing a quantity is an in-browser concern, but clicking “Add to cart” promotes it to per-user server state requiring server validation.
 
 ### Check your understanding
 
@@ -80,31 +65,31 @@ Put it in terms of the three questions. While Tanaka is deciding how many copies
 
 #### 1 The price and the shelf time
 
-Even if we remake the page, it’ll look the same if the price hasn’t changed. Put in a clock we read only when we make the shelf, wait a few seconds, and request the page again, and we can compare the top time to see whether it changes. In our local experiment we can also check for a `HIT` in the page’s `x-hermet-renderer-cache` response header as we did in Chapter 10. In production this line can have values besides `MISS` and `HIT`, so read it alongside the time marker.
+No—regenerated HTML shows the same price if the price has not changed. Embed a creation timestamp read only when generating the HTML, wait a few seconds, and reload to compare. Locally you can also check whether the `x-hermet-renderer-cache` response header is `HIT` as in Chapter 10 (in production, values other than `MISS` and `HIT` can appear, so read it alongside the timestamp).
 
 #### 2 One copy each
 
-No. Just after we opened the second sheet it had 0 copies. Each changed its own number and arrived at the same 1 copy. Compare at a point where you’ve chosen different quantities, too.
+No. The second tab started at 0 copies; each tab updated its own independent state and happened to reach 1. Comparing states with different quantities makes the independence clear.
 
 #### 3 Open the section you closed
 
-While it was folded away, the same component stayed on the same page. When we reloaded, the new component’s `count` started at 0 and there was nowhere for it to receive the previous 2.
+Toggling `<details>` keeps the same `x-counter` instance in the DOM, preserving `count`. Reloading creates a fresh instance initialized to `count = 0` with no mechanism to restore the previous 2.
 
 #### 4 One file for both books
 
-Both books use the same `x-counter`. The JavaScript file only needs to arrive once. The individual components each hold their own quantity.
+Both books share the same `x-counter` custom element definition, so the JavaScript module only needs to load once. Each `<x-counter>` instance holds its own `count`.
 
 #### 5 Look for the time that arrived
 
-We can’t tell yet. In Network, look at Response for the page. Check for both the first message and, farther down, the paragraph with the time wrapped in a `hermet-patch` tag. Even if the paragraph arrives, without the Patcher running in the browser it stays out of sight with `hidden` still on the wrapper and the message stays at the marker.
+Not necessarily. Inspect the page’s Response in DevTools → Network to check whether a trailing `<hermet-patch>` element containing the timestamp arrived. Even when the server sends it, if Patcher does not run in the browser, `<hermet-patch>` stays `hidden` and the placeholder remains.
 
 #### 6 Sharing and saving
 
-We’d be giving other people the numbers one person chose. What’s more, there’s no guarantee HTML we can use several times will last until tomorrow. We need to check whose record we’re keeping, save it, and make a way to deliver it back to that person.
+First, other visitors would receive that user’s selected quantities. Second, cached shared HTML can be cleared on deployment and cannot guarantee next-day persistence. Per-user server storage with authentication is required.
 
 #### 7 Where the star goes
 
-The color changing as soon as we press gets a yes to the browser question. We can change it right there in a Client Island. Wanting it still starred on the computer at home gets a yes to personalization. Check whose star it is, leave it with the bookstore, and on the next visit read back just that person’s stars in a Server Island. The shape of the star and the spot for it next to the book title get a yes to sharing, so they can go on the shelf. All three answers live together in one star. We’ll actually build the part that saves and reads it back in Chapter 27.
+Immediate color toggling on click answers “yes” to the browser question (Client Island). Persisting the star across devices answers “yes” to personalization (identify the user, store on the server, and read back in a Server Island). The star icon markup and placement slot answer “yes” to sharing (shared HTML). All three mechanisms coexist in one UI element; server-side persistence is implemented in Chapter 27.
 
 ### Key terms
 
@@ -124,20 +109,18 @@ The color changing as soon as we press gets a yes to the browser question. We ca
 
 ### At the end of Volume 1
 
-We started out tracing how a page about one book reaches us, following the browser as it asks, the server as it answers, and the browser as it puts the page together. By the end of the volume you can choose for yourself what kind of sheet to prepare, when and for whom to add a line, and where to start letting the browser rewrite what’s there.
+Volume 1 covered web page delivery in three stages:
 
-Looking back, we went through three stages in this volume. In Chapters 2 through 4 we ran a site on our computer and learned how to publish it on the internet. In Chapters 5 through 9 we put data into HTML, made a list and pages for individual books, styled them, and learned how to make pages ahead of time during a build. In Chapters 10 through 13 we chose when, where, and for whom to make that HTML.
+- **Chapters 2–4**: Running a local dev server and deploying to the internet.
+- **Chapters 5–9**: Rendering data into templates, list/detail pages, styling, and build-time static pages.
+- **Chapters 10–13**: Choosing caching policies, Server Islands, and Client Islands.
 
-We’ve seen four moments when we can make HTML. At build time (Chapter 9), when the first request arrives (Chapter 10 and 13-1), on every request (Chapter 11 and 13-2), and on a press in the browser (Chapter 12 and 13-3). Our answers to the three questions guided the choice. Now we can answer the question we promised to take up in this volume, “How much of a product page can we share?” We can share whatever can be the same for everyone. For things that change with the visitor or the request, we leave a spot in the shared HTML and deliver them there later. We let the browser handle what changes as someone works on the screen.
+We observed four moments when HTML/DOM is produced or updated: at build time (Chapter 9), on the first request (Chapter 10 and 13-1), on every request (Chapter 11 and 13-2), and on browser interaction (Chapter 12 and 13-3). The answer to Volume 1’s central question—“How much of a product page can we share?”—is: share everything common to all users in Shared HTML, render per-user/per-request data in Server Islands, and handle local UI interactions in Client Islands.
 
 ### On to the next chapter
 
-Every page we made in this volume traveled in one direction, from the bookstore to the customer’s screen. When the organizer in 13-7 wanted to ask “Please remember this much,” we still had no route for passing the quantities they’d chosen on their screen to the bookstore.
+Every page built in Volume 1 flowed in one direction: server to browser. As seen in 13-7, we do not yet have a way for users to send their own input back to the server.
 
-Let’s go back to Hidamari Books. A customer checking the business hours glances down at the very bottom of the page. It looks as though there’s one thing they’d like to ask Aki about the reading group announcement.
-
-“What time does the reading group start?”
-
-That short line is nowhere on the page the bookstore prepared at the start. Those are the customer’s own words. In Volume 2 we’ll turn things around and start by getting the customer’s words from their browser to Aki at the bookstore. We’ll start the new volume with a new project, so this is where we’ll leave `clicks`.
+For example, when a customer wants to ask Hidamari Books “What time does the reading group start?”, that message does not exist in the initial page—it is user-entered data sent from the browser. Volume 2 reverses the direction, starting with HTML forms in a brand-new project (marking the end of `clicks`).
 
 Next up — Chapter 14 — Your first form

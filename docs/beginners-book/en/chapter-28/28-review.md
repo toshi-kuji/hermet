@@ -1,29 +1,24 @@
 ## Chapter 28 review — A book to keep after leaving the store
 
-At the station bookstore, Tanaka opens the table from home. These two lines are still there.
+At the station bookstore, Tanaka opens the saved CSV and sees these two lines:
 
 ```text
 book_id,title
 1,"はじめてのRust"
 ```
 
-“Do you have this book?” To ask a staff member that, Tanaka doesn’t have to remember a Hidamari Books member number. The six digits from sign-in are nowhere on the sheet, either. What’s left is one short line that says which book Tanaka came to find.
+No member ID or one-time code is present—only the `book_id` and `title` needed to find the book.
 
-### Work back from the sheet we took home
+### End-to-end flow from CSV generation to download
 
-We added the marks on either side of the title `はじめてのRust` (*Rust for Beginners*) in `csv::row`. That way even a title with a comma reads as one title. If the text itself contains double quotes, we write each one twice.
+1. **Access control (Gate)**: `/shelf.csv` (`Download::private`) rejects cross-site requests via `Sec-Fetch-Site` (403), blocks unauthenticated requests (401), and blocks non-`MEMBER` roles (403).
+2. **Per-member query (D1)**: Binds the verified `session.user.id` to `WHERE member_id = ?1 ORDER BY book_id` to fetch only that member’s `book_id` rows.
+3. **CSV formatting and CSV injection mitigation (`src/csv.rs`)**: Replaces titles starting with formula symbols (`=`, `+`, `-`, `@`, etc.) or control characters (`\t`, `\r`, `\n`) with `（書名省略）`, escapes internal `"` as `""`, quotes the field, and appends CRLF (`\r\n`).
+4. **Response delivery**: `File::bytes(FileKind::Csv, ...).download_as("shelf.csv")` sends `Cache-Control: private, no-store` and `Content-Disposition: attachment`.
 
-Just before writing the text, we decided when to leave a title out of the take-home table. Whether wrapping text in quotes means it will always be treated as the characters you see depends on the tool the recipient uses to read it. Our tests went as far as checking which text came out for the beginnings we chose to handle.
+### Snapshot nature of downloaded files
 
-The `1` to the left of the title came from `book_id` in `favorites`. We could show that number both in the shelf list and in the table, but this time we put it only in the table. We used the same condition to select it as when we showed the list of stars.
-
-We used `session.user.id` to pick that row. At the entrance to `/shelf.csv` we checked again who was asking for the file. The person signed in might have changed between seeing the link and clicking it. And even before that we checked whether the request started from the bookstore page or the address bar. We don’t make a file for requests that start on another site’s page, even if the visitor is signed in.
-
-### What changes after you receive a file?
-
-Add a star to the shelf and the next table you take home will have one more row. The sheet Tanaka took home earlier stays as it was before the new star. Signing out can keep the next visitor from getting Tanaka’s table, but it can’t automatically put away a sheet someone’s already received.
-
-So as we decide whose records to read, we also consider how many of the fields to include on the sheet we hand over. We compared the two tables from the first line to the very end to check that everything we needed was in there and everything else stayed out.
+A downloaded CSV is a point-in-time snapshot; later edits to the shelf do not alter files already saved. Likewise, `no-store` prevents HTTP caching but does not delete files saved to disk on sign-out, making it essential to export only the minimum necessary columns.
 
 ### Check your understanding
 
@@ -39,31 +34,31 @@ So as we decide whose records to read, we also consider how many of the fields t
 
 #### 1 Where the three marks come from
 
-We write a single double quote in a title as two consecutive quotes in CSV. Then we add one more mark for the end of the title. The result is `"赤,青と""白"""`.
+The literal `"` inside the title is doubled to `""` (two quotes), and the closing field quote adds a third `"`, resulting in `"""` at the end (`"赤,青と""白"""`).
 
 #### 2 Same entrance, different shelves
 
-After deciding who could get through, we passed the member number verified through the session to `WHERE member_id = ?1`. We wrote the bookstore’s rule for selecting rows in the function that makes the file contents. Who can get through the entrance and which rows they can receive are two separate decisions.
+`.only_for([MEMBER])` checks only entrance authorization; row isolation is performed inside the handler by binding `session.user.id` to `WHERE member_id = ?1`.
 
 #### 3 Zero books and 401
 
-For the first person we checked the member label, then looked at the shelf and found no stars. For the second we couldn’t verify sign-in, so we stopped before looking at the shelf. We have no idea whether that shelf has any books.
+The member receiving a header-only CSV (200) passed authentication and `MEMBER` authorization and had zero matching rows in D1. The 401 visitor failed authentication before the handler ran, so the shelf was never queried.
 
 #### 4 After the quotes come off
 
-When a program extracts a field it removes the outer quotes. A spreadsheet program might read the remaining text as a formula. At this store we omitted a title from the take-home table only if it started in one of the ways we chose to check.
+Spreadsheet parsers strip the outer double quotes when extracting a cell, leaving a leading `=` exposed to formula evaluation. Checking leading characters and omitting risky titles mitigates this risk.
 
 #### 5 Why change just one side?
 
-If each person has one book, the counts still match even with the two sides completely switched. Check the numbers and titles, then empty just one shelf and save again. That way you can also check for an unwanted change in the other person’s table.
+When both members have one book, counts still match even if their files are swapped. Inspecting book IDs and titles, then emptying one shelf and re-downloading both, proves one member’s edit does not affect the other.
 
 #### 6 A sheet you can read after signing out
 
-Keeping a response to reuse for the next request is a separate matter from being able to read a file you took home. After signing out, we got a 401 when we sent a request to the same path. The `no-store` setting is doing its job. It’s up to the recipient to put away the sheet they took home.
+`no-store` prevents HTTP cache storage for subsequent requests—verified by receiving 401 on `/shelf.csv` after sign-out. Managing or deleting files already saved locally is the user’s responsibility.
 
 #### 7 Where the link was posted
 
-The request from the chat page on another site has `Sec-Fetch-Site: cross-site`, so Suzuki gets a 403 even while signed in. The function that makes the file never runs. Type the URL into the address bar and the request arrives with `none`. Suzuki gets a table for Suzuki’s own shelf, with one row for book 2. Neither way gives Suzuki the shelf of Tanaka, who shared the URL.
+Clicking a link from an external chat sends `Sec-Fetch-Site: cross-site`, returning 403 even while Suzuki is signed in (the handler never runs). Typing the URL in the address bar sends `Sec-Fetch-Site: none`, returning Suzuki’s own CSV with book 2. Neither leaks Tanaka’s shelf.
 
 ### Key terms
 
@@ -96,34 +91,25 @@ The request from the chat page on another site has `Sec-Fetch-Site: cross-site`,
 
 ### At the end of Volume 2
 
-At the start of this volume, Hinata looked down at the bottom of the page and wrote one line. “What time does the reading group start?” The words that flowed from the store to its customers in Volume 1 changed direction in this volume, reaching the store from its customers. Let’s retrace the three stages we promised in 14-1.
+Volume 2 implemented the three stages introduced in 14-1:
 
-In Chapters 14 through 17 we took in what customers had to say. The bookstore program checked the text from the form before trusting it. For entries we couldn’t accept, we gave a reason and asked for a correction. For entries we accepted, we let the customer know with a thank-you page. Gate turned down submissions that started on another site’s page before they reached the bookstore’s function. Finally we built a way to turn Hinata’s question into an email notification for Aki. Locally we kept a file with the message that would have gone out and checked it without actually sending it.
+- **Chapters 14–17 (Input & notifications)**: Server-side form validation, cross-site submission blocking, and local email notification verification.
+- **Chapters 18–23 (Persistence & updates)**: Storing and reading data in D1, KV, and R2, cache invalidation, and scheduled jobs.
+- **Chapters 24–28 (Auth, authorization & private exports)**: Sessions, six-digit one-time-code sign-in, role authorization, per-member Server Islands, and private CSV downloads.
 
-In Chapters 18 through 23 we kept what we received and the store’s own information. We wrote rows in D1 tables, read them back for display, and refreshed the page contents when they changed. We put small values in KV and files like cover pictures in R2. We also wrote a job that runs at a set time. Once we have a record of something, we can use it on the next visitor’s page, too. That’s why we started thinking about who should see things from the moment we wrote them down.
-
-In Chapters 24 through 28 we tackled signing in. A session let us pick up where the same person left off. The six digits sent by email let us check that the visitor could receive mail at that address. We made a members-only page and gave two people opening the same shelf page their own stars. And in this chapter we put just that person’s rows on a sheet they could take out of the bookstore.
-
-One question came up again and again through all three stages. Of the rows and columns in the table spread out on the desk, which can we give the person in front of us right now? An announcement might be a line anyone could read. A star on a shelf was a row we could give only to its owner. We could pick the right rows because we got the member number of the person we’d verified with six digits from the session. And we were the ones who passed that number to `WHERE`. Hermet enforces the rule about who can pass through the entrance. Once they’re through, choosing the right rows is the website’s responsibility.
-
-In 14-1 we promised that at the end of this volume we’d check whether two members could use the same store without their private records getting mixed up. We answered that question by comparing Tanaka’s and Suzuki’s shelves from the first line to the end, both on the page and in the files.
+Across all three stages, the recurring design question is which rows and columns may be exposed to the current visitor. Hermet enforces entrance authentication and authorization, while filtering rows with `WHERE member_id = ?1` remains application code’s responsibility. We fulfilled the 14-1 goal of verifying private-record isolation across two members both on screen (Chapter 27) and in downloaded files (Chapter 28).
 
 #### Before you decide to go live
 
-Everything we checked in this volume was at a local bookstore running with `--mode local`, using two fictional people. There are some things to know before you decide whether to put a website that holds actual customers’ email addresses and records online. In Chapter 1 we said we’d come back to this in Chapter 28.
+Every check in this volume ran with `--mode local` and two fictional accounts. Before deciding to deploy a site handling real customers’ emails and records, review the prerequisites noted in Chapter 1:
 
-At the top of the README, the developers describe the version of Hermet we use in this book as an early prototype. How you use it will continue to change. And Hermet hasn’t had an independent security audit. The README describes what Hermet protects, and Hermet’s own tests check those protections. That’s the extent of the verification. The README asks you to review it yourself before using it for a production website.
+- **Hermet maturity**: The version of Hermet used in this book is explicitly described at the top of its README as an early prototype whose APIs will continue to change. It has not undergone an independent security audit, and the README asks developers to review it themselves before production use.
+- **Boundary of responsibility**: Application-level row filtering such as `WHERE member_id = ?1` is outside Hermet’s checks and tests, and `SECURITY.md` explicitly excludes site-specific application code. Local substitutes used by `hermet dev` are also less strict than production Cloudflare services.
 
-There’s another point to keep in mind. Hermet takes responsibility for the protections it promises. Choosing which rows of a table to give to whom, as in `WHERE member_id = ?1` in this chapter, is the bookstore program’s job. Neither Hermet’s checks nor its tests verify those choices. SECURITY.md, which explains where to report vulnerabilities, also says a website’s own code is out of scope. The same goes for cases where the local substitutes used by `hermet dev` are less strict than the real Cloudflare services.
-
-So what you’ve learned to do in this volume is to check locally, using two fictional people, that their records stay separate. Keep that in mind when deciding whether to go live with a website that holds members’ information. We’ll return to what to review before going live in Chapter 38, on security basics, and Chapter 40, on deploying to production and running the site over time.
+We revisit pre-launch security reviews and ongoing operations in Chapter 38 (Security basics) and Chapter 40 (Deploying to production and ongoing operations).
 
 ### On to the next chapter
 
-In this volume the bookstore answered requests on the spot. A form came in and we sent a thank-you page. Someone followed the link on the shelf and we sent a file. Each time, by the time we sent a response we’d finished the work the person asked for.
-
-What if the job can’t be done right away? Suppose Aki wants to put a reading group notice in the window and asks the little printer by the register to print it. Does Aki have to wait in front of the screen until the paper comes out? What work is left between the moment we can say “We’ve got your request” and the moment we can say “It’s ready”?
-
-Volume 3 starts by separating those two replies. We’ll begin the new volume with a new project, so this is where we wrap up `signin`.
+Every request in Volume 2 completed synchronously before returning HTML or a file. Volume 3 introduces queues for time-consuming work—separating “request accepted” from “work completed.” Because Volume 3 starts with a new project, this concludes our work in `bookshop/signin`.
 
 Next up — Chapter 29 — Putting time-consuming work on a queue

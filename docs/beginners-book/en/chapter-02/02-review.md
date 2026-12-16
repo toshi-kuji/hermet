@@ -1,10 +1,10 @@
 ## Chapter 2 review — Where will you start tomorrow?
 
-Today you made it all the way to opening the Hidamari Books page. Imagine you shut your laptop, turn in for the night, and open a new terminal the next day. Think of the folder you made at the start, the copy of Hermet you got, and the button you saw yesterday. Which will you need to set up again?
+When you shut your laptop and open a fresh terminal the next day, which pieces of Chapter 2 remain on disk and which need to be started again? This review summarizes persistent files, next-day resume steps, comprehension questions, and key terms.
 
-### What stayed and what stopped
+### Persistent files vs. stopped processes
 
-Here are just the parts we need from what’s left on your computer in our example. Recognize any names?
+Figure 2-16 shows the core directory layout preserved on disk:
 
 ```text
 bookshop
@@ -18,13 +18,13 @@ bookshop
 
 Figure 2-16  Files and folders you can still work with tomorrow
 
-To check which version of Hermet you picked, go into `hermet`. To open the bookstore page again, start from `hidamari`. The names sit side by side, and the one you choose depends on what you want to do.
+- `hermet`: Local Hermet checkout (enter here to verify the pinned commit).
+- `hidamari`: Hidamari Books project (enter here to edit, run checks, and start the local server).
+- Your files, installed Rust toolchain, `hermet` CLI, and `target` build cache persist across sessions, whereas a stopped local server must be started again with `hermet dev`.
 
-When you open a new terminal, yesterday’s files are still there. A server you stopped, though, won’t start up just because the files are there. Keep what you’ve saved separate in your mind from what’s running now, and getting ready on day two takes much less time.
+### Three lines to resume work
 
-### Three lines for the next day
-
-To go back to work on the page you had open yesterday, start with these three lines in a new terminal.
+In a fresh terminal, return to your project with:
 
 ```sh
 cd ~
@@ -32,124 +32,122 @@ cd bookshop
 cd hidamari
 ```
 
-Read the end of the line from `pwd` and check for `Cargo.toml` and `src` with `ls`, then open the same store in your editor. We spent quite a while waiting for some installations and builds in this chapter. Tomorrow’s first job is to open files you already have. You won’t need to reinstall Rust or clone Hermet again. What you’ve compiled once is still in `target`, too, so the next `hermet check --full` will finish much faster than on the first day.
+Verify `Cargo.toml` and `src` with `pwd` and `ls`, then open `hidamari` in your editor. You do not need to reinstall Rust or re-clone Hermet, and because `target` retains compiled artifacts, subsequent `hermet check --full` runs finish much faster.
 
 ### Check your understanding
 
-1. In a new terminal, what do you type to find out where you are and what’s there?
-2. You got a number when you checked the Rust version. Does that alone tell you that you have everything you need for Wasm?
-3. In which folder, and how, do you check whether your copy matches the commit specified in this book?
-4. Your working folder is `bookshop`, at the very top of the figure. You created the store yesterday. Do you need to start again with `hermet new`?
-5. You passed the check with `hermet check --full`. What else do you need to open the bookstore page in your browser?
-6. On your second attempt to start the server, you see a message saying the port is already in use. Are your files damaged? What should you check before deleting or stopping anything? When is it enough to specify another number with `--port`?
+1. In a new terminal, which two commands show your working folder and its contents?
+2. Does seeing a version number from `rustc --version` prove the Wasm target is installed?
+3. In which folder—and with which command—do you verify that your checkout matches the book's commit?
+4. Your working folder is `bookshop` and you already created `hidamari` yesterday. Do you need to run `hermet new` again?
+5. After `hermet check --full` passes, what must you run to open the bookstore page in a browser?
+6. `hermet dev` fails with a port-in-use error. Are your files corrupted? What should you check first, and when does `--port` solve the issue?
 
 ### Answers and explanations
 
-#### 1. Ask separately about the location and the contents
+#### 1. Checking location and contents with `pwd` and `ls`
 
-The command `pwd` gives you your current working folder and `ls` tells you the names in it. If you can’t find a file you saw yesterday, check both in order. If you’re simply in a different folder, there’s no need to remake the file.
+`pwd` prints the current working folder and `ls` lists its entries. If a file appears missing, run both before recreating anything.
 
-#### 2. Check the targets you’ve set up
+#### 2. Verifying targets separately
 
-Check the Rust compiler and the environments you’re ready to build for separately. Look for `wasm32-unknown-unknown` in the results of `rustup target list --installed`. It’s fine to see the name for your own computer alongside it.
+Compiler installation and Wasm target installation are separate checks. Run `rustup target list --installed` and confirm `wasm32-unknown-unknown` appears alongside your host target.
 
-#### 3. Use the same tools
+#### 3. Running `git rev-parse HEAD` inside `hermet`
 
-You’re checking the source code in `hermet`. Run `git rev-parse HEAD` in that folder and compare it with the long number in 2-5. Giving your store the same name doesn’t determine the version of the tools behind it.
+Move into `bookshop/hermet`, run `git rev-parse HEAD`, and compare the output against the 40-character commit ID in Section 2-5.
 
-#### 4. Go into the store you already have
+#### 4. Moving into the existing project
 
-You don’t need to make a new store. If you’re in `bookshop`, go to the bookstore with `cd hidamari`. Once there, check that you see `Cargo.toml` and `cloudflare.rs`, too.
+Do not run `hermet new` again. Run `cd hidamari` and verify that `Cargo.toml` and `cloudflare.rs` are present.
 
-#### 5. After the check, open up shop
+#### 5. Starting `hermet dev`
 
-Run `hermet dev` in the bookstore folder and open the URL that appears with `Ready` in your browser. It’s normal for the terminal to keep working without returning to the prompt while the store is open. If you stop the server with the page still up, the heading you’ve already received stays on screen.
+Run `hermet dev` inside `bookshop/hidamari` and open the `Ready:` URL in Chrome. Not returning to the shell prompt while running is expected, and stopping the server leaves already-rendered HTML visible in the browser.
 
-#### 6. Is the bookstore already open?
+#### 6. Distinguishing port conflicts from duplicate servers
 
-Your files are fine. First, check whether you started the same store in another terminal. If that’s the store you want, you can open it at the URL shown there. In this case, even if you use `--port` to give another number, you’ll get `already running` and the command will stop. You can’t run two copies of the same store at once this way.
+Your files are intact. First check other terminals for an active `hermet dev` for the same project; if found, use its `Ready:` URL (passing `--port` for the same project triggers `already running`).
 
-Changing `--port` is enough when something other than this store’s `hermet dev` is using `8787`. If you don’t know what’s using it, leave it running and specify another number as we did in 2-8. The last number in the URL you put in your browser changes, too.
+Passing `--port` resolves the error when a *different* program holds port `8787`; update the port in your browser URL to match.
 
 ### Key terms
 
 #### Finding your way in the terminal
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 2-1 | Terminal | A window where you type instructions and read the results |
-| 2-1 | Command | An instruction you type to have the computer do a job |
-| 2-1 | Working folder | The folder that serves as your current starting point |
-| 2-1 | Home folder | A place set aside for each person’s files |
-| 2-1 | Directory | Another name for a folder |
+| 2-1 | Terminal | Text interface for entering commands and reading output |
+| 2-1 | Command | Instruction entered to execute a task |
+| 2-1 | Working folder | Current reference directory for terminal commands |
+| 2-1 | Home folder | Personal directory assigned to each user account |
+| 2-1 | Directory | Synonymous with folder |
 
 #### Getting Rust and Wasm ready
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
 | 2-2 | rustc | The Rust compiler |
-| 2-2 | Version number | A number that tells you which release you have |
-| 2-2 | Cargo | A Rust tool that gathers the pieces you need and manages the build |
-| 2-2 | rustup | A command for managing Rust tools and versions |
-| 2-2 | Installation | Getting software ready to use on your computer |
-| 2-2 | Linker | A tool that joins several pieces into one program |
-| 2-2 | stable | The name of Rust’s stable release |
-| 2-3 | wasm32-unknown-unknown | The name of the Wasm target we use in this book |
-| 2-3 | Standard library | A collection of basic operations Rust provides |
+| 2-2 | Version number | Identifier indicating a specific software release |
+| 2-2 | Cargo | Rust tool for dependency management and builds |
+| 2-2 | rustup | Manager for Rust toolchains and compilation targets |
+| 2-2 | Installation | Setting up software so it can run on your machine |
+| 2-2 | Linker | Tool that combines compiled components into an executable |
+| 2-2 | stable | Rust's stable release toolchain |
+| 2-3 | wasm32-unknown-unknown | Wasm compilation target used for Cloudflare Workers |
+| 2-3 | Standard library | Core library providing fundamental types such as `String` (`rust-std`) |
 
 #### Opening and editing files
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 2-4 | Text editor | A tool for typing text to make or revise files |
-| 2-4 | File extension | The end of a filename that gives a clue to the file type |
-| 2-4 | nano | An editor you can use inside a terminal |
-| 2-4 | cat | A command you can use to display the text in a file in order |
-| 2-4 | Visual Studio Code (VS Code) | An editor that lets you keep several files in view as you work |
-| 2-4 | Extension | A small program that adds features to an editor or another tool |
-| 2-4 | rust-analyzer | An extension that helps you type Rust and find where names are defined |
+| 2-4 | Text editor | Software for creating and editing source code and plain-text files |
+| 2-4 | File extension | Filename suffix indicating file type (`.rs`, `.html`, etc.) |
+| 2-4 | nano | Lightweight text editor that runs inside a terminal |
+| 2-4 | cat | Command that prints file contents to the terminal |
+| 2-4 | Visual Studio Code (VS Code) | Cross-platform editor supporting folder-level editing |
+| 2-4 | Extension | Plugin adding features to an editor |
+| 2-4 | rust-analyzer | Editor extension providing Rust completion and jump-to-definition |
 
 #### Getting the version of Hermet used in this book
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 2-5 | CLI | An interface for using a tool by typing commands |
-| 2-5 | Git | A tool that keeps a history of file changes and can retrieve earlier contents |
-| 2-5 | Repository | Files managed by Git together with their history |
-| 2-5 | GitHub | A service for putting Git repositories online and working together |
-| 2-5 | Cloning | Copying a repository to your computer so you can follow its history |
-| 2-5 | Commit | A record of a set of changes. Its number is also called a commit ID or hash. |
-| 2-5 | HEAD | A marker pointing to the commit currently selected in Git |
-| 2-5 | Cargo.lock | A file recording the versions of other programs used in a build |
+| 2-5 | CLI | Command-line interface for operating tools via typed commands |
+| 2-5 | Git | Version control system for tracking history and restoring past states |
+| 2-5 | Repository | Collection of files and change history managed by Git |
+| 2-5 | GitHub | Web service for hosting and sharing Git repositories |
+| 2-5 | Cloning | Copying a repository and its history to your local machine |
+| 2-5 | Commit | Recorded snapshot of changes (identified by a commit ID / hash) |
+| 2-5 | HEAD | Git pointer to the currently checked-out commit |
+| 2-5 | Cargo.lock | File pinning exact dependency versions used in a build |
 
 #### Creating and checking the bookstore
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 2-6 | Project | The set of files for making a site |
-| 2-6 | hermet new | The command to make a new project |
-| 2-6 | --hermet-path | Specifies where to find Hermet |
-| 2-6 | Relative path | A location given from a starting point such as your working folder |
-| 2-6 | Cargo.toml | A file telling Cargo the name of the project and what it needs for a build |
-| 2-6 | Absolute path | A location written from the outside (`/` or a drive name) that points to the same place wherever you are |
-| 2-6 | hermet check --full | A line that checks the site, including Rust compilation |
-| 2-6 | Warning | Something needs attention even though you can keep working |
+| 2-6 | Project | Complete set of source code, templates, and config files for a site |
+| 2-6 | hermet new | Command that scaffolds a new Hermet project |
+| 2-6 | --hermet-path | Option pointing a new project to a local Hermet checkout |
+| 2-6 | Relative path | Path written relative to the current working folder (e.g., `./hermet`) |
+| 2-6 | Cargo.toml | Manifest describing project metadata and dependencies for Cargo |
+| 2-6 | Absolute path | Full path from the filesystem root (`/` or drive letter) |
+| 2-6 | hermet check --full | Command validating the project including Rust compilation |
+| 2-6 | Warning | Non-fatal notice highlighting a potential issue (`Warnings`) |
 
 #### Running locally and finding where you got stuck
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 2-7 | Local server | A server that receives and answers requests on your computer |
-| 2-7 | hermet dev | The command to build a site and start a local server |
-| 2-7 | Port number | The number of the reception desk at the destination |
-| 2-8 | Error message | A message explaining why a job couldn’t go ahead |
-| 2-8 | --dir | Specifies the folder to check |
-| 2-8 | --port | Specifies which port number to use |
+| 2-7 | Local server | Server running on your development machine to handle HTTP requests |
+| 2-7 | hermet dev | Command that builds the site and starts the local server |
+| 2-7 | Port number | Numeric identifier distinguishing listening programs on one machine (e.g., `8787`) |
+| 2-8 | Error message | Output explaining why a command could not proceed |
+| 2-8 | --dir | Option specifying the target project folder for a command |
+| 2-8 | --port | Option specifying the port number for the local server |
 
 ### On to the next chapter
 
-In Chapter 1, we traced where a book title came from. One title has already arrived at our local bookstore. It’s that big `hidamari` you saw at the very top of the browser. You only typed those eight letters once. Which file are they in?
-
-We’ll start the next chapter by finding that spot before we change anything. Once we’ve found it, you’ll finally put up a new sign with your own hands. Keep the bookstore folder open as you go on.
+In Chapter 3, you will read the starter Rust and template files inside `hidamari`, trace where the initial `hidamari` heading comes from, and customize the pages for Hidamari Books.
 
 Next up — Chapter 3 — Hello, Hermet!

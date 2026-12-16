@@ -31,7 +31,7 @@ hermet agents
 The first line checks the version of the CLI you can run right now. The second displays the notes in English. In the version we use in this book, they begin with these two lines.
 
 ```text
-<!-- hermet agents, 0.11.0 -->
+<!-- hermet agents, 0.12.0 -->
 # Notes for AI coding agents
 ```
 
@@ -102,13 +102,13 @@ Perhaps you’ve already put the bookstore’s guidelines in a file with another
 hermet agents >> CLAUDE.md
 ```
 
-Once is enough. Every time you use `>>`, you append another copy. Open the saved file and make sure the opening `<!-- hermet agents, 0.11.0 -->` is on a line of its own below your original guidelines. If you paste the text in an editor, keep both the opening and closing markers.
+Once is enough. Every time you use `>>`, you append another copy. Open the saved file and make sure the opening `<!-- hermet agents, 0.12.0 -->` is on a line of its own below your original guidelines. If you paste the text in an editor, keep both the opening and closing markers.
 
 Which files an agent reads automatically varies from tool to tool. If you’ve put `AGENTS.md` in place and you’re unsure whether the agent read it, include a line in your first request. “Read `bookshop/publication/AGENTS.md` and tell me which parts apply to this change.” If the agent can’t read files directly, give it just the excerpts it needs.
 
 ### Add your store’s own guidelines
 
-Switch from the formatted preview of `AGENTS.md` to an editor that shows you the source text. At the very beginning there’s the `<!-- hermet agents, 0.11.0 -->` we just saw. At the bottom there’s another long line beginning with `<!-- end of hermet agents, sha256`.
+Switch from the formatted preview of `AGENTS.md` to an editor that shows you the source text. At the very beginning there’s the `<!-- hermet agents, 0.12.0 -->` we just saw. At the bottom there’s another long line beginning with `<!-- end of hermet agents, sha256`.
 
 The text between those two HTML comments came from the CLI. The SHA-256 hash at the end lets the CLI check whether anyone has changed the text between the markers since then.
 

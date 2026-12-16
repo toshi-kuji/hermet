@@ -2,86 +2,84 @@
 
 “Have you put *Reading Picture Books Aloud* on the list yet? All I can see here is *Rust for Beginners*.”
 
-Suppose Aki tells you that. We certainly wrote the file for the third book. Should we try adding the same book again?
+Suppose Aki reports this. The migration file for the third book is already written, and the second book is missing as well. Before inserting the book again, isolate whether the cause lies in the database contents or in the page query.
 
-Wait a moment. What’s interesting is that the second book is out of sight too. Partway through this chapter we also saw a shelf with just one book on it. Where was the second book then?
+### Isolating database state from page query behavior
 
-### Look for the same book in two places
+When expected rows do not appear, check the database layer and the rendered page layer separately.
 
-The first place is inside the database. Run the local server in `bookshop/catalog` and from another window you can ask directly for all the books in number order.
+1. **Inspect the database directly**: Start the local server in `bookshop/catalog` and query all rows from `books` in a second terminal:
 
 ```sh
 hermet dev d1 DB "SELECT id, title, author, price_yen FROM books ORDER BY id"
 ```
 
-The second is `/books` open in a browser. Here we have the books the page’s `load` chose. If we can read three books in the first place and get just one here, we know the database already has records for three books.
+2. **Inspect the rendered page**: Open `/books` in a browser and compare what `load` renders against the CLI output.
 
-That’s when we’d want to see the `let sql` line in `src/pages/books.rs`. If we still have the `WHERE id = 1` from when we asked for just book number 1, we’ll get one book however often we reopen the page. Now we can check two things separately, what’s in the table and what we’re taking out of it to display.
+Use these diagnostic rules:
 
-One more thing, try comparing the price of the same book in the two windows. The `price_yen` in the terminal and the “¥2800” on the page come from the same row in the same table. We won’t run into what we worried about in 18-1, the day the sheet beside the phone and the list in the store disagreed about a price. If there’s a difference here, it’ll be in which rows we chose rather than in the price.
+- **D1 returns 3 rows while `/books` shows 1 row**: All three records exist in the database. Check `let sql` in `src/pages/books.rs` to verify `WHERE id = 1` was not left behind.
+- **Consistency of displayed values**: Both `price_yen` in the terminal and “¥2800” on `/books` come from the same row in the same table. Any discrepancy reflects which rows were selected rather than mismatched price data.
+- **HTTP 500 with no list rendered**: Suspect a table-read or deserialization error before checking filter conditions. Look for a line starting with `load /books:` in the server terminal.
 
-If instead the page gives us 500 and nothing shows up, suspect a problem reading the table before the way we chose rows. First see whether there’s a line starting with `load /books:` in the server window.
-
-If you tried this locally, stop the server with `Ctrl + C`.
+When finished testing locally, stop the server with `Ctrl + C`.
 
 ### Check your understanding
 
-1. Two books with the same title by different authors have arrived. Which field of `books` can we use to pick one book without getting them mixed up?
-2. When we looked for number 99, `success` was `true` and `results` was `[]`. What did we learn?
-3. We can see three books in number order. If we take out `ORDER BY id`, can we promise they’ll come out in the same order next time?
-4. Once we write `.shared_d1(crate::bindings::DB)`, is it fine to show everyone the other tables in that same database too?
-5. To add a fourth book, can we open the file for the third book we’ve already applied and add to the end of it? Do we need to change the page template too?
-6. We’ve decided to take book number 1 off the list and deleted its row from the table. If we give a new book that comes in next month the available number 1 and add it, will the table accept it? Should we give it that number?
+1. Two books with the same title by different authors arrive. Which column of `books` lets you identify a specific book unambiguously?
+2. Querying book 99 returned `success: true` and `results: []`. What does this tell you?
+3. Three books currently appear in ID order. If you remove `ORDER BY id`, can you guarantee they will return in the same order next time?
+4. Does declaring `.shared_d1(crate::bindings::DB)` mean every other table in that same database is safe to expose publicly?
+5. To add a fourth book, can you append to the already-applied third migration file? Do you also need to edit the page HTML template?
+6. After deleting book 1 from the table, if a new book arrives next month and you assign it `id = 1`, will the table accept it? Should you reuse that number?
 
 ### Answers and explanations
 
-1. Use `id`, which we made the primary key. Even with the same title, if we give the books different numbers we can tell which one we mean.
-2. The SQL ran successfully. In the current table zero rows meet that condition. There could still be books elsewhere in the table.
-3. We can’t promise that. If we’d like the numbers read smallest first, we’ll ask for that order at the end of the SQL.
-4. No. What we registered is a database we can use to read shared data. The person making the page chooses which rows and columns it’s fine to take from which tables.
-5. Keep the file we’ve already applied and write an instruction to add a row in a new file with a new number. Our list uses the same template for as many books as we get back, so we don’t need HTML just for the fourth book.
-6. The table will accept it. The primary key refuses a number only when it duplicates one in a row there now. But as we decided in Chapter 7, we won’t reuse a number we’ve given out for another book. A customer with a bookmark would end up at a book they don’t recognize. Give the new book a number we’ve never used before.
+1. Use `id`, the primary key column. Even when titles match, unique IDs identify each row unambiguously.
+2. The SQL executed without error, and zero rows in the current table matched the condition. Other rows may still exist in the table.
+3. No. Always include `ORDER BY id` at the end of the query when ascending ID order is required.
+4. No. `.shared_d1()` registers the database for shared reads; deciding which tables, columns, and rows are safe to expose remains the responsibility of the developer writing the page’s SQL.
+5. Do not modify an applied migration file; create a new numbered migration file containing the `INSERT INTO` statement. Because the list repeats the same `row.html` template for every returned row, no HTML template changes are required.
+6. The table will accept it, because a primary key rejects only duplicates of currently existing rows. However, following Chapter 7’s rule, never reuse a retired ID for a different book—visitors with bookmarks would land on the wrong book. Assign a fresh, unused ID instead.
 
 ### Key terms
 
 | First seen | Term | What to remember |
 |---|---|---|
-| 18-2 | D1 | Cloudflare’s database service where we can write information into tables and choose the rows we need to read |
-| 18-2 | SQLite | Software we can build into a program to handle reading and writing a database |
-| 18-3 | Table | Keeps information in a database with matching fields lined up |
-| 18-3 | Column | One field going down a table. Our four are number, title, author, and price |
-| 18-3 | Row | A group of information going across a table. In this chapter one row for each kind of book |
-| 18-3 | Primary key | Field or combination of fields chosen to tell rows apart in a table |
-| 18-3 | `INTEGER` | Tells SQLite we’d like integers in this column |
-| 18-3 | `TEXT` | Tells SQLite we’d like strings in this column |
-| 18-3 | `NULL` | Special marker for the absence of a value |
-| 18-3 | `NOT NULL` | Rules out a missing value |
-| 18-4 | SQL | Language for making tables and getting the information we want out of them |
-| 18-4 | `FROM` | Says which table to get information from |
-| 18-4 | `WHERE` | Gives the condition for choosing rows |
-| 18-4 | `SELECT` | Reads data by specifying what we want in the result |
-| 18-4 | `ORDER BY` | Specifies the order of results |
-| 18-5 | Initial data | Information we put in when we start using a database |
-| 18-5 | Migration | Takes a database to its next state as we apply changes in order |
-| 18-5 | `CREATE TABLE` | Instruction to make a new table |
-| 18-5 | `PRIMARY KEY` | Makes a column the primary key |
-| 18-5 | `INSERT INTO` | Instruction to add a new row to a specified table |
-| 18-5 | `VALUES` | Signals the list of values we’ll put in with `INSERT INTO`, in the same order as the columns |
-| 18-6 | `hermet dev d1` | Command for giving SQL instructions to the D1 database the running local server uses |
-| 18-6 | `--fresh` | Option that erases what’s saved locally for the target mode and starts the local server from an empty state |
-| 18-7 | `Shared` | Type Hermet gives us for reading data shared by everyone |
-| 18-7 | `.shared_d1()` | Registers a D1 database we’re allowed to read through `Shared` |
-| 18-8 | `u32` | Rust type for integers from 0 to 4,294,967,295. Negative numbers won’t fit |
-| 18-8 | Deserialization | Reading data we receive back into values we use in a program |
-| 18-8 | `Deserialize` | Trait that tells Serde what kind of value to read data back into |
-| 18-8 | `shared.all` | Method for getting all the rows of a SQL result together when we make a shared page |
+| 18-2 | D1 | Cloudflare’s database service for storing data in tables and querying selected rows |
+| 18-2 | SQLite | Embeddable database engine that handles reading and writing tables |
+| 18-3 | Table | Structured storage in a database organizing records with matching columns |
+| 18-3 | Column | A single vertical field in a table (here: ID, title, author, price) |
+| 18-3 | Row | A horizontal record of related values (here: one row per book) |
+| 18-3 | Primary key | Column or combination of columns uniquely identifying each row in a table |
+| 18-3 | `INTEGER` | SQLite column type declaration for integers |
+| 18-3 | `TEXT` | SQLite column type declaration for strings |
+| 18-3 | `NULL` | Special value representing the absence of a value |
+| 18-3 | `NOT NULL` | Constraint forbidding `NULL` values in a column |
+| 18-4 | SQL | Query language for creating tables and reading or manipulating data |
+| 18-4 | `FROM` | Clause specifying the target table to read from |
+| 18-4 | `WHERE` | Clause specifying row-filtering conditions |
+| 18-4 | `SELECT` | Statement specifying which columns to read from a table |
+| 18-4 | `ORDER BY` | Clause specifying the sort order of query results |
+| 18-5 | Initial data | Seed records inserted when setting up a database |
+| 18-5 | Migration | Ordered set of changes applied sequentially to advance database state |
+| 18-5 | `CREATE TABLE` | SQL statement to create a new table |
+| 18-5 | `PRIMARY KEY` | Constraint designating a column as the primary key |
+| 18-5 | `INSERT INTO` | SQL statement to insert a new row into a table |
+| 18-5 | `VALUES` | Clause listing column values in the same order as `INSERT INTO` |
+| 18-6 | `hermet dev d1` | Command for running SQL against the local dev server’s D1 database |
+| 18-6 | `--fresh` | Option that clears local state for the target mode and starts the dev server clean |
+| 18-7 | `Shared` | Read-only handle type passed by Hermet for reading data shared by all visitors |
+| 18-7 | `.shared_d1()` | Manifest method registering a D1 binding as readable through `Shared` |
+| 18-8 | `u32` | Rust integer type covering 0 through 4,294,967,295 (non-negative only) |
+| 18-8 | Deserialization | Converting incoming external data into typed values inside a program |
+| 18-8 | `Deserialize` | Serde trait defining how incoming data maps into a Rust type |
+| 18-8 | `shared.all` | Method executing a SQL query and returning all matching rows for a shared page |
 
 ### On to the next chapter
 
-What added the third book to our list was a new migration file. We got by without touching the program or the template, but the people who wrote that file were still us, the people making the page.
+In this chapter, you implemented read-only D1 queries (`SELECT`) and added records via migration files. However, adding data still requires a developer to write SQL migrations rather than letting users modify data from the web UI.
 
-The bookstore has things to keep a note of besides new arrivals. One of them is a little job for tomorrow morning that someone asks you to do just before closing time. The person asked might jot it down on the back of their hand for now and go home. But the person who opens up first thing tomorrow morning might be someone else.
-
-Having the staff ask us for a SQL file each time wouldn’t be quick enough. We’d like them to be able to write a line themselves from the bookstore’s page, mark it when it’s done, and erase it when it’s no longer needed. In the next chapter we’ll add a list of jobs around the store to this ledger where we put the books.
+In the next chapter, you will implement create, update, and delete operations against D1 so bookstore staff can add, mark complete, and remove store tasks directly from web pages.
 
 Next up — Chapter 19 — Adding, updating, and deleting data

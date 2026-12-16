@@ -1,124 +1,118 @@
 ## Chapter 19 review — How many sticky notes are left?
 
-Just before closing, Aki calls over, “How many tasks do we have left today?” There are three on the screen by the register and four rows in the ledger. What should we tell Aki?
+Just before closing, Aki calls over, “How many tasks do we have left today?” The register screen shows three unfinished tasks, while the D1 table still holds four rows. Let’s review the outcome of this chapter’s CRUD operations using the task IDs and database state.
 
-In this chapter we saw a sticky note disappear from in front of us several times. When we finished a task. When we cleared it away. When the screen changed and the button we had a moment ago no longer worked. Finally let’s use the numbers to follow what disappeared and what stayed.
+### State transitions of the five tasks handled in this chapter
 
-### Lay them out in the order we followed
+Following each exercise step once introduces five IDs in the `tasks` table:
 
-Going through each step just once in the order we described, we had five numbers come up along the way in the tasks table.
-
-| Number | Words on the note | At closing |
+| ID | Title | State at closing |
 |---|---|---|
-| 1 | Restock bookmarks | Cleared away after finishing |
-| 2 | Put up the poster | Still to do |
-| 3 | O'Brien — put the book back on the shelf | Still to do |
-| 4 | Tidy the shelf | Marked done and kept |
-| 5 | Tidy the shelf | Still to do |
+| 1 | Restock bookmarks | Marked done (`done = 1`), then deleted |
+| 2 | Put up the poster | Unfinished (`done = 0`) |
+| 3 | O'Brien — put the book back on the shelf | Unfinished (`done = 0`) |
+| 4 | Tidy the shelf | Marked done (`done = 1`), still in table |
+| 5 | Tidy the shelf | Unfinished (`done = 0`) |
 
-If the question is “Which ones do we have a record of in the table?” it’s the four rows from number 2 through number 5. For “How many tasks do we have left today?” it’s numbers 2, 3, and 5, so three in all. What if someone asks, “How many completed tasks?” Here alone we might want to ask what they mean.
+Four rows remain in the table (IDs `2`–`5`), and three tasks are still unfinished (IDs `2`, `3`, and `5`). Although two tasks were actually completed today (IDs `1` and `4`), ID `1` was physically removed with `DELETE`, so `WHERE done = 1` counts only one completed row (ID `4`).
 
-What we actually finished today was two tasks, restocking the bookmarks and tidying a shelf. But if we count rows with a mark for done right now we have just one, number 4. The task we deleted isn’t in the table anymore. We could make the table above because we kept a note about the bookmarks too here in the book.
+### Comparison of client state (Chapter 12) and D1 persistence (Chapter 19)
 
-### What changes on whose screen?
+Adding this chapter’s D1-backed state to the Chapter 12 review table highlights the architectural shift:
 
-Let’s add a row for this chapter to the one-row table we made in the Chapter 12 review.
-
-| Counter | Whose screen? | What changes? | Where’s the count? |
+| Counter | Affected screens | What changes | Where state lives |
 |---|---|---|---|
-| Chapter 12 — Counting button | Only the tab where the person clicked | The displayed book count for the box whose button they clicked | Just a variable in that tab. It never reaches the server, the next tab, or even the same tab after reloading |
-| Chapter 19 — Done button | The person who clicked sees it on returning to the list. Other tabs and other people see it when they reopen the page | The list of unfinished tasks and the count of completed tasks | The `tasks` table in D1. You get the same count whichever tab you reopen it in, even after restarting the server |
+| Chapter 12 — Counting button | Only the tab where the button was clicked | Book count for the clicked box | Tab-local memory variable only (lost on reload, never shared with server or other tabs) |
+| Chapter 19 — Done button | Clicker’s screen after redirect; other tabs/devices once reopened | Unfinished list and completed count | D1 `tasks` table (same values across tabs and server restarts) |
 
-The number in Chapter 12 went away when we closed the tab. In this chapter we keep a record in the store’s ledger. In return we’ve seen screens left open with no idea that the ledger has changed, like tab B in 19-8. We’ll add rows to this table again in Chapter 30, when many people click at the same time, and Chapter 31, when we get news of a click to other people’s screens too.
+Persisting in D1 survives tab closes and restarts, while already-open tabs (like tab B in 19-8) stay stale until reloaded. Concurrent shared counters are covered in Chapter 30, and live updates to open tabs in Chapter 31.
 
-### Who are we keeping a record for?
+### Designing tables backward from reporting and retention requirements
 
-If the person on the morning shift just wants to know what to do next, our current list helps. But what if at the end of the month Aki says, “I’d like to see which tasks came up most often to help decide next month’s shifts”? We’d be stuck. Nowhere in the table have we written the date someone asked for a task or the date someone finished it. Every time we clear away finished rows we also have fewer records left to use for those counts.
+The current `tasks` table works for tracking what to do next, but cannot answer month-end questions such as “which tasks occurred most often” because it has no created/completed timestamps and physically deletes completed rows.
 
-The next time you make a table, before you decide on column names try skipping ahead in time to the end of the month. What people at the store will want to know that day changes what we ought to keep today. Even if we finish two tasks every night, if we delete them each time we might have zero marks for done left at the end of the month. Making a little screen and trying it out makes it easier to ask Aki too, “What would it be handy to know later?”
+When designing a schema, consider future reporting and audit requirements before finalizing columns and deciding between physical deletion and archiving/soft deletion.
 
 ### Check your understanding
 
-1. What trouble will we have if we choose the task to mark done using just the words “Tidy the shelf” without assigning numbers?
-2. After you clicked “Add,” you got the original list back. Why didn’t reloading here add the same task again?
-3. Why didn’t we have to ask the staff to take the `'` out of the middle of an English name?
-4. We asked to mark number 4 done from an old screen and got a 404 back. Can we say from this alone that the row for number 4 was deleted?
-5. We can see three tasks on the list. Why are those three still there even after we click “Delete all completed tasks”? Assume no one else on staff changes anything.
-6. If we can read a table with `Shared`, does that mean it’s fine to take any column and show it to anyone?
-7. The book count button in Chapter 12 went back to zero books when we opened a new tab. The “Completed tasks: 1” in this chapter stays at 1 even in a new tab. Where does that difference come from?
-8. We clicked “Add” with a column name mistyped in the SQL and got a 500. Will having the staff member rewrite the name of the task fix it?
+1. What problem occurs if we select a task to mark done solely by the text “Tidy the shelf” without using an `id`?
+2. After clicking “Add” and returning to the list, why does reloading the browser not insert a duplicate task?
+3. Why did staff not need to strip the apostrophe (`'`) from an English author’s name before submitting?
+4. If clicking “Done” for ID `4` from a stale tab returns `404`, does that prove row `4` was deleted?
+5. With three unfinished tasks visible on screen, why do all three remain after clicking “Delete all completed tasks” (assuming no concurrent changes by others)?
+6. If a table is read through read-only `Shared`, is it automatically safe to display any column to any visitor?
+7. Chapter 12’s counter resets to `0` in a new tab, whereas “Completed tasks: 1” remains `1` in a new tab. Where does this difference come from?
+8. If clicking “Add” returns `500` due to a misspelled column name in SQL, will asking the user to re-enter the task name fix it?
 
 ### Answers and explanations
 
-1. We had two requests in the same words. If we want to mark just one, we need numbers to tell the two notes apart.
-2. The handler that accepted the addition directed us to `/tasks` with a 303 and we read the list with the `GET` that followed. What the reload repeated was `GET /tasks`. We didn’t repeat `POST /tasks/add` for adding the task.
-3. We wrote `?1` inside the SQL and passed the name separately with `bind`. The name becomes one value, mark in the middle and all.
-4. No. There was no row meeting both conditions, number 4 and still unfinished. We’d get the same answer even if number 4 was still there with a mark for done.
-5. The list chooses rows with 0 for `done`. The deletion chooses rows with 1. None of the three tasks we could read on screen qualifies for clearing away yet.
-6. Even restricting the way we can read doesn’t decide what the words inside mean. It’s the job of the person choosing which columns and rows to read to pick only information it’s fine for the readers of the page to see.
-7. The number in Chapter 12 was only in a variable in that tab. In this chapter `load` makes the number by counting rows in `tasks` in D1 every time we open the page. Whichever tab we open it in, we count the same table so we get the same number. But a screen already open keeps the old number until we reopen it.
-8. No. D1 couldn’t find the column and returned an error that became `Reject::Internal` through `?`. The reason’s in the log in the server window. The developer who reads that log is the one who fixes it.
+1. When multiple tasks share the same title, the server cannot uniquely identify which row to update. Each row needs an immutable `id`.
+2. The `POST /tasks/add` handler returns a `303` redirect to `/tasks`, causing the browser to fetch the list with `GET /tasks`. Reloading only repeats `GET /tasks`, not `POST /tasks/add`.
+3. Parameterization (`?1` with `bind`) passes the input as a single data value separate from SQL syntax, so `'` never breaks string delimiters.
+4. No. It only means zero rows matched `WHERE id = ?1 AND done = 0`; an already-completed row (`done = 1`) returns the exact same `404`.
+5. The list queries `WHERE done = 0`, whereas bulk deletion targets `WHERE done = 1`, so unfinished rows are unaffected.
+6. No. Read-only access does not prevent exposing sensitive or personal data stored in columns; selecting safe columns and rows is the developer’s responsibility.
+7. Chapter 12’s count lived only in a tab-local variable. Here, `load` executes `COUNT(*)` against D1’s `tasks` table on every page load, returning the same count in any new tab (already-open tabs update once reopened).
+8. No. D1 rejected the invalid column name and `?` converted it into `Reject::Internal` (`500`). The developer must inspect server logs and fix the SQL.
 
 ### Key terms
 
 #### Make a record of a task
 
-| First seen | Term | What to remember |
+| First seen | Term | Summary |
 |---|---|---|
-| 19-1 | To-do list | List of things still to do |
-| 19-1 | `UPDATE` | SQL for changing the contents of existing rows |
-| 19-1 | `DELETE` | SQL for removing rows from a table |
-| 19-1 | CRUD | Name for the four operations create, read, update, and delete |
-| 19-1 | `AUTOINCREMENT` | Keeps automatic numbering from reusing previously used and committed numbers |
-| 19-1 | `DEFAULT` | Sets the value for a field left out when adding a row |
-| 19-1 | `CHECK` | Gives a table a condition the values we record have to meet |
-| 19-1 | `IN` | SQL for checking whether the value on the left matches any of a list of values |
+| 19-1 | To-do list | List for tracking pending tasks |
+| 19-1 | `UPDATE` | SQL statement that modifies existing rows in a table |
+| 19-1 | `DELETE` | SQL statement that removes rows from a table |
+| 19-1 | CRUD | Collective term for Create, Read, Update, and Delete |
+| 19-1 | `AUTOINCREMENT` | SQLite constraint preventing auto-assigned primary keys from reusing previously committed IDs |
+| 19-1 | `DEFAULT` | Constraint setting the initial column value when omitted on `INSERT` |
+| 19-1 | `CHECK` | Constraint validating that column values satisfy a condition |
+| 19-1 | `IN` | SQL operator checking whether a value matches any item in a list |
 
 #### Exchange values with D1
 
-| First seen | Term | What to remember |
+| First seen | Term | Summary |
 |---|---|---|
-| 19-2 | `d1` | Method that gets access to D1 under the specified name |
-| 19-2 | `worker::D1Database` | Rust type for having D1 run SQL on Workers |
-| 19-2 | `?1` | Place in SQL where we’ll pass the first value later |
-| 19-2 | Placeholder | Mark reserving a space in a statement for a value to go later, like `?1` in SQL |
-| 19-2 | `prepare` | Method that takes SQL and gets it ready to run |
-| 19-2 | `bind` | Method that connects values to prepared SQL |
-| 19-2 | `into` | Method that converts a value to the type the receiving side needs |
-| 19-2 | `run` | Method for asking to run prepared SQL |
+| 19-2 | `d1` | Method on `deps.bindings()` to obtain a named D1 database handle |
+| 19-2 | `worker::D1Database` | Rust type for executing SQL against D1 on Workers |
+| 19-2 | `?1` | Numbered placeholder marking the first bound value in SQL |
+| 19-2 | Placeholder | Marker reserving a slot in SQL for a separately bound value (e.g., `?1`) |
+| 19-2 | `prepare` | Method that creates a prepared statement from a SQL string |
+| 19-2 | `bind` | Method that binds values to placeholders in a prepared statement |
+| 19-2 | `into` | Method that converts a value into the target type expected by the caller |
+| 19-2 | `run` | Method that executes a prepared SQL statement |
 
 #### Check which rows we could change
 
-| First seen | Term | What to remember |
+| First seen | Term | Summary |
 |---|---|---|
-| 19-4 | `SET` | Specifies the field and value for an update |
-| 19-4 | `AND` | Means the conditions on both sides hold |
-| 19-4 | `RETURNING` | Asks for specified values back from rows we actually changed |
-| 19-4 | `ok_or` | Method that turns an `Option` into a `Result`, success if there’s a value inside and the specified error if there isn’t |
-| 19-4 | `first` | Method for getting a value from the first row of a query result |
-| 19-4 | `is_none` | Method for checking whether an `Option` is `None` |
-| 19-4 | `COUNT(*)` | Counts the rows meeting a condition |
-| 19-4 | `AS` | Gives a name to something like a result we’re taking out |
+| 19-4 | `SET` | Clause in `UPDATE` specifying columns and their new values |
+| 19-4 | `AND` | Logical operator requiring both conditions to be true |
+| 19-4 | `RETURNING` | SQL clause returning specified columns from affected rows |
+| 19-4 | `ok_or` | Method converting `Option` into `Result` (`Ok` if present, specified `Err` if absent) |
+| 19-4 | `first` | Method retrieving a column value from the first row of a query result |
+| 19-4 | `is_none` | Method checking whether an `Option` is `None` |
+| 19-4 | `COUNT(*)` | SQL aggregate function counting rows matching a condition |
+| 19-4 | `AS` | Keyword assigning an alias to a result column |
 
 #### Separate input and instructions
 
-| First seen | Term | What to remember |
+| First seen | Term | Summary |
 |---|---|---|
-| 19-6 | Parameterization | Way to separate SQL instructions from values passed in later |
-| 19-6 | SQL injection | Attack that causes unintended operations by getting input text interpreted as part of SQL instructions |
+| 19-6 | Parameterization | Technique separating SQL structure from external data using placeholders and `bind` |
+| 19-6 | SQL injection | Attack that causes user input to be interpreted as SQL instructions |
 
 #### Report a failure
 
-| First seen | Term | What to remember |
+| First seen | Term | Summary |
 |---|---|---|
-| 19-8 | `Reject::Internal` | Rejection that logs the reason and gives the browser only 500 and `Internal Server Error`. Errors returned with `?` become this |
+| 19-8 | `Reject::Internal` | Rejection type for `?`-propagated errors that logs details server-side and returns only `500 Internal Server Error` |
 
 ### On to the next chapter
 
-At this store, if we went back to get the list again after writing, we could see the task we’d just asked for. There was a small assumption behind this. We’d chosen `Cache::None`, a setting that took us to read the table as it was each time we opened `/tasks`.
+In `/tasks`, setting `Cache::None` ensured that reloading the list after a write always reflected the latest D1 data.
 
-But for an announcement a lot of customers will read, we’d like to keep the page we made for a little while. Remember how in Chapter 7 we learned that even a “not found” response could have a copy kept for 60 seconds? Back then the only way to add books was to deploy the store again, and since that gave us a fresh start with no copies it didn’t cause any trouble. Things are different now. Both books and tasks are in D1, and the contents can change without us rewriting code.
-
-Aki changes the starting time for the reading group in the announcement on the bulletin board from 2 p.m. to 3 p.m. It’s definitely been saved, yet a customer looking at the board calls to say, “It still says 2 p.m.” The step that’s served us so well until now, “First, reopen the page,” won’t solve it on its own this time. When will what we’ve kept in D1 and what we can read on screen be the same?
+However, high-traffic announcement pages benefit from caching. When D1 data changes under a cached page, visitors continue seeing stale content even after reloading until the cache expires or is invalidated. In the next chapter, we implement cache purging and tag-based purging so D1 updates appear promptly on cached pages.
 
 Next up — Chapter 20 — Showing changes on the page

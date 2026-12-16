@@ -987,7 +987,7 @@ pub async fn load(shared: Shared, params: RouteParams) -> Result<Option<ProductV
   db.batch(vec![/* INSERT INTO articles …, UPDATE posts SET status = 'published' … */]).await?;   // one transaction
   deps.purge(&[Purge::Tag("articles".into())]).await?;
   ```
-  `bindings()` refuses three things only: the session KV (use `deps.sessions()`), webhook signing secrets, and the secret of a login flow (`EmailLogin::secret`).
+  `bindings()` refuses four things only: the session KV (use `deps.sessions()`), Hermet's session signing keys (`HERMET_SESSION_KEY_*`), webhook signing secrets, and the secret of a login flow (`EmailLogin::secret`).
 - **What Hermet guards here, and what it leaves to the site.** A page's Load receives no session and can only `SELECT`: one visitor's data cannot get into HTML that is cached for everyone, and nothing is written while a page renders. Which tables a Load reads, and which entry points may write which data, are the site's code to decide and its tests to check, as in any application. (Until 2026-11-28 `bindings()` refused a declared D1 or KV, "so that code that handles user input cannot write data served to everyone", and only the scheduled job could write them. That forced two databases on every site, no transaction across them, and publishing through a job, to prevent what a site decides for itself. A site that wants its public data in a database of its own can still have two.)
 
 A Load can also read a KV namespace declared with `App::shared_kv`. `Shared` only reads it:
