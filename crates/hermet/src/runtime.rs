@@ -1910,6 +1910,8 @@ struct Registered {
     /// The handler: its type as a function pointer, and its address. A handler is a function and holds no state of
     /// an `App` (`App::consumer` takes nothing else), so the same one registered by another `App` is the same handler
     handler: (std::any::TypeId, usize),
+    /// Maximum number of messages in one batch dispatched concurrently (1 by default: sequential, in order).
+    concurrency: usize,
     call: ConsumerFn,
 }
 
@@ -1934,13 +1936,30 @@ thread_local! {
 /// The batch the site's `#[event(queue)]` receives and hands to `hermet::queue`.
 pub type QueueBatch = MessageBatch<JsValue>;
 
+/// Default within-batch concurrency for queue consumers: messages in a batch are handled one after another, in order.
+const DEFAULT_QUEUE_BATCH_CONCURRENCY: usize = 1;
+
+async fn dispatch_queue_batch<I, T, F, Fut>(messages: I, concurrency: usize, handle: F)
+where
+    I: IntoIterator<Item = T>,
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    stream::iter(messages).for_each_concurrent(concurrency.max(1), handle).await;
+}
+
 /// The queue entry point. Called from the site's `#[event(queue)]`, with the batch Cloudflare delivers.
 ///
-/// Calls the consumer registered for the batch's queue (`App::consumer`) once per message, in order, and answers
-/// Cloudflare for each message separately: a message whose handler returned `Ok(())` is acknowledged, one whose
-/// handler returned `Err` is retried, and the other messages of the batch are not affected by it. A message that
-/// cannot be read as the handler's type is retried too (it ends in the dead letter queue), and so is every message of
-/// a queue the manifest has no consumer for. Each retry is logged with the message's id and the reason.
+/// Calls the consumer registered for the batch's queue (`App::consumer` or `App::consumer_concurrent`) once per
+/// message and answers Cloudflare for each message separately: a message whose handler returned `Ok(())` is
+/// acknowledged, one whose handler returned `Err` is retried, and the other messages of the batch are not affected by
+/// it. A message that cannot be read as the handler's type is retried too (it ends in the dead letter queue), and so
+/// is every message of a queue the manifest has no consumer for. Each retry is logged with the message's id and the
+/// reason.
+///
+/// By default (`App::consumer`), the messages of a batch are handled one after another, in order. A consumer
+/// registered with `App::consumer_concurrent` handles up to its configured number of messages from the same batch
+/// concurrently; in that mode messages may finish out of order and must be independent of one another.
 ///
 /// Cloudflare delivers a message at least once: the same message can arrive again after it was handled, so a
 /// consumer must be safe to run twice for one message.
@@ -1951,15 +1970,19 @@ pub async fn queue(app: impl std::borrow::Borrow<App>, batch: QueueBatch, env: E
 async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Result<()> {
     let name = batch.queue();
     // Only the consumers of the `App` given here: another `App` of this Worker may have registered others
-    let Some((consumer, _, handle)) = app.consumer_of(&name) else {
+    let Some((consumer, _, concurrency, handle)) = app.consumer_of(&name) else {
         console_error!("queue {name}: the manifest has no App::consumer for this queue; every message of the batch is retried");
         batch.retry_all();
         return Ok(());
     };
     let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
-    for message in batch.raw_iter() {
+    let env = &env;
+    let renderer = &renderer;
+    let name = &name;
+    let handle = &handle;
+    dispatch_queue_batch(batch.raw_iter(), concurrency, |message| async move {
         let deps = QueueDeps {
-            inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer: renderer.clone(), sessions: app.session_ctl(&env, None, None), queue: app.purge_queue, ip: None },
+            inner: Deps { bindings: app.bindings(env), cookie_header: None, renderer: renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.purge_queue, ip: None },
         };
         let done = match js_sys::JSON::stringify(&message.body()).ok().and_then(|text| text.as_string()) {
             Some(text) => handle(&text, deps).await,
@@ -1972,7 +1995,8 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
                 message.retry();
             }
         }
-    }
+    })
+    .await;
     Ok(())
 }
 
@@ -4459,6 +4483,9 @@ impl App {
     /// type (`serde::Deserialize`, from the JSON `Queue::send` wrote). `Ok(())` finishes the message; `Err` has
     /// Cloudflare deliver it again (see `Retry`), and the other messages of the same batch are not affected.
     ///
+    /// Messages in a batch are handled one after another, in order (within-batch concurrency of 1). For independent
+    /// messages whose async I/O can safely overlap within a batch, use [`App::consumer_concurrent`].
+    ///
     /// A message can be delivered more than once, also after it was handled: write the handler so that running it
     /// twice for one message does no harm (record what was done, in the same D1 `batch` as the work).
     ///
@@ -4467,14 +4494,46 @@ impl App {
     ///
     /// The site's `#[event(queue)]` hands the batches to `hermet::queue`, which calls the consumers of the `App` it is
     /// given and no other. Stops at startup if a consumer is registered twice.
-    pub fn consumer<T, Fut>(mut self, consumer: crate::Consumer, handle: fn(T, QueueDeps) -> Fut) -> Self
+    pub fn consumer<T, Fut>(self, consumer: crate::Consumer, handle: fn(T, QueueDeps) -> Fut) -> Self
+    where
+        T: serde::de::DeserializeOwned + 'static,
+        Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
+    {
+        self.register_consumer(consumer, DEFAULT_QUEUE_BATCH_CONCURRENCY, handle)
+    }
+
+    /// Like [`App::consumer`], but handles up to `concurrency` messages of the same batch concurrently.
+    ///
+    /// This is distinct from `triggers::queue(…).max_concurrency(n)` in `cloudflare.rs`: Cloudflare's
+    /// `max_concurrency` limits how many **batches** the Worker handles at the same moment, whereas this setting
+    /// controls how many **messages within one batch** Hermet runs at once. Even when `max_concurrency(1)` is set on
+    /// the queue trigger, `consumer_concurrent` with `concurrency > 1` starts multiple handlers in the same batch and
+    /// may finish them out of order.
+    ///
+    /// Only opt in when messages are independent and safe to reorder (for example, not when two messages in the same
+    /// batch update the same row and the earlier one could finish later and overwrite the newer value). Cloudflare
+    /// Workers allows at most 6 concurrent open subrequests per invocation, so 6 (or fewer if each handler makes
+    /// multiple concurrent subrequests) is the practical upper bound for I/O-bound consumers.
+    ///
+    /// Stops at startup if `concurrency` is 0 or if the consumer is registered twice.
+    pub fn consumer_concurrent<T, Fut>(self, consumer: crate::Consumer, concurrency: usize, handle: fn(T, QueueDeps) -> Fut) -> Self
+    where
+        T: serde::de::DeserializeOwned + 'static,
+        Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
+    {
+        assert!(concurrency >= 1, "App::consumer_concurrent: concurrency must be at least 1");
+        self.register_consumer(consumer, concurrency, handle)
+    }
+
+    fn register_consumer<T, Fut>(mut self, consumer: crate::Consumer, concurrency: usize, handle: fn(T, QueueDeps) -> Fut) -> Self
     where
         T: serde::de::DeserializeOwned + 'static,
         Fut: Future<Output = std::result::Result<(), Retry>> + 'static,
     {
         // The handler is a function pointer, so it carries nothing of this `App`: one entry serves every `App` that
-        // registers it. (A closure that captures would be a different handler in each `App`; it does not compile here.)
-        // The pointer's type is part of what names it: two functions of different types never share an entry
+        // registers it with the same concurrency. (A closure that captures would be a different handler in each `App`;
+        // it does not compile here.) The pointer's type is part of what names it: two functions of different types
+        // never share an entry
         let handler = (std::any::TypeId::of::<fn(T, QueueDeps) -> Fut>(), handle as usize);
         self.consumers = CONSUMERS.with(|all| {
             let mut all = all.borrow_mut();
@@ -4483,7 +4542,7 @@ impl App {
                 id => all.sets[id as usize - 1].clone(),
             };
             assert!(!set.iter().any(|&i| all.entries[i].consumer.name() == consumer.name()), "App::consumer: the consumer {} is registered twice", consumer.name());
-            let same = |e: &Registered| e.handler == handler && e.consumer.name() == consumer.name() && e.consumer.queue() == consumer.queue();
+            let same = |e: &Registered| e.handler == handler && e.consumer.name() == consumer.name() && e.consumer.queue() == consumer.queue() && e.concurrency == concurrency;
             let entry = match all.entries.iter().position(same) {
                 Some(entry) => entry,
                 None => {
@@ -4495,7 +4554,7 @@ impl App {
                             Box::pin(async move { Err(Retry(why)) })
                         }
                     });
-                    all.entries.push(Registered { consumer, handler, call });
+                    all.entries.push(Registered { consumer, handler, concurrency, call });
                     all.entries.len() - 1
                 }
             };
@@ -4799,12 +4858,13 @@ impl App {
         self
     }
 
-    /// The consumer this `App` registered for a queue: the consumer's name, what names its handler, and the handler.
-    fn consumer_of(&self, queue: &str) -> Option<(crate::Consumer, (std::any::TypeId, usize), ConsumerFn)> {
+    /// The consumer this `App` registered for a queue: the consumer's name, what names its handler, its within-batch
+    /// concurrency, and the handler.
+    fn consumer_of(&self, queue: &str) -> Option<(crate::Consumer, (std::any::TypeId, usize), usize, ConsumerFn)> {
         let set = self.consumers.checked_sub(1)? as usize;
         CONSUMERS.with(|all| {
             let all = all.borrow();
-            all.sets[set].iter().map(|&i| &all.entries[i]).find(|e| e.consumer.queue() == queue).map(|e| (e.consumer, e.handler, e.call.clone()))
+            all.sets[set].iter().map(|&i| &all.entries[i]).find(|e| e.consumer.queue() == queue).map(|e| (e.consumer, e.handler, e.concurrency, e.call.clone()))
         })
     }
 
@@ -6917,8 +6977,8 @@ mod tests {
     #[test]
     fn an_app_has_only_the_consumers_it_registered() {
         let with = App::new(&GENERATED).consumer(NOTIFY, first_handler);
-        let found = with.consumer_of("site-jobs").map(|(consumer, handler, _)| (consumer.name(), handler));
-        assert_eq!(found, Some(("NOTIFY", handler_of(first_handler))));
+        let found = with.consumer_of("site-jobs").map(|(consumer, handler, concurrency, _)| (consumer.name(), handler, concurrency));
+        assert_eq!(found, Some(("NOTIFY", handler_of(first_handler), 1)));
         assert!(with.consumer_of("site-dead").is_none());
 
         // An App without consumers, built after one that has them
@@ -6928,18 +6988,26 @@ mod tests {
         // An App with a consumer of another queue does not get the first App's queue, nor the first one this one's
         let other = App::new(&GENERATED).consumer(GIVEN_UP, second_handler);
         assert!(other.consumer_of("site-jobs").is_none());
-        assert_eq!(other.consumer_of("site-dead").map(|(consumer, ..)| consumer.name()), Some("GIVEN_UP"));
+        assert_eq!(other.consumer_of("site-dead").map(|(consumer, _, concurrency, _)| (consumer.name(), concurrency)), Some(("GIVEN_UP", 1)));
         assert!(with.consumer_of("site-dead").is_none());
 
         // The same consumer with another handler in another App: each App calls its own
         let replaced = App::new(&GENERATED).consumer(NOTIFY, second_handler);
-        assert_eq!(replaced.consumer_of("site-jobs").map(|(_, handler, _)| handler), Some(handler_of(second_handler)));
-        assert_eq!(with.consumer_of("site-jobs").map(|(_, handler, _)| handler), Some(handler_of(first_handler)));
+        assert_eq!(replaced.consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(second_handler)));
+        assert_eq!(with.consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(first_handler)));
 
         // Both consumers in one App, in either order
         let both = App::new(&GENERATED).consumer(GIVEN_UP, second_handler).consumer(NOTIFY, first_handler);
-        assert_eq!(both.consumer_of("site-jobs").map(|(_, handler, _)| handler), Some(handler_of(first_handler)));
-        assert_eq!(both.consumer_of("site-dead").map(|(_, handler, _)| handler), Some(handler_of(second_handler)));
+        assert_eq!(both.consumer_of("site-jobs").map(|(_, handler, _, _)| handler), Some(handler_of(first_handler)));
+        assert_eq!(both.consumer_of("site-dead").map(|(_, handler, _, _)| handler), Some(handler_of(second_handler)));
+
+        // Opt-in within-batch concurrency is isolated per App and does not affect the serial default
+        let concurrent = App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
+        assert_eq!(concurrent.consumer_of("site-jobs").map(|(_, _, concurrency, _)| concurrency), Some(6));
+        assert_eq!(with.consumer_of("site-jobs").map(|(_, _, concurrency, _)| concurrency), Some(1));
+        assert_ne!(concurrent.consumers, with.consumers);
+        let concurrent_again = App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
+        assert_eq!(concurrent_again.consumers, concurrent.consumers);
     }
 
     /// A site builds its manifest on every request: building the same one again adds nothing to what is kept.
@@ -6967,6 +7035,18 @@ mod tests {
     #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
     fn the_same_handler_twice_for_one_consumer_stops_it_too() {
         let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer(NOTIFY, first_handler);
+    }
+
+    #[test]
+    #[should_panic(expected = "App::consumer: the consumer NOTIFY is registered twice")]
+    fn mixing_consumer_and_consumer_concurrent_for_one_consumer_stops_it() {
+        let _ = App::new(&GENERATED).consumer(NOTIFY, first_handler).consumer_concurrent(NOTIFY, 6, first_handler);
+    }
+
+    #[test]
+    #[should_panic(expected = "App::consumer_concurrent: concurrency must be at least 1")]
+    fn consumer_concurrent_rejects_zero() {
+        let _ = App::new(&GENERATED).consumer_concurrent(NOTIFY, 0, first_handler);
     }
 
     /// The login flow is a set of routes: its two pages (GET) and the form behind each (POST), at the pages' paths.
@@ -7632,6 +7712,221 @@ mod tests {
         assert!(late_404_errors.is_empty());
         assert_eq!(early_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
         assert_eq!(late_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
+    }
+
+    #[test]
+    fn queue_batch_default_dispatch_holds_second_message_until_first_completes() {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+            task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+        };
+
+        fn noop_waker() -> Waker {
+            unsafe fn clone(_: *const ()) -> RawWaker {
+                RawWaker::new(std::ptr::null(), &VTABLE)
+            }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+        }
+
+        struct Gate {
+            released: Rc<Cell<bool>>,
+            waker: Rc<RefCell<Option<Waker>>>,
+        }
+        impl Future for Gate {
+            type Output = ();
+            fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                if self.released.get() {
+                    Poll::Ready(())
+                } else {
+                    *self.waker.borrow_mut() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            }
+        }
+
+        let app = App::new(&GENERATED).consumer(NOTIFY, first_handler);
+        let (_, _, default_concurrency, _) = app.consumer_of("site-jobs").expect("registered consumer");
+        assert_eq!(default_concurrency, 1);
+
+        let first_released = Rc::new(Cell::new(false));
+        let first_waker = Rc::new(RefCell::new(None));
+        let started = Rc::new(RefCell::new(Vec::new()));
+        let finished = Rc::new(RefCell::new(Vec::new()));
+
+        let mut fut = Box::pin({
+            let first_released = first_released.clone();
+            let first_waker = first_waker.clone();
+            let started = started.clone();
+            let finished = finished.clone();
+            dispatch_queue_batch([0usize, 1, 2], default_concurrency, move |id| {
+                let first_released = first_released.clone();
+                let first_waker = first_waker.clone();
+                let started = started.clone();
+                let finished = finished.clone();
+                async move {
+                    started.borrow_mut().push(id);
+                    if id == 0 {
+                        Gate { released: first_released, waker: first_waker }.await;
+                    }
+                    finished.borrow_mut().push(id);
+                }
+            })
+        });
+
+        let waker = noop_waker();
+        let mut cx = Context::from_waker(&waker);
+
+        // Hold the first handler pending across multiple polls: the second handler must not start.
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        assert_eq!(&*started.borrow(), &[0]);
+        assert!(finished.borrow().is_empty());
+
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        assert_eq!(&*started.borrow(), &[0]);
+        assert!(finished.borrow().is_empty());
+
+        // Release the first handler: remaining messages start and finish strictly in order.
+        first_released.set(true);
+        if let Some(w) = first_waker.borrow_mut().take() {
+            w.wake();
+        }
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(())));
+        assert_eq!(&*started.borrow(), &[0, 1, 2]);
+        assert_eq!(&*finished.borrow(), &[0, 1, 2]);
+    }
+
+    #[test]
+    fn queue_batch_dispatch_bounds_concurrency_isolates_failures_and_outperforms_serial() {
+        use std::{
+            cell::{Cell, RefCell},
+            rc::Rc,
+            task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
+        };
+
+        const OPT_IN_CONCURRENCY: usize = 6;
+
+        fn noop_waker() -> Waker {
+            unsafe fn clone(_: *const ()) -> RawWaker {
+                RawWaker::new(std::ptr::null(), &VTABLE)
+            }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) }
+        }
+
+        // Cooperative tick-based driver: each outer poll advances all currently in-flight futures by one I/O tick.
+        fn drive_ticks<F: Future>(fut: F, pending_wakers: &Rc<RefCell<Vec<Waker>>>) -> (F::Output, usize) {
+            let waker = noop_waker();
+            let mut cx = Context::from_waker(&waker);
+            let mut fut = Box::pin(fut);
+            for tick in 1..=256 {
+                if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
+                    return (out, tick);
+                }
+                let wakers = std::mem::take(&mut *pending_wakers.borrow_mut());
+                for w in wakers {
+                    w.wake();
+                }
+            }
+            panic!("test future did not complete within 256 ticks");
+        }
+
+        struct SimIo {
+            remaining_ticks: usize,
+            pending_wakers: Rc<RefCell<Vec<Waker>>>,
+        }
+        impl Unpin for SimIo {}
+        impl Future for SimIo {
+            type Output = ();
+            fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+                if self.remaining_ticks > 0 {
+                    self.remaining_ticks -= 1;
+                    self.pending_wakers.borrow_mut().push(cx.waker().clone());
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            }
+        }
+
+        let run_batch = |messages: Vec<(usize, bool, usize)>, concurrency: usize| {
+            let pending_wakers = Rc::new(RefCell::new(Vec::new()));
+            let in_flight = Rc::new(Cell::new(0usize));
+            let peak = Rc::new(Cell::new(0usize));
+            let acked = Rc::new(RefCell::new(Vec::new()));
+            let retried = Rc::new(RefCell::new(Vec::new()));
+
+            let fut = {
+                let pending_wakers = pending_wakers.clone();
+                let in_flight = in_flight.clone();
+                let peak = peak.clone();
+                let acked = acked.clone();
+                let retried = retried.clone();
+                dispatch_queue_batch(messages, concurrency, move |(id, should_fail, ticks)| {
+                    let pending_wakers = pending_wakers.clone();
+                    let in_flight = in_flight.clone();
+                    let peak = peak.clone();
+                    let acked = acked.clone();
+                    let retried = retried.clone();
+                    async move {
+                        let current = in_flight.get() + 1;
+                        in_flight.set(current);
+                        if current > peak.get() {
+                            peak.set(current);
+                        }
+                        SimIo { remaining_ticks: ticks, pending_wakers }.await;
+                        in_flight.set(in_flight.get() - 1);
+                        let outcome: std::result::Result<(), Retry> = if should_fail { Err(Retry::because("simulated failure")) } else { Ok(()) };
+                        match outcome {
+                            Ok(()) => acked.borrow_mut().push(id),
+                            Err(_) => retried.borrow_mut().push(id),
+                        }
+                    }
+                })
+            };
+
+            let ((), ticks) = drive_ticks(fut, &pending_wakers);
+            assert_eq!(in_flight.get(), 0);
+            let mut acked = acked.borrow().clone();
+            let mut retried = retried.borrow().clone();
+            acked.sort_unstable();
+            retried.sort_unstable();
+            (peak.get(), ticks, acked, retried)
+        };
+
+        // Empty batch completes without running any task.
+        let (empty_peak, _, empty_acked, empty_retried) = run_batch(vec![], OPT_IN_CONCURRENCY);
+        assert_eq!(empty_peak, 0);
+        assert!(empty_acked.is_empty());
+        assert!(empty_retried.is_empty());
+
+        // Single-message batch completes cleanly with peak concurrency 1.
+        let (single_peak, _, single_acked, single_retried) = run_batch(vec![(42, false, 2)], OPT_IN_CONCURRENCY);
+        assert_eq!(single_peak, 1);
+        assert_eq!(single_acked, vec![42]);
+        assert!(single_retried.is_empty());
+
+        // 12-message batch with mixed successes and failures:
+        // peak concurrency stays within 2..=6 (hits 6), failures do not cancel siblings,
+        // and bounded concurrent dispatch finishes strictly faster than serial execution.
+        let batch: Vec<(usize, bool, usize)> = (0..12).map(|id| (id, id % 4 == 1, 3)).collect();
+        let (peak, concurrent_ticks, acked, retried) = run_batch(batch.clone(), OPT_IN_CONCURRENCY);
+        let (serial_peak, serial_ticks, serial_acked, serial_retried) = run_batch(batch, DEFAULT_QUEUE_BATCH_CONCURRENCY);
+
+        assert!((2..=OPT_IN_CONCURRENCY).contains(&peak), "expected peak concurrency in 2..={OPT_IN_CONCURRENCY}, got {peak}");
+        assert_eq!(peak, OPT_IN_CONCURRENCY);
+        assert_eq!(serial_peak, 1);
+        assert_eq!(acked, vec![0, 2, 3, 4, 6, 7, 8, 10, 11]);
+        assert_eq!(retried, vec![1, 5, 9]);
+        assert_eq!(acked, serial_acked);
+        assert_eq!(retried, serial_retried);
+        assert!(
+            concurrent_ticks < serial_ticks,
+            "expected bounded concurrent batch ({concurrent_ticks} ticks) to finish faster than serial ({serial_ticks} ticks)"
+        );
     }
 
     #[test]
