@@ -2,7 +2,7 @@
 
 To check one row of book data in the store running on your computer, use `hermet dev d1`. You’ll also see `d1` in `hermet d1 migrate`. That command works with the database on Cloudflare.
 
-This list covers Hermet 0.11.0. These two lines tell you which version you have and which options it supports.
+This list covers Hermet 0.12.0. These two lines tell you which version you have and which options it supports.
 
 ```sh
 hermet --version
@@ -155,7 +155,7 @@ For both `kv` and `r2`, give `get` and `delete` one key. Use `list` as it stands
 
 ### Commands that work with Cloudflare
 
-The next three commands work with your deployment destination. All three require a Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN`. We’ll look at their names and roles here. We won’t run them with the book’s fictional settings.
+These commands work with your deployment destination and require a Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN`. The book uses fictional settings and reviews the commands here without running them.
 
 The CLI chooses the target account ID in this order. The first match wins.
 
@@ -169,6 +169,7 @@ If you changed the environment variable and the destination stayed the same, rev
 |---|---|---|
 | `hermet deploy` | Deploys the Worker and public files for the selected mode. | Depending on the configuration, changes can extend to custom domains and to creating, renaming, or deleting stateful classes. If the command stops partway through, earlier changes may already have taken effect. |
 | `hermet secret put` | Sets a secret under the given name on a Worker you’ve already deployed. | Keep the secret value off the command line when you supply the name. |
+| `hermet session-key add` / `hermet session-key remove <number>` | Adds or retires a Worker session signing key. | Adding a key preserves existing sessions. Removing an older key ends sessions signed with it. Run deploys and key changes for a Worker one at a time. |
 | `hermet d1 migrate` | Applies outstanding changes in numerical order at the database identified by the binding. | It works with an existing D1 database. Creating the database itself is a separate job. |
 
 The `secret put` command reads the value from **standard input**, the channel a running program uses to receive input. Keep the secret value out of command arguments and records of your work.
