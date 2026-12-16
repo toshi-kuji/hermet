@@ -4052,7 +4052,7 @@ impl WebhookBody {
 
 /// What a webhook handler can use. The sender is not a user, so there is no session or cookie.
 /// `bindings()` reads and writes the site's D1 and KV, including the ones the pages' Loads read (since 2026-11-28;
-/// before, it refused those). It refuses only the session KV and the webhook signing secrets. What a notification
+/// before, it refused those), with the same refusals documented on [`Bindings`]. What a notification
 /// writes may end up on pages everyone sees: check its values as for any input, even after its signature passed.
 /// `shared()` reads only.
 pub struct WebhookDeps {
