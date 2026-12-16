@@ -97,8 +97,10 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
 /// first on every page that has both).
 ///
 /// [`site_css`] stops the build on them. The render program of static generation calls this too, with the site's files
-/// and the `layout.html` of a folder of Markdown after them (Issue #347): that file's `<style>` is on pages that have
-/// the site's CSS, so its names are checked against the site's as a template's are.
+/// and the two files of a folder of Markdown after them (Issue #347): the `<style>` of its `layout.html` and its
+/// `style.css` are on pages that have the site's CSS, so their names are checked against the site's as a template's
+/// are. For `style.css` that is its `@keyframes` alone ([`unchecked_keyframes`]): its classes are not renamed, and a
+/// class with the name of a class of `global.css` is how it changes that class on the folder's pages.
 pub fn name_problems(files: &[(String, Scoped)], global: Option<&str>) -> Vec<String> {
     let (global_classes, global_keyframes) = global.map(lenient_names).unwrap_or_default();
     let mut problems = Vec::new();
@@ -119,7 +121,7 @@ pub fn name_problems(files: &[(String, Scoped)], global: Option<&str>) -> Vec<St
                 problems.push(format!("{rel}: @keyframes {k} has the same name as one in global.css"));
             }
             if let Some(other) = keyframes.insert(k, rel) {
-                problems.push(format!("{rel}: @keyframes {k} has the same name as one in {other} (all CSS is merged into one stylesheet, so names must be unique within the site)"));
+                problems.push(format!("{rel}: @keyframes {k} has the same name as one in {other} (the names of @keyframes are not renamed, and both are on the same pages: use another name for one of them)"));
             }
         }
     }
@@ -1583,6 +1585,12 @@ fn attr_end(sel: &str, open: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// The names of the `@keyframes` of CSS that is not parsed (the `style.css` of a folder of Markdown), read as the ones
+/// of `global.css` are.
+pub fn unchecked_keyframes(css: &str) -> BTreeSet<String> {
+    lenient_names(css).1
 }
 
 /// Loosely collects `global.css` class names and `@keyframes` names (global.css is not checked and is included as is, so this reads it only to detect name collisions).
