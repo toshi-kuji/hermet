@@ -1150,33 +1150,164 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
   - Until 2026-11-30 the render program repeated the list by hand and rendered a view of its own (`paths()` and `view()` beside `load()`), and nothing checked that it agreed with the manifest.
   - Client Islands work as on any page: the Worker build writes their JS to `.hermet/public`, and the page loads it with the hash the page's CSP allows.
   - The sample's `node tests/prerender.cjs` generates the page with `hermet build`, then serves it with `hermet dev --no-build` and checks the page, its Client Island's JS, the 404 for URLs that were not generated, and the rejection of pages that cannot be prerendered. It also runs in CI.
-- **Pages from a folder of Markdown** (`App::markdown`, `examples/markdown`): a documentation site or a blog writes its pages as Markdown files in a folder of its package. The manifest names the folder and the function that puts a page in the site's template. The render program of the site's own package (above, one line) reads the folder, converts each file, checks it, and writes its page. The site writes no code that reads the files, converts them, rewrites their ids or checks their links.
+- **Pages from a folder of Markdown** (`App::markdown`, `examples/markdown`): a documentation site or a blog writes its pages as Markdown files in a folder of its package. The manifest names the folder and the function that puts a page in a template: Hermet's standard page (`hermet::markdown::page`), or a function of the site's own. The render program of the site's own package (above, one line) reads the folder, converts each file, checks it, and writes its page. The site writes no code that reads the files, converts them, rewrites their ids or checks their links.
+
+  A site starts from Markdown alone, and adds one thing at each step:
+
+  | To change | The site adds | It writes |
+  |---|---|---|
+  | Nothing: start | `.md` files | Markdown |
+  | How the pages look | `style.css` in the folder | CSS |
+  | The HTML around the content | `layout.html` in the folder | HTML |
+  | What a page is made of | a page function of its own | Rust |
 
   ```rust
   // my-site/src/manifest.rs
   pub fn app() -> App {
       App::new(hermet::generated!())
           // content/index.md is /docs/, content/setup.md is /docs/setup/, content/guide/links.md is /docs/guide/links/
-          .markdown(hermet::markdown!("content").at("/docs/"), pages::doc::page)
+          .markdown(hermet::markdown!("content").at("/docs/"), hermet::markdown::page)
   }
+  ```
 
-  // my-site/src/pages/doc.rs
-  pub struct Doc { title: String, description: String, nav: Markup, body: TrustedHtml }
-  hermet::template!(Doc, "pages/doc.html");   // a whole document: <title>{title}</title>, <meta name="description" content="{description}">, {nav}, {body}
-
-  pub fn page(page: &MarkdownPage) -> Doc {   // called at build time, once for each file
-      Doc {
-          title: page.title().to_string(),
-          description: page.description().unwrap_or_default().to_string(),
-          nav: Markup::each(page.pages().iter().map(|entry| NavItem { href: Url::local(entry.url()).expect("a path of the site"), title: entry.title().to_string() })),
-          body: page.body(),
-      }
-  }
+  ```
+  content/
+  ├── layout.html   optional
+  ├── style.css     optional
+  ├── index.md
+  └── guide/
+      ├── index.md
+      └── links.md
   ```
 
   Enable `features = ["markdown"]` on the `hermet` dependency in the site's Cargo.toml. Without the feature, `hermet::markdown!` does not compile, and the message names the feature to add. In a mode whose `cloudflare.rs` has no `Build::prerender()` it does not compile either: the folder would have no pages. The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml.
 
-  - **The folder.** `hermet::markdown!("content")` is a folder of the package, from its root (the folder of its `Cargo.toml`). `.at("/docs/")` says where its pages are served (default `/`; it starts and ends with `/`). Each `.md` file is a page, at the URL of its path: `setup.md` is `/docs/setup/` (written as `docs/setup/index.html`), and `index.md` is its folder's own page (`/docs/`, `/docs/guide/`). A URL holds letters and digits, `-._~` and `/`: a file whose name has another character (a space, a letter outside ASCII) stops the build. Names that start with `.` are passed over. Any other file in the folder stops the build: nothing serves it from there. So does a linked directory (a symbolic link to a folder): the folder's files are the ones in it. An image or another file goes in `public/`, and a page links to it with its path (`/images/a.png`).
+  - **The standard page** (`hermet::markdown::page`): the site writes no Rust and no template for its pages. Each page is put in the standard layout, a whole document with the title and the description in `<head>`, a navigation of the folder's pages (`{nav}`, below), the content in `<main class="md-content">`, and links to the pages before and after (`{pagination}`). With no file but `.md` files in the folder, the pages are complete.
+    - **The standard CSS** comes with the standard layout: a readable text size and line height, a maximum width, the navigation beside the content on a wide screen and above it on a narrow one, light and dark by the browser's setting, code blocks and tables that scroll, footnotes and quotes. No JavaScript. Its selectors have no specificity (each is inside `:where()`), and it is in the first layer of the page (below).
+    - **The language.** The standard layout says `<html lang="en">`, and the words Hermet writes in `{nav}` and `{pagination}` (`Pages`, `Previous`, `Next`) are English. A site in another language sets `lang` in a `layout.html`; the three words stay.
+  - **`style.css`** at the folder's root is the CSS of the folder's pages, and of no other page of the site: two folders can look different (`content/blog/style.css`, `content/docs/style.css`). It works alone, with the standard layout, and it also applies to the pages of a page function of the site's own. Its class names keep their names, as those of `src/global.css` do.
+    - It cannot have `url(…)`, `@import`, `@charset` or `@namespace`: each stops the build, with the file and the line. A font or an image is named in `src/global.css`, which reads it from `static/`. What a comment or a string holds is not read.
+    - **The layers.** The CSS of a page is in layers, in this order, and a later one wins:
+
+      ```css
+      @layer markdown-default, global, layout, components, pages, markdown;
+      ```
+
+      | Layer | What is in it |
+      |---|---|
+      | `markdown-default` | Hermet's standard CSS |
+      | `global` | `src/global.css` |
+      | `layout`, `components`, `pages` | the `<style>` of the site's templates |
+      | `markdown` | the folder's `style.css` |
+
+      So a rule of `src/global.css` wins over the standard CSS, and a rule of the folder's `style.css` wins over both, whatever the selectors. This holds for normal declarations: with `!important`, the order of layers is the other way round, as CSS has it.
+    - **How the CSS reaches a page** follows the site's own choice for its CSS (`css` in `[package.metadata.hermet]`):
+
+      | The site | The CSS of a folder |
+      |---|---|
+      | the default (`css = "inline"`) | a `<style>` in the pages of the folder, with its hash added to the policy of those pages |
+      | `css = "external"`, on a site with CSS of its own (`style-src` has `'self'`) | a file, `/assets/markdown.<hash>.css`, linked with its `integrity` |
+      | `css = "external"`, on a site without CSS of its own (`style-src` has no `'self'`) | as the default: a `<style>` and its hash |
+
+      The pages of a folder have their own `<head>` and their own policy, and every other page keeps the site's: the policy of a page outside the folder does not change, and neither does the policy of a page the Worker renders. `style-src` gains no `'self'` through a folder. On a site with a Service Worker, the CSS is stored with the pages: a `<style>` is part of the stored page, and a CSS file is one of the files the page names.
+  - **`layout.html`** at the folder's root takes the place of the standard layout: the HTML around the content. It is a whole document (`<head>…</head>` and then `<body>`) with these values:
+
+    | Value | What it is |
+    |---|---|
+    | `{title}` | the page's title |
+    | `{description}` | the page's description (empty for a page without one) |
+    | `{body}` | the converted content |
+    | `{nav}` | the folder's pages, with the page being read marked |
+    | `{pagination}` | links to the pages before and after |
+    | `{hermet:head}` | as in every template of a site |
+
+    ```html
+    <!-- my-site/content/layout.html -->
+    <!doctype html>
+    <html lang="en">
+    <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>{title} | My site</title>
+    <meta name="description" content="{description}">
+    {hermet:head}
+    </head>
+    <body>
+    <header>{nav}</header>
+    <main>{body}</main>
+    {pagination}
+    </body>
+    </html>
+    ```
+
+    - `{body}` and `{hermet:head}` are required, once each. The others are optional. A value the list does not have stops the build. There are no loops and no conditions.
+    - The render program reads the file with the parser of the site's templates, so the rules are the same: `{title}` and `{description}` are escaped where they stand (text, or a quoted attribute value); `{body}`, `{nav}` and `{pagination}` are HTML, and stand in the content of an element, not in an attribute and not in `<title>`; no value is the URL of an attribute (`href="{title}"`).
+    - It has no `<style>` and no `<script>`: either stops the build. The CSS goes in `style.css`. A site that needs JavaScript passes a page function of its own. A Server Island's placeholder (`data-island`) stops the build too.
+    - With a `layout.html`, the standard CSS is not used: the folder's `style.css` styles the whole page.
+    - A problem stops the build with the file and the line, in the same list as the problems of the Markdown files.
+  - **The HTML of `{nav}` and `{pagination}`** is fixed (elements and class names), so that a site's CSS can rely on it:
+
+    ```html
+    <nav class="md-nav" aria-label="Pages">
+    <ul>
+    <li><a href="/docs/">Home</a></li>
+    <li><a href="/docs/guide/">Guide</a>
+    <ul>
+    <li><a href="/docs/guide/links/" aria-current="page">Links</a></li>
+    </ul>
+    </li>
+    <li><span>reference</span>
+    <ul>
+    <li><a href="/docs/reference/keys/">Keys</a></li>
+    </ul>
+    </li>
+    </ul>
+    </nav>
+    ```
+
+    ```html
+    <nav class="md-pagination" aria-label="Previous and next">
+    <a href="/docs/guide/" rel="prev"><span>Previous</span> Guide</a>
+    <a href="/docs/reference/keys/" rel="next"><span>Next</span> Keys</a>
+    </nav>
+    ```
+
+    - `{nav}` follows the subfolders, as nested lists. The folder's own page (`index.md` at its root) is the first entry, beside the others. A subfolder's entry is its own page (`guide/index.md`), with the pages of the subfolder in a list under it. A subfolder without an `index.md` is allowed: its entry is the folder's name as text (`<span>`), without a link. When `reference/index.md` is added, the entry becomes a link with that file's title.
+    - The link to the page being read has `aria-current="page"`; the others have no such attribute.
+    - **The order.** At each level: the entries with `order` (a subfolder has the one of its own page), by it, then those without, each group by URL. `{pagination}` follows `{nav}`: the page before is the one above, the page after is the next one down, into and out of the subfolders. A page with neither has no `{pagination}` at all (a folder of one page).
+    - **What stays the same from release to release**: this HTML, the values of `layout.html`, the class `md-content` of the standard layout, and the names of the layers. The colours, spacing and sizes of the standard CSS can be improved in a release, and so can its accessibility. A site that needs a fixed look writes it in `style.css`.
+  - **Which files each form uses:**
+
+    | | `hermet::markdown::page` | a page function of the site's own |
+    |---|---|---|
+    | `.md` files | used | used |
+    | `layout.html` | used | not used: the build warns that the file is there |
+    | `style.css` | used | used |
+    | The standard CSS | with the standard layout only | not used |
+    | `src/global.css` | used | used |
+
+  - **A page function of the site's own** puts a page in a template of the site: what a page is made of is then the site's Rust (a list of posts by date, a value the layout does not have, a Client Island).
+
+    ```rust
+    // my-site/src/manifest.rs
+    .markdown(hermet::markdown!("content").at("/docs/"), pages::doc::page)
+
+    // my-site/src/pages/doc.rs
+    pub struct Doc { title: String, description: String, nav: Markup, body: TrustedHtml }
+    hermet::template!(Doc, "pages/doc.html");   // a whole document: <title>{title}</title>, <meta name="description" content="{description}">, {nav}, {body}
+
+    pub fn page(page: &MarkdownPage) -> Doc {   // called at build time, once for each file
+        Doc {
+            title: page.title().to_string(),
+            description: page.description().unwrap_or_default().to_string(),
+            nav: Markup::each(page.pages().iter().map(|entry| NavItem { href: Url::local(entry.url()).expect("a path of the site"), title: entry.title().to_string() })),
+            body: page.body(),
+        }
+    }
+    ```
+
+    The values it gets are below (`MarkdownPage`). The order of `pages()`, `previous()` and `next()` is the folder's list, as in 0.12.0, and not the order of `{nav}`.
+  - **The folder.** `hermet::markdown!("content")` is a folder of the package, from its root (the folder of its `Cargo.toml`). `.at("/docs/")` says where its pages are served (default `/`; it starts and ends with `/`). Each `.md` file is a page, at the URL of its path: `setup.md` is `/docs/setup/` (written as `docs/setup/index.html`), and `index.md` is its folder's own page (`/docs/`, `/docs/guide/`). A URL holds letters and digits, `-._~` and `/`: a file whose name has another character (a space, a letter outside ASCII) stops the build. Names that start with `.` are passed over. `layout.html` and `style.css` are read at the folder's root, for all its pages (above); in a subfolder they stop the build. Any other file in the folder stops the build: nothing serves it from there. So does a linked directory (a symbolic link to a folder): the folder's files are the ones in it. An image or another file goes in `public/`, and a page links to it with its path (`/images/a.png`).
   - **What a file can say about its page**: a block of TOML at the top, between two lines of `+++`.
 
     ```markdown
@@ -1219,12 +1350,13 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
 
     A link to a heading the page does not have, to a file the folder does not have (or a draft), out of the folder, to a file that is not Markdown by a relative path, or of another kind (`http://`, `mailto:`) stops the build, with the file and the line; for a heading, the message lists the headings the page has. A link to another path of the site is not checked here (a page of the Worker, a file of `public/`).
   - **Every problem at once.** The build reads every file before it writes a page, and the message lists every problem of every file, each with its path and, where it has one, its line: `content/setup.md:12: the link names #instal, and guide/links.md has no heading of that id (its headings are #links, #install)`. Nothing is applied when one is found: the pages of the build before stay as they were.
-  - **The values the template gets** (`MarkdownPage`): `title()`, `description()`, `url()`, and `body()`, the converted HTML as a `TrustedHtml` (a template's `{field}` takes it as element content). `pages()` is the folder's list of pages, for a navigation or a list of posts, and `previous()` and `next()` are the pages before and after this one in it. Each page of the list (`MarkdownEntry`) has `url()`, `title()`, `description()`, `order()`, `source()` (the file, from the folder: `guide/links.md`) and `source_hash()` (the SHA-256 of the file as it is on disk, in hex).
+  - **The values a page function of the site's own gets** (`MarkdownPage`): `title()`, `description()`, `url()`, and `body()`, the converted HTML as a `TrustedHtml` (a template's `{field}` takes it as element content). `pages()` is the folder's list of pages, for a navigation or a list of posts, and `previous()` and `next()` are the pages before and after this one in it. Each page of the list (`MarkdownEntry`) has `url()`, `title()`, `description()`, `order()`, `source()` (the file, from the folder: `guide/links.md`) and `source_hash()` (the SHA-256 of the file as it is on disk, in hex).
     - **The folder's order**: the pages with `order`, by it, then those without, each group by URL. A folder's `index.md` comes before the pages in it.
   - **The trailing slash, and a renamed file.** A page's URL ends with `/`: Static Assets answers `/docs/setup` with a 307 to `/docs/setup/`. The next build removes the old generated file. Use relative Markdown links such as `setup.md#install` within the folder so a rename breaks the build until you update the links. An unmatched site path such as `/docs/setup/#install` can also belong to a Worker route or public file, even under the folder's prefix. Hermet leaves it unchanged, so it can return 404 after a rename.
-  - **The CSS** is the site's own: the template's `<style>` and `src/global.css`. The converted HTML has none of the classes of the site's templates, so the template styles it from an element of its own that holds it (`<main class="doc">{body}</main>` with `.doc h2 { … }` in its `<style>`). The classes the conversion writes (`align-right`, `footnotes`, `language-rust`) keep their names, as the classes of `global.css` do: style them there (`.align-right { text-align: right; }`).
+  - **The CSS with a page function of the site's own** is the template's `<style>`, `src/global.css`, and the folder's `style.css` if it has one. The converted HTML has none of the classes of the site's templates, so the template styles it from an element of its own that holds it (`<main class="doc">{body}</main>` with `.doc h2 { … }` in its `<style>`). The classes the conversion writes (`align-right`, `footnotes`, `language-rust`) keep their names, as the classes of `global.css` and of `style.css` do: style them there (`.align-right { text-align: right; }`). The standard CSS styles them on the pages of the standard layout.
+  - **`hermet dev`** builds again when a file of the folder changes: a Markdown file, `layout.html` or `style.css`.
   - **The routes.** A page of the folder at a URL another route of the Worker answers (a page, a public text, a file, a GET API) stops the build, as for `.prerender_each(paths)`. Two files for one URL (`a.md` and `a/index.md`) stop it too, and so does a URL another generated page has.
-  - **Nothing of it is in the Worker.** In the Worker's build, `App::markdown` keeps neither the folder nor the function, and the templates only that function uses are left out with it. The parser is a dependency of the build machine alone. `sitemap.xml` lists the pages when the mode declares its public origin, and each page names its canonical URL.
+  - **Nothing of it is in the Worker.** In the Worker's build, `App::markdown` keeps neither the folder nor the function, and the templates only that function uses are left out with it. The standard page keeps nothing there either: no layout, no CSS, no navigation. The parser is a dependency of the build machine alone. `sitemap.xml` lists the pages when the mode declares its public origin, and each page names its canonical URL.
   - **Coloring code blocks** is the site's, in the post-processing step of static generation (`[package.metadata.hermet.prerender] assemble`): the pages are written, then the command named there edits them in `HERMET_PRERENDER_OUT`, and then the checks run.
 
     ```toml
@@ -1235,12 +1367,12 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
     ```
 
     - The command finds each `<pre><code class="language-…">` in the HTML files under `HERMET_PRERENDER_OUT`, and puts the parts of the code in elements with classes: `<span class="hl-keyword">fn</span>`. The text is HTML already (`&lt;`, `&amp;`): change only where elements go.
-    - The colors go in `src/global.css`, by those classes (`.hl-keyword { color: #a626a4; }`). Its class names keep their names, so a class the command writes is the one the CSS names.
+    - The colors go in `src/global.css`, or in the folder's `style.css`, by those classes (`.hl-keyword { color: #a626a4; }`). Their class names keep their names, so a class the command writes is the one the CSS names.
     - **Use classes, not `style="…"`.** The page's policy allows styles by hash alone, so a browser ignores a `style` attribute, and the checks after the step do not look for one: the page passes the build and shows no color.
     - A highlighter that writes its own stylesheet, a `<link>` or a `<style>`, changes what the page's policy allows: its rule in `_headers` then needs the stylesheet's hash or `'self'` too, which the step writes. Putting the colors in `global.css` needs neither.
     - The same applies to a page that `hermet::built_html` checked, or to any generated page with a `<pre><code class="language-…">`.
   - **Not in this step**: the language of a site in the path (a folder per language). `App::markdown` is checked with the render program in the site's own package; a render package of its own (`examples/guide`) keeps its own conversion. A site that needs Markdown beyond the list above keeps a render program of its own: that form stays.
-  - The sample is `examples/markdown`: five pages from `content/` (with a draft that is not generated), in one template with a navigation and the pages before and after. `node tests/markdown.cjs` generates them with `hermet build` and checks the pages, their links, `sitemap.xml`, that the Worker's Wasm has nothing of them, and that a link to a heading no page has, HTML in a file and a key the block at the top does not have each stop the build with the file and the line. It runs in CI.
+  - The sample is `examples/markdown`: three folders on one site, and a page that is not from Markdown. `content/notes/` holds Markdown alone (the standard page, with a subfolder without an `index.md`); `content/blog/` has a `layout.html` and a `style.css`; `content/docs/` is given to a page function of the site's own (five pages, with a draft that is not generated), and has a `style.css` too. `node tests/markdown.cjs` generates them with `hermet build` and checks the pages, their links, `{nav}` and `{pagination}`, `sitemap.xml`, the CSS and the policy of each page, that the Worker's Wasm has nothing of them, what stops the build (a link to a heading no page has, HTML in a file, a key the block at the top does not have, `<script>` and an unknown value in `layout.html`, `url(…)` and `@import` in `style.css`), a folder of more than 100 pages, and `css = "external"`. It runs in CI. `examples/offline` has two folders with a `style.css` each: its browser test checks the CSS of the stored pages offline, across a deploy that changes one folder's `style.css` and one that removes it.
 - **The render program in a package of its own** (`examples/guide`): the code that renders the pages (Load, templates, CSS) is kept out of the production Worker's Wasm. The pages need not be in the production manifest. This is the form `examples/guide` uses (an index and three pages), and its shape is not final.
 
   The minimal setup is the two files below. The render package belongs to the same Cargo workspace as the site (static generation runs `cargo run -p` in the site's folder). **The site (the production Worker) does not need the render package in its `[dependencies]`**; because it is not a dependency, the rendering code stays out of the production Wasm.
@@ -2908,7 +3040,7 @@ The following mistakes stop the Worker when the manifest is built. (The request 
 - A consumer registered twice in one manifest (`App::consumer`)
 - `.keep_across_deploys(version)` on a page with `only_for`, on a page that is not cached with `Cache::Ttl` (`.until_deploy()`, `Cache::None`), or on one generated at build time
 
-The files of a folder of Markdown (`App::markdown`) are checked by the render program too, during static generation: HTML in a file, a link to a heading or a file the folder does not have, a block at the top that cannot be read, a file without a title, a file that is not Markdown, a control character, a footnote written twice, a linked directory, and two files for one URL fail the build, each with its path and, where it has one, its line ([Pages from a folder of Markdown](#rendering-and-serving-html)). `hermet::markdown!` in a mode whose `cloudflare.rs` has no `Build::prerender()` does not compile, and the message names the declaration: in that mode, the folder would have no pages.
+The files of a folder of Markdown (`App::markdown`) are checked by the render program too, during static generation: HTML in a file, a link to a heading or a file the folder does not have, a block at the top that cannot be read, a file without a title, a file that is not Markdown (other than `layout.html` and `style.css` at the folder's root), a control character, a footnote written twice, a linked directory, and two files for one URL fail the build, each with its path and, where it has one, its line. So do the two files at the folder's root: in `layout.html`, a value it does not have, a missing or repeated `{body}` or `{hermet:head}`, a `<script>` or a `<style>`, and what the parser of the site's templates refuses; in `style.css`, `url(…)`, `@import`, `@charset`, `@namespace`, and brackets that are not balanced ([Pages from a folder of Markdown](#rendering-and-serving-html)). `hermet::markdown!` in a mode whose `cloudflare.rs` has no `Build::prerender()` does not compile, and the message names the declaration: in that mode, the folder would have no pages.
 
 A date given with `.modified(date)` in `.prerender_each_dated(paths)` is checked by the render program, during static generation, and not by the Worker (the Worker does not carry the list or its dates). A date `<lastmod>` does not take (`2026-02-30`, a time without its seconds or its zone) fails the build, with the URL and the value.
 
@@ -3106,11 +3238,11 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | Site | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|---|
 | `examples/prerender-worker` | `Page::prerender_each` and `Page::prerender` with the render program in the site's own package: one page with a Client Island (JS and CSP), one page at a path without a `{param}`, two pages in one layout (one generated, one rendered on request), two pages made of an HTML file alone (`hermet::html!`: one in the layout, one a whole document), one page whose `load` exists only at build time (`#[hermet::build_time]`, calling `hermet::built_html`), structured data in three of them (`Markup::json_ld`), and 404 for URLs that were not generated | `src/manifest.rs`, `src/pages/note.rs`, `src/pages/about.rs`, `src/pages/framed.rs`, `src/pages/on_request.rs`, `src/pages/built.rs`, `src/pages/plain.html`, `src/pages/terms.html`, `src/bin/render.rs`, `src/components/greet.html` | `tests/prerender.cjs` (`hermet build`, then `hermet dev`; also the `<lastmod>` of the one page that gives a date, `Page::prerender_each_dated`); `tests/json-ld.cjs` (the JSON-LD blocks, in Chromium); `crates/hermet-build/tests/generate.rs` (the generator called as a function) | CI, manual and PR; local |
-| `examples/markdown` | Pages from a folder of Markdown (`App::markdown`): five pages from `content/` in one template, with a navigation from the folder's list and the pages before and after; the title and the description from the block at the top or the first heading; a table, a code block, footnotes, headings in Japanese and Devanagari, links between files with their headings; a draft that is not generated; `sitemap.xml`; nothing of it in the Worker's Wasm; a link to a heading no page has, HTML in a file and a key the block at the top does not have stop the build, with the file and the line | `src/manifest.rs`, `src/pages/doc.rs`, `src/pages/doc.html`, `content/` | `tests/markdown.cjs` (`hermet build`); the unit tests of `crates/hermet/src/markdown.rs` | CI, manual and PR; local |
+| `examples/markdown` | Pages from folders of Markdown (`App::markdown`), three folders on one site. The standard page (`hermet::markdown::page`) for a folder of Markdown alone (`content/notes/`: the standard layout and CSS, `{nav}` that follows the subfolders, one of them without an `index.md`, `{pagination}`), and for a folder with a `layout.html` and a `style.css` (`content/blog/`). A page function of the site's own for `content/docs/`, with a `style.css` too: five pages in one template, with a navigation from the folder's list and the pages before and after; the title and the description from the block at the top or the first heading; a table, a code block, footnotes, headings in Japanese and Devanagari, links between files with their headings; a draft that is not generated. The CSS and the policy of each page (a folder's pages have its CSS and its hash, the other pages do not); `css = "external"`; a folder of more than 100 pages; `sitemap.xml`; nothing of it in the Worker's Wasm; what stops the build, with the file and the line (a link to a heading no page has, HTML in a file, a key the block at the top does not have, `<script>` and an unknown value in `layout.html`, `url(…)` and `@import` in `style.css`) | `src/manifest.rs`, `content/notes/`, `content/blog/` (`layout.html`, `style.css`), `content/docs/`, `src/pages/doc.rs`, `src/pages/doc.html`, `src/pages/home.html` | `tests/markdown.cjs` (`hermet build`); the unit tests of `crates/hermet/src/markdown.rs`, and of `markdown_layout.rs` and `css.rs` in `crates/hermet-syntax` | CI, manual and PR; local |
 | `examples/prerender-refusals` | Pages the manifest refuses stop the Worker at startup: pages that cannot be prerendered (a Server Island, `only_for`), and a page rendered on request whose `load` is marked `#[hermet::build_time]` | `src/lib.rs`, `src/pages/note.rs` | `tests/prerender.cjs` of `examples/prerender-worker` | CI, manual and PR; local |
 | `examples/client-loading` | A library in `src/modules/` (uPlot) loaded by a Client Island with `import()`; JS loaded on the first hover, keyboard focus or touch (`load="hover"`), when its element comes on screen (`load="visible"`), and when a media query matches (`load="media …"`); JS only on the pages that have its element (`for`: rendered on request, generated at build time, and from a Server Island), under the policy every site has | `src/components/chart.html`, `src/modules/uplot.js`, `src/components/reveal.html`, `src/components/seen.html`, `src/components/narrow.html`, `src/pages/late.rs`, `src/pages/generated.rs` | `tests/loading.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
 | `examples/search` | A render package of its own with JavaScript: a search box that is a Client Island of the render package, and the search index, a module the render program makes from the pages (`hermet::built_modules`); the site declares a Service Worker, so the search works offline | `render/src/components/search.html`, `render/src/main.rs`, `content/` | `tests/search.cjs` (Chromium, on `hermet dev`) | CI, manual and PR; local |
-| `examples/offline` | The site's Service Worker (`Config::service_worker`): generated pages open offline with an external font, images and a Client Island loaded later; a failed installation keeps the version before; a new version waits for open tabs; another scope and `ServiceWorker::removed()` remove the earlier registration | `cloudflare.rs`, `src/pages/doc.rs`, `src/components/note.html` | `tests/offline.cjs` (Chromium, on `hermet dev`; six deploys) | CI, manual and PR; local |
+| `examples/offline` | The site's Service Worker (`Config::service_worker`): generated pages open offline with an external font, images and a Client Island loaded later; a failed installation keeps the version before; a new version waits for open tabs; the pages of two folders of Markdown keep each folder's CSS offline, across a deploy that changes one folder's `style.css` and one that removes it; another scope and `ServiceWorker::removed()` remove the earlier registration | `cloudflare.rs`, `src/pages/doc.rs`, `src/components/note.html`, `content/` | `tests/offline.cjs` (Chromium, on `hermet dev`; ten deploys) | CI, manual and PR; local |
 | `examples/shared-kv-checks` | A KV the Renderer reads (`App::shared_kv`): read-only through `Shared`, an ordinary KV through `Bindings` in the Gate and the scheduled job; declaring the session KV as shared data stops the Worker at startup | `src/lib.rs`, `src/gate.rs`, `src/pages/kv.rs` | `tests/shared-kv.cjs` (starts `hermet dev` three times, seeds local KV with `hermet dev kv`, runs the job with `hermet dev cron`) | CI, manual and PR; local |
 | `examples/keep-checks` | Pages kept across deploys (`Page::keep_across_deploys`), without and with Server Islands: which cached responses a deploy ends and which it keeps, and `Purge::Page` on a kept page | `src/lib.rs` | `tests/local.cjs` (on `hermet dev`: every cached response under the key the Gate names, the placeholders of the kept page with Server Islands and their fragments, the purge); `tests/deploys.cjs` (deploys the site seven times to Cloudflare, each deploy changing one thing: Rust alone, the page's version, its seconds, a template, the layout of the page with Server Islands) | CI, manual and PR (`local.cjs`); on Cloudflare by hand (`deploys.cjs`) |
 | `examples/websocket-checks` | The WebSocket routes, with two routes and their rooms: which handshakes the Gate lets through (an `Origin` that is the site's) and what the others are answered, and that the Gate tells the room of a connection in a header of its own (one the browser sends is not used); who in a room receives what, what a callback reads, the room's storage; the messages that do not fit (size, binary, not JSON, not the route's type) and the Close code of each; a handler's send to a room and what it is refused for; a mode whose routes are stopped. Members on a route: who a route with `only_for` lets in and what the others are answered (401 for a guest, 403 for another member type), a limit on handshakes (429), and what a callback reads of the member; the calls that end a session (a logout, a login that ends the earlier session, `revoke_user`) and `disconnect_member`, each closing the connections it covers and no others, with the Close code (4401 for a session that ended or expired, 4403 for a member taken out of a room); a session's expiry, at which the room's alarm closes the connection and after which nothing is sent to it; the end of a session that falls between the Gate's registration and the room accepting the connection; an expiry that comes while the next connection is being accepted, which leaves that connection its own; a login that fails (values that are refused, an earlier session that cannot be ended), which leaves the earlier session and its connection as they were and stores no new session, and the state of the closing a login answers (`start_with_disconnect`); a logout sent with another user's tag in the cookie, which closes the connections of the session's owner and no one else's; a connection the room has closed and whose browser has not answered yet, from which no message is passed on; a connection that ends with an error and then closes, whose departure `closed` reports once; a room of before the header (pre-release `main`), whose refusal the Gate answers 503 with nothing put into the URL; the answers `Complete`, `Pending` and `ExpiredUnconfirmed` of `end_with_disconnect`, `revoke_user_with_disconnect` and `disconnect_member`, and their retries, against a room that is made to lose its notices, with the times at which the record's alarm tells the room again; a record that does not answer: the three tries within a call, `Unrecorded` and the errors, and an answer that is lost after the record saved; the room's own check of the session store: a session whose end never reached the record is closed at the next send a minute after it was last confirmed (and its message reaches no callback), a marker that cannot be read holds back the one connection and closes none, how many keys a check reads (also more than the 100 of one operation), who is held back in the 10 seconds a room waits after a failed read (at the real interval), and what waits for a room while a read does not answer; a logout whose markers cannot all be written: when it fails, what stays as it was, and what the logout sent again does; a logout with an ID the session KV does not show: a handshake of that session after it, or overlapping it, opens no connection, a session made by logging in again connects, and the 64 such ends a user's record keeps; a logout form that sends the visitor to a page of the site when the logout could not be confirmed, with no cookie deleted, and in Chromium (`tests/logout.cjs`) that page as the visitor sees it and the logout sent again from it (the site turns on `hermet`'s `test-faults` feature, which is for Hermet's own tests). A mode whose routes are stopped, started on the storage the mode with the routes left, and a build whose manifest registers no route any more: the end of a session still reaches the record and the rooms. And the state a mode writes for the routes (`Worker::websockets`), one mode per state on one code: with the routes on or stopped the Worker exports Hermet's two Durable Object classes, and the build names the routes that are stopped; with their data deleted, or nothing said, the build stops while the code registers a route (it reads the routes from the built Worker, without running it), and without the routes the Worker exports neither class and carries none of their code. A route's ID registered at two places stops the build as well; a route's constant that nothing registers is no route | `cloudflare.rs`, `src/lib.rs` | `tests/rooms.py` and `tests/members.py` (a WebSocket client on a plain socket, against `hermet dev`; `tests/ws.py` is what the two share); `tests/logout.cjs` (Chromium, against `hermet dev`); `tests/modes.py` (builds each mode, with the routes and without, and starts `hermet dev` on the builds); `websocket_classes_against_a_mock_api` in `crates/hermet-cli/tests/deploy_mock.rs` (the classes created, kept, refused when left out, deleted) | CI, manual and PR; local |
@@ -3196,7 +3328,7 @@ What `hermet update` does and does not do:
 
 ### Notes for AI coding agents (`hermet agents`)
 
-Hermet is new, and an AI coding agent does not know it from its training: asked to add a page, it writes what it knows from other frameworks. The notes are a short text for an agent that works on a Hermet site: the rules that differ (a page is a template, a type and a `load`; routes are in the manifest; what a page's `load` receives; what a Server Island and a Client Island are for; the configuration is `cloudflare.rs`), the commands, and when to read the whole guide (`https://hermet.build/llms-full.txt`).
+Hermet is new, and an AI coding agent does not know it from its training: asked to add a page, it writes what it knows from other frameworks. The notes are a short text for an agent that works on a Hermet site: the rules that differ (a page is a template, a type and a `load`; routes are in the manifest; pages can also come from a folder of Markdown; what a page's `load` receives; what a Server Island and a Client Island are for; the configuration is `cloudflare.rs`), the commands, and when to read the whole guide (`https://hermet.build/llms-full.txt`).
 
 ```sh
 hermet new my-site              # writes the notes to my-site/AGENTS.md
@@ -3472,7 +3604,7 @@ Limits and what was checked:
 - Offline, a stored page opens at its own URL, with or without a query string (`/docs/a/?utm_source=x`). The URL that redirects to it online (`/docs/a`) does not open offline.
 - It is per mode. `hermet dev` serves it as production does (`http://127.0.0.1` is enough for a Service Worker).
 - Not there: push notifications, writing while offline, and removing the caches of an earlier Service Worker of the site's own.
-- Checked on `hermet dev` in Chromium, Firefox and WebKit (`examples/offline`, `tests/offline.cjs`: eight deploys, with the network cut and with answers from another deploy; Firefox and WebKit by `.github/workflows/offline-browsers.yml`), on Cloudflare with a workers.dev address in Chromium, and by hand in Safari on a Mac and an iPhone (the first installation and pages opened offline). Not checked yet: a proxied domain with Web Analytics on. A Cloudflare feature that rewrites a file other than HTML on its way out would keep a version from being installed.
+- Checked on `hermet dev` in Chromium, Firefox and WebKit (`examples/offline`, `tests/offline.cjs`: ten deploys, with the network cut and with answers from another deploy; Firefox and WebKit by `.github/workflows/offline-browsers.yml`), on Cloudflare with a workers.dev address in Chromium, and by hand in Safari on a Mac and an iPhone (the first installation and pages opened offline). Not checked yet: a proxied domain with Web Analytics on. A Cloudflare feature that rewrites a file other than HTML on its way out would keep a version from being installed.
 - That a Client Island or a module of the site cannot create the policy `hermet-sw` before Hermet does is checked in Chromium (`crates/hermet-build/tests/sw_policy_browser.cjs`, run by CI): a module that tries is refused, with and without `navigator.serviceWorker`, and the Service Worker is still registered and becomes active. This holds from 0.8.0.
 - In Safari on a Mac, the first page opened after the network is turned off can take a few seconds (about 5 when it was measured), once: a page is asked from the network first, and Safari takes that long to report the failure. Chrome on the same Mac and Safari on an iPhone open it at once.
 
@@ -3497,7 +3629,7 @@ Hermet writes the settings it needs into every mode's configuration: the cache d
 | `examples/law` | Sample site for reading statutes (static files, audio, webhooks, and more) |
 | `examples/guide` | Static generation sample (render program in a package of its own) |
 | `examples/prerender-worker` | Static generation sample (render program in the site's own package, with a Client Island) |
-| `examples/markdown` | Test site for pages from a folder of Markdown (`App::markdown`; `tests/markdown.cjs`; never deployed) |
+| `examples/markdown` | Test site for pages from folders of Markdown (`App::markdown`: the standard page, `layout.html`, `style.css`, and a page function of the site's own; `tests/markdown.cjs`; never deployed) |
 | `examples/min-form` | The smallest form site (one page, one form, a thank-you page; nothing stored) |
 | `examples/contact` | A contact form that notifies the owner by email, with the number of emails held by an exact limit in D1 (`Limit::exact`) and a Rate Limiting brake at the form's entrance |
 | `examples/queue` | Background jobs with Cloudflare Queues: a form that queues jobs, a consumer that retries, and a second consumer on the dead letter queue |

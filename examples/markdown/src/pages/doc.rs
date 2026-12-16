@@ -1,6 +1,6 @@
-//! The template of every page of the folder of Markdown (`App::markdown` in the manifest): the title and the description
-//! in `<head>`, a navigation made from the folder's list of pages, the converted body, and links to the pages before
-//! and after.
+//! The template of every page of `content/docs` (`App::markdown` in the manifest, with this file's `page`): the title
+//! and the description in `<head>`, a navigation made from the folder's list of pages, the converted body, and links
+//! to the pages before and after.
 
 use hermet::{MarkdownEntry, MarkdownPage, Markup, TrustedHtml, Url};
 

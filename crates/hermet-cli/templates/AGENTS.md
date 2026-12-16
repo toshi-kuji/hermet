@@ -12,6 +12,9 @@ the points that differ.
   `hermet::html!("pages/terms.html")` in the manifest.
 - Register routes in `src/manifest.rs`. Use `.until_deploy()` or `.cache(…)`
   for request-time rendering, or `.prerender()` to render at build time.
+- Pages can also come from a folder of Markdown files, generated at build
+  time: `.markdown(…)` in the manifest. A `style.css` and a `layout.html` in
+  the folder change their look. HTML in a Markdown file stops the build.
 - A page's `load` takes only `Shared` (data that everyone shares), `RouteParams`
   (the parts of the path) and `Member` (the member type). It does not receive
   the query string, cookies or the session: its HTML is cached and served to
