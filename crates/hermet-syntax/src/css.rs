@@ -91,14 +91,15 @@ pub fn scope_file(rel: &str, src: &str) -> Result<Scoped, SyntaxError> {
     Ok(Scoped { html, css, classes, keyframes, inline_styles })
 }
 
-/// Combines the site's CSS into one file. `files` is (path relative to `src/`, conversion result). `global` is the content of `global.css`.
-/// Layers are ordered `@layer global, layout, components, pages;`, and the layer is decided from the path (`layer_of`).
-/// Within a layer, files are ordered by path. A local class with the same name as a `global.css` class, overlapping `@keyframes` names,
-/// and collisions between renamed names are errors.
-pub fn site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<String, String> {
-    if let Some(g) = global {
-        check_global(g).map_err(|e| format!("global.css: {e}"))?;
-    }
+/// The names that cannot be used twice in the CSS of a site, each problem as `file: why`: a local class with the name of
+/// a class of `global.css`, two local classes that were given one name, and a `@keyframes` name that `global.css` or
+/// another file has (the names of `@keyframes` are not renamed, and a second one of a name would take the place of the
+/// first on every page that has both).
+///
+/// [`site_css`] stops the build on them. The render program of static generation calls this too, with the site's files
+/// and the `layout.html` of a folder of Markdown after them (Issue #347): that file's `<style>` is on pages that have
+/// the site's CSS, so its names are checked against the site's as a template's are.
+pub fn name_problems(files: &[(String, Scoped)], global: Option<&str>) -> Vec<String> {
     let (global_classes, global_keyframes) = global.map(lenient_names).unwrap_or_default();
     let mut problems = Vec::new();
     let mut keyframes: BTreeMap<&str, &str> = BTreeMap::new();
@@ -122,6 +123,18 @@ pub fn site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<Stri
             }
         }
     }
+    problems
+}
+
+/// Combines the site's CSS into one file. `files` is (path relative to `src/`, conversion result). `global` is the content of `global.css`.
+/// Layers are ordered `@layer global, layout, components, pages;`, and the layer is decided from the path (`layer_of`).
+/// Within a layer, files are ordered by path. A local class with the same name as a `global.css` class, overlapping `@keyframes` names,
+/// and collisions between renamed names are errors.
+pub fn site_css(files: &[(String, Scoped)], global: Option<&str>) -> Result<String, String> {
+    if let Some(g) = global {
+        check_global(g).map_err(|e| format!("global.css: {e}"))?;
+    }
+    let problems = name_problems(files, global);
     if !problems.is_empty() {
         return Err(problems.join("\n"));
     }

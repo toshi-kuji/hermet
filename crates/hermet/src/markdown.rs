@@ -331,6 +331,9 @@ mod read {
             // class of one name
             (Some(text), true) => match hermet_syntax::markdown_layout::parse(&format!("{}/layout.html", folder.written), text) {
                 Ok(layout) => {
+                    if !layout.css.is_empty() {
+                        problems.extend(layout_names(folder, &layout));
+                    }
                     layout_css = layout.css;
                     layout.pieces
                 }
@@ -545,6 +548,51 @@ mod read {
     /// The CSS of the folder's pages: the standard CSS (`standard`: the pages are in the standard layout) and the
     /// folder's `style.css`, each in its layer, after the statement that orders the layers. `None` when there is
     /// neither: the pages then have the site's head.
+    /// The names of the `<style>` of a folder's `layout.html` against the names of the site's CSS, with the check the
+    /// build makes for the site's own files ([`hermet_syntax::css::name_problems`]): a class with the name of a class
+    /// of `src/global.css`, and a `@keyframes` name that `global.css` or a template of the site has. The pages of
+    /// the folder have the site's CSS too, so a second `@keyframes` of a name would change an animation of the site
+    /// on them.
+    ///
+    /// The site's names are read from its `src/`, as the build reads them: `global.css`, and the `<style>` of every
+    /// `.html` file. The package's root is the folder's path without the folder as the manifest writes it
+    /// (`hermet::markdown!` joins the two).
+    fn layout_names(folder: &Markdown, layout: &hermet_syntax::markdown_layout::Layout) -> Vec<String> {
+        let Some(root) = folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/'))) else {
+            return vec![format!("{}/layout.html: the names of its <style> cannot be checked against the site's CSS: the site's src/ is not found from {}", folder.written, folder.dir)];
+        };
+        let src = root.join("src");
+        let mut files = Vec::new();
+        site_html(&src, &mut files);
+        files.sort();
+        let mut scoped = Vec::new();
+        for file in files {
+            let rel = file.strip_prefix(&src).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+            // A file the build could not read stopped the build before this program ran
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            if let Ok(found) = hermet_syntax::css::scope_file(&rel, &hermet_syntax::extract_scripts_mapped(&text).html) {
+                scoped.push((rel, found));
+            }
+        }
+        let global = fs::read_to_string(src.join("global.css")).ok();
+        // The layout last: a name two files have is reported for the second
+        let rel = format!("{}/layout.html", folder.written);
+        scoped.push((rel.clone(), hermet_syntax::css::Scoped { html: String::new(), css: String::new(), classes: layout.classes.clone(), keyframes: layout.keyframes.clone(), inline_styles: Vec::new() }));
+        hermet_syntax::css::name_problems(&scoped, global.as_deref()).into_iter().filter(|problem| problem.contains(&rel)).collect()
+    }
+
+    /// The `.html` files under the site's `src/`.
+    fn site_html(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                site_html(&path, out);
+            } else if path.extension().is_some_and(|e| e == "html") {
+                out.push(path);
+            }
+        }
+    }
+
     fn folder_css(dir: &Path, written: &str, standard: bool, layout: &str, problems: &mut Vec<String>) -> Option<String> {
         let own = match fs::read(dir.join("style.css")) {
             Ok(bytes) => match String::from_utf8(bytes) {
@@ -1799,6 +1847,37 @@ mod tests {
         let beside = folder_of(&dir, "beside", &[("a.md", "# A\n"), ("a/b.md", "# B\n")]);
         let read = super::read(&beside, true).unwrap();
         assert!(crate::Template::to_html(&super::page(&read.pages[0])).contains("<li><a href=\"/a/\" aria-current=\"page\">A</a>\n<ul>\n<li><a href=\"/a/b/\">B</a></li>\n</ul>\n</li>\n"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The names of the <style> of a layout.html are checked against the site's CSS, as a template's are: a class of
+    /// src/global.css, and a @keyframes name that global.css or a template of the site has
+    #[test]
+    fn the_names_of_a_layout_s_style_are_checked_against_the_site_s() {
+        let dir = temp("names");
+        // The site: src/global.css and a component with a <style>. The folder is content/, beside src/
+        for (file, text) in [
+            ("src/global.css", ".wide { max-width: 60rem }\n@keyframes spin { to { rotate: 1turn } }\n"),
+            ("src/components/card.html", "<div class=\"box\">x</div>\n<style>\n.box { animation: fade 1s }\n@keyframes fade { from { opacity: 0 } }\n</style>\n"),
+        ] {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let layout = |style: &str| format!("<!doctype html><html><head><title>{{title}}</title>{{hermet:head}}</head><body><main class=\"wide box\">{{body}}</main></body></html>\n<style>\n{style}\n</style>\n");
+        let read = |style: &str| super::read(&folder_of(&dir, "content", &[("index.md", "# A\n"), ("layout.html", &layout(style))]), true);
+
+        // Names of its own: a class a template of the site also has (each is renamed from its file), and a @keyframes
+        // no other file has
+        let own = read(".box { animation: slide 1s }\n@keyframes slide { from { translate: 0 1rem } }").unwrap();
+        assert!(own.css.unwrap().contains("@keyframes slide"));
+        // A class of global.css, the @keyframes of global.css, and the @keyframes of a template of the site
+        let why = read(".wide { margin: 0 }\n@keyframes spin { to { rotate: 2turn } }\n@keyframes fade { to { opacity: 1 } }").err().unwrap();
+        assert!(why.starts_with("3 problem(s) in the Markdown of content:"), "{why}");
+        assert!(why.contains("\n  content/layout.html: the local class .wide has the same name as a class in global.css. Rename one of them"), "{why}");
+        assert!(why.contains("\n  content/layout.html: @keyframes spin has the same name as one in global.css"), "{why}");
+        assert!(why.contains("\n  content/layout.html: @keyframes fade has the same name as one in components/card.html"), "{why}");
+        // A layout without a <style> names nothing, whatever the site has
+        assert!(super::read(&folder_of(&dir, "content", &[("layout.html", "<!doctype html><html><head><title>{title}</title>{hermet:head}</head><body><main class=\"wide\">{body}</main></body></html>")]), true).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

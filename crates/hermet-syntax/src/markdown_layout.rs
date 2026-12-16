@@ -40,6 +40,10 @@ pub struct Layout {
     /// The CSS of the file's `<style>` elements, with the file's own classes renamed as they are in `pieces`. Empty for
     /// a layout without a `<style>`
     pub css: String,
+    /// The file's own classes, as written, and the names of its `@keyframes`: for the check of the names against the
+    /// site's ([`crate::css::name_problems`])
+    pub classes: std::collections::BTreeSet<String>,
+    pub keyframes: std::collections::BTreeSet<String>,
 }
 
 /// Reads a layout. `rel` names the file among the files of the site (`content/blog/layout.html`): the names its own
@@ -90,7 +94,7 @@ pub fn parse(rel: &str, src: &str) -> Result<Layout, Vec<SyntaxError>> {
         let at = src.to_ascii_lowercase().find("shadowrootmode").unwrap_or(0);
         return Err(vec![SyntaxError { line: src[..at].matches('\n').count() + 1, msg: "a <style> inside a declarative Shadow DOM (<template shadowrootmode>) is not read in layout.html: the policy of the pages would not allow it".to_string() }]);
     }
-    let css = scoped.css;
+    let (css, classes, keyframes) = (scoped.css, scoped.classes, scoped.keyframes);
     let src = scoped.html.as_str();
     let line = |at: usize| src[..at.min(src.len())].matches('\n').count() + 1;
     let lower = mask_html(src, true, false).to_ascii_lowercase();
@@ -191,7 +195,7 @@ pub fn parse(rel: &str, src: &str) -> Result<Layout, Vec<SyntaxError>> {
         }
     }
     if problems.is_empty() {
-        Ok(Layout { pieces, css })
+        Ok(Layout { pieces, css, classes, keyframes })
     } else {
         problems.sort_by_key(|p| p.line);
         Err(problems)
@@ -212,7 +216,7 @@ mod tests {
 
     #[test]
     fn a_layout_is_split_at_its_values() {
-        let Layout { pieces, css } = parse(REL, OK).unwrap();
+        let Layout { pieces, css, .. } = parse(REL, OK).unwrap();
         assert!(css.is_empty());
         let values: Vec<&Piece> = pieces.iter().filter(|p| !matches!(p, Piece::Lit(_))).collect();
         assert_eq!(values, [&Piece::Attr(Value::Title), &Piece::Attr(Value::Description), &Piece::Head, &Piece::Nav, &Piece::Body, &Piece::Pagination]);
@@ -226,7 +230,10 @@ mod tests {
     #[test]
     fn the_style_of_a_layout_is_scoped_as_a_template_s_is() {
         let styled = OK.replacen("<main>{body}</main>", "<main class=\"article wide\">{body}</main>", 1) + "\n<style>\n.article { max-width: 48rem }\n.article h1 { color: blue }\n</style>\n";
-        let Layout { pieces, css } = parse(REL, &styled).unwrap();
+        let Layout { pieces, css, classes, keyframes } = parse(REL, &styled.replacen(".article h1 { color: blue }", ".article h1 { color: blue; animation: fade 1s }\n@keyframes fade { from { opacity: 0 } }", 1)).unwrap();
+        // The names the check against the site's CSS needs: the class as written, and the @keyframes (not renamed)
+        assert_eq!((classes.iter().map(String::as_str).collect::<Vec<_>>(), keyframes.iter().map(String::as_str).collect::<Vec<_>>()), (vec!["article"], vec!["fade"]));
+        assert!(css.contains("@keyframes fade"), "{css}");
         let name = crate::css::local_class_name(REL, "article");
         assert!(name.starts_with("article_") && name.len() == "article_".len() + 6);
         assert!(css.contains(&format!(".{name}")) && css.contains(&format!(".{name} h1")) && !css.contains(".article "), "{css}");

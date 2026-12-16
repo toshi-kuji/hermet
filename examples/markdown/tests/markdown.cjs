@@ -20,7 +20,8 @@
 //   6. A link to a heading no page has, HTML in a file, and a block at the top that cannot be read stop the build, with
 //      each file and line in the message, and the pages of the build before stay as they were. So do a <script>, a
 //      value layout.html does not have and a value after </body> (which would be in no page), url(…) in style.css,
-//      a style.css in a subfolder, and a rule in the <style> of layout.html for a class the file does not have
+//      a style.css in a subfolder, a rule in the <style> of layout.html for a class the file does not have, and a
+//      class of that <style> with the name of a class of src/global.css
 //   7. A layout.html in the folder of a page function of the site's own is a warning. A folder of more than 100 pages
 //      fits the limit of _headers rules, each page under its folder's policy
 //   8. With css = "external", the CSS of a folder is a file of its own, linked with its integrity, under the policy
@@ -213,6 +214,10 @@ try {
   fs.writeFileSync(path.join(blog, "layout.html"), kept["layout.html"].replace("  .colophon {", "  .md-nav a { color: red; }\n  .colophon {"));
   const third = build();
   check("a class the file does not have in the <style> of layout.html, and where its rule goes", third.status !== 0 && third.all.includes("content/blog/layout.html:23: the CSS class .md-nav does not appear in any class attribute in this file") && third.all.includes("write their rules in the folder's style.css"), third.all.slice(-2000));
+  // A class of the layout's <style> with the name of a class of src/global.css: the check of the site's templates
+  fs.writeFileSync(path.join(blog, "layout.html"), kept["layout.html"].replace('class="colophon"', 'class="colophon footnotes"').replace("  .colophon {", "  .footnotes { margin: 0; }\n  .colophon {"));
+  const fourth = build();
+  check("a class of the <style> of layout.html with the name of a class of global.css", fourth.status !== 0 && fourth.all.includes("content/blog/layout.html: the local class .footnotes has the same name as a class in global.css. Rename one of them"), fourth.all.slice(-2000));
   check("the pages of the build before stay as they were", page("/blog/first-post/") === post);
 } finally {
   fs.rmSync(path.join(blog, "drafts"), { recursive: true, force: true });
