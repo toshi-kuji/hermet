@@ -2,8 +2,83 @@
 // <x-code> (written around each code sample of the guide): adds a "Copy" button that copies the sample's text and
 // makes horizontally overflowing samples focusable by keyboard. Without JS the sample is shown as it is, with no
 // button. Where the clipboard cannot be written, the text is selected instead.
-customElements.define("x-code", class extends HTMLElement {
-  #observer = null;
+const instances = new Set();
+const pending = new Set();
+const byPre = new WeakMap();
+let scheduled = false;
+
+const scheduleFlush = () => {
+  if (scheduled) return;
+  scheduled = true;
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(XCode.flush);
+  } else if (typeof queueMicrotask === "function") {
+    queueMicrotask(XCode.flush);
+  } else {
+    setTimeout(XCode.flush, 0);
+  }
+};
+
+const enqueue = (host) => {
+  if (!host.isConnected) return;
+  pending.add(host);
+  scheduleFlush();
+};
+
+const observer = typeof ResizeObserver !== "undefined"
+  ? new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const host = byPre.get(entry.target);
+        if (host) enqueue(host);
+      }
+    })
+  : null;
+
+document.fonts?.ready?.then(() => {
+  for (const host of instances) enqueue(host);
+});
+
+class XCode extends HTMLElement {
+  #pre = null;
+  #label = "";
+  #scrollable = false;
+  #appliedLabel = "";
+
+  static flush() {
+    scheduled = false;
+    if (!pending.size) return;
+    const batch = Array.from(pending);
+    pending.clear();
+    // Phase 1: batch all geometry reads before any attribute writes to avoid forced synchronous layouts.
+    const measured = [];
+    for (const host of batch) {
+      if (!host.isConnected) continue;
+      const pre = host.#pre;
+      if (!pre) continue;
+      measured.push([host, pre, pre.scrollWidth > pre.clientWidth]);
+    }
+    // Phase 2: write attributes only when scrollable state or aria-label changed.
+    for (const [host, pre, scrollable] of measured) {
+      if (!host.isConnected) continue;
+      if (scrollable) {
+        if (!host.#scrollable || host.#appliedLabel !== host.#label) {
+          pre.setAttribute("tabindex", "0");
+          pre.setAttribute("role", "group");
+          pre.setAttribute("aria-label", host.#label);
+          pre.setAttribute("data-scrollable", "");
+          host.#scrollable = true;
+          host.#appliedLabel = host.#label;
+        }
+      } else if (host.#scrollable) {
+        pre.removeAttribute("tabindex");
+        pre.removeAttribute("role");
+        pre.removeAttribute("aria-label");
+        pre.removeAttribute("data-scrollable");
+        host.#scrollable = false;
+        host.#appliedLabel = "";
+      }
+    }
+  }
 
   connectedCallback() {
     const pre = this.querySelector("pre");
@@ -63,31 +138,34 @@ customElements.define("x-code", class extends HTMLElement {
     const file = this.querySelector(".doc-file")?.textContent?.trim();
     const lang = pre.dataset.lang?.trim();
     const label = file ? `${file} code sample` : lang ? `${lang} code sample` : "Code sample";
-    const sync = () => {
-      if (pre.scrollWidth > pre.clientWidth) {
-        pre.setAttribute("tabindex", "0");
-        pre.setAttribute("role", "group");
-        pre.setAttribute("aria-label", label);
-        pre.setAttribute("data-scrollable", "");
-      } else {
-        pre.removeAttribute("tabindex");
-        pre.removeAttribute("role");
-        pre.removeAttribute("aria-label");
-        pre.removeAttribute("data-scrollable");
-      }
-    };
-    sync();
-    if (typeof ResizeObserver !== "undefined") {
-      this.#observer?.disconnect();
-      this.#observer = new ResizeObserver(sync);
-      this.#observer.observe(pre);
+    if (this.#pre && this.#pre !== pre) {
+      observer?.unobserve(this.#pre);
+      byPre.delete(this.#pre);
     }
-    document.fonts?.ready?.then(() => { if (this.isConnected) sync(); });
+    if (this.#pre !== pre) {
+      this.#scrollable = pre.hasAttribute("data-scrollable");
+      this.#appliedLabel = pre.getAttribute("aria-label") ?? "";
+    }
+    this.#pre = pre;
+    this.#label = label;
+    instances.add(this);
+    if (observer) {
+      byPre.set(pre, this);
+      observer.observe(pre);
+    }
+    enqueue(this);
   }
 
   disconnectedCallback() {
-    this.#observer?.disconnect();
-    this.#observer = null;
+    instances.delete(this);
+    pending.delete(this);
+    if (this.#pre) {
+      observer?.unobserve(this.#pre);
+      byPre.delete(this.#pre);
+      this.#pre = null;
+    }
   }
-});
+}
+
+customElements.define("x-code", XCode);
 </script>
