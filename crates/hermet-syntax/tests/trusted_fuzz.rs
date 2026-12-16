@@ -27,14 +27,20 @@ const FRAGMENTS: &[&str] = &[
     "<a href=\"javascript:alert(1)\">", "<a href=\"java&#115;cript:x\">", "<a href=\"//evil.example/\">", "<a href=\"/a b\">", "<a href=\"/x&amp;y\">", "<a href=\"/x?a=1&b=2\">", "<a href=\"/x?a&not=1\">", "<a href=\"/&#47;evil.example\">", "<a href=\"&amp;//evil.example\">",
     "<a href=\" /x\">", "<a href=\"/\tx\">", "<a href=\"https://ex ample.com/\">", "<a href=\"/x\\y\">",
     "<p id=\"c-x1\">", "<p id=\"main\">", "<p class=\"a b\">", "<p class=\"a  b\">", "<p title=\"&amp;&lt;\">", "<p title=\"&quot;\">", "<p title=\"&#34;\">", "<p lang=\"ja\">",
-    "<td colspan=\"2\">", "<th scope=\"row\">", "<ol start=\"3\">", "<time datetime=\"2026-01-01\">", "</time>",
+    "<td colspan=\"2\">", "<th scope=\"row\">", "<th scope=\"colgroup\">", "<th scope=\"rowgroup\">", "<th scope=\"auto\">", "<td scope=\"col\">",
+    "<td headers=\"c-h1 c-h2\">", "<th headers=\"c-h1\">", "<td headers=\"h1\">", "<td headers=\"\">", "<td headers=\"c-h1  c-h2\">", "<td headers=\"c-h1\tc-h2\">", "<p headers=\"c-h1\">",
+    "<ol start=\"3\">", "<time datetime=\"2026-01-01\">", "</time>",
     // Issue #128: ids in another script and with : . _, aria-label, <img>
     "<p id=\"c-見出し\">", "<p id=\"c-fn:1\">", "<p id=\"c-A_b.c\">", "<p id=\"見出し\">", "<p id=\"c-a b\">", "<p id=\"c-a&amp;b\">", "<p id=\"c-%41\">",
     // Issue #217: what an id refuses is listed (direction characters, a backtick, a control character, % and :~:), and the rest passes
     "<p id=\"c-☎\u{fe0f}\">", "<p id=\"c-か\u{3099}\">", "<p id=\"c-हिन्दी\">", "<p id=\"c-a\u{202e}b\">", "<p id=\"c-a`b\">", "<p id=\"c-a\u{1}b\">", "<p id=\"c-a:~:b\">", "<p id=\"c-\">",
     "<a href=\"#c-☎\u{fe0f}\">", "<a href=\"#c-a:~:b\">", "<a href=\"#c-a%41\">", "<a href=\"#c-a\u{200f}b\">",
     "<a href=\"#c-見出し\">", "<a href=\"#c-fn:1\">", "<a href=\"#見出し\">", "<a href=\"#c-a b\">", "<a href=\"/記事\">", "<a href=\"#c-a?b\">", "<a href=\"#c-a/b\">",
-    "<section aria-label=\"Footnotes\">", "<p aria-label=\"注 &amp; 記\">", "<p aria-hidden=\"true\">", "<p role=\"note\">",
+    "<section aria-label=\"Footnotes\">", "<p aria-label=\"注 &amp; 記\">",
+    "<p aria-hidden=\"true\">", "<span aria-hidden=\"false\">", "<p aria-hidden=\"yes\">", "<p aria-hidden=\"TRUE\">", "<p aria-hidden=\"\">",
+    "<section aria-labelledby=\"c-sec-1 c-sec-2\">", "<section aria-labelledby=\"sec-1\">", "<section aria-labelledby=\"c-sec-1  c-sec-2\">",
+    "<p aria-describedby=\"c-fn:1\">", "<p aria-describedby=\"\">", "<p aria-describedby=\"c-fn:1\tc-fn:2\">", "<p aria-describedby=\"c-a:~:b\">",
+    "<p role=\"note\">",
     "<a href=\"#c-fn:1\" role=\"doc-noteref\">", "<div role=\"doc-endnotes\">", "<a href=\"#c-fnref:1\" role=\"doc-backlink\">", "<p role=\"button\">", "<p role=\"doc-noteref x\">", "<p role=\"\">",
     "<section role=\"doc-endnotes\">", "<p role=\"doc-noteref\">", "<a role=\"doc-noteref\">", "<a href=\"#c-fn:1\" role=\"doc-endnotes\">", "<div role=\"doc-backlink\">",
     "<img src=\"/img/a.png\" alt=\"図\">", "<img src=\"/img/a.png\" alt=\"\" width=\"10\" height=\"20\">", "<img src=\"/a.png\">", "<img alt=\"x\">",
@@ -198,9 +204,38 @@ fn attrs(rng: &mut Rng, tag: &str) -> String {
     }
     if (tag == "div" || tag == "section") && rng.next() % 4 == 0 { a.push_str(" role=\"doc-endnotes\""); }
     if rng.next() % 8 == 0 { a.push_str(" aria-label=\"脚注 &amp; Footnotes\""); }
+    if rng.next() % 8 == 0 {
+        let id1 = IDS[(rng.next() % IDS.len() as u64) as usize];
+        if rng.next() % 2 == 0 {
+            let id2 = IDS[(rng.next() % IDS.len() as u64) as usize];
+            a.push_str(&format!(" aria-labelledby=\"c-{id1} c-{id2}\""));
+        } else {
+            a.push_str(&format!(" aria-labelledby=\"c-{id1}\""));
+        }
+    }
+    if rng.next() % 8 == 0 {
+        let id = IDS[(rng.next() % IDS.len() as u64) as usize];
+        a.push_str(&format!(" aria-describedby=\"c-{id}\""));
+    }
+    if rng.next() % 8 == 0 {
+        let v = if rng.next() % 2 == 0 { "true" } else { "false" };
+        a.push_str(&format!(" aria-hidden=\"{v}\""));
+    }
     if rng.next() % 4 == 0 { a.push_str(" class=\"note small\""); }
     if rng.next() % 6 == 0 { a.push_str(" title=\"&amp; &quot;注&quot;\""); }
     if (tag == "td" || tag == "th") && rng.next() % 3 == 0 { a.push_str(" colspan=\"2\""); }
+    if tag == "th" && rng.next() % 3 == 0 {
+        let scope = ["row", "col", "rowgroup", "colgroup"][(rng.next() % 4) as usize];
+        a.push_str(&format!(" scope=\"{scope}\""));
+    }
+    if (tag == "td" || tag == "th") && rng.next() % 3 == 0 {
+        let id1 = IDS[(rng.next() % IDS.len() as u64) as usize];
+        if rng.next() % 2 == 0 {
+            a.push_str(&format!(" headers=\"c-x{} c-{id1}\"", rng.next() % 10));
+        } else {
+            a.push_str(&format!(" headers=\"c-{id1}\""));
+        }
+    }
     if tag == "ol" && rng.next() % 3 == 0 { a.push_str(" start=\"3\""); }
     a
 }
