@@ -45,6 +45,8 @@ pub fn is_shared(name: &str, shared: &[&str]) -> bool {
 /// If the binding name cannot be used from site code (`Bindings`), returns the reason (plan chapter 13, D27, D33).
 ///
 /// - The session KV: so that the site cannot forge sessions
+/// - Hermet session signing keys (`HERMET_SESSION_KEY_*`): only Hermet reads them, to sign and verify session cookies,
+///   so site code cannot forge session cookies
 /// - Webhook signing secrets (the secret names given to `Verify`): only Hermet reads them, to verify signatures. Ordinary handlers,
 ///   middleware, and the webhook handler itself cannot read them, so a leak cannot be used to forge notifications (2026-11-21)
 ///
@@ -60,6 +62,9 @@ pub fn is_shared(name: &str, shared: &[&str]) -> bool {
 pub fn binding_refusal(name: &str, sessions_kv: Option<&str>, webhook_secrets: &[&str], login_secrets: &[&str]) -> Option<String> {
     if sessions_kv == Some(name) {
         return Some(format!("{name} is the session store and cannot be used here (use Deps::sessions)"));
+    }
+    if name.starts_with(hermet_syntax::SESSION_KEY_PREFIX) {
+        return Some(format!("{name} is a Hermet session signing key and cannot be read here (Hermet owns session keys)"));
     }
     if webhook_secrets.contains(&name) {
         return Some(format!("{name} is a webhook signing secret and cannot be read here (Hermet verifies the signature)"));
@@ -103,6 +108,17 @@ mod tests {
         assert!(refuse("LOGIN_KEY", Some("SESSIONS"), &secrets, &["LOGIN_KEY"]).unwrap().contains("login flow"));
         assert_eq!(refuse("LOGIN_KEY", Some("SESSIONS"), &secrets, &[]), None);
         assert_eq!(refuse("ADMIN_NAME", Some("SESSIONS"), &secrets, &["LOGIN_KEY"]), None);
+        // Hermet session signing keys (HERMET_SESSION_KEY_*) are always refused, whether or not other bindings are declared
+        for name in ["HERMET_SESSION_KEY_1", "HERMET_SESSION_KEY_2", "HERMET_SESSION_KEY_", "HERMET_SESSION_KEY_CUSTOM"] {
+            let msg = refuse(name, Some("SESSIONS"), &secrets, &["LOGIN_KEY"]).unwrap();
+            assert!(msg.contains("session signing key"), "{name}: {msg}");
+            let msg_empty = refuse(name, None, &[], &[]).unwrap();
+            assert!(msg_empty.contains("session signing key"), "{name}: {msg_empty}");
+        }
+        // Lowercase and non-matching names remain unaffected (case-sensitive prefix match)
+        assert_eq!(refuse("hermet_session_key_1", Some("SESSIONS"), &secrets, &["LOGIN_KEY"]), None);
+        assert_eq!(refuse("HERMET_SESSION_KEY", Some("SESSIONS"), &secrets, &["LOGIN_KEY"]), None);
+        assert_eq!(refuse("MY_HERMET_SESSION_KEY_1", Some("SESSIONS"), &secrets, &["LOGIN_KEY"]), None);
     }
 
     #[test]
