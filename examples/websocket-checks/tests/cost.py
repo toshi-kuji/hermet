@@ -42,6 +42,12 @@ def login(user):
     return post("/login", {"user": user})[2]
 def logout(cookie):
     return post("/logout", {"with": True}, cookie)[0]
+def revoke(user, operation=None):
+    return post("/revoke", {"user": user, "with": True, **({"operation": operation} if operation else {})})[:2]
+def disconnect(room, user, operation):
+    return post("/disconnect", {"room": room, "user": user, "operation": operation})[:2]
+def operation():
+    return json.loads(curl(B + "/operation"))
 def forget(cookie):
     """Deletes the stored session of a cookie and nothing else: the session KV no longer shows it."""
     return post("/forget", {}, cookie)[0]
@@ -113,24 +119,58 @@ with Dev("default") as dev:
     status = logout(cookie)
     # The end is saved with an alarm for the notices before a room hears of it, and saved again with the rooms'
     # confirmations, which moves the alarm on: no alarm is left to run for nothing
-    step("the logout of a session with connections in four rooms: one call, and the four rooms are told from it", user, {"calls": 1, "record_writes": 2, "alarm_writes": 2})
+    step("the logout of a session with connections in four rooms: one call, and the four rooms are told from it", user, {"calls": 1, "loads": 2, "record_writes": 2, "alarm_writes": 2})
     time.sleep(7)
-    step("... and 7 seconds later: no alarm has run for a notice that was confirmed", user, {"calls": 0, "record_writes": 0, "alarm_writes": 0, "alarm_runs": 0})
+    step("... and 7 seconds later: no alarm has run for a notice that was confirmed", user, {"calls": 0, "loads": 0, "record_writes": 0, "alarm_writes": 0, "alarm_runs": 0})
     status = logout(cookie)
-    step("the same logout sent again (the session KV shows its logout marker): the record is asked for the state of the closing, and writes nothing (Issue #308)", user, {"calls": 1, "record_writes": 0, "alarm_writes": 0})
+    step("the same logout sent again (the session KV shows its logout marker): the record is asked for the state of the closing, and writes nothing (Issue #308)", user, {"calls": 1, "loads": 1, "record_writes": 0, "alarm_writes": 0})
     idle = login(user)
     status = logout(idle)
-    step("the logout of a session that opened no connection", user, {"calls": 1, "record_writes": 1, "alarm_writes": 0})
+    step("the logout of a session that opened no connection", user, {"calls": 1, "loads": 1, "record_writes": 1, "alarm_writes": 0})
 
     unseen = login(user)
     forget(unseen)
     before = keys("")
     status = logout(unseen)
-    kept = step("the logout of a session the session KV does not show: the record keeps its end", user, {"calls": 1, "record_writes": 1, "alarm_writes": 0})
+    kept = step("the logout of a session the session KV does not show: the record keeps its end", user, {"calls": 1, "loads": 1, "record_writes": 1, "alarm_writes": 0})
     check("... answered 200, and it leaves no key in the session KV", status == 200 and keys("") == before, (status, sorted(set(keys("")) ^ set(before))))
     statuses = [logout(unseen) for _ in range(5)]
-    repeated = step("the same logout sent five more times: five calls, and nothing is written", user, {"calls": 5, "saves": 5, "record_writes": 0, "alarm_writes": 0})
+    repeated = step("the same logout sent five more times: five calls, and nothing is written", user, {"calls": 5, "loads": 5, "saves": 5, "record_writes": 0, "alarm_writes": 0})
     check("... each answered 200, and the record holds one end for them", statuses == [200] * 5 and repeated["stored_bytes"] == kept["stored_bytes"], (statuses, repeated, kept))
+
+    # --- Revocation and disconnect load counts ---------------------------------------------------------------------
+    rev_user = "cost-revoke"
+    counts(rev_user)
+    rev_cookie = login(rev_user)
+    rev_conn, _ = member("one", rev_cookie)
+    counts(rev_user)
+    rev_op = operation()
+    status, answer = revoke(rev_user, operation=rev_op)
+    check("(revoke with a connection answers 200 and Complete)", status == 200 and answer.get("closing") == "complete", (status, answer))
+    step("a revocation with a connection in one room: at most 3 loads (initial, after KV put, after room notice)", rev_user, {"calls": 1, "loads": 3, "notices": 1})
+    rev_conn.close()
+    status, answer = revoke(rev_user, operation=rev_op)
+    check("(the same revocation sent again answers 200 and Complete)", status == 200 and answer.get("closing") == "complete", (status, answer))
+    step("the same revocation sent again (already stored, no notices): 1 load", rev_user, {"calls": 1, "loads": 1, "notices": 0})
+    status, answer = revoke(rev_user)
+    check("(a new revocation with no connections answers 200 and Complete)", status == 200 and answer.get("closing") == "complete", (status, answer))
+    step("a revocation with no connections (KV put, no notices): 2 loads", rev_user, {"calls": 1, "loads": 2, "notices": 0})
+
+    disc_user = "cost-disconnect"
+    counts(disc_user)
+    disc_cookie = login(disc_user)
+    disc_conn, _ = member("one", disc_cookie)
+    counts(disc_user)
+    disc_op = operation()
+    status, answer = disconnect("one", disc_user, disc_op)
+    check("(disconnect_member with a connection answers 200 and Complete)", status == 200 and answer.get("closing") == "complete", (status, answer))
+    step("disconnect_member with a notice: 2 loads (initial and after room notice)", disc_user, {"calls": 1, "loads": 2, "notices": 1})
+    disc_conn.close()
+    settle(disc_user, 1)
+    counts(disc_user)
+    status, answer = disconnect("one", disc_user, disc_op)
+    check("(the same disconnect_member sent again answers 200 and Complete)", status == 200 and answer.get("closing") == "complete", (status, answer))
+    step("the same disconnect_member sent again (no notices): 1 load", disc_user, {"calls": 1, "loads": 1, "notices": 0})
 
     # --- A cookie the site did not issue -----------------------------------------------------------------------------
     extra.close()

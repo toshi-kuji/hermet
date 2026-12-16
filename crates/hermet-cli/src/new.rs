@@ -1,5 +1,10 @@
 //! `hermet new <project>`: generates a minimal Hermet project.
 //!
+//! With `--markdown` (Issue #348), the project is a site of Markdown pages instead: one folder of Markdown (`content/`)
+//! served at `/` with Hermet's standard page, two files in it, and no page, component or template of the site's own
+//! ([`markdown_files`]). Its owner writes Markdown to start; the rest of this comment is about the project without the
+//! flag.
+//!
 //! A freshly generated project passes `hermet check` and `hermet check --deploy`.
 //! Contents: the Gate and Renderer entrypoints, two pages (one rendered on request, one at build time) and one small
 //! part of each kind (the shared layout, a plain component, a Client Island, a Server Island, a part of a page), so
@@ -63,8 +68,23 @@ fn source(krate: &str) -> Source {
     sources().into_iter().find(|(names, _)| names.contains(&krate)).map(|(_, source)| source).expect("a dependency hermet new writes")
 }
 
+/// An inline table of a dependency with `features = […]` as its last key (`hermet new --markdown` turns on a feature of
+/// the `hermet` crate). Without features, the table as it is.
+fn with_features(table: &str, features: &[&str]) -> String {
+    if features.is_empty() {
+        return table.to_string();
+    }
+    let list = features.iter().map(|f| format!("{f:?}")).collect::<Vec<_>>().join(", ");
+    format!("{}, features = [{list}] }}", table.trim_end_matches('}').trim_end())
+}
+
 /// The `Cargo.toml` of a new site. With `hermet_path`, the three crates of Hermet are taken from that checkout.
 pub(crate) fn cargo_toml(name: &str, hermet_path: Option<&str>) -> Result<String, String> {
+    cargo_toml_with(name, hermet_path, &[])
+}
+
+/// [`cargo_toml`], with `features` of the `hermet` crate turned on.
+pub(crate) fn cargo_toml_with(name: &str, hermet_path: Option<&str>, features: &[&str]) -> Result<String, String> {
     let hermet = |krate: &str| match hermet_path {
         // A relative path is taken relative to the current directory, not the generated project, and written as an absolute path
         Some(p) => {
@@ -77,7 +97,7 @@ pub(crate) fn cargo_toml(name: &str, hermet_path: Option<&str>) -> Result<String
         }
         None => Ok(source(krate).written()),
     };
-    Ok(CARGO_TOML.replace("{name}", name).replace("{hermet}", &hermet("hermet")?).replace("{hermet_build}", &hermet("hermet-build")?).replace("{hermet_config}", &hermet("hermet-config")?).replace("{worker}", &source("worker").written()))
+    Ok(CARGO_TOML.replace("{name}", name).replace("{hermet}", &with_features(&hermet("hermet")?, features)).replace("{hermet_build}", &hermet("hermet-build")?).replace("{hermet_config}", &hermet("hermet-config")?).replace("{worker}", &source("worker").written()))
 }
 
 /// The configuration of a new site. A real Rust file, so that the test can evaluate it; the Worker name in it stands for
@@ -87,11 +107,12 @@ const CLOUDFLARE_RS: &str = include_str!("../templates/cloudflare.rs");
 const TEMPLATE_NAME: &str = "hermet-new-project";
 
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
-    let (mut project, mut hermet_path) = (None, None);
+    let (mut project, mut hermet_path, mut markdown) = (None, None, false);
     let mut args = Args::new(args);
     while let Some(arg) = args.next() {
         match arg {
             "--hermet-path" => hermet_path = Some(args.value("--hermet-path")?.to_string()),
+            "--markdown" => markdown = true,
             a if a.starts_with("--") => return Err(format!("new: unknown argument: {a}")),
             a if project.is_none() => project = Some(a),
             a => return Err(format!("new: unexpected argument: {a}")),
@@ -104,13 +125,13 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, String> {
     if dir.exists() {
         return Err(format!("{} already exists", dir.display()));
     }
-    let files = files(name, hermet_path.as_deref())?;
+    let files = if markdown { markdown_files(name, hermet_path.as_deref())? } else { files(name, hermet_path.as_deref())? };
     for (file, body) in &files {
         let to = dir.join(file);
         fs::create_dir_all(to.parent().unwrap()).and_then(|_| fs::write(&to, body)).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
     }
     println!("Created {} ({} files).", dir.display(), files.len());
-    for line in next_steps(&dir.display().to_string()) {
+    for line in next_steps(&dir.display().to_string(), markdown) {
         println!("{line}");
     }
     Ok(ExitCode::SUCCESS)
@@ -127,9 +148,9 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
         ("AGENTS.md", crate::agents::notes()),
         ("src/lib.rs", LIB_RS.to_string()),
         ("src/bin/render.rs", RENDER_RS.to_string()),
-        ("src/manifest.rs", MANIFEST_RS.to_string()),
+        ("src/manifest.rs", MANIFEST_RS.replace("{name}", name)),
         ("src/components/mod.rs", COMPONENTS_MOD_RS.to_string()),
-        ("src/components/layout.html", LAYOUT_HTML.replace("{name}", name)),
+        ("src/components/layout.html", LAYOUT_HTML.to_string()),
         ("src/components/footer.html", FOOTER_HTML.to_string()),
         ("src/components/counter.html", COUNTER_HTML.to_string()),
         ("src/components/visit.rs", VISIT_RS.to_string()),
@@ -142,9 +163,41 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
     ])
 }
 
+/// The files of a new site of Markdown pages (`hermet new --markdown`), by their paths in it.
+///
+/// The site has the pages of one folder, `content/`, served at `/` with Hermet's standard page
+/// (`hermet::markdown::page`), and no other page: no template, no component and no page function of its own. What
+/// stays of the site without the flag is what every site has: the two entrypoints, the render program, the manifest
+/// and the configuration. The folder holds Markdown alone, without a `style.css` or a `layout.html`: the look is the
+/// standard one until the owner adds a file. `AGENTS.md` has the notes of every site, and after them what is true of
+/// this one ([`MARKDOWN_AGENTS`]): outside the two lines of the notes, so that `hermet update` leaves it as it is.
+pub(crate) fn markdown_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+    Ok(vec![
+        ("Cargo.toml", cargo_toml_with(name, hermet_path, &["markdown"])?),
+        ("cloudflare.rs", CLOUDFLARE_RS.replace(TEMPLATE_NAME, name)),
+        ("build.rs", BUILD_RS.to_string()),
+        (".gitignore", GITIGNORE.to_string()),
+        ("AGENTS.md", format!("{}{MARKDOWN_AGENTS}", crate::agents::notes())),
+        ("src/lib.rs", MARKDOWN_LIB_RS.to_string()),
+        ("src/bin/render.rs", MARKDOWN_RENDER_RS.to_string()),
+        ("src/manifest.rs", MARKDOWN_MANIFEST_RS.to_string()),
+        ("content/index.md", MARKDOWN_INDEX_MD.replace("{name}", name)),
+        ("content/about.md", MARKDOWN_ABOUT_MD.to_string()),
+    ])
+}
+
 /// What to do next, as printed. `hermet dev` builds the one mode `default` and serves it with workerd (the test
-/// follows the lines under "Run it locally" as they are and fetches `/`).
-fn next_steps(dir: &str) -> Vec<String> {
+/// follows the lines under "Run it locally" as they are and fetches `/`). For a site of Markdown pages, one more line
+/// says where the pages are.
+fn next_steps(dir: &str, markdown: bool) -> Vec<String> {
+    let mut steps = next_steps_of(dir);
+    if markdown {
+        steps.push("The pages are the Markdown files in content/: content/about.md says how to add a page and how to change the look.".to_string());
+    }
+    steps
+}
+
+fn next_steps_of(dir: &str) -> Vec<String> {
     vec![
         "Check it (no Rust compilation, no API calls):".to_string(),
         format!("  cd {dir}"),
@@ -288,13 +341,13 @@ pub fn app() -> App {
     App::new(hermet::generated!())
         // Rendered on request (SSR): the Worker renders the page when it is first asked for, and the HTML is cached.
         // `.until_deploy()` keeps it until the next deploy; `.cache(…)` sets a time instead.
-        // `.layout(layout)` puts the page's HTML into the shared layout (src/components/layout.html)
-        .page(Page::at("/", home::load).layout(layout).until_deploy())
+        // `.layout(layout("…"))` puts the page's HTML into the shared layout (src/components/layout.html)
+        .page(Page::at("/", home::load).layout(layout("Home | {name}")).until_deploy())
         // Rendered at build time (prerender): `hermet build` writes the HTML to a file, and Cloudflare serves the file.
         // The Worker does not run for this page, so it cannot have a Server Island: nothing is rendered per request.
         // This page is an HTML file alone (src/pages/about.html): it shows no value, so it has no Rust file.
         // A page that shows values has a type and a `load`, as the home page: `Page::at("/about", about::load)`
-        .page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout).prerender())
+        .page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout("About | {name}")).prerender())
 }
 "#;
 
@@ -307,16 +360,18 @@ use hermet::{Markup, PageMain, PageMarkup, Template};
 pub mod visit;
 
 /// The shared layout: the document (`<head>`, `<body>`) that every page's HTML goes into.
-/// `main` is the page's HTML and `footer` is the footer below, both already rendered.
+/// `title` is the document `<title>`, `main` is the page's HTML, and `footer` is the footer below, both already rendered.
 pub struct Layout {
+    title: String,
     main: PageMarkup,
     footer: Markup,
 }
 hermet::template!(Layout, "components/layout.html");
 
-/// Puts a page's view into the layout. The manifest passes this function to `.layout(…)`.
-pub fn layout<V: Template>(main: PageMain<V>) -> Layout {
-    Layout { main: main.into_markup(), footer: Markup::of(&Footer) }
+/// Puts a page's view into the layout with the given `<title>`. The manifest passes `layout("…")` to `.layout(…)`.
+pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static {
+    let title = title.into();
+    move |main: PageMain<V>| Layout { title: title.clone(), main: main.into_markup(), footer: Markup::of(&Footer) }
 }
 
 /// A plain component: HTML that is rendered into whatever uses it (here, the layout).
@@ -335,7 +390,7 @@ const LAYOUT_HTML: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{name}</title>
+<title>{title}</title>
 {hermet:head}
 </head>
 <body>
@@ -444,12 +499,213 @@ const HOME_HTML: &str = r#"<h1>{name}</h1>
 <p>{message}</p>
 <ol>{steps}</ol>
 {counter}
-<div data-island="visit"><p>Loading…</p></div>
+<div data-island="visit" aria-busy="true"><p>Loading…</p></div>
 "#;
 
 const STEP_HTML: &str = "<li>{text}</li>\n";
 
 const ABOUT_HTML: &str = "<h1>About</h1>\n<p>This page was rendered when the site was built.</p>\n";
+
+/// `src/lib.rs` of a site of Markdown pages: the two entrypoints and the manifest.
+const MARKDOWN_LIB_RS: &str = r#"//! The two entrypoints of the Worker, and the manifest.
+//!
+//! The pages of this site are the Markdown files in `content/`: they are made when the site is built, and Cloudflare
+//! serves them as files. The Worker answers what is not a file. Today it has nothing of its own to answer; a page
+//! it renders, a form or an API is added in `src/manifest.rs`.
+//!
+//! This file is read twice: as the Worker's library (wasm32), and natively as a module of the render program
+//! (`src/bin/render.rs`), which writes the pages. A module declared here that another file names with `crate::…` is
+//! `pub mod`, so that the render program sees it too.
+
+use worker::*;
+
+pub mod manifest;
+
+/// Gate: cache disabled. Runs on every request and calls the Renderer.
+#[event(fetch)]
+async fn gate(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await
+}
+
+/// Renderer: cache enabled. Returns only HTML that can be shared.
+#[event(fetch, entrypoint = "Renderer")]
+async fn renderer(req: Request, env: Env, ctx: Context) -> Result<Response> {
+    hermet::renderer(hermet::cached_app!(manifest::app), req, env, ctx).await
+}
+"#;
+
+/// `src/bin/render.rs` of a site of Markdown pages.
+const MARKDOWN_RENDER_RS: &str = r#"//! The render program. `hermet build` runs it on the build machine: it reads the folder of Markdown the manifest
+//! declares (`content/`), converts each file, checks it, and writes its page. The last line is the whole program.
+
+// The site, read from src/lib.rs as a module. (The Worker's library has no `rlib` to use here: see Cargo.toml.)
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../lib.rs"]
+mod site;
+// The site's modules at the root of this program too, so that `crate::manifest` means the same here as in the Worker
+#[cfg(not(target_arch = "wasm32"))]
+use site::*;
+
+hermet::render_main!(manifest::app);
+"#;
+
+/// `src/manifest.rs` of a site of Markdown pages: the one folder, at `/`, with the standard page.
+const MARKDOWN_MANIFEST_RS: &str = r#"//! The manifest: what the site serves. Today that is one folder of Markdown.
+
+use hermet::App;
+
+pub fn app() -> App {
+    App::new(hermet::generated!())
+        // Each .md file of content/ becomes a page when the site is built: content/index.md is /, and
+        // content/about.md is /about/. `hermet::markdown::page` is Hermet's standard page: it puts each file in a
+        // standard layout, with a navigation of the pages and a standard CSS. A style.css or a layout.html in
+        // content/ changes the look or the HTML (content/about.md says how).
+        // A page the Worker renders, a form or an API is added to this chain: `.page(…)`, `.form(…)`, `.api(…)`
+        .markdown(hermet::markdown!("content").at("/"), hermet::markdown::page)
+}
+"#;
+
+/// `content/index.md`: the first page of the site, at `/`.
+const MARKDOWN_INDEX_MD: &str = r#"+++
+title = "{name}"
+description = "A site of Markdown pages, built with Hermet"
+order = 1
++++
+
+# {name}
+
+This page is the file `content/index.md`. Change its text and save: `hermet dev` builds the site again and shows
+the new page.
+
+Every Markdown file in `content/` is a page of this site. The list of pages on this page, and the link to the next
+page below, are made from the files. Nothing lists them by hand.
+
+Next: [how this site is made, and how to change it](about.md).
+"#;
+
+/// `content/about.md`: the second page, which says how to add a page and how to change the site. The new site is its
+/// own first lesson. What it says is kept true by the test that builds a new site (tests/deploy_rust.rs) for the
+/// files it names, and by people for the rest, as the notes for AI coding agents are.
+const MARKDOWN_ABOUT_MD: &str = r#"+++
+title = "How this site is made"
+description = "How to add a page to this site, and how to change its look, its HTML and what a page is made of"
+order = 2
++++
+
+# How this site is made
+
+Each page of this site is a Markdown file in the folder `content/`. `hermet build` converts the files to HTML pages,
+and Cloudflare serves the pages as files. You write Markdown, and add one more thing only when you want to change
+more.
+
+| To change | Add | You write |
+| :-- | :-- | :-- |
+| The text | `.md` files in `content/` | Markdown |
+| The look | `content/style.css` | CSS |
+| The HTML around the content | `content/layout.html` | HTML |
+| What a page is made of | a page function in `src/` | Rust |
+
+## Add a page
+
+Make a new file in `content/`. Its path is the address of the page:
+
+| File | Address |
+| :-- | :-- |
+| `content/index.md` | `/` |
+| `content/about.md` | `/about/` |
+| `content/guide/index.md` | `/guide/` |
+| `content/guide/install.md` | `/guide/install/` |
+
+A file can start with a block of information about the page. Every line of it is optional, and so is the block:
+
+```
++++
+title = "Install"
+description = "How to install the tool"
+order = 3
++++
+
+# Install
+
+The text of the page.
+```
+
+- `title` is the title of the page and its name in the list of pages. Without it, the first `#` heading is used.
+- `description` is for search engines and link previews.
+- `order` places the page among the pages of its folder: a smaller number comes first. Pages without it come after, by
+  address.
+- `draft = true` keeps the file out of the site while you write it.
+
+The list of pages follows the folders. The home page comes first. Then, in each folder, the pages with an `order` come
+first, lowest number first, and the others follow by address. A subfolder stands where its own page (its `index.md`)
+does, with its pages under it: to move a whole subfolder, set `order` in its `index.md`. A subfolder without an
+`index.md` has no `order`, so it comes after the pages that have one, whatever `order` its pages have.
+
+To link to another page, link to its file: `[the first page](index.md)`. The build stops when a link names a file or
+a heading that does not exist, so a broken link does not reach the site.
+
+HTML written in a Markdown file stops the build. The HTML of the pages goes in `content/layout.html` (below).
+
+## Change the look
+
+Add the file `content/style.css`. Its rules apply to the pages of this folder, and they win over the standard look,
+whatever their selectors:
+
+```css
+body { max-width: 50rem; font-family: Georgia, serif; }
+.md-nav a { color: teal; }
+.md-content h2 { border-bottom: 1px solid; }
+```
+
+The classes Hermet writes are `md-nav` (the list of pages), `md-content` (the content of the page) and
+`md-pagination` (the links to the pages before and after).
+
+## Change the HTML around the content
+
+Add the file `content/layout.html`: a whole HTML document, with the places where Hermet puts the parts of a page.
+
+```html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+{hermet:head}
+</head>
+<body>
+<header>{nav}</header>
+<main class="md-content">{body}</main>
+<footer>{pagination}</footer>
+</body>
+</html>
+```
+
+`{body}` and `{hermet:head}` are required. `{title}`, `{description}`, `{nav}` and `{pagination}` are optional. With
+a `layout.html`, the standard look is not applied any more: the look is what you write in `content/style.css`, and
+in a `<style>` in `layout.html` for the elements of the layout itself.
+
+## More than Markdown
+
+This is a Hermet site like any other. `src/manifest.rs` lists what it serves, and today that is this folder. A page
+the Worker renders for each request, a form, an API or a login is added there. A page function of your own, written
+in Rust, can take the place of the standard page and put each file into a template of your site.
+
+[The guide](https://hermet.build/guide) explains each of these, and `AGENTS.md` in this site has notes for AI
+coding agents.
+"#;
+
+/// What `AGENTS.md` of a site of Markdown pages says after the notes of every site: what is true of this site. It is
+/// after the last line of the notes, so `hermet update` replaces the notes and leaves this.
+const MARKDOWN_AGENTS: &str = r#"
+## This site
+
+- Its pages are the Markdown files in `content/`, served at `/`: `content/index.md` is `/`, and `content/about.md`
+  is `/about/`. `src/manifest.rs` declares the folder with `.markdown(…)` and Hermet's standard page
+  (`hermet::markdown::page`).
+- It has no template, no component and no page function of its own. To change the look, add `content/style.css`;
+  to change the HTML around the content, add `content/layout.html`. `content/about.md` says how.
+"#;
 
 /// The template itself, as the Rust it is (for the test below).
 #[cfg(test)]
@@ -479,7 +735,7 @@ mod tests {
         assert!(matches!(target::build_command(&after.table), Ok(target::Build::Prerender)));
         // Only `default` is defined: the steps printed name default's file
         assert_eq!(template::site().mode_names().unwrap(), ["default"]);
-        assert!(next_steps("x").contains(&"  hermet dev".to_string()));
+        assert!(next_steps("x", false).contains(&"  hermet dev".to_string()));
     }
 
     /// The project's name takes the place of the template's Worker name, and nothing of the template's name is left.
@@ -501,10 +757,88 @@ mod tests {
         }
     }
 
+    /// `hermet new --markdown`: the site has one folder of Markdown and nothing of the site without the flag but what
+    /// every site has. The folder holds Markdown alone. The `hermet` crate has the feature, in both forms of the
+    /// dependency, and the notes for agents are the ones of every site, whole, with this site's lines after them.
+    #[test]
+    fn a_site_of_markdown_pages_has_one_folder_and_no_page_of_its_own() {
+        let written = markdown_files("my-docs", None).unwrap();
+        let names: Vec<&str> = written.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["Cargo.toml", "cloudflare.rs", "build.rs", ".gitignore", "AGENTS.md", "src/lib.rs", "src/bin/render.rs", "src/manifest.rs", "content/index.md", "content/about.md"]);
+        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
+
+        // The feature, after the place the crate comes from; the two other crates of Hermet as without the flag
+        let cargo = text("Cargo.toml");
+        assert!(cargo.contains(&format!("hermet = {{ git = \"{HERMET_GIT}\", tag = \"{HERMET_TAG}\", features = [\"markdown\"] }}\n")), "{cargo}");
+        assert_eq!(cargo.replace(", features = [\"markdown\"]", ""), cargo_toml("my-docs", None).unwrap());
+        assert_eq!(with_features("{ path = \"/a b/crates/hermet\" }", &["markdown"]), "{ path = \"/a b/crates/hermet\", features = [\"markdown\"] }");
+        assert_eq!(with_features("{ path = \"/a\" }", &[]), "{ path = \"/a\" }");
+
+        // The manifest gives the folder to the standard page at /, and the library has no module but the manifest
+        assert!(text("src/manifest.rs").contains(".markdown(hermet::markdown!(\"content\").at(\"/\"), hermet::markdown::page)"));
+        assert!(text("src/lib.rs").contains("pub mod manifest;") && !text("src/lib.rs").contains("pub mod pages") && !text("src/lib.rs").contains("pub mod components"));
+        assert!(text("cloudflare.rs").contains("Worker::new(\"my-docs\")") && text("cloudflare.rs").contains("Build::prerender()"));
+        // The first page has the project's name, and links to the second by its file
+        assert!(text("content/index.md").contains("title = \"my-docs\"") && text("content/index.md").contains("# my-docs\n") && text("content/index.md").contains("](about.md)"));
+        assert!(!written.iter().any(|(_, text)| text.contains("{name}")));
+        // The second page names the two files the folder can have, and the folder has neither
+        assert!(text("content/about.md").contains("`content/style.css`") && text("content/about.md").contains("`content/layout.html`"));
+
+        // AGENTS.md: the notes as `hermet agents` prints them (hermet update finds them and their hash holds), and
+        // then what is true of this site
+        let agents = text("AGENTS.md");
+        let notes = crate::agents::notes();
+        assert!(agents.starts_with(&notes) && agents[notes.len()..].starts_with("\n## This site\n"), "{agents}");
+        assert!(agents[notes.len()..].contains("`content/`") && agents[notes.len()..].contains("served at `/`"));
+        assert_eq!(crate::agents::find(agents).len(), 1);
+        assert!(next_steps("my-docs", true).last().unwrap().contains("content/about.md") && next_steps("my-docs", true)[..10] == next_steps("my-docs", false)[..]);
+    }
+
+    /// Without the flag, `hermet new` writes what it wrote before the flag was there: the same files, no folder of
+    /// Markdown, and no feature of the `hermet` crate.
+    #[test]
+    fn without_the_flag_the_site_is_the_one_of_before() {
+        let written = files("my-site", None).unwrap();
+        let names: Vec<&str> = written.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            [
+                "Cargo.toml", "cloudflare.rs", "build.rs", ".gitignore", "AGENTS.md", "src/lib.rs", "src/bin/render.rs", "src/manifest.rs", "src/components/mod.rs",
+                "src/components/layout.html", "src/components/footer.html", "src/components/counter.html", "src/components/visit.rs", "src/components/visit.html", "src/pages/mod.rs",
+                "src/pages/home.rs", "src/pages/home.html", "src/pages/home/step.html", "src/pages/about.html",
+            ]
+        );
+        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
+        assert!(text("Cargo.toml").contains(&format!("hermet = {{ git = \"{HERMET_GIT}\", tag = \"{HERMET_TAG}\" }}\n")) && !text("Cargo.toml").contains("features"));
+        // (The notes for agents say that a site can have a folder of Markdown: that is true of every site)
+        assert!(!written.iter().any(|(name, text)| name.starts_with("content/") || (*name != "AGENTS.md" && text.contains("markdown"))));
+        assert_eq!(text("AGENTS.md"), crate::agents::notes());
+        assert_eq!(next_steps("my-site", false).len(), 10);
+    }
+
     #[test]
     fn the_project_name_becomes_the_worker_name() {
         let text = CLOUDFLARE_RS.replace(TEMPLATE_NAME, "my-site");
         assert!(text.contains("Worker::new(\"my-site\")") && !text.contains(TEMPLATE_NAME), "{text}");
         assert_eq!(CLOUDFLARE_RS.matches(TEMPLATE_NAME).count(), 1);
+    }
+
+    #[test]
+    fn scaffold_layout_uses_distinct_per_page_titles() {
+        let generated = files("demo", None).unwrap();
+        let file = |path: &str| generated.iter().find(|(p, _)| *p == path).map(|(_, body)| body.as_str()).unwrap();
+
+        let components_mod = file("src/components/mod.rs");
+        assert!(components_mod.contains("title: String,"), "{components_mod}");
+        assert!(components_mod.contains("pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static"), "{components_mod}");
+
+        let layout_html = file("src/components/layout.html");
+        assert!(layout_html.contains("<title>{title}</title>"), "{layout_html}");
+        assert!(!layout_html.contains("{name}") && !layout_html.contains("<title>demo</title>"), "{layout_html}");
+
+        let manifest = file("src/manifest.rs");
+        assert!(manifest.contains(r#".page(Page::at("/", home::load).layout(layout("Home | demo")).until_deploy())"#), "{manifest}");
+        assert!(manifest.contains(r#".page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout("About | demo")).prerender())"#), "{manifest}");
+        assert!(!manifest.contains("{name}"), "{manifest}");
     }
 }

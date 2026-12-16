@@ -155,6 +155,9 @@ jobs:
       # The Service Worker reuses unchanged pages and files from earlier complete caches of the same scope during install
       - name: The Service Worker reuses unchanged entries from prior complete caches (Node)
         run: node crates/hermet-build/tests/sw_reuse.cjs
+      # hermet-patch preserves keyboard focus across streamed replacements, clears aria-busy on patch and DOMContentLoaded, and complies with strict CSP / Trusted Types
+      - name: Server Island patch preserves focus and ARIA busy/alert states (Chromium)
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/hermet_patch_browser.cjs
       - name: Fuzzing of the trusted HTML check (D29) and differential tests against a browser
         run: |
           HERMET_TRUSTED_CASES=60000 HERMET_TRUSTED_OUT="$RUNNER_TEMP/trusted.jsonl" cargo test --locked -p hermet-syntax --test trusted_fuzz -- --nocapture
@@ -622,6 +625,14 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_runs_by_following_the_printed_steps --nocapture
+      # The site `hermet new --markdown` writes (Issue #348): `hermet check --full` and `hermet build` pass on it with
+      # nothing changed, and its two pages are there, the first at `/`, each with its title, the list of pages and the
+      # link to the other. Then what its second page says to do is done as written there (a page, a style.css and a
+      # layout.html from its examples), and the site builds again. One test of deploy_rust.rs, by name
+      - name: A new site of Markdown pages builds as hermet new --markdown makes it (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact a_new_site_of_markdown_pages_builds_as_it_is_made --nocapture
       # hermet check --full on a new site with a problem the checks find and one only the compiler finds: one run names
       # both, a configuration that cannot be read is said once, and the build after it is a build of the site. One test
       # of deploy_rust.rs, by name
