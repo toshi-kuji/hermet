@@ -7,7 +7,7 @@ Hidamari Books’ `/name` page now displays “Hello, Tanaka.” even when reope
 The full lifecycle from selecting a name to personalized rendering and sign-out runs as follows:
 
 1. `remember` receives `POST /name` and validates that the submitted value is `"Tanaka"` or `"Suzuki"`.
-2. `deps.sessions().start` creates a new session in KV (`SESSIONS`), invalidating any prior session for that browser first, and stores the chosen name in `User.id`.
+2. `deps.sessions().start` stores a new session in KV (`SESSIONS`) with the chosen name in `User.id`. After saving it, the method ends any previous session identified by the request cookie and returns the new cookie.
 3. The server returns a `303` redirect with `Location: /name` and `Set-Cookie` (`__Host-hermet-session`, `Max-Age=86400`).
 4. The browser sends `GET /name` with the `Cookie` header attached.
 5. Gate validates the session and passes `Option<Session>` to the `greet` Server Island, which reads `record.user.id` and renders the greeting.
@@ -56,7 +56,7 @@ The first row is startup configuration; the remaining three run per request. `gr
 | 24-3 | `&&` | Short-circuiting logical AND operator returning `true` only when both conditions hold |
 | 24-3 | `User` | Hermet type holding the site’s user identifier |
 | 24-3 | `.sessions()` | Method on `Deps` returning the session manager for the current request |
-| 24-3 | `.start()` | Method that ends any prior session for the browser, stores a new session, and returns its cookie |
+| 24-3 | `.start()` | Method that saves a new session, ends the previous session if present, and returns the new cookie |
 | 24-3 | `.set_cookie()` | Method attaching a `Set-Cookie` header to a redirect response |
 | 24-4 | `.sessions()` on `App` | Method registering site-wide session configuration |
 | 24-4 | `Sessions::kv` | Function building session configuration backed by a KV binding |
