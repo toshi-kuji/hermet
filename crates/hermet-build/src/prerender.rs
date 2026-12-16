@@ -99,8 +99,13 @@ pub struct Config {
 }
 
 pub fn config(root: &Path) -> Result<Config, String> {
-    let table = match crate::site_setting(root, "prerender")? {
-        None => toml::Table::new(),
+    config_from(&crate::SiteManifest::load(root))
+}
+
+pub(crate) fn config_from(manifest: &crate::SiteManifest) -> Result<Config, String> {
+    let empty = toml::Table::new();
+    let table = match manifest.setting("prerender")? {
+        None => &empty,
         Some(toml::Value::Table(t)) => t,
         Some(other) => return Err(format!("[package.metadata.hermet.prerender] in Cargo.toml must be a table: {other}")),
     };
