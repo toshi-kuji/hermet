@@ -4898,45 +4898,93 @@ impl App {
     }
 }
 
+enum HeaderSource {
+    Worker(Headers),
+    #[cfg(test)]
+    Loader(Box<dyn Fn() -> Vec<(String, String)>>),
+}
+
+impl HeaderSource {
+    fn load(&self) -> Vec<(String, String)> {
+        match self {
+            Self::Worker(headers) => headers.entries().collect(),
+            #[cfg(test)]
+            Self::Loader(loader) => loader(),
+        }
+    }
+}
+
+struct IncomingInner {
+    method: String,
+    path: String,
+    query: Option<String>,
+    header_source: HeaderSource,
+    headers: std::cell::OnceCell<Vec<(String, String)>>,
+    country: Option<String>,
+}
+
 /// The request middleware can read (plan 5.6). Read-only; there is no way to change it.
 /// It does not hold the destination (which page), Member, or User. The App decides those.
 #[derive(Clone)]
 pub struct Incoming {
-    method: String,
-    path: String,
-    query: Option<String>,
-    headers: Vec<(String, String)>,
-    country: Option<String>,
+    inner: std::rc::Rc<IncomingInner>,
 }
 
 impl Incoming {
-    fn from(req: &Request) -> Result<Self> {
+    fn from(req: &Request) -> Result<(Self, worker::Url)> {
         let url = req.url()?;
-        Ok(Incoming {
-            method: req.method().to_string(),
-            path: url.path().to_string(),
-            query: url.query().map(str::to_string),
-            headers: req.headers().entries().collect(),
-            country: req.cf().and_then(|cf| cf.country()),
-        })
+        let incoming = Incoming {
+            inner: std::rc::Rc::new(IncomingInner {
+                method: req.method().to_string(),
+                path: url.path().to_string(),
+                query: url.query().map(str::to_string),
+                header_source: HeaderSource::Worker(req.headers().clone()),
+                headers: std::cell::OnceCell::new(),
+                country: req.cf().and_then(|cf| cf.country()),
+            }),
+        };
+        Ok((incoming, url))
+    }
+
+    #[cfg(test)]
+    fn with_header_loader(
+        method: impl Into<String>,
+        path: impl Into<String>,
+        query: Option<String>,
+        country: Option<String>,
+        loader: impl Fn() -> Vec<(String, String)> + 'static,
+    ) -> Self {
+        Incoming {
+            inner: std::rc::Rc::new(IncomingInner {
+                method: method.into(),
+                path: path.into(),
+                query,
+                header_source: HeaderSource::Loader(Box::new(loader)),
+                headers: std::cell::OnceCell::new(),
+                country,
+            }),
+        }
     }
 
     pub fn method(&self) -> &str {
-        &self.method
+        &self.inner.method
     }
 
     pub fn path(&self) -> &str {
-        &self.path
+        &self.inner.path
     }
 
     pub fn query(&self) -> Option<&str> {
-        self.query.as_deref()
+        self.inner.query.as_deref()
     }
 
-    /// A header value (names are compared in lowercase).
+    /// A header value (names are compared case-insensitively).
     pub fn header(&self, name: &str) -> Option<&str> {
-        let name = name.to_ascii_lowercase();
-        self.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+        let headers = self.inner.headers.get_or_init(|| self.inner.header_source.load());
+        headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 
     pub fn cookie(&self, name: &str) -> Option<&str> {
@@ -4950,7 +4998,7 @@ impl Incoming {
 
     /// The country (ISO 3166-1, 2 letters). Can be None in local wrangler dev.
     pub fn country(&self) -> Option<&str> {
-        self.country.as_deref()
+        self.inner.country.as_deref()
     }
 }
 
@@ -5079,7 +5127,7 @@ pub fn cached_middleware(build: fn() -> Middleware) -> std::rc::Rc<Middleware> {
 
 /// Gate: the default entrypoint. Cache disabled; runs every time (plan 5.2). No middleware.
 pub async fn gate(app: impl std::borrow::Borrow<App>, req: Request, env: Env, ctx: Context) -> Result<Response> {
-    gate_with_inner(&Middleware::new(), app.borrow(), req, env, ctx).await
+    run_app(app.borrow(), req, env, ctx, None).await
 }
 
 /// Gate: goes through middleware, then into the App (plan 5.6).
@@ -5088,7 +5136,10 @@ pub async fn gate_with(middleware: impl std::borrow::Borrow<Middleware>, app: im
 }
 
 async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: Env, ctx: Context) -> Result<Response> {
-    let incoming = Incoming::from(&req)?;
+    if middleware.before.is_empty() && middleware.after.is_empty() {
+        return run_app(app, req, env, ctx, None).await;
+    }
+    let (incoming, url) = Incoming::from(&req)?;
     let mut stopped = None;
     for before in &middleware.before {
         match before(incoming.clone(), app.bindings(&env)).await? {
@@ -5121,7 +5172,7 @@ async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: 
     }
     let mut response = match stopped {
         Some(response) => response,
-        None => run_app(app, req, env, ctx).await?,
+        None => run_app(app, req, env, ctx, Some(url)).await?,
     };
     for after in &middleware.after {
         let extra = after(incoming.clone()).await?;
@@ -5517,10 +5568,13 @@ fn page_response_headers(app: &App, renderer_res: &Response, session_timing: Ses
     Ok(headers)
 }
 
-async fn run_app(app: &App, req: Request, env: Env, ctx: Context) -> Result<Response> {
+async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Option<worker::Url>) -> Result<Response> {
     // Measurement (Server-Timing; V12): the time the request was received
     let t0 = now_ms();
-    let url = req.url()?;
+    let url = match parsed_url {
+        Some(url) => url,
+        None => req.url()?,
+    };
     let path = url.path().to_string();
 
     // Paths Hermet uses (/assets/…, /__hermet/…) end here. They go to neither page matching nor forms
@@ -8406,6 +8460,268 @@ mod tests {
         assert!(err.contains("session"), "expected error to mention session kind, got: {err}");
         assert!(!err.contains(sample_id), "error must not leak session id, got: {err}");
         assert!(!err.contains(sample_tag), "error must not leak user tag, got: {err}");
+    }
+
+    #[test]
+    fn incoming_clone_shares_rc_allocation() {
+        let incoming = Incoming::with_header_loader(
+            "GET",
+            "/products/42",
+            Some("sort=price".to_string()),
+            Some("JP".to_string()),
+            Vec::new,
+        );
+        let cloned_a = incoming.clone();
+        let cloned_b = cloned_a.clone();
+
+        assert!(std::rc::Rc::ptr_eq(&incoming.inner, &cloned_a.inner));
+        assert!(std::rc::Rc::ptr_eq(&incoming.inner, &cloned_b.inner));
+        assert_eq!(incoming.path().as_ptr(), cloned_a.path().as_ptr());
+        assert_eq!(incoming.path().as_ptr(), cloned_b.path().as_ptr());
+        assert_eq!(incoming.method().as_ptr(), cloned_a.method().as_ptr());
+        assert_eq!(incoming.query(), Some("sort=price"));
+        assert_eq!(incoming.country(), Some("JP"));
+    }
+
+    #[test]
+    fn incoming_headers_load_lazily_and_share_across_clones() {
+        let loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let loads_for_loader = std::rc::Rc::clone(&loads);
+        let incoming = Incoming::with_header_loader(
+            "GET",
+            "/products",
+            None,
+            None,
+            move || {
+                loads_for_loader.set(loads_for_loader.get() + 1);
+                vec![
+                    ("cookie".to_string(), "session=abc123; theme=dark".to_string()),
+                    ("cf-connecting-ip".to_string(), "203.0.113.10".to_string()),
+                    ("sec-fetch-mode".to_string(), "navigate".to_string()),
+                ]
+            },
+        );
+
+        // Path-only hooks across multiple clones must never trigger header loading.
+        for _ in 0..4 {
+            let hook_req = incoming.clone();
+            assert_eq!(hook_req.path(), "/products");
+            assert_eq!(hook_req.method(), "GET");
+            assert_eq!(hook_req.query(), None);
+            assert_eq!(hook_req.country(), None);
+        }
+        assert_eq!(loads.get(), 0, "path/method-only middleware must not load headers");
+
+        // Reading header(), cookie(), and ip() across distinct clones must load headers exactly once.
+        let hook_1 = incoming.clone();
+        let hook_2 = incoming.clone();
+        let hook_3 = incoming.clone();
+        assert_eq!(hook_1.header("sec-fetch-mode"), Some("navigate"));
+        assert_eq!(loads.get(), 1);
+        assert_eq!(hook_2.cookie("session"), Some("abc123"));
+        assert_eq!(hook_2.cookie("theme"), Some("dark"));
+        assert_eq!(hook_3.ip(), Some("203.0.113.10"));
+        assert_eq!(incoming.header("missing"), None);
+        assert_eq!(loads.get(), 1, "headers must be loaded at most once across all clones");
+    }
+
+    #[test]
+    fn incoming_header_lookup_is_case_insensitive() {
+        let loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let loads_for_loader = std::rc::Rc::clone(&loads);
+        let incoming = Incoming::with_header_loader(
+            "POST",
+            "/checkout",
+            None,
+            None,
+            move || {
+                loads_for_loader.set(loads_for_loader.get() + 1);
+                vec![
+                    ("Sec-Fetch-Mode".to_string(), "navigate".to_string()),
+                    ("x-custom-token".to_string(), "tok-99".to_string()),
+                    ("CF-Connecting-IP".to_string(), "198.51.100.7".to_string()),
+                    ("Cookie".to_string(), "sid=xyz".to_string()),
+                ]
+            },
+        );
+
+        assert_eq!(loads.get(), 0);
+        assert_eq!(incoming.header("sec-fetch-mode"), Some("navigate"));
+        assert_eq!(incoming.header("SEC-FETCH-MODE"), Some("navigate"));
+        assert_eq!(incoming.header("X-Custom-Token"), Some("tok-99"));
+        assert_eq!(incoming.header("X-CUSTOM-TOKEN"), Some("tok-99"));
+        assert_eq!(incoming.ip(), Some("198.51.100.7"));
+        assert_eq!(incoming.cookie("sid"), Some("xyz"));
+        assert_eq!(loads.get(), 1);
+    }
+
+    #[test]
+    fn incoming_middleware_microbenchmark() {
+        // Repeatable native microbenchmark matching examples/shop/src/middleware.rs
+        // (20 request headers, 3 before hooks + 1 after hook).
+        // Defaults to 1,000 iterations for fast `cargo test` runs; set
+        // `HERMET_INCOMING_BENCH_ITERS=100000` with `--release -- --nocapture`
+        // for full measurements.
+        // Compares the prior eager-headers + deep-clone Incoming behavior against the
+        // gated/Rc/lazy-header implementation for:
+        //   1. no middleware,
+        //   2. path-only middleware (4 hooks reading path/method),
+        //   3. header-reading middleware (4 hooks reading header/cookie/ip).
+        let iterations: usize = std::env::var("HERMET_INCOMING_BENCH_ITERS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1_000);
+        const HOOKS: usize = 4;
+
+        #[derive(Clone)]
+        struct EagerIncoming {
+            method: String,
+            path: String,
+            _query: Option<String>,
+            headers: Vec<(String, String)>,
+            _country: Option<String>,
+        }
+
+        impl EagerIncoming {
+            fn header(&self, name: &str) -> Option<&str> {
+                let name = name.to_ascii_lowercase();
+                self.headers.iter().find(|(n, _)| *n == name).map(|(_, v)| v.as_str())
+            }
+        }
+
+        let sample_headers = std::rc::Rc::new(
+            (0..17)
+                .map(|i| (format!("x-header-{i:02}"), format!("value-payload-{i:02}-abcdefghij")))
+                .chain([
+                    ("sec-fetch-mode".to_string(), "navigate".to_string()),
+                    ("cookie".to_string(), "session=abc123; locale=en".to_string()),
+                    ("cf-connecting-ip".to_string(), "203.0.113.42".to_string()),
+                ])
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(sample_headers.len(), 20);
+
+        let make_headers = |counter: &std::rc::Rc<std::cell::Cell<usize>>| -> Vec<(String, String)> {
+            counter.set(counter.get() + 1);
+            (*sample_headers).clone()
+        };
+
+        // 1. No middleware
+        let eager_none_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let t_eager_none = std::time::Instant::now();
+        for _ in 0..iterations {
+            let inc = EagerIncoming {
+                method: "GET".to_string(),
+                path: "/products".to_string(),
+                _query: None,
+                headers: make_headers(&eager_none_loads),
+                _country: Some("JP".to_string()),
+            };
+            std::hint::black_box(&inc);
+        }
+        let d_eager_none = t_eager_none.elapsed();
+
+        let lazy_none_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let t_lazy_none = std::time::Instant::now();
+        for _ in 0..iterations {
+            let empty_before = std::hint::black_box(true);
+            let empty_after = std::hint::black_box(true);
+            if !(empty_before && empty_after) {
+                let _ = make_headers(&lazy_none_loads);
+            }
+        }
+        let d_lazy_none = t_lazy_none.elapsed();
+        assert_eq!(eager_none_loads.get(), iterations);
+        assert_eq!(lazy_none_loads.get(), 0);
+
+        // 2. Path-only middleware (4 hooks matching examples/shop/src/middleware.rs)
+        let eager_path_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let t_eager_path = std::time::Instant::now();
+        for _ in 0..iterations {
+            let inc = EagerIncoming {
+                method: "GET".to_string(),
+                path: "/products".to_string(),
+                _query: None,
+                headers: make_headers(&eager_path_loads),
+                _country: Some("JP".to_string()),
+            };
+            for _ in 0..HOOKS {
+                let c = inc.clone();
+                std::hint::black_box((c.path.as_str(), c.method.as_str()));
+            }
+        }
+        let d_eager_path = t_eager_path.elapsed();
+
+        let lazy_path_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let t_lazy_path = std::time::Instant::now();
+        for _ in 0..iterations {
+            let counter = std::rc::Rc::clone(&lazy_path_loads);
+            let headers_src = std::rc::Rc::clone(&sample_headers);
+            let inc = Incoming::with_header_loader("GET", "/products", None, Some("JP".to_string()), move || {
+                counter.set(counter.get() + 1);
+                (*headers_src).clone()
+            });
+            for _ in 0..HOOKS {
+                let c = inc.clone();
+                std::hint::black_box((c.path(), c.method()));
+            }
+        }
+        let d_lazy_path = t_lazy_path.elapsed();
+        assert_eq!(eager_path_loads.get(), iterations);
+        assert_eq!(lazy_path_loads.get(), 0);
+
+        // 3. Header-reading middleware (4 hooks reading header/cookie/ip)
+        let eager_hdr_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let t_eager_hdr = std::time::Instant::now();
+        for _ in 0..iterations {
+            let inc = EagerIncoming {
+                method: "GET".to_string(),
+                path: "/products".to_string(),
+                _query: None,
+                headers: make_headers(&eager_hdr_loads),
+                _country: Some("JP".to_string()),
+            };
+            for _ in 0..HOOKS {
+                let c = inc.clone();
+                std::hint::black_box((
+                    c.header("sec-fetch-mode"),
+                    c.header("cf-connecting-ip"),
+                    c.header("cookie"),
+                ));
+            }
+        }
+        let d_eager_hdr = t_eager_hdr.elapsed();
+
+        let lazy_hdr_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let t_lazy_hdr = std::time::Instant::now();
+        for _ in 0..iterations {
+            let counter = std::rc::Rc::clone(&lazy_hdr_loads);
+            let headers_src = std::rc::Rc::clone(&sample_headers);
+            let inc = Incoming::with_header_loader("GET", "/products", None, Some("JP".to_string()), move || {
+                counter.set(counter.get() + 1);
+                (*headers_src).clone()
+            });
+            for _ in 0..HOOKS {
+                let c = inc.clone();
+                std::hint::black_box((c.header("sec-fetch-mode"), c.ip(), c.cookie("session")));
+            }
+        }
+        let d_lazy_hdr = t_lazy_hdr.elapsed();
+        assert_eq!(eager_hdr_loads.get(), iterations);
+        assert_eq!(lazy_hdr_loads.get(), iterations);
+
+        eprintln!(
+            "incoming_middleware_microbenchmark ({iterations} iters, 20 headers, {HOOKS} hooks):\n\
+             - no middleware:     before={d_eager_none:?} (loads={}), after={d_lazy_none:?} (loads={})\n\
+             - path-only hooks:   before={d_eager_path:?} (loads={}), after={d_lazy_path:?} (loads={})\n\
+             - header-read hooks: before={d_eager_hdr:?} (loads={}), after={d_lazy_hdr:?} (loads={})",
+            eager_none_loads.get(),
+            lazy_none_loads.get(),
+            eager_path_loads.get(),
+            lazy_path_loads.get(),
+            eager_hdr_loads.get(),
+            lazy_hdr_loads.get(),
+        );
     }
 
 }
