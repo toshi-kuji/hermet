@@ -1,14 +1,12 @@
 ## Chapter 29 review — What did we count three of?
 
-You’re helping prepare for the reading group. By the register you ask Aki, “How many copies of the notice did we ask for altogether?” Aki has the confirmation page, the print handler’s records, and the server window where another line appeared every time something arrived from the queue.
+While preparing for the reading group, you ask Aki by the register how many notices were requested in total. Aki has the acceptance page, the D1 completion table, and the server log that adds a new line on every queue delivery.
 
-One for the window, one for the table, and one for the register. The store wanted three jobs done in all. But count the deliveries from the top of the log and you get far more than three.
+The store wanted three print jobs—window, table, and register. Yet counting delivery lines in the server log gives far more than three. This review summarizes how to interpret those counts and the design decisions behind asynchronous queues.
 
-### Follow just one ticket
+### Enqueue count vs. delivery count vs. completed rows
 
-Let’s focus on notice 8 for the table. The first time we put it in with `hermet dev queue RUN`, the first delivery wrote 8 to D1. Right there we made it fail on purpose. On the second delivery we finished the job without adding a single row.
-
-Then we put 8 in again ourselves. To the queue this was a separate new message. To the print handler it was job 8, already done.
+Tracing ticket `8` in 29-4 illustrates three distinct counts. On the first `hermet dev queue RUN`, delivery 1 wrote `8` to D1 and intentionally failed; delivery 2 skipped the duplicate insert and succeeded. Running the command a second time created a brand-new queue message, which the Consumer recognized as already recorded and finished in one attempt.
 
 ```text
 Times submitted          2    We ran the command twice
@@ -18,15 +16,14 @@ Completed rows added     1    We inserted 8 just once
 
 Figure 29-13  Three different counts for the same 8
 
-Two things together kept that bottom line at one. The store supplied the same number for the same job, and D1 allowed only one insertion for that number. If we’d assigned a fresh number the second time we ran the command, the print handler would have taken it as a different job.
+Two choices kept completed rows at 1: using a consistent business key (`ticket = 8`) for the same job, and enforcing idempotent writes with a D1 primary key plus `ON CONFLICT DO NOTHING`.
 
-### What we could afford to lose differed for 7 and 9
+### Comparing dropped messages vs. DLQ recovery
 
-Both 7 and 9 ended in `Failed` at one point. The difference was what was still there at the time.
+Both `ticket = 7` and `ticket = 9` ended in `Failed`, but the impact of losing a message differed:
 
-The 7 was `dropped` in the first experiment in 29-4. What got discarded was the second ticket for 7, the one we put in from the command line. The job itself was already on the completed list from when the first ticket arrived after a button click in 29-3. We lost a ticket without losing job 7. That’s why we were all right without a dead letter queue that time.
-
-For 9 we set up the test so that the print handler could never write the number. Without a dead letter queue, once the last ticket was discarded, there’d be no trace of job 9 anywhere. So the reviewer wrote its number on the list of jobs on hold. Later we fixed the cause and put in a fresh ticket. Only after checking that this time 9 had made it onto the completed list did we remove the row from the list of jobs on hold.
+- **`ticket = 7` (29-4)**: The `dropped` message was a duplicate re-submission; `7` was already persisted in `printed` from 29-3, so no job was lost.
+- **`ticket = 9` (29-5)**: Every attempt failed before writing to D1. Without a DLQ, discarding the message would lose all trace of job `9`. Routing it to the DLQ (`bookshop-review`) and recording it in `held` via `REVIEW` enabled investigation, replay, and recovery.
 
 ```text
           Ticket lost                      Record that remained
@@ -36,87 +33,85 @@ For 9 we set up the test so that the print handler could never write the number.
 
 Figure 29-14  We could afford to discard a ticket only if there was still a record somewhere
 
-“Just try again” hid two questions. What exactly are we going to do again? And how do we recognize work that’s already been done in the meantime?
+Retry design always pairs two questions: what will be re-executed, and how will already-completed work be detected?
 
-### We didn’t put off the receipt
+### Criteria for synchronous vs. asynchronous processing
 
-In 29-1 we talked about receipts at the register. Even on the same printer, “Request received” can’t take the place of a receipt. What we worked on in this chapter was the notice for the window.
+As contrasted in 29-1, even using the same printer, the window notice is deferred to a queue while a register receipt stays synchronous.
 
-A good job to put in a queue is one where the person asking can get along without the result right then and there. For something a customer needs in hand to take home, or something that has to appear on the screen before the next action, finish the work inside the request handler and reply with the result. When deciding what to put off, think about whether the person asking can move on to their next task before you think about how fast the machine is.
+Use a queue when **the requester can move on to their next task without waiting for the final output**. If the user needs the result immediately to leave or proceed to the next screen, complete the work synchronously inside the request handler.
 
 ### Check your understanding
 
-1. When the browser of the person requesting a printout was directed to `/received`, how far had the front desk waited for the work to get?
-2. We set `max_retries(1)`. If the first delivery failed and the next one finished the job, how many deliveries were there?
-3. The first time we put 8 in, why didn’t we compare `slip.ticket` directly with 8 to make just the first attempt fail?
-4. The result for `RUN` was `Failed`, but `REVIEW` showed `done`. In which table would you expect a record for 9?
-5. We send a command to a real printer and immediately afterward write just one row in D1. If there’s one row for 7 in the table, can we conclude that just one sheet actually came out?
-6. After removing `.await` and `?` from the front desk’s `send(&slip)`, the last line of `hermet check --full` said `No problems.` Can we use it as is?
+1. When the browser is redirected to `/received` after submitting the print form, how far has the Producer (`order`) waited?
+2. With `max_retries(1)`, if the first delivery fails and the next delivery succeeds, how many total deliveries occurred?
+3. In 29-4, why did the experiment check `added == Some(8)` instead of `slip.ticket == 8` to fail only on the first attempt?
+4. When `RUN` ends with `Failed` and `REVIEW` logs `done`, which D1 table should contain `ticket = 9`?
+5. If a Consumer calls a real printer API and then inserts one row into D1, does having one row for `7` in D1 guarantee only one sheet was printed?
+6. After removing `.await` and `?` from `send(&slip)` in `order`, `hermet check --full` ends with `No problems.` Is this code safe to use?
 
 ### Answers and explanations
 
-#### 1 How long to wait for the result of sending
+#### 1 Wait only for queue enqueue confirmation
 
-We waited for the result of sending to the queue. There’s no line in `order` where we wait for the print handler to finish. And opening the confirmation page directly gets you the same HTML, so the page alone can’t prove any particular request was accepted.
+`order` awaits only `deps.queue(JOBS)?.send(&slip).await?`. It never awaits Consumer completion. Furthermore, `/received` is static HTML accessible directly by URL, so displaying it alone does not prove a specific job was enqueued.
 
-#### 2 One plus one
+#### 2 Two deliveries total (1 initial + 1 retry)
 
-One initial attempt plus one retry makes two deliveries in all.
+One initial delivery plus one retry equals two deliveries in total.
 
-#### 3 Only when we write 8
+#### 3 To fail only on the attempt that inserted the row
 
-Every time the ticket arrives, `slip.ticket` is 8. We used the fact that `added` is `Some(8)` only the first time we manage to write it. The next time we find the existing row and add nothing, so we get `None`.
+`slip.ticket` is `8` on every delivery, which would fail every retry. Checking `added` from `ON CONFLICT DO NOTHING RETURNING ticket` yields `Some(8)` only when the row is newly inserted and `None` on the retry, simulating a post-write failure that converges on retry.
 
-#### 4 What the two handlers finished
+#### 4 In `held`, and not in `printed`
 
-This time 9 failed before the print handler could write anything. The reviewer finished a separate job, so 9 should be in `held` and shouldn’t be in `printed` yet. Open D1 and check both tables.
+`RUN` failed before writing to D1, and `REVIEW` processed the DLQ message to completion, so `9` is recorded in `held` and absent from `printed`.
 
-#### 5 One row in D1 and one sheet of paper
+#### 5 No
 
-We can’t tell. If things stop just after the paper comes out and before the record goes in, a redelivery might produce another copy. We’d need to check whether the actual printing destination also has a way to recognize jobs with the same number.
+If execution stops after the printer API call and before the D1 insert, a retry can call the printer API a second time. Ensuring single execution of external side effects requires idempotency keys or status queries on the external API.
 
-#### 6 Read above the last line
+#### 6 No
 
-Don’t use it that way. Above the last line there’s a Rust warning beginning `warning: unused implementer of`. The Rust `async` work here won’t start until we wait for it with `.await`. As written, the browser gets sent to `/received` yet not a single ticket goes into the queue.
+Above the final line, the Rust compiler emits `warning: unused implementer of Future`. Because Rust futures do nothing until awaited, the browser redirects to `/received` without enqueueing any message.
 
 ### Key terms
 
-| First seen | Term | Memory aid |
+| First seen | Term | Summary |
 |---|---|---|
-| 29-1 | Queue | A way to hold requests and deliver them to whoever does the work later |
-| 29-1 | Cloudflare Queues | Cloudflare’s queue service |
-| 29-1 | Message | The contents of one item put in a queue |
-| 29-1 | Producer | The side that puts tickets in the queue |
-| 29-1 | Consumer | The side that receives them and does the work |
-| 29-2 | `Queue` | The type representing a Binding for sending messages to a queue |
-| 29-2 | Deps::queue | A method that lets a form handler or similar code get a way to send to a queue through a specified Binding |
-| 29-2 | send | Here, a method for sending one message to a queue |
-| 29-2 | Retry | Another attempt at something that failed |
-| 29-3 | `Consumer` | The type representing the name this site gives its end of a queue it receives from. It’s separate from a Binding |
-| 29-3 | triggers::queue | A function for configuring which queue delivers to which recipient |
-| 29-3 | max_retries | The maximum number of retries after the first attempt |
-| 29-3 | QueueDeps | A type that gives the function receiving a ticket the tools to use D1 and other services |
-| 29-3 | `Retry` | The type for asking for another attempt when a job couldn’t finish |
-| 29-3 | Batch | A group received all at once |
-| 29-3 | `#[event(queue)]` | A setting for receiving a queue delivery in the function immediately below it |
-| 29-3 | QueueBatch | The type representing the bundle of messages just delivered |
-| 29-3 | Context | A type bringing together features available to the Worker for this invocation |
-| 29-3 | hermet::queue | A function that calls the registered recipient for each message in a batch, one at a time |
-| 29-3 | consumer | A method connecting the recipient name and the function that handles one ticket |
-| 29-4 | hermet dev queue | A command to send one message to a local site’s consumer and wait for the result |
-| 29-4 | At-least-once delivery | A guarantee of at least one delivery that allows the same message to arrive two or more times |
-| 29-4 | Idempotence | Getting the same intended result whether the same request runs once or many times |
-| 29-4 | ON CONFLICT … DO NOTHING | SQL that skips an insert when a row with the same value already exists |
-| 29-4 | RETURNING | SQL that asks for values from a row actually added |
-| 29-4 | first | A method that takes one value from the first row of a result |
-| 29-4 | Retry::because | A function that makes a Retry with a message explaining why another attempt is needed |
-| 29-5 | Dead letter queue | A queue that receives messages whose work couldn’t finish in the allotted attempts |
-| 29-5 | dead_letter_queue | A method that sets the destination queue for messages that have used up their retries |
+| 29-1 | Queue | A mechanism that holds messages and delivers them asynchronously to Consumers |
+| 29-1 | Cloudflare Queues | Cloudflare’s managed queue service |
+| 29-1 | Message | One unit of data placed into a queue |
+| 29-1 | Producer | The side that enqueues messages |
+| 29-1 | Consumer | The side that receives and processes messages |
+| 29-2 | `Queue` | Binding type for sending messages to a queue |
+| 29-2 | `Deps::queue` | Method to obtain a queue sender from a configured Binding |
+| 29-2 | `send` | Method to enqueue one message |
+| 29-2 | Retry | Automatic redelivery of a failed message |
+| 29-3 | `Consumer` | Trigger identifier type for receiving from a queue (not a Binding) |
+| 29-3 | `triggers::queue` | Function configuring queue-to-Consumer delivery |
+| 29-3 | `max_retries` | Maximum number of retries after the initial delivery |
+| 29-3 | `QueueDeps` | Dependency container giving a Consumer access to Bindings such as D1 |
+| 29-3 | `Retry` | Error type returned by a Consumer to request redelivery |
+| 29-3 | Batch | A group of messages delivered together from a queue |
+| 29-3 | `#[event(queue)]` | Worker entry point attribute for queue deliveries |
+| 29-3 | `QueueBatch` | Type representing a delivered batch of messages |
+| 29-3 | `Context` | Execution context passed to a Worker invocation |
+| 29-3 | `hermet::queue` | Function dispatching batch messages one by one to registered Consumers |
+| 29-3 | `consumer` | Manifest method linking a Consumer identifier to its handler function |
+| 29-4 | `hermet dev queue` | CLI command that sends one message to a local Consumer and waits for the result |
+| 29-4 | At-least-once delivery | Delivery guarantee where messages arrive at least once and may arrive multiple times |
+| 29-4 | Idempotence | Property where running an operation once or multiple times yields the same final state |
+| 29-4 | `ON CONFLICT ... DO NOTHING` | SQL clause that skips insertion when a unique constraint conflict occurs |
+| 29-4 | `RETURNING` | SQL clause returning columns from actually inserted or updated rows |
+| 29-4 | `first` | Method extracting a column value from the first row of a query result |
+| 29-4 | `Retry::because` | Function constructing a `Retry` with a reason string |
+| 29-5 | Dead Letter Queue (DLQ) | Destination queue for messages that exhaust their retry limit |
+| 29-5 | `dead_letter_queue` | Trigger method specifying the DLQ name |
 
 ### On to the next chapter
 
-At the end of the reading group, Tanaka finishes a long story. By the window, Suzuki has just closed a collection of poetry. In front of them both is the same page at Hidamari Books. Below “Books we’ve read together: 7” there’s a button labeled “I finished a book.”
-
-In this chapter, when a ticket with the same number arrived twice, we skipped the second one. This time things are a little different. Two people each clicked once, almost simultaneously. The words that arrive are the same, “I finished a book,” but there’s one book for Tanaka and one for Suzuki. We’d like to count both and get to 9. Can we count every book without losing one reader’s contribution?
+In this chapter, you skipped duplicate messages carrying the same request number to ensure idempotence. In the next chapter, you will handle the opposite problem: **counting concurrent updates from multiple users without losing a single click**—such as Tanaka and Suzuki clicking “I finished a book” at the same time—using Durable Objects.
 
 Next up — Chapter 30 — Sharing state across users

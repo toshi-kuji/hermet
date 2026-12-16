@@ -1,138 +1,130 @@
 ## Chapter 30 review — One more book for the group
 
-Tanaka’s long story and Suzuki’s collection of poetry both made it into this morning’s reading group total. Different books, different seats. Aki doesn’t even know who clicked first. But when Aki opens the page after both readers have clicked, there’s the total for the morning.
+Even when Tanaka and Suzuki clicked from separate seats at almost the same instant, both books were recorded in the morning reading group’s total without loss. When Aki opens the page afterward, the full total is displayed. This review summarizes the Durable Objects request path and key design principles from Chapter 30.
 
-### Where a click goes
+### Request flow and file responsibilities
 
-There’s no field for the current count on the button we made in `bookshop/counter`. Let’s retrace the path a request to add one took through the bookstore.
+In `bookshop/counter`, a relative increment (`+1`) flows through the files as follows:
 
-| Where | What it decides |
+| File / function | Responsibility |
 |---|---|
-| `src/pages/home.html` | The button sends a POST to `/add` |
-| `src/manifest.rs` | `home::add` handles the form |
-| `src/pages/home.rs` | Pass POST to `call` to add a book, GET to read the count for display |
-| `cloudflare.rs` | Make the `Tally` namespace available through `COUNTER` |
-| `call` in `src/tally.rs` | Choose the one object named `morning` in the namespace and pass it the request |
-| `fetch` in the same file | Read `count` for the morning group. Only for POST, add one and write it back |
+| `src/pages/home.html` | Submits a POST to `/add` without sending a count value |
+| `src/manifest.rs` | Routes `POST /add` to `home::add` |
+| `src/pages/home.rs` | Passes `Method::Post` to `call` for increments and `Method::Get` for reads |
+| `cloudflare.rs` | Binds `COUNTER` to the `Tally` Durable Object namespace |
+| `call` in `src/tally.rs` | Selects the `morning` instance from the namespace and sends an internal request |
+| `fetch` in `src/tally.rs` | Reads `"count"` from per-instance storage; on POST, increments and writes it back; returns HTTP 200 |
 
-Once the write finishes, the browser where you clicked asks for the page again. The number that goes on the page is the one it finds when it reads again.
+After the write succeeds, the browser follows the 303 redirect to `GET /`, where the Server Island (`home::read`) fetches the latest count. The bottom two rows execute entirely inside the Worker runtime, routing clicks from Tokyo or Osaka to the single `morning` instance.
 
-The bottom two rows of the table happen entirely inside the store. The request `call` makes reaches the `morning` instance of `Tally` without going out on the internet. Whether you click in Tokyo or Osaka, the same name picks out a single recipient, and all the requests go there.
+### Comparing counters across Chapters 12, 19, and 30
 
-### What changes, and on whose screen?
+Adding this chapter’s counter to the comparison table from Chapters 12 and 19:
 
-Let’s add this chapter’s row to the table we started in Chapter 12 and extended in Chapter 19.
-
-| Counter | Whose screen? | What changes? | Where’s the count? |
+| Counter | Whose screen updates? | What changes? | Where is the count stored? |
 |---|---|---|---|
-| Chapter 12 — Counting button | Only the tab where the person clicked | The displayed book count for the box whose button they clicked | Just a variable in that tab. It never reaches the server, the next tab, or even the same tab after reloading |
-| Chapter 19 — Done button | The person who clicked sees it on returning to the list. Other tabs and other people see it when they reopen the page | The list of unfinished tasks and the count of completed tasks | The `tasks` table in D1. You get the same count whichever tab you reopen it in, even after restarting the server |
-| Chapter 30 — Shared counter | The person who clicked sees it on returning to the home page. Other people see it when they reload. Each sees the total at that instant | “Books we’ve read together” for the morning reading group | The storage of the one `Tally` we chose by the name `morning` (key `"count"`). However many people click at once, each request adds one, and every screen reads the same single count |
+| Chapter 12 — Counting button | Only the tab where the user clicked | Displayed book count in that tab | Local tab variable only (not shared with server, other tabs, or reloads) |
+| Chapter 19 — Done button | Clicker on returning to list; others on page reload | Unfinished task list and completed count | `tasks` table in D1 (persists across tabs and restarts) |
+| Chapter 30 — Shared counter | Clicker on returning to `/`; others on reload (each sees the total at that instant) | Morning reading group’s total book count | Dedicated storage of the single `morning` `Tally` instance (key `"count"`). Concurrent clicks add without loss and all screens read the same value |
 
-Compare the “Whose screen?” column with Chapter 19. It’s almost the same. The person who clicked sees the new count when they get back and everyone else sees it when they reopen the page. The change is in the rightmost column. In Chapter 19 we rewrote a separate row for each task. Here several people change the very same number. In 30-5 we used two screens and a test with 20 POSTs to check that we still didn’t lose a single book.
-
-We have some unfinished business in the second half of “Whose screen?” Even now, people who wait with the page open won’t see a change until they reload. We’ll add the last row to this table in Chapter 31, when we get the news to them before they ask again.
+Compared to Chapter 19, multiple users can now update the exact same number concurrently without lost updates. What remains is pushing updates automatically to open screens without a manual reload—covered in Chapter 31.
 
 ### Check your understanding
 
-1. Two screens both say 7 books. If both people send “Make it 8” at the same time, we’ll lose one book even if the person keeping count takes the requests one at a time. What should the two readers ask for?
-2. You want to keep the evening group’s count separate, so you change the heading on the screen to “Evening reading group.” If you finish a book and click now, which count goes up?
-3. You get an error trying to read the value of `count` from the morning group’s storage. Is it OK to start from zero this time and record the next book as the first?
-4. You’d like to add a step that waits for an answer from another store after reading the total and before writing it. If two people click at once, what do you need to reconsider?
-5. You start with 10 books. After a click each on the left and right, both screens show 12. Can you say “Nobody saw 11 first, so one of them must have clicked twice”?
-6. Someone finishes a book and clicks twice for that same book. Can we spot the second click with what we have so far?
-7. At the deployed bookstore, two people taking part in the morning reading group on the page click at the same time, one in Tokyo and the other in Osaka. Could they end up counting separately, each with a `Tally` for the morning group at a nearby data center?
+1. If two screens showing `7` both send “Set to 8” at the same time, one book is lost even if the server processes requests serially. What should the clients send instead?
+2. You change the page heading to “Evening reading group” and click the button. Which instance’s count increases?
+3. If `storage.get("count")` returns a read error, is it safe to treat the value as `0` and record the next book?
+4. What problem occurs under concurrent clicks if you insert an external HTTP `.await` between `storage.get` and `storage.put`?
+5. Starting from `10`, both windows click once and both display `12`. Does the absence of `11` prove that someone clicked twice?
+6. If the same user clicks twice for the same book, can the current implementation detect and ignore the duplicate click?
+7. In production, if users in Tokyo and Osaka click the morning group button at the same time, could separate `morning` `Tally` instances be created at nearby data centers and count separately?
 
 ### Answers and explanations
 
-#### 1 A total and an operation
+#### 1 Send a relative operation (“add one”)
 
-Each should ask to “Add one.” The recipient reads, adds, and writes in one uninterrupted sequence using the same storage. If both readers worked out 8 on their own, even with a person taking one request at a time in order, both requests would end up writing 8. Changing the arrival order can’t help. We’d lose a book every time.
+Clients must send only the intent to add one, letting the server run read → increment → write serially on the same storage. Sending a client-computed `8` loses a book regardless of arrival order.
 
-#### 2 The label on the screen and the group name
+#### 2 The morning (`morning`) instance increases
 
-The morning count goes up. The words in the heading have no say in which object we choose. We’re still passing `morning` to `get_by_name`.
+Instance routing depends solely on the name passed to `get_by_name`, not the HTML heading. As long as `get_by_name("morning")` is called, the `morning` count increases.
 
-#### 3 When a read fails
+#### 3 No
 
-No. There may well be an earlier value that we just couldn’t read. Use zero when the read succeeds and tells you there’s no value for that key.
+A read error (`Err`) means storage could not be read, not that no value exists. Default to `0` only when the read succeeds and returns `None` (key not present).
 
-#### 4 Where you wait matters
+#### 4 Input gating yields, enabling lost updates
 
-You’d be waiting for another answer between reading and writing your own storage. If another request gets through in that time, the number you jotted down could go stale. If you need to ask another store, for example, see if you can get that out of the way first and read the count just before you’re ready to write it back.
+While awaiting an external network call, another request can interleave and read the stale count. Complete any external API call before running `storage.get` → increment → `storage.put` consecutively.
 
-#### 5 How both people can see the same total
+#### 5 No
 
-No. Both additions may have finished by the time either person came to read the number. If both still say 12 after reloading, that’s consistent with adding two books to 10.
+Both `POST /add` requests may have completed before either browser’s post-redirect `GET /` ran, so both screens read `12` directly. Consistent `12` after reload matches `10 + 2`.
 
-#### 6 A second request for the same book
+#### 6 No
 
-We can’t tell. What arrives from the button is a request to add one. We don’t record who finished which book here.
+The form sends only an anonymous `+1` request with no client-generated request ID or book identity, so duplicate clicks cannot be distinguished.
 
-#### 7 Just one, wherever you call from
+#### 7 No
 
-No. The name `morning` in the same namespace selects just one object across all of Cloudflare. There’s no nearby copy as there can be with a cache or KV. That one object is set up near the place that first requested it, so a request from someone clicking far away travels a little farther before it counts. We give up a little speed to put just one person in charge of counting.
+Within one namespace, `morning` resolves to a single globally unique Durable Object across all of Cloudflare. Unlike edge cache or KV, it is not replicated; all requests route to the single instance created near the first caller.
 
 ### Key terms
 
-#### Keeping groups separate and protecting updates
+#### Concurrency and Durable Objects fundamentals
 
-| First seen | Term | Memory aid |
+| First seen | Term | Summary |
 |---|---|---|
-| 30-1 | Race condition | Jobs competing for the same thing overlap and the outcome can depend on their order |
-| 30-1 | Lost update | A write based on an old value wipes out an earlier change |
-| 30-2 | Durable Objects | A Cloudflare feature that gives work and dedicated storage to an object you can call by name |
-| 30-2 | Durable Objects class | A definition of the work that Durable Objects of the same kind do |
-| 30-2 | Durable Objects namespace | The range within which a name picks out one object |
-| 30-4 | Trait | Rust’s way of grouping promises you want different types to keep |
-| 30-4 | impl | The word that starts a block describing how a type does its work |
-| 30-4 | Self | A name for the very type whose work you’re writing |
-| 30-4 | `&self` | A way of borrowing the instance asked to do the work |
+| 30-1 | Race condition | Overlapping operations on shared data whose outcome depends on execution order |
+| 30-1 | Lost update | A write based on a stale value overwriting an earlier update |
+| 30-2 | Durable Objects | Cloudflare primitive providing globally unique named instances with dedicated storage |
+| 30-2 | Durable Objects class | Type defining the behavior shared by Durable Objects of the same kind |
+| 30-2 | Durable Objects namespace | Scope within which instance names resolve uniquely |
+| 30-4 | Trait | Rust mechanism defining shared behavior interfaces implemented by types |
+| 30-4 | `impl` | Keyword starting a method or trait implementation block for a type |
+| 30-4 | `Self` | Keyword referring to the implementing type itself |
+| 30-4 | `&self` | Receiver parameter borrowing the current instance immutably |
 
-#### Choosing a destination and keeping a record
+#### Instance selection and storage API
 
-| First seen | Term | Memory aid |
+| First seen | Term | Summary |
 |---|---|---|
-| 30-2 | .storage | Sets the storage method for each Durable Object in the class |
-| 30-2 | `#[durable_object]` | Makes this type available to the Worker as a Durable Objects class |
-| 30-2 | State | A type passed in to give access to the current Durable Object’s own storage and other resources |
-| 30-3 | durable_object on Bindings | A method to get a Durable Objects namespace from the specified binding |
-| 30-3 | get_by_name | A method to get a way to call one object selected by name in the namespace |
-| 30-3 | status_code | A method to read the status code of the response you received |
-| 30-3 | text on Response | A method to read the response body as a string |
-| 30-3 | new on a Durable Object | A function the Worker calls to get the object ready to work |
-| 30-3 | fetch on a Durable Object | A function that takes one request and prepares a response |
-| 30-4 | storage() | A call that gets a value for reading and writing this Durable Object’s own storage |
-| 30-4 | storage.get | A method to read the value for a key from the object’s own storage |
-| 30-4 | saturating_add | A method that stops at the limit if the sum would go beyond the type’s range |
-| 30-4 | storage.put | A method to write a value to the object’s own storage under a given key |
+| 30-2 | `.storage` | Method selecting the per-instance storage backend for a Durable Object class |
+| 30-2 | `#[durable_object]` | Attribute macro registering a struct as a Durable Object class |
+| 30-2 | `State` | Runtime handle providing access to a Durable Object’s dedicated storage |
+| 30-3 | `Bindings::durable_object` | Method retrieving a Durable Objects namespace handle from a Binding |
+| 30-3 | `get_by_name` | Method obtaining a stub for a named instance in a namespace |
+| 30-3 | `status_code` | Method reading the HTTP status code of a response |
+| 30-3 | `Response::text` | Method reading the response body as a `String` |
+| 30-3 | `DurableObject::new` | Initialization function called by the runtime on creation or after eviction |
+| 30-3 | `DurableObject::fetch` | Request handler function on a Durable Object instance |
+| 30-4 | `storage()` | Method on `State` returning the instance’s storage handle |
+| 30-4 | `storage.get` | Method reading a value by key from per-instance storage |
+| 30-4 | `saturating_add` | Addition method that clamps at the type’s maximum instead of overflowing |
+| 30-4 | `storage.put` | Method writing a key-value entry to per-instance storage |
 
-#### The round trip of a request
+#### Internal requests and responses
 
-| First seen | Term | Memory aid |
+| First seen | Term | Summary |
 |---|---|---|
-| 30-1 | Method | The Worker type for an HTTP method such as GET or POST |
-| 30-1 | Bindings | The Hermet type for looking up bindings by name |
-| 30-3 | Request | The Worker type for a single request |
-| 30-3 | Request::new | A function to make a request from a URL and a method |
-| 30-3 | fetch_with_request | A method to pass a request to the chosen Durable Object and get a response |
-| 30-4 | req.method() | A call that gets the method of the incoming request |
-| 30-4 | Response | The Worker type for a single response |
-| 30-4 | Response::ok | A function that takes a body and makes a 200 response |
+| 30-1 | `Method` | `worker` type representing HTTP methods such as `GET` and `POST` |
+| 30-1 | `Bindings` | Hermet type for accessing configured Bindings by name |
+| 30-3 | `Request` | `worker` type representing an HTTP request |
+| 30-3 | `Request::new` | Constructor creating a `Request` from a URL and HTTP method |
+| 30-3 | `fetch_with_request` | Method sending a `Request` to a Durable Object stub |
+| 30-4 | `req.method()` | Method returning the HTTP method of an incoming `Request` |
+| 30-4 | `Response` | `worker` type representing an HTTP response |
+| 30-4 | `Response::ok` | Constructor creating an HTTP 200 `Response` with the given body |
 
-#### Reading the settings
+#### Configuration methods in `cloudflare.rs`
 
-| First seen | Term | Memory aid |
+| First seen | Term | Summary |
 |---|---|---|
-| 30-2 | .export_name | A method that sets the name of the class to use for that binding |
-| 30-2 | .exports | A method that registers together the things the Worker makes available by name |
+| 30-2 | `.export_name` | Method specifying the Durable Object class name referenced by a Binding |
+| 30-2 | `.exports` | Method registering classes exported by the Worker |
 
 ### On to the next chapter
 
-The reading group is still going. Suzuki has finished a second, shorter book first, added it to the count, and is watching the screen. Has Tanaka finished yet too? Suzuki tries reloading. The count has gone up by one since the last look. But until that reload, Suzuki had no way of knowing when it went up.
-
-If you’re sitting across from each other, all it takes is “I’m done!” We’d like to get those words across even from far apart, without waiting for the other person to ask again. Next we’ll give everyone in the reading group a way to talk to each other.
-
-The chat room we’ll make next chapter actually runs on a Durable Object too. Hermet takes care of keeping track of who’s connected, so you won’t need to write a class like `Tally` yourself. We’ll still gather everyone in one place. This time we’ll send words back out from there to screens that are still open.
+In this chapter, Durable Objects aggregated concurrent updates without losing clicks, but other open browser windows still required a manual reload to see new counts. In Chapter 31, you will build a real-time reading group chat room on top of Durable Objects that pushes messages directly to open screens (Hermet handles connection tracking, so you won’t need to write a class like `Tally` by hand).
 
 Next up — Chapter 31 — Communicating in real time

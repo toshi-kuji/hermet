@@ -1,36 +1,32 @@
 ## Chapter 31 review — A line arrives without a click
 
-### Squirrel says “Give me a minute”
+### Message delivery flow (B → server → A)
 
-Since the reading group started, the browser at Tanaka’s seat, A, hasn’t once asked “Any new messages?” Yet when Squirrel sent “Give me a minute” from Suzuki’s seat, B, another line appeared on A’s screen. What happened where?
+During the reading group, Tanaka’s browser (profile A) never polled the server. Yet the moment Suzuki’s browser (profile B) sent “Give me a minute,” “Squirrel　Give me a minute” appeared on A’s screen. Here is the end-to-end flow:
 
-| Where | What happened |
+| Component | Action |
 |---|---|
-| Both browsers | Opened the book’s page and each connected to `/talk/rust` at the same store |
-| Gate | Checked that the requests came from bookstore pages, that the readers were members, and that they hadn’t made too many attempts, then used `choose` to show them both to the same room |
-| B’s browser | Turned the words for the button B clicked into JSON and sent them |
-| Room | `share` checked the incoming words and added a nickname based on the member identified by the connection |
-| Room | Sent the message to both people in the same room with `send_to_room` |
-| Both browsers | Added the incoming message to the list on the `message` event |
+| Both browsers | Opened `/read/rust` and each established a WebSocket connection to `/talk/rust` |
+| Gate | Verified Origin, member authentication, and rate limit, then routed both into the same room `(talk, rust)` via `choose` |
+| B’s browser | Confirmed `readyState === WebSocket.OPEN`, encoded the message with `JSON.stringify`, and sent it |
+| Room (server) | `share` validated the message against the allowlist and attached a nickname from `sender.user()` |
+| Room (server) | Broadcast the JSON string to every connection in the room via `room.send_to_room` |
+| Both browsers | Decoded `JSON.parse(event.data)` in the `message` listener and appended it to `<ol>` |
 
-If nothing appeared on A’s screen, first compare the book titles. Next, check that you waited for “Connected.” on both screens before clicking. Third, did the message make it back to B, the person who spoke? You can gather clues separately for the trip to the store and the trip back to both readers. If B’s screen changed to “Connection closed” the instant you clicked, the message was refused on the way out. Check for `JSON.stringify` before the send.
+If a message fails to appear on A, check in order: (1) both browsers are in the same book room, (2) both showed “Connected.” before clicking, and (3) whether the message reached sender B. If B immediately switches to “Connection closed” upon clicking, the server rejected the outbound frame—check for a missing `JSON.stringify` (close code `1008`).
 
-### What changes, and on whose screen?
+### Comparison across Chapters 12, 19, 30, and 31 (storage vs. screen updates)
 
-Let’s put the rows for Chapter 30 and this chapter into the table we started in the Chapter 12 review and added to in Chapter 19. We can finally fill in the last row we left blank in 31-1.
+Filling in the Chapter 31 row left blank in 31-1 completes the comparison across all four implementations:
 
 | Counter | Whose screen? | What changes? | Where’s the count? |
 |---|---|---|---|
-| Chapter 12 — Counting button | Only the tab where the person clicked | The displayed book count for the box whose button they clicked | Just a variable in that tab. It never reaches the server, the next tab, or even the same tab after reloading |
-| Chapter 19 — Done button | The person who clicked sees it on returning to the list. Other tabs and other people see it when they reopen the page | The list of unfinished tasks and the count of completed tasks | The `tasks` table in D1. You get the same count whichever tab you reopen it in, even after restarting the server |
-| Chapter 30 — Shared counter | The person who clicked sees it on returning to the home page. Other people see it when they reload. Each sees the total at that instant | “Books we’ve read together” for the morning reading group | The storage of the one `Tally` we chose by the name `morning` (key `"count"`). However many people click at once, each request adds one, and every screen reads the same single count |
-| Chapter 31 — Reading group message button | Everyone connected to the same book’s room at the time, as soon as the message arrives, whether they clicked or did nothing | One more line in the list of messages | Nowhere at the store. The line lives only in each browser’s `ol`. It won’t reach anyone who comes later or reloads |
+| Chapter 12 — Counting button | Only the tab where the person clicked | The displayed book count for the box whose button they clicked | Only a variable in that tab (not shared with the server, other tabs, or reloads) |
+| Chapter 19 — Done button | The person who clicked sees it on returning to the list; other tabs and users see it on reload | The list of unfinished tasks and the completed task count | The `tasks` table in D1 (shared across tabs and server restarts) |
+| Chapter 30 — Shared counter | The person who clicked sees it on returning to the home page; other users see it on reload | “Books we’ve read together” total for the morning reading group | Storage of the single `Tally` selected by name `morning` (key `"count"`), serialized one request at a time |
+| Chapter 31 — Reading group message button | Everyone currently connected to the same book room (both sender and idle readers, immediately) | One line appended to `<ol>` | Not persisted on the server; lives only in each browser’s `<ol>` (not delivered to latecomers or after reload) |
 
-We can put it in a sentence. The bookstore keeps no record of reading group messages, and only the people connected to the same book’s room at the time get a line on their screens, without anyone reopening the page.
-
-In Chapters 19 and 30, the bookstore kept the correct count but other people’s screens stayed the same until they reloaded. In this chapter other people’s screens change without anyone reopening the page, but nothing stays at the store. The rightmost column looks a lot like Chapter 12's row. A line that arrives exists only in the browser. The difference is that the count in Chapter 12 never left the tab where the person clicked, while the line in this chapter went through the bookstore and into the browsers of everyone in the same room.
-
-The one-book difference between four books on the left and three on the right in Chapter 30, and the one-line difference in Figure 31-9 in this chapter, both came from the two readers looking at different times. In Chapter 30 the difference disappeared when the reader on the right reloaded. The store had the right count. In this chapter, no matter how many times B reloads, B can’t make up that difference. The store doesn’t have the earlier messages B missed. Keep a record, or deliver a message? When you want both, you can combine both jobs in one room, keeping a record at the store as in Chapter 30 and sending to the people connected as in this chapter.
+Chapters 19 and 30 persist state on the server but require other screens to reload; Chapter 31 pushes updates to open screens immediately without persisting history on the server. Unlike Chapter 30, where reloading resolves a count gap, reloading cannot reconcile the line-count gap in Figure 31-9 because the server keeps no history. When you need both persistence and live push, combine Chapter 30’s storage and Chapter 31’s WebSocket broadcast inside the same Durable Object.
 
 ### Check your understanding
 
@@ -44,101 +40,99 @@ The one-book difference between four books on the left and three on the right in
 
 ### Answers and explanations
 
-#### 1 Two entrances
+#### 1 Independent authentication on page and WebSocket
 
-Getting the page and asking to connect are separate requests. However someone learned the address, the Gate checks membership again when they connect.
+Fetching the HTML page and initiating the WebSocket handshake are separate requests. To block direct URL connections and connections attempted after sign-out, the Gate must verify the member session again on the WebSocket endpoint.
 
-#### 2 Check where the request came from
+#### 2 Blocking cross-site connections via Origin check
 
-The Gate refuses the request with 403 and doesn’t connect it to the room. The handshake is a GET sent with cookies, and browsers can open WebSocket connections from pages on any site. By letting through only requests it can tell came from the store’s own pages (with the store’s `Origin`), the Gate keeps other sites’ pages from using a member’s cookie to connect. It also refuses requests with no `Origin`.
+The Gate refuses the request with `403` and does not connect to the room. Because a WebSocket handshake is a cookie-bearing GET that any site’s page can initiate, the Gate accepts only requests whose `Origin` matches this site and rejects cross-site requests as well as requests with a missing or `null` `Origin`.
 
-#### 3 The pair that picks the same room
+#### 3 The two identifiers that determine a room
 
-The WebSocket endpoint ID and the room name chosen there. In this store one such pair is `talk` and `rust`.
+The WebSocket endpoint ID (`"talk"` in `WebSocketRoute::new("talk")`) and the room name returned by `choose` (`"rust"` in `Room::named("rust")`).
 
-#### 4 Where we decide on a nickname
+#### 4 Server-side nickname assignment
 
-At the store, `share` read the user ID from `sender.user()` and added “Squirrel” for `member-2`. We didn’t put the member’s email address in the message.
+On the server, `meeting::share` reads the connection’s user ID via `sender.user()` and maps `member-2` to “Squirrel.” Email addresses are never included in broadcast messages.
 
-#### 5 Line counts on two screens
+#### 5 Line-count differences across screens
 
-The line counts alone don’t tell us there was a delivery mistake. The reader on the right may have joined after the one on the left said something. Our room has no way to go back and deliver messages from before someone joined.
+No delivery error occurred. If the reader on the right joined after the reader on the left sent a message, the right screen has one fewer line because the room does not backfill past messages.
 
-#### 6 Leaving and signing out
+#### 6 Leaving the room vs. signing out
 
-Leaving the room closed one connection. With a valid session you can join that book’s group again. If you’ve signed out, you get the sign-in screen when you try to open the page. Locally, the connection on the side that signed out closed with `event.code` 4401.
+“Leave room” closes only that WebSocket connection (`event.code: 1000` locally), leaving the session valid so reloading reconnects to the room. Signing out in another tab ends the session and closes bound connections (`event.code: 4401` locally), so reloading redirects to the sign-in page.
 
-#### 7 We count handshakes
+#### 7 What rate limiting counts
 
-No. The `.limit` setting counts handshakes. Clicking to send messages once you’re connected doesn’t add to that count. You’ll get a 429 if you keep reloading and reconnecting too often.
+No. WebSocket `.limit` counts only handshakes, not messages sent after connecting. A `429` occurs only when repeatedly reloading and reconnecting.
 
 ### Key terms
 
-#### Connecting to talk
+#### Real-time communication basics
 
 | First seen | Term | Memory aid |
 |---|---|---|
-| 31-1 | Polling | Going to ask for new information from time to time |
-| 31-1 | WebSocket | A way for either side to send messages whenever it’s ready while a connection stays open |
-| 31-1 | ws | The scheme for a WebSocket connection without encryption |
-| 31-1 | wss | The WebSocket scheme that protects the contents from being read along the way |
-| 31-1 | Chat | A place to exchange short messages right away |
-| 31-2 | Handshake | Here, the exchange from asking to keep talking over WebSocket to starting the connection |
-| 31-2 | Room | A place that keeps the connections of people talking together |
+| 31-1 | Polling | Periodically asking the server from the client for new updates |
+| 31-1 | WebSocket | Protocol allowing bidirectional messaging at any time while a connection stays open |
+| 31-1 | ws | Unencrypted WebSocket URL scheme (for local `http`) |
+| 31-1 | wss | TLS-encrypted WebSocket URL scheme (for deployed `https`) |
+| 31-1 | Chat | Feature for exchanging short messages immediately among participants |
+| 31-2 | Handshake | Initial HTTP exchange that upgrades to a WebSocket connection |
+| 31-2 | Room | Unit grouping WebSocket connections for the same topic (backed by a Durable Object) |
 
-#### Setting up an endpoint
-
-| First seen | Term | Memory aid |
-|---|---|---|
-| 31-2 | .websockets(WebSockets::Enabled) | Makes Hermet’s WebSocket features available to the Worker |
-| 31-2 | hermet::websocket_classes! | A macro that sets up the two Durable Objects classes Hermet uses for WebSocket |
-| 31-2 | WebSocketRoute | A type that groups an endpoint ID with the types of values exchanged |
-| 31-2 | .websocket() | A method to register one WebSocket endpoint with the app |
-| 31-2 | hermet::websocket_route! | A macro connecting the endpoint constant, path pattern, and function that chooses a room |
-| 31-2 | .limit() for WebSocket | Caps the number of handshakes accepted at the endpoint. Messages don’t count |
-| 31-2 | .message() for WebSocket | Sets the function to call when a message arrives from a browser |
-
-#### Choosing a book and a room
+#### Endpoint configuration
 
 | First seen | Term | Memory aid |
 |---|---|---|
-| 31-3 | Room | The type representing the room a connection is headed for |
-| 31-3 | Room::named | A function to pick a destination room by name |
-| 31-3 | let ... else | Get the contents if a value matches the pattern, or stop there if it doesn’t |
-| 31-3 | data-book | An attribute that holds the book’s short name for JavaScript |
-| 31-3 | dataset | Where JavaScript can read and write attributes starting with data- |
+| 31-2 | .websockets(WebSockets::Enabled) | Enables Hermet’s WebSocket support on the Worker |
+| 31-2 | hermet::websocket_classes! | Macro registering Hermet’s two Durable Objects classes (per-room and per-member) |
+| 31-2 | WebSocketRoute | Type pairing an endpoint ID with the three directional message types |
+| 31-2 | .websocket() | Registers a single WebSocket endpoint on the app |
+| 31-2 | hermet::websocket_route! | Macro binding a `WebSocketRoute` constant, URL path, and room-selection function |
+| 31-2 | .limit() for WebSocket | Caps handshake attempts at the endpoint (does not count messages) |
+| 31-2 | .message() for WebSocket | Sets the handler called whenever a message arrives from a browser |
 
-#### Sending within a room
-
-| First seen | Term | Memory aid |
-|---|---|---|
-| 31-4 | RoomDeps | A type giving us tools we can use in the current room |
-| 31-4 | Connection | A type for learning about one connection or replying just to that person |
-| 31-4 | .user() | A method that returns the user ID checked when the connection opened, wrapped in Some if there is one |
-| 31-4 | .send_to_room() | A method to send a message to everyone in the current room |
-
-#### Sending and receiving in the browser
+#### Room separation and templates
 
 | First seen | Term | Memory aid |
 |---|---|---|
-| 31-4 | JSON.stringify | A method that turns a JavaScript value into a JSON string. Forget it here and the whole connection closes |
-| 31-4 | JSON.parse | A method that turns a JSON string back into a JavaScript value |
-| 31-5 | new WebSocket | Creates an object to handle a connection to a given destination and asks to connect |
-| 31-5 | new URL | Builds a full URL from a page address. We can use it to make a ws or wss URL for older browsers |
-| 31-5 | open event | Says the WebSocket connection has opened |
-| 31-5 | message event | Says a message has arrived over the connection |
-| 31-5 | event.data | Where you’ll find the message you received |
-| 31-5 | readyState | The current state of the connection as seen by the browser |
-| 31-5 | WebSocket.OPEN | A value meaning the WebSocket connection is open and ready to send |
-| 31-5 | .send() | A method to ask the browser to send a message to the other end of a connection |
-| 31-5 | .close() | A method to start the process of closing a connection |
-| 31-5 | close event | Says the connection has closed. You get this even when a request to connect is refused |
-| 31-6 | event.code | A number on the close event indicating why the connection closed. Hermet sends 4401 when the session ends |
+| 31-3 | Room | Type representing the target room for a connection |
+| 31-3 | Room::named | Function that selects a target room by name |
+| 31-3 | let ... else | Rust syntax that unpacks a matching pattern or exits early in `else` |
+| 31-3 | data-book | Custom HTML data attribute passing the short book slug to JavaScript |
+| 31-3 | dataset | JavaScript property for reading and writing `data-*` attributes |
+
+#### Server-side broadcast
+
+| First seen | Term | Memory aid |
+|---|---|---|
+| 31-4 | RoomDeps | Handle providing room-wide operations such as broadcasting |
+| 31-4 | Connection | Handle representing a single sender connection for identity lookup or direct reply |
+| 31-4 | .user() | Returns the authenticated user ID from the handshake as `Option<&str>` |
+| 31-4 | .send_to_room() | Broadcasts a message to all connections in the current room |
+
+#### Browser send, receive, and close handling
+
+| First seen | Term | Memory aid |
+|---|---|---|
+| 31-4 | JSON.stringify | Serializes a JavaScript value to a JSON string (omitting it causes server disconnect) |
+| 31-4 | JSON.parse | Parses a JSON string back into a JavaScript value |
+| 31-5 | new WebSocket | Constructor that opens a WebSocket connection to a target URL |
+| 31-5 | new URL | Builds a full `ws:` / `wss:` URL from the current page address (for older browsers) |
+| 31-5 | open event | Fires when the WebSocket connection is established |
+| 31-5 | message event | Fires when a message arrives from the server |
+| 31-5 | event.data | Payload carried by a `message` event |
+| 31-5 | readyState | Current state of the WebSocket connection |
+| 31-5 | WebSocket.OPEN | Constant indicating the connection is open and ready to send |
+| 31-5 | .send() | Sends a message over the WebSocket connection |
+| 31-5 | .close() | Initiates closing the WebSocket connection from the client |
+| 31-5 | close event | Fires when the connection closes (including refused handshakes) |
+| 31-6 | event.code | Numeric close reason code on `close` events (`4401` on session end) |
 
 ### On to the next chapter
 
-“I’d like to buy a copy of the book we all read today for my little sister too. When will you have more?” That’s what someone asked Aki as the reading group was ending.
-
-Inside the bookstore, we could send word over an open connection the moment someone spoke. This time the news might come tomorrow or a week from now. Could we have the warehouse get in touch just when the books arrive, without having to keep the store and warehouse connected the whole time?
+In this chapter, you maintained persistent WebSocket connections between browsers and the server. For infrequent, irregular external events—such as warehouse restock notifications—keeping a persistent connection open is unnecessary; instead, the external service sends an HTTP POST only when an event occurs. In the next chapter, you will implement Webhook reception with signature verification and deduplication.
 
 Next up — Chapter 32 — Receiving notifications from other services

@@ -2,27 +2,30 @@
 
 “Could you show me one more time what to edit to change each part? I’d like to be able to do it myself next time.”
 
-It’s closing time and Aki has opened a notebook. When you started the portfolio, all you had on the desk was one big poster and one little bookmark. Now you can compare the two in your own browser, side by side or one above the other.
+After closing time, Aki opens a notebook. Let’s review how each file in the portfolio divides responsibility by tracing the sunset illustration from asset to layout.
 
-Look away from the bookmark for a moment and try explaining to Aki how the portfolio in front of you fits together. Which parts would you explain by pointing to both the morning and evening pictures? Which ones would have you pointing just to the evening picture?
+### Separation of responsibilities across files (tracing the sunset image)
 
-### Work back from the sunset
+Four files work together to render a single card on the Work page:
 
-We wrote the color unique to the setting sun and the position where it sinks behind the hill in `static/evening.svg`. The sunrise picture has a file of its own. You can redraw one picture and leave the other alone.
+| File | Responsibility | Example edit |
+| --- | --- | --- |
+| `static/evening.svg` | The sunset image itself (colors and coordinates) | Redraw the sunset color or height without touching `morning.svg` |
+| `src/pages/home.rs` | Pairing image URL, `alt`, title, and note (`Work`) | Edit copy or fix a mismatched image/note pair |
+| `src/pages/home/work.html` | Single-card structure and styles (`.sheet`, `.art`, `.note`) | Adjust card padding or `max-width: 100%` across all cards |
+| `src/pages/home.html` | Multi-card arrangement (`@media` + CSS Grid 1- vs. 2-column) | Change the breakpoint or column `gap` |
 
-We paired that picture with “A bookmark for the way home” when we made one `Work` in `src/pages/home.rs`. We put the words to read when the picture isn’t visible in the same place. If you saw the setting sun but the note talked about the morning reading group, that pairing would be the first thing to check.
+Separating assets, data, card structure, and list layout keeps each change localized.
 
-Open `src/pages/home/work.html` and you won’t find a single word of either the morning or the evening title. What you’ll find is the pattern for one card. Each picture goes on white paper with a heading and note below. Since only the home page uses this component, we put it in the `home` folder. We edited this file once to make both pictures fit in a narrow space.
+### Where to edit for common change requests
 
-Only when you get to explaining how the two cards sit side by side or one above the other do you open `src/pages/home.html`. Search a single card as long as you like and you won’t find anything about how many cards should go next to each other. The list that arranges the cards made that decision.
+Two common maintenance scenarios illustrate how to locate the right file:
 
-### Where would you make these changes?
-
-Two letters arrive on Aki’s desk. One says, “The poster title is wrong in the list on the exhibition handout.” The other asks, “Could you show the sun a little higher in the sky on the morning poster?”
-
-In the first letter, the word “list” stands out. We wrote the titles in different places for the page with the cards and for the text-only list. First ask which one the writer saw. If they opened `/works.txt` from the exhibition handout, check `public/works.txt`. If they opened the regular Work page, look at `title` in `home.rs`.
-
-The second letter is for the artist. When Aki redraws the picture, is the inside of one card the only place we’ll see a change? Even a browser that saw last week’s Work page should get the new name with its new hash when it opens the new page. After the build, check both the newly generated page and the picture.
+1. **“The poster title is wrong in the list.”**
+   - If the reader checked the exhibition handout (`/works.txt`), edit `public/works.txt`.
+   - If the reader checked the portfolio’s card list (`/`), edit `title` in `src/pages/home.rs`.
+2. **“Move the sunrise higher in the morning poster.”**
+   - Edit `static/morning.svg` and rebuild. Confirm that the build generates a new hashed filename and updates the card’s `src` attribute together so browsers do not reuse the stale cached image.
 
 ### Check your understanding
 
@@ -36,31 +39,29 @@ The second letter is for the artist. When Aki redraws the picture, is the inside
 
 #### 1. Keep the tab title
 
-Edit the link text inside `<header>` in `src/components/layout.html`. The clue is that you want to change the words people can click on the page. You’ll find the original title a little higher up in the same file too, but that’s the `<title>` inside `<head>`. Leave the upper title in place this time and avoid replacing both at once.
+Edit only the link text inside `<header>` (within `<body>`) in `src/components/layout.html`. Leave `<title>` inside `<head>` unchanged so the browser tab keeps the original title.
 
 #### 2. Same name, different colors
 
-We wrote the rules inside the separate `<style>` blocks in `work.html` and `footer.html`. For each file, Hermet adds matching suffixes to the HTML class name and the name the CSS selects. Both cards came from the same file, so they get the same suffix.
+They are local classes defined in separate `<style>` blocks (`work.html` and `footer.html`). Hermet appends a per-file hash suffix to both the HTML `class` attribute and the CSS selector (both cards generated from `work.html` share the same suffix).
 
-The CSS that actually went into the artist’s page even included the color for the cards. Still, of the paragraphs we were looking at, only the credit turned green. Even when both rules arrive on one page, we can get different colors if the rules clearly select different things.
+Even though the built `/about` page’s `<head>` includes the card CSS rules, only the footer’s hashed class matches the green rule.
 
 #### 3. Where your edit survives a rebuild
 
-Edit `public/works.txt`. Each build uses it to create `.hermet/public/works.txt`, which is what goes to the browser.
+Edit `public/works.txt`. Each build copies it into `.hermet/public/works.txt` for serving.
 
-If you edit only the latter, your change won’t appear on the screen. What `hermet dev` serves is the copy it made when it started or picked up a change. The next build recreates all of `.hermet/public`, so your edits disappear. Before checking the screen, make sure the words you changed are in the source file, `public/works.txt`.
+Editing `.hermet/public/works.txt` directly neither updates the running `hermet dev` server (which ignores `.hermet`) nor survives the next build, which wipes and recreates `.hermet/public`.
 
 #### 4. The picture arrived, but the right side is out of sight
 
-In `src/pages/home/work.html`, look at `class="art"` on the image and `max-width: 100%` in the `.art` rule in the same file. We left 16 pixels of padding inside the content and another 16 inside the card. That adds up to 64 for both sides together, so at 360 pixels wide we have 296 pixels for the picture.
+Inspect `class="art"` on `<img>` and `.art { max-width: 100%; }` in `src/pages/home/work.html`. At 360px wide, subtracting 64px of total content and card padding leaves 296px for the image; without `max-width: 100%`, the 480px SVG overflows.
 
-If the title and the blue sky have arrived and you can see the sunset in a wide window, start by thinking about how much room the picture has before hunting down the image filename.
+If the title and blue sky appear and the sunset shows in a wider window, the issue is layout width rather than the image filename.
 
 #### 5. The order of the cards and how many fit side by side
 
-At 639 pixels there’s one column with evening below morning. At 640 pixels there are two columns with evening to the right of morning. In `src/pages/home.html` we set two columns on the space that holds both cards. In both cases what comes from Rust is morning followed by evening.
-
-You can change the window width after you open the portfolio. The browser already has both cards and can choose how to show them again for the current width. Aki doesn’t have to write two sets of descriptions for people reading in wide windows and people reading on the train home.
+At 639px, the cards stack in 1 column (evening below morning); at 640px, they sit in 2 columns (evening to the right of morning). No Rust array change is required: Rust always outputs morning then evening, and `@media (min-width: 640px)` with CSS Grid in `src/pages/home.html` switches the layout in the browser based on viewport width.
 
 ### Key terms
 
@@ -88,10 +89,8 @@ You can change the window width after you open the portfolio. The browser alread
 
 ### On to the next chapter
 
-A few days later, the customer who first noticed the sunset on the bookmark returns to the store. This time the question has nothing to do with the picture. The customer turns the bookmark over. “You’ve printed your business hours on the back here, right? And just below there’s room to write the title of a book. Did you leave that space for us to fill in?”
+While the portfolio presents short notes beside each piece, longer stories such as design notes or behind-the-scenes write-ups belong on dedicated article pages. Because finished articles do not change per request, their HTML can be pre-rendered ahead of time before any visitor arrives.
 
-Aki would love to take the time to talk about the blank space on the bookmark and all the attempts it took to get the lettering in just the right place on the poster. Put all that under the short description of a piece and the next picture would be a long way down. What if we left the pictures together in the portfolio just as they are and gave the stories of making them a separate home, one article at a time?
-
-Suppose ten people come one after another to read a story Aki has finished writing. Could we have the HTML for the tenth reader ready before the first one arrives? In the next chapter we’ll look at two points in time, when Aki revises an article and when a customer reads it.
+In the next chapter, we build a **static site** that pre-renders all HTML at build time and examine the distinction between editing time and reading time.
 
 Next up — Chapter 9 — Building a static site

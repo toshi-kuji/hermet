@@ -1,129 +1,129 @@
 ## Chapter 1 review — Back at Hidamari Books
 
-Your friend gets back to you about the book you recommended. “I had to wait a bit for the cover, but I found the book. The funny thing is, when I opened the page again at home, the quantity I’d picked was back where it started.”
-
-What would you ask first? I’d ask, “After you picked the quantity, did you press ‘Add to cart’?” Two people might both see a 2 just before closing a page. What they see the next time they open it depends on where that number was remembered.
+Your friend reports back: "I had to wait a bit for the cover, but I found the book. When I opened the page again at home, though, the quantity I'd picked had reset." The first question to ask is: "Did you press 'Add to cart' after picking the quantity?" Even when both screens show `2` before closing, whether that value persists depends on whether it lived only in the browser or was saved on the server.
 
 ### Check your understanding
 
-You’ll find the answers below. If a term is unfamiliar, the left column of the tables at the end points you back to the section where you first met it.
+Answers and explanations follow immediately below. Use the key terms tables at the end to jump back to where any term was introduced.
 
-1. After the first book, your friend opens book 2 at the same store. Which part of the URL gives the name used to find where to connect? Which part changes to ask the store for a different book?
-2. You can read the heading, but the cover is missing. The Network panel shows 200 for the product page and 404 for the image. Did communication with the store fail? Where would you look first?
-3. You changed the price on your own screen to ¥1. Should the store use a price sent by the browser to calculate the total? What else does it need?
-4. Compare misspelling the name of the field used in the heading with putting another book’s title into the right field. Which mistake can Rust catch, and why?
-5. Two people visit the store and the second gets the cover right away. Did someone compile the Rust program again for the second visitor? What might the store have reused from the first visit?
-6. Aki points to three things on the product page. There’s the description, the name in the greeting, and the quantity selected but still waiting to go into the cart. Where does Hidamari Books prepare each one?
+1. After opening book 1, a user opens book 2 at the same store. Which part of the URL resolves where to connect, and which part changes to request a different book?
+2. The heading renders, but the cover image is missing. The Network panel shows `200` for the product page and `404` for the image. Did communication with the store fail? What should you check first?
+3. You edited the displayed price to ¥1 in DevTools. Should the server use a price sent by the browser to compute the cart total? What else must the server do?
+4. Compare mistyping a template placeholder name with storing another book's title in the correct field. Which error can Rust catch, and why?
+5. Two visitors open the store sequentially and the second receives the cover immediately. Was the Rust program recompiled for the second visitor? What might have been reused?
+6. For Hidamari Books, which component handles each of the following: the book description, the member name in the greeting, and the selected quantity before clicking "Add to cart"?
 
 ### Answers and explanations
 
-#### 1. Same store, different book
+#### 1. Hostname vs. path in a URL
 
-The hostname used to find the destination stays `hidamari.example`. Change the path from `/books/1` to `/books/2`. There’s no need to ask DNS about a book number.
+The hostname (`hidamari.example`) used to resolve the destination stays unchanged. Only the path changes from `/books/1` to `/books/2`. DNS never looks up book IDs.
 
-#### 2. Which request got which reply?
+#### 2. Interpreting `200` vs. `404`
 
-Both requests got replies. The product page HTML arrived. The response for the image said it couldn’t be found at the specified location. Compare the requested image URL with the folder and filename you used for the cover.
+Both requests succeeded in communicating with the server and received HTTP responses. The product page HTML returned `200`, while the image returned `404` (not found at the requested path). Compare the requested image URL against the actual folder path and filename.
 
-#### 3. The display and the store’s records
+#### 3. Server-side price lookup and validation
 
-The price on the screen alone can’t tell you what price the store set. The store uses the book number to look up the unit price in its own records and checks that it can accept the order and that the quantity is within bounds. Editing a number on the screen leaves the store’s records alone.
+Never trust a price sent from the browser. The server looks up the authoritative unit price in its own database using the book ID, checks stock availability, and validates the quantity. Editing the DOM in DevTools never modifies server records.
 
-#### 4. A field can exist and still hold the wrong title
+#### 4. Structural/type checks vs. data accuracy
 
-If the field is called `title` and the template asks for `titel`, the Rust part of the check tells you that field doesn’t exist. Both “Rust for Beginners” and “Introduction to Cloudflare” are strings, though. To tell which belongs to book 1, compare the store’s records with the actual heading.
+If the struct field is `title` and the template requests `titel`, `hermet check --full` fails during Rust compilation with a missing-field error. By contrast, both "Rust for Beginners" and "Introduction to Cloudflare" are valid `String` values, so verifying that book 1 shows the right title requires checking the database data and rendered output.
 
-#### 5. What was made, and when?
+#### 5. Pre-compiled Wasm and edge caching
 
-We can compile the program to Wasm ahead of time. Readers don’t compile Rust on their computers each time they open a book. For the cover, a usable copy of the picture at the same edge location could serve the next person. A quick response alone doesn’t tell us whether that copy was actually used.
+The Rust program is compiled to Wasm ahead of time before deployment; it is never recompiled per visitor. For the cover image, a valid edge cache entry at the same edge location can serve the second visitor directly—though a fast response alone does not prove a cache hit occurred.
 
-#### 6. Use the three questions
+#### 6. Applying the three questions
 
-Apply the questions from Section 1-8 one by one. The description passes the sharing test. Everyone can see it, so it goes into the shared HTML the Renderer makes. The name is personal. It depends on who arrived, so the Gate prepares it in a Server Island on each request. The quantity you’re choosing with the plus button can stay in the browser. You haven’t told the store about it yet, so a Client Island keeps track of it.
+Apply the three questions from Section 1-8:
 
-Now change one condition. Suppose you add “This author also wrote a book you bought before” at the end of the description. Could you show that sentence to everyone? The best clue to where it belongs is what you’d have to know to write it, wherever it happens to appear on the screen.
+- **Book description (Sharing: yes)**: Identical for all users, so the Renderer includes it in shared HTML.
+- **Member name in greeting (Personalization: yes)**: Varies per user, so the Gate renders it per request in a Server Island.
+- **Selected quantity before adding to cart (In the browser: yes)**: Temporary browser-local state, so a Client Island manages it.
+
+If you later append "By an author you bought before" to the description, that line depends on the signed-in user's history and can no longer live in shared HTML. Placement depends on what data is required to generate the content, not where it sits visually.
 
 ### Key terms
 
-You don’t have to memorize every name. To retrace how the wrong name appeared on someone’s screen, try starting with the last table, “Who gets what?”
-
 #### Opening a page and using it
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 1-1 | Browser | Software on your device that retrieves and puts together a page |
-| 1-1 | URL | Text giving the location of a page or image |
-| 1-1 | Server | A computer or program that takes requests and sends replies |
-| 1-1 | Scheme | The part of a URL that tells the browser how to open it |
-| 1-1 | Hostname | The name used to find where to connect |
-| 1-1 | Path | The part identifying which page or image to request |
-| 1-1 | IP address | A number identifying where to connect |
-| 1-1 | DNS | The system for looking up an address by name |
-| 1-1 | HTTP | Rules for making requests and sending replies |
-| 1-1 | Request | A message from a browser or another program asking for something |
-| 1-1 | Response | The server’s reply |
-| 1-1 | Status code | Three digits telling you how a request turned out |
-| 1-2 | Input value | A value a person gives a program, such as a quantity |
-| 1-2 | Input validation | Checking whether a value meets the conditions for using it |
-| 1-2 | Signing in | Establishing who you are so you can access your own information, such as your cart |
-| 1-3 | CSS | A language for describing how text and images look |
-| 1-3 | JavaScript | A language for writing programs that can run in a browser |
-| 1-3 | DOM | A way for programs to read and change the document the browser builds |
-| 1-3 | Front end | The part people see and interact with |
-| 1-3 | Database | A way to organize and store information for searches and updates |
-| 1-3 | Back end | The part that handles requests on the server |
-| 1-3 | Template | A pattern with spaces for values |
-| 1-3 | Server-side rendering (SSR) | Making HTML on the server in response to a request |
+| 1-1 | Browser | Software that retrieves web resources and renders pages |
+| 1-1 | URL | String identifying the location of a page, image, or other web resource |
+| 1-1 | Server | Computer or program that receives requests and returns responses |
+| 1-1 | Scheme | Leading part of a URL indicating how to retrieve the resource (`https`, `file`, etc.) |
+| 1-1 | Hostname | Name identifying the target server |
+| 1-1 | Path | Part of a URL specifying which page or resource to request |
+| 1-1 | IP address | Numeric address identifying a network destination |
+| 1-1 | DNS | System that resolves hostnames to IP addresses |
+| 1-1 | HTTP | Protocol governing browser-server requests and responses |
+| 1-1 | Request | Message sent from a browser (or client) to a server |
+| 1-1 | Response | Reply returned from a server to a browser |
+| 1-1 | Status code | Three-digit code indicating the outcome of an HTTP request (`200`, `404`, etc.) |
+| 1-2 | Input value | Value supplied or selected by a user and passed to a program |
+| 1-2 | Input validation | Verifying that an input value satisfies required constraints |
+| 1-2 | Signing in | Verifying identity to access user-specific data such as a personal cart |
+| 1-3 | CSS | Language controlling visual styling and layout of HTML elements |
+| 1-3 | JavaScript | Programming language executed in browsers (and server runtimes) |
+| 1-3 | DOM | Interface allowing programs to read and modify the browser's in-memory document |
+| 1-3 | Front end | User-facing layer handling display and interaction |
+| 1-3 | Database | System for storing, querying, and updating structured data |
+| 1-3 | Back end | Server-side layer handling requests, validation, and data management |
+| 1-3 | Template | Reusable HTML blueprint containing placeholders for variable values |
+| 1-3 | Server-side rendering (SSR) | Generating HTML on the server in response to incoming requests |
 
 #### Getting ready to make a page in Rust
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 1-4 | Hermet | A tool for building websites in Rust |
-| 1-4 | Rust | A programming language for giving a computer instructions |
-| 1-4 | String of characters | A sequence of characters such as a book title |
-| 1-4 | Type | What kind of data you have and what operations it supports |
-| 1-4 | `String` | One of Rust’s types for strings |
-| 1-4 | Struct | A type that groups named items |
-| 1-4 | Field | An individual item in a struct |
-| 1-4 | Build | The steps that turn a program into something you can run |
+| 1-4 | Hermet | Rust web framework for building sites that run on Cloudflare Workers |
+| 1-4 | Rust | Programming language featuring strict compile-time type checking and high performance |
+| 1-4 | String of characters | Sequence of characters such as a book title |
+| 1-4 | Type | Classification defining what kind of data a value holds and what operations are allowed |
+| 1-4 | `String` | Standard Rust type for strings |
+| 1-4 | Struct | Custom type grouping named items (`struct`) |
+| 1-4 | Field | Individual named item inside a struct |
+| 1-4 | Build | Process of verifying and transforming source code into runnable artifacts |
 
 #### Where things run and what you can reuse
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 1-5 | Latency | A delay as information travels over a network |
-| 1-5 | Cache | Temporary copies kept for reuse, or the system that keeps them |
-| 1-5 | CDN | A network that delivers content from locations near the people asking for it |
-| 1-5 | Edge | The part of the network close to its users |
-| 1-5 | Cloudflare | A company with a worldwide network |
-| 1-5 | Origin | Where a CDN goes to get the original content |
-| 1-5 | Edge cache | Copies kept for reuse at a nearby network location |
-| 1-6 | Cloudflare Workers | A service that runs programs on Cloudflare’s network |
-| 1-6 | Worker | An individual program running on that service |
-| 1-6 | Cloud | Using a provider’s computing or storage over a network |
-| 1-6 | Local environment | Where you work and try things out on your own computer |
-| 1-6 | Deployment | Delivering a program and getting it ready to run where people will use it |
-| 1-7 | Source code | A program as people write it in a programming language |
-| 1-7 | Compiling | Converting the code you wrote into instructions in another form |
-| 1-7 | Compiler | The tool that does the conversion |
-| 1-7 | Target | The intended destination you specify when compiling |
-| 1-7 | WebAssembly (Wasm) | A common instruction format that supported environments can run |
+| 1-5 | Latency | Delay incurred as data travels across a network |
+| 1-5 | Cache | System (or stored copy) that holds data temporarily for reuse |
+| 1-5 | CDN | Globally distributed network delivering content from locations near users |
+| 1-5 | Edge | CDN location that handles requests close to users |
+| 1-5 | Cloudflare | Cloud provider operating a global edge network and web services |
+| 1-5 | Origin | Source server where a CDN fetches original content |
+| 1-5 | Edge cache | Cached copy stored at a CDN edge location |
+| 1-6 | Cloudflare Workers | Service for running developer-written programs on Cloudflare's edge |
+| 1-6 | Worker | Individual program deployed to Cloudflare Workers |
+| 1-6 | Cloud | Using provider-managed compute and storage over the internet |
+| 1-6 | Local environment | Setup on your own computer for writing and testing code |
+| 1-6 | Deployment | Uploading built artifacts to the target environment and making them live |
+| 1-7 | Source code | Human-readable program text written in a programming language |
+| 1-7 | Compiling | Translating source code into target-specific instructions |
+| 1-7 | Compiler | Tool that performs compilation |
+| 1-7 | Target | Destination platform or format specified during compilation |
+| 1-7 | WebAssembly (Wasm) | Standard portable binary instruction format supported across environments |
 
 #### Who gets what?
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 1-8 | Web framework | A tool with features for dividing up and connecting the work of a website |
-| 1-8 | Gate | The entry point that receives every page request |
-| 1-8 | Renderer | The part that makes shared HTML |
-| 1-8 | Server Island | A component that makes HTML in the Gate for each request |
-| 1-8 | Streaming | Delivering data in pieces so each can be used as it arrives |
-| 1-8 | Client Island | A component that uses JavaScript in the browser to handle interactions |
-| 1-9 | Web app | A website that does work in response to what a visitor does |
+| 1-8 | Web framework | Tool providing architecture and common capabilities for web applications |
+| 1-8 | Gate | Hermet entry point that receives every request and handles user identification |
+| 1-8 | Renderer | Hermet role that generates shared HTML without access to user identity |
+| 1-8 | Server Island | Component rendered in the Gate per request for user-specific HTML |
+| 1-8 | Streaming | Sending response chunks incrementally as they become ready |
+| 1-8 | Client Island | Component using browser JavaScript to handle local UI interactions |
+| 1-9 | Web app | Website that performs work dynamically in response to user actions |
 
 ### On to the next chapter
 
-It’s time to put the bookstore on your own computer. The first step is to pick a home for the Hidamari Books files. To spare ourselves the frustration of losing a file we just made, we’ll first check where new files will go. In Section 1-1 we read a line in the browser’s address bar to find the location of a page. Now let’s learn to read our own location inside the computer.
+In Chapter 2, you will set up the local development environment for Hidamari Books, starting with basic terminal navigation and confirming your working directory.
 
 Next up — Chapter 2 — Setting up your development environment

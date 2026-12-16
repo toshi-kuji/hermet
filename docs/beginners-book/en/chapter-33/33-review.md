@@ -1,8 +1,8 @@
 ## Chapter 33 review — What we could open on a morning without a connection
 
-All Aki opened at first was the manual’s table of contents. That makes the words we read for the first time after stopping the server a little special. “Take a bag from the blue shelf to keep the rain off.” That line was already on the computer before we even chose the article.
+At first, Aki only opened the manual’s table of contents. Being able to open an unread article after stopping the server and read “Take a bag from the blue shelf to keep the rain off” worked because the Service Worker had already precached the pages and search index during that initial visit.
 
-### Match what we did with what we checked
+### Mapping verification steps to observed behavior
 
 | What we did | What we learned from it |
 |---|---|
@@ -15,13 +15,13 @@ All Aki opened at first was the manual’s table of contents. That makes the wor
 | Stopped the server again after the version switch and read `白い棚` | The copy we use locally has the new words too |
 | Searched for `伝票` (“packing slip”) and opened the delivery article | Both our first search and the other article we read next could use what we had locally |
 
-When to stop the server and which page to open depended on what we wanted to check. We compared three places, the report on the store side, the display on the screen, and storage inside the browser. That’s how we can tell “We prepared it,” “It arrived,” and “We could use it” apart.
+Comparing three places—the build report (server side), on-screen status (UI side), and Cache Storage (browser storage)—separated “built,” “delivered,” and “usable offline.”
 
-Our observations here are from stopping a local server on the same computer. We haven’t measured the time it takes when a phone loses signal or when a version changes at an actual deployment. Before deploying, check the following separately from our local experiment.
+Because this chapter simulated offline mode by stopping a local server, mobile signal drops and real deployment switch times were not measured. Before deploying to production, verify the following caveats separately:
 
-- You can register a Service Worker only on `https://` sites and at addresses like `127.0.0.1` and `localhost` that point to your own computer. A phone on the same LAN won’t save the manual if you open it over an `http://` address there. A deployed `workers.dev` address uses `https://`.
-- According to Hermet’s documentation, in Safari on a Mac, just the first page you open after disconnecting can take several seconds (about five seconds when measured). It tries the store for the page first and it can take that long to learn it can’t connect. The documentation says the page opened immediately in Chrome on the same Mac and in Safari on an iPhone.
-- The same documentation says a site with a custom domain and Cloudflare Web Analytics enabled hasn’t been checked yet. It also says features that rewrite files other than HTML along the way can keep a new version from coming together completely and prevent the switch.
+- **HTTPS requirement**: Service Workers register only on `https://` sites, `127.0.0.1`, and `localhost`. Opening the local server over `http://` from a phone on the same LAN will not save the manual (`workers.dev` deployments use `https://`).
+- **Initial offline delay in macOS Safari**: According to Hermet’s documentation, on macOS Safari the very first page opened after disconnecting can take several seconds (about 5 seconds in measurements) while Network-First determines the server is unreachable. Chrome on the same Mac and Safari on iPhone opened immediately.
+- **Interference from asset-rewriting features**: The same documentation notes that custom domains with Cloudflare Web Analytics enabled have not been verified, and that features rewriting non-HTML files in transit can prevent a new version from completing and activating.
 
 ### Check your understanding
 
@@ -36,27 +36,27 @@ Our observations here are from stopping a local server on the same computer. We 
 
 #### 1 Open it after stopping the server
 
-The contents page still being on the screen doesn’t tell us enough. Make sure we can’t get anything from the server, then ask for an article we haven’t opened yet and read a sentence found only there. Use that page’s own URL, including the final slash, to open it.
+Seeing the already-loaded table of contents is not sufficient. After stopping the server, navigate to an unread article’s exact URL (including the trailing slash) and verify that text unique to that article renders.
 
 #### 2 Who has a copy?
 
-The copy is inside the browser we used yesterday. We’ll also need to open the manual in the browser that person uses while there’s a connection and check that it’s finished getting ready.
+No. The cache lives strictly inside the browser used yesterday. That person’s browser must also open the manual once while online and complete caching before going offline.
 
 #### 3 A way to tell versions apart
 
-No. The change from `青` (blue) to `白` (white) is an example. Compare the version markers in the build reports and actually read the part you changed. On the browser side the same marker appears in the cache name in “Cache storage.”
+No. As seen when changing `青` (blue) to `白` (white), content can change while byte counts remain identical. Compare the `version` hash in the build report (and the matching Cache Storage name in the browser) and verify the updated text directly.
 
 #### 4 The article that arrived and the set we have locally
 
-Once the new version is complete and has taken over, stop the server and open the article again. You can also confirm the switch by checking that only the cache with the new name remains in “Cache storage.” To check the search text as well as the article body, search for both the old and the new shelf colors.
+After activating the new Service Worker, stop the server and reopen the article. Confirm activation by checking that only the new cache remains in Cache Storage, and test both old and new terms (`白い棚` and `青い棚`) to verify the search index updated as well.
 
 #### 5 Where the search text goes
 
-Hiding just a link leaves the search text we’ve already handed over on the person’s computer. When choosing source materials for the manual, check which readers you can give them to.
+No. Hiding links in the UI does not remove the article text from the search index already downloaded to the client. Filter out non-public content when selecting source files for the build.
 
 #### 6 What to write when you retire it
 
-The previous Service Worker and its cache will still be there. Change the setting to `ServiceWorker::removed()` and deploy with it in place. Then on that person’s next visit they’ll get a new `/sw.js` that just does cleanup, removing the previous registration and cache. Leave it deployed that way for as long as people with a previous version might return.
+The old Service Worker and its cache remain in existing visitors’ browsers. Instead of deleting the setting, deploy with `ServiceWorker::removed()` so returning browsers receive a cleanup `/sw.js` that unregisters itself and deletes Hermet’s caches. Keep this deployed while users with older versions may return.
 
 ### Key terms
 
@@ -108,10 +108,8 @@ The previous Service Worker and its cache will still be there. Change the settin
 
 ### On to the next chapter
 
-With the manual we could hand over the articles, the pictures, and even the search text the day before. For both articles, for the whole booklet, we could answer yes to the question about sharing we asked in Chapter 1, “Is this information the same for everyone?” We thought about what we could safely hand over all the way down to choosing the text to search.
+Because the Chapter 33 manual consisted entirely of public information shared by all users, pages, assets, and the search index could be precached as a single unit.
 
-Next chapter we’ll build Hidamari Books itself. Some things on a product page can stay the same no matter how many people we give it to. There’s the book title, the cover, and the price. But near the top of that very same page we’ll also find things that depend on who opened it, like a greeting by name and the number of books in the cart. There’s also the quantity someone is in the middle of choosing in an input field.
-
-We won’t necessarily get a single answer for the whole thing the way we did for the manual. Sharing, personalization, and what we can do in the browser. Where on a single page will the answers to our three questions start to differ?
+In Chapter 34, we build the Hidamari Books mini e-commerce site itself. A product page mixes shared book data (title, cover, price) with per-user data (signed-in member name, cart count) and client-side UI state (selected quantity). We design and implement the boundaries between shared data, per-user data, and browser state within a single page.
 
 Next up — Chapter 34 — Building a small online store

@@ -1,31 +1,31 @@
 ## Chapter 39 review — Before we print 1,000 bookmarks
 
-The proof of that bookmark with the cat on it is sitting on Aki’s desk. On the back, just below “See our Book of the Month,” is the store’s domain name.
+The bookmark proof sits on Aki’s desk with the store’s custom domain printed beneath “See our Book of the Month.”
 
 “But there’s a different address at the top of the browser. Is that okay?”
 
-By now you can tell Aki when it’s fine for those two names to differ. We were working on our own computer, checking whether we could put the store’s planned public name in the HTML and the list of pages. Before we print the bookmarks and hand them out, we’ll need to check the pages under the very name we’ll give customers.
+During local verification (`127.0.0.1:8787`), you verify that the planned public domain appears accurately across HTML, `sitemap.xml`, and `robots.txt`. Before printing and distributing bookmarks, you must verify HTTPS connectivity and page rendering directly under the live domain.
 
-### What we compared with the proof
+### Local checks vs. production checks
 
 | Where we looked | What we checked locally with our two pages |
 |---|---|
-| Browser tab | The first part of the title changed as we went between the Book of the Month and “About the store.” |
-| `rel="canonical"` in the HTML | We got the same canonical URL for the same book even when we added a query string. |
-| `/sitemap.xml` | When we made one more page at build time, we got one more entry in the list. |
-| `/robots.txt` | We could read the address of the list, complete with the store’s domain name. |
-| JSON-LD on the home page | The title and author’s name we show readers each appeared in the right field. |
-| CSP in the response | We could see that our local settings didn’t allow the external JavaScript for Web Analytics. |
+| Browser tab | The first part of the title changed between Book of the Month and “About the store.” |
+| `rel="canonical"` in the HTML | The same canonical URL was emitted even with a query string attached. |
+| `/sitemap.xml` | Switching a second page to `.prerender()` added a second entry automatically. |
+| `/robots.txt` | Served the sitemap URL using the planned public domain. |
+| JSON-LD on the home page | The visible book title and author name matched their respective fields. |
+| CSP in the response | Confirmed the default local CSP does not allow the external Web Analytics script. |
 
-We found quite a few places to check which name we want to use. There are also things we haven’t touched yet.
+The following items must be verified after deploying to production:
 
-- The store’s actual DNS records and the settings that decide which hostnames the Worker handles. Is there still a Route on the same hostname?
-- Whether the `workers.dev` address and version URLs work after deployment. How will we handle the name with `www` on the old packing slips?
-- The certificate covering the real hostname and the HTTPS page we open under that name. Do visitors who start with `http://` end up at `https://`?
-- The information search engines gathered and the search results people actually saw.
-- The Web Analytics settings and the measurements sent from the browser.
+- Live DNS records, Worker hostname bindings, and any pre-existing Routes on the same hostname
+- Post-deploy availability of `workers.dev` and version URLs, plus the redirect or routing policy for `www` from old packing slips
+- An `Active` TLS certificate covering the real hostname, warning-free HTTPS loading, and `http://` to `https://` redirection
+- Search engine crawling behavior and actual search result snippets
+- Cloudflare Web Analytics activation and browser beacon delivery
 
-The bookstore in this book uses a domain name reserved for examples. Our local exercises didn’t give us a URL we can send to the printer or a count of actual customers.
+This chapter used a reserved `.example` domain and did not perform live domain setup or collect production traffic data.
 
 ### Check your understanding
 
@@ -39,17 +39,15 @@ The bookstore in this book uses a domain name reserved for examples. Our local e
 
 ### Answers and explanations
 
-1. No. Those are two different hostnames. With a Custom Domain, Cloudflare looks for an exact match with the hostname we specified.
-2. No. We’ve told Hermet what value to use when building public URLs. We still need to check where the name points, whether the certificate is ready, and whether we can actually open the page under that name.
-3. We put our preferred URL for the page in the HTML. We didn’t ask the browser to go to that URL instead.
-4. We looked at the line registering `/` in `src/manifest.rs`. When we used `.until_deploy()` and waited for a request to make the page, it didn’t appear in the automatic list. We could prepare the contents at build time, so we switched to `.prerender()`.
-5. Change the values you assign to `title` and `author` in `load` in `src/pages/home.rs`, then build again. The heading and the structured data both use the same book title we chose there.
-6. That’s the number of times Web Analytics recorded a page opening. One person might open several pages, and some people might open a page without their views getting counted. We can’t tell how many people there were or whether they read to the end.
-7. In the version of Hermet we’re using, a nonempty `domains` list disables `workers.dev` by default. Version URLs follow its lead and turn off too. To keep `workers.dev`, add `.workers_dev(true)`. That also turns version URLs back on, so if you don’t want them, add `.preview_urls(false)` as well. If you leave all these settings out, including `domains`, both are enabled and anyone can open them. Whichever addresses you leave open, the pages they return still use the name on the bookmark in their canonical URLs.
+1. No. They are distinct hostnames, and Cloudflare Custom Domains match the specified hostname exactly.
+2. No. `.public_origin()` only sets the base origin for generated HTML and sitemaps; DNS records, Custom Domain binding, TLS certificates, and live HTTPS checks are separate steps.
+3. `<link rel="canonical">` is a hint for search engines, not an HTTP redirect, so the browser keeps the requested URL in the address bar.
+4. The `/` registration line in `src/manifest.rs`. Because `.until_deploy()` renders on request, it was excluded from the automatic sitemap; changing it to `.prerender()` included it.
+5. Update `title` and `author` in `load` inside `src/pages/home.rs` and rebuild. Both the HTML heading and the JSON-LD read from those same variables.
+6. No. `Page views` counts measured page loads—one visitor can view multiple pages, and blocked scripts go uncounted—so it does not reveal unique headcount or reading completion.
+7. In this pinned version of Hermet, specifying a nonempty `domains` list disables both `workers.dev` and version URLs (`preview_urls`) by default. Add `.workers_dev(true)` to keep `workers.dev`, and add `.preview_urls(false)` as well if you want version URLs disabled. Omitting `domains` leaves both enabled, and pages served from any open entry point still emit canonical URLs based on `public_origin`.
 
 ### Key terms
-
-Here are 17 terms to turn to when you’re making decisions, from choosing a name to print to making sense of the numbers after you publish.
 
 | First seen | Term | A reminder |
 |---|---|---|
@@ -73,8 +71,6 @@ Here are 17 terms to turn to when you’re making decisions, from choosing a nam
 
 ### On to the next chapter
 
-It’s a new month, and it’s time to change the store’s Book of the Month. While we’re trying out the new write-up, customers are still finding their way to the store with the bookmarks we handed out last month.
-
-How and when should we switch to the next version we’ve checked locally while keeping the address we gave those customers? If we find a problem after the switch, where should we start looking, and how can we get customers back to a page they can read?
+Public URL design and local verification are complete. In the next chapter, you will separate development and production environments with `--mode`, automate checks and deployments with GitHub Actions, and cover ongoing operations including logs, rollbacks, and `hermet update`.
 
 Next up — Chapter 40 — Deploying to production and keeping the site running
