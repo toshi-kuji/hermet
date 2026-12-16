@@ -49,7 +49,9 @@ impl FontPreload {
 }
 
 /// The one control of a demo: play, pause, resume. `<x-stage>` drives it.
-pub struct PlayButton;
+pub struct PlayButton {
+    pub demo: &'static str,
+}
 hermet::template!(PlayButton, "components/play_button.html");
 
 /// The light and dark switch in the header.

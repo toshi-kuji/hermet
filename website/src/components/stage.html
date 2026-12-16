@@ -5,7 +5,7 @@
 // does not count a pause. The demo plays once, the first time it is on screen; with reduced motion it only plays
 // when asked. data-state on the button and data-paused on the stage are what the CSS reads.
 customElements.define("x-stage", class extends HTMLElement {
-  #build = null; #steps = []; #frame = null; #end = 0; #t = 0; #last = 0; #next = 0; #state = "idle"; #raf = 0; #seen = false;
+  #build = null; #steps = []; #frame = null; #end = 0; #t = 0; #last = 0; #next = 0; #state = "idle"; #raf = 0; #seen = false; #played = false;
 
   connectedCallback() {
     if (this.dataset.ready) return;
@@ -40,7 +40,7 @@ customElements.define("x-stage", class extends HTMLElement {
     this.#steps = made.steps.slice().sort((a, b) => a[0] - b[0]);
     this.#frame = made.frame || null;
     this.#end = made.end;
-    this.#t = 0; this.#next = 0; this.#state = "playing"; this.#last = performance.now();
+    this.#t = 0; this.#next = 0; this.#state = "playing"; this.#played = true; this.#last = performance.now();
     this.#show();
     this.#raf = requestAnimationFrame(this.#loop);
   }
@@ -56,8 +56,18 @@ customElements.define("x-stage", class extends HTMLElement {
   };
 
   #show() {
+    const demo = this.button.dataset.label || "demo";
     this.button.dataset.state = this.#state;
-    this.button.setAttribute("aria-label", this.#state === "playing" ? "Pause" : this.#state === "paused" ? "Resume" : "Play again");
+    this.button.setAttribute(
+      "aria-label",
+      this.#state === "playing"
+        ? `Pause ${demo}`
+        : this.#state === "paused"
+          ? `Resume ${demo}`
+          : this.#played
+            ? `Play ${demo} again`
+            : `Play ${demo}`,
+    );
     this.toggleAttribute("data-paused", this.#state === "paused");
   }
 });
