@@ -15,6 +15,11 @@ use std::{
 
 use hermet_syntax::{asset_name_ok, base64, check_comments, check_scripts, hex, data_islands, scope_file, sha256, site_css, static_kind, static_rel_ok, FixedKind, StaticKind};
 use hermet_syntax::{fixed_kind, fixed_rel_ok};
+// The rules of a Client Island's <script>, shared with every other reader of one
+use hermet_syntax::client::{self, Later};
+#[cfg(test)]
+use hermet_syntax::client::{Loading, When};
+pub use hermet_syntax::client::check_script as check_client_script;
 
 pub mod credentials;
 pub mod diag;
@@ -1285,13 +1290,12 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     let mut bundled: Vec<(String, String)> = Vec::new();
     // Whether there is at least one Server Island placeholder (data-island). Sites without one do not get hermet-patch (plan 8.1, principle 5)
     let mut has_placeholders = false;
-    // Client JS already taken from a file under components/, by the name its asset URL uses: the same name twice is an error
-    let mut script_owners: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     // The site's ES modules (src/modules/; Issue #53), read first: whether the site has any decides one check below
     let module_files = collect_modules(root);
     let site_has_modules = !matches!(&module_files, Ok(found) if found.is_empty());
-    // The element names Client Islands declare (for="x-…"), each with the file whose <script> names it
-    let mut element_owners: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    // The Client Island <script>s read so far (hermet_syntax::client): the names their asset URLs use, and the element
+    // names they declare (for="x-…"). The same name twice, or the same element twice, is an error
+    let mut client_scripts = client::Scripts::new(site_has_modules);
     // Client Island JS that is not loaded with the page (load="hover", load="visible", load="media …"): the elements, when
     // it is loaded, and the JS
     #[cfg_attr(feature = "experimental-island-bundle", allow(unused_mut))]
@@ -1348,78 +1352,46 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         let extracted = &extracted_templates.last().unwrap().1;
         let scripts = &extracted.scripts;
         if in_components {
-            if scripts.len() > 1 {
-                problems.push(Diagnostic::new("html.client_many_scripts", rel(file), "only one <script> is allowed"));
+            // The rules of a Client Island's <script>: one per file, the check of its JS, its name, for and load
+            let (stem, script, loading) = match client_scripts.read(&rel(file), &name, extracted) {
+                Ok(Some(read)) => (read.stem, read.body, read.loading),
+                Ok(None) => continue,
+                Err(problem) => {
+                    problems.push(Diagnostic::new(problem.code, rel(file), problem.message));
+                    continue;
+                }
+            };
+            if let Some(when) = loading.when {
+                // One bundle is one file: no part of it can load later
+                #[cfg(feature = "experimental-island-bundle")]
+                problems.push(Diagnostic::new("html.client_load", rel(file), format!("load=\"{}\" cannot be used when Client Island JS is bundled (experimental-island-bundle): the bundle is one file, loaded with the page", when.written())));
+                #[cfg(not(feature = "experimental-island-bundle"))]
+                {
+                    let asset = asset(&stem, script, Kind::Module);
+                    later.push(Later { elements: loading.elements, when, path: asset.path, integrity: asset.integrity, body: asset.body });
+                }
                 continue;
             }
-            if let Some(script) = scripts.first() {
-                if let Some(problem) = check_client_script(script) {
-                    problems.push(Diagnostic::new("html.client_script", rel(file), problem));
-                    continue;
-                }
-                // A static import, on a site that has modules. There it would load a module in Chromium and Firefox and
-                // fail in Safari alone, so the build stops it. On a site without modules a static import loads nothing
-                // in any browser (the policy has no hash for what it names), as before modules existed: the author
-                // sees it at once, and the check, which reads the JS without a parser (hermet_syntax::js), is not
-                // run on sites that do not use what it is for
-                if let Some(found) = site_has_modules.then(|| hermet_syntax::js::static_imports(script)).and_then(|all| all.into_iter().next()) {
-                    problems.push(Diagnostic::new("html.client_import", rel(file), format!("line {} of the <script>: {}", found.line, static_import_problem(&found, "a Client Island <script>"))));
-                    continue;
-                }
-                // The asset URL uses the file name in lowercase (/assets/<name>.<hash>.js), whatever folder under components/ it is in
-                let stem = name.trim_end_matches(".html").to_ascii_lowercase();
-                if !asset_name_ok(&stem) {
-                    problems.push(Diagnostic::new("html.client_name", rel(file), "the name cannot be used in an asset URL (use only letters, digits, -, and _)"));
-                    continue;
-                }
-                if let Some(first) = script_owners.get(&stem) {
-                    problems.push(Diagnostic::new("html.client_name_taken", rel(file), format!("{first} and {} both have a <script>, and both would be served as /assets/{stem}.<hash>.js. Rename one of the files", rel(file))));
-                    continue;
-                }
-                script_owners.insert(stem.clone(), rel(file));
-                // What the <script> declares about when its JS loads (Issue #53): for="x-…" load="hover"|"visible"|"media …"
-                let loading = match client_loading(&extracted.attrs[0]) {
-                    Ok(loading) => loading,
-                    Err(problem) => {
-                        problems.push(Diagnostic::new("html.client_load", rel(file), problem));
-                        continue;
-                    }
-                };
-                // An element is named by one <script>: its JS is the one loaded for it
-                if let Some((element, first)) = loading.elements.iter().find_map(|e| element_owners.get(e).map(|first| (e, first))) {
-                    problems.push(Diagnostic::new("html.client_load", rel(file), format!("for=\"{element}\" is also on the <script> of {first}: one <script> per element name")));
-                    continue;
-                }
-                element_owners.extend(loading.elements.iter().map(|e| (e.clone(), rel(file))));
-                if let Some(when) = loading.when {
-                    // One bundle is one file: no part of it can load later
-                    #[cfg(feature = "experimental-island-bundle")]
-                    problems.push(Diagnostic::new("html.client_load", rel(file), format!("load=\"{}\" cannot be used when Client Island JS is bundled (experimental-island-bundle): the bundle is one file, loaded with the page", when.written())));
-                    #[cfg(not(feature = "experimental-island-bundle"))]
-                    later.push(Later { elements: loading.elements, when, asset: asset(&stem, script, Kind::Module) });
-                    continue;
-                }
-                // for="x-…" alone: loaded with the page, on the pages that have the element
-                if !loading.elements.is_empty() {
-                    #[cfg(feature = "experimental-island-bundle")]
-                    {
-                        problems.push(Diagnostic::new("html.client_load", rel(file), "for=\"…\" cannot be used when Client Island JS is bundled (experimental-island-bundle): the bundle is one file, loaded with every page"));
-                        continue;
-                    }
-                    #[cfg(not(feature = "experimental-island-bundle"))]
-                    for_elements.push((loading.elements, asset(&stem, script, Kind::Module).path));
-                }
+            // for="x-…" alone: loaded with the page, on the pages that have the element
+            if !loading.elements.is_empty() {
                 #[cfg(feature = "experimental-island-bundle")]
                 {
-                    if let Err(problem) = island_bundle::check_island(script) {
-                        problems.push(Diagnostic::new("html.client_bundle", rel(file), problem));
-                        continue;
-                    }
-                    bundled.push((stem, script.to_string()));
+                    problems.push(Diagnostic::new("html.client_load", rel(file), "for=\"…\" cannot be used when Client Island JS is bundled (experimental-island-bundle): the bundle is one file, loaded with every page"));
+                    continue;
                 }
                 #[cfg(not(feature = "experimental-island-bundle"))]
-                assets.push(asset(&stem, script, Kind::Module));
+                for_elements.push((loading.elements, asset(&stem, script, Kind::Module).path));
             }
+            #[cfg(feature = "experimental-island-bundle")]
+            {
+                if let Err(problem) = island_bundle::check_island(script) {
+                    problems.push(Diagnostic::new("html.client_bundle", rel(file), problem));
+                    continue;
+                }
+                bundled.push((stem, script.to_string()));
+            }
+            #[cfg(not(feature = "experimental-island-bundle"))]
+            assets.push(asset(&stem, script, Kind::Module));
         } else if !scripts.is_empty() {
             problems.push(Diagnostic::new("html.script_outside_client", rel(file), "<script> is not allowed in a file under src/pages/. Put the JS in a file under src/components/ (a custom element), and use that element in the page"));
         }
@@ -1431,12 +1403,12 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     match module_files {
         Ok(found) => {
             for m in found {
-                if let Some(first) = script_owners.get(&m.name) {
+                if let Some(first) = client_scripts.file_named(&m.name) {
                     problems.push(Diagnostic::new("module.name_taken", m.rel.clone(), format!("{first} has a <script>, and both would be served as /assets/{}.<hash>.js. Rename one of the files", m.name)));
                     continue;
                 }
                 if let Some(found) = hermet_syntax::js::static_imports(&m.body).first() {
-                    problems.push(Diagnostic::new("module.static_import", m.rel.clone(), static_import_problem(found, "a module")).line(found.line));
+                    problems.push(Diagnostic::new("module.static_import", m.rel.clone(), client::static_import_problem(found, "a module")).line(found.line));
                     continue;
                 }
                 let out = asset(&m.name, &m.body, Kind::Module);
@@ -1581,8 +1553,11 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // Client Island JS that is loaded later (load="hover", "visible", "media …") is in the import map too, by its integrity
     // alone: the loader below loads it by its URL with import(), which passes the policy the same way. The loader is a
     // small inline script, allowed by its hash, written after the import map; a site without load gets none
-    let import_map = (!modules.is_empty() || !later.is_empty()).then(|| import_map(&modules, &later));
-    let loader = (!later.is_empty()).then(|| loader(&later));
+    let import_map = (!modules.is_empty() || !later.is_empty()).then(|| {
+        let named: Vec<hermet_syntax::BuiltModule> = modules.iter().map(|(name, m)| hermet_syntax::BuiltModule { name, path: &m.path, integrity: &m.integrity }).collect();
+        client::import_map(&named, &later)
+    });
+    let loader = (!later.is_empty()).then(|| client::loader(&later));
     // Whether the head carries any script: JS loaded with the page, or the import map (and the loader) of modules and of Client Island JS loaded later
     let has_js = assets.iter().any(|a| a.kind != Kind::Style) || import_map.is_some();
     let mut import_map_written = false;
@@ -1590,7 +1565,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
         if let (Some(map), false) = (&import_map, import_map_written) {
             head.push_str(&format!("<script type=\"importmap\">{map}</script>"));
             script_src.push(format!("'sha256-{}'", base64(&sha256(map.as_bytes()))));
-            script_src.extend(modules.iter().map(|(_, m)| m).chain(later.iter().map(|l| &l.asset)).map(|a| format!("'sha256-{}'", a.integrity)));
+            script_src.extend(modules.iter().map(|(_, m)| &m.integrity).chain(later.iter().map(|l| &l.integrity)).map(|integrity| format!("'sha256-{integrity}'")));
             if let Some(loader) = &loader {
                 assert!(!loader.contains("</"), "the loader containing </ cannot be written directly inside <script>");
                 head.push_str(&format!("<script>{loader}</script>"));
@@ -1704,7 +1679,7 @@ fn try_generate_parts_into(root: &Path, site: Site, config: ConfigSource, resolv
     // it is served from Static Assets (run writes it to .hermet/public/; the [assets] setting was checked above)
     // With css = "external" the site's CSS is one more file (/assets/site.<hash>.css)
     let files: Vec<(String, String)> =
-        assets.iter().filter(|a| a.kind == Kind::Module || (css_file && a.kind == Kind::Style)).chain(later.iter().map(|l| &l.asset)).chain(modules.iter().map(|(_, m)| m)).map(|a| (a.path.clone(), a.body.clone())).collect();
+        assets.iter().filter(|a| a.kind == Kind::Module || (css_file && a.kind == Kind::Style)).map(|a| (&a.path, &a.body)).chain(later.iter().map(|l| (&l.path, &l.body))).chain(modules.iter().map(|(_, m)| (&m.path, &m.body))).map(|(path, body)| (path.clone(), body.clone())).collect();
     // A render package of its own has no public folder to write them to (it is built for the build machine, and does
     // not know the site's folder): its render program carries them and writes them with the pages (Issue #125)
     let carried: Vec<String> = if carries_files { files.iter().map(|(path, body)| format!("({path:?}, {body:?})")).collect() } else { Vec::new() };
@@ -1830,223 +1805,6 @@ fn collect_modules(root: &Path) -> Result<Vec<ModuleFile>, Vec<Diagnostic>> {
         }
     }
     if problems.is_empty() { Ok(found) } else { Err(problems) }
-}
-
-/// The import map's text: `{"imports":{"<name>":"<URL>"},"integrity":{"<URL>":"sha256-…"}}`, in the order of the modules.
-/// Names and URLs are made of letters, digits, `-`, `_`, `.` and `/` ([`asset_name_ok`], [`asset`]), and the integrity
-/// is base64: nothing in it needs escaping, in JSON or inside `<script>`.
-///
-/// `later` is the Client Island JS that is not loaded with the page: no name (the loader imports it by its URL), only its integrity.
-fn import_map(modules: &[(String, AssetOut)], later: &[Later]) -> String {
-    let imports: Vec<String> = modules.iter().map(|(name, m)| format!("{name:?}:{:?}", m.path)).collect();
-    let integrity: Vec<String> = modules.iter().map(|(_, m)| m).chain(later.iter().map(|l| &l.asset)).map(|a| format!("{:?}:\"sha256-{}\"", a.path, a.integrity)).collect();
-    format!("{{\"imports\":{{{}}},\"integrity\":{{{}}}}}", imports.join(","), integrity.join(","))
-}
-
-/// When a Client Island's JS is loaded, where that is not with the page: the `load` of its `<script>` (Issue #53).
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum When {
-    /// `load="hover"`: when the pointer or the keyboard focus first reaches one of the elements
-    Hover,
-    /// `load="visible"`: when one of the elements first comes within [`VISIBLE_MARGIN`] of the part of the page on screen
-    Visible,
-    /// `load="media (max-width: 600px)"`: when the page has one of the elements and the media query matches, at once
-    /// or later. On a device the query never matches, the JS is never loaded
-    Media(String),
-}
-
-impl When {
-    /// As written in `load`.
-    fn written(&self) -> String {
-        match self {
-            When::Hover => "hover".into(),
-            When::Visible => "visible".into(),
-            When::Media(query) => format!("media {query}"),
-        }
-    }
-}
-
-/// How far from the part of the page on screen an element of `load="visible"` starts its load: near enough that the
-/// file is not fetched for what the visitor never scrolls to, far enough that it is usually there when they arrive.
-const VISIBLE_MARGIN: &str = "200px";
-
-/// The JS of one Client Island that is not loaded with the page.
-#[cfg_attr(feature = "experimental-island-bundle", allow(dead_code))]
-struct Later {
-    elements: Vec<String>,
-    when: When,
-    asset: AssetOut,
-}
-
-/// What a Client Island's `<script>` declares about when its JS is loaded (Issue #53).
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Loading {
-    /// `for="x-menu x-menu-item"`: the custom elements the JS is for. Without `load`, the JS is loaded on the pages that
-    /// have one of them, and not on the others
-    elements: Vec<String>,
-    /// `load`: the JS is not loaded with the page, but when this happens to one of the elements
-    when: Option<When>,
-}
-
-/// Reads `for` and `load` from the attributes of a Client Island's `<script>`. The other attributes are left as they
-/// were (`type="module"`): the build takes the element out, so none of them reaches a browser.
-fn client_loading(attrs: &[(String, Option<String>)]) -> Result<Loading, String> {
-    // A browser keeps the first of two attributes with one name and drops the other without a word. Which one was meant is
-    // not Hermet's to guess
-    if let Some(twice) = ["for", "load"].into_iter().find(|name| attrs.iter().filter(|(n, _)| n == name).count() > 1) {
-        return Err(format!("the <script> has {twice} more than once: write it once (several elements go in one for, separated by spaces: for=\"x-menu x-menu-item\")"));
-    }
-    let value = |name: &str| attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_deref().unwrap_or(""));
-    let when = match value("load").map(str::trim) {
-        None => None,
-        Some("hover") => Some(When::Hover),
-        Some("visible") => Some(When::Visible),
-        Some(other) => match other.strip_prefix("media").filter(|rest| rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace())) {
-            Some(query) => Some(When::Media(media_query(query)?)),
-            None => {
-                return Err(format!(
-                    "load=\"{other}\" is not a way to load a Client Island's JS: write load=\"hover\" (when the pointer or the keyboard focus first reaches the element), load=\"visible\" (when the element comes on screen), load=\"media (max-width: 600px)\" (when the media query matches), or leave load out (with the page)"
-                ))
-            }
-        },
-    };
-    let elements: Vec<String> = value("for").unwrap_or("").split_ascii_whitespace().map(str::to_string).collect();
-    if let Some(bad) = elements.iter().find(|e| !custom_element_name_ok(e)) {
-        return Err(format!("for=\"{bad}\" is not a custom element's name: lowercase letters, digits and -, starting with a letter and with at least one - (x-menu)"));
-    }
-    if let Some(twice) = elements.iter().enumerate().find_map(|(i, e)| elements[..i].contains(e).then_some(e)) {
-        return Err(format!("for names {twice} twice"));
-    }
-    match (&when, elements.is_empty(), value("for").is_some()) {
-        (Some(when), true, _) => Err(format!("load=\"{}\" needs the element to watch: add for=\"x-…\", the name of the custom element this <script> defines", when.written())),
-        (None, true, true) => Err("for names no element: write the name of the custom element this <script> defines (for=\"x-…\"), or leave for out (the JS is then loaded on every page)".into()),
-        _ => Ok(Loading { elements, when }),
-    }
-}
-
-/// The media query of `load="media …"`, with each run of whitespace as one space. Hermet checks what it can without a
-/// browser: that there is a query, its characters (the ones a media query is written with, none of which needs escaping
-/// in the loader), and its brackets. Whether a browser knows the query is not checked: one it does not know never matches.
-fn media_query(written: &str) -> Result<String, String> {
-    let query = written.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-    let example = "load=\"media (max-width: 600px)\"";
-    if query.is_empty() {
-        return Err(format!("load=\"media\" needs the media query: {example}"));
-    }
-    if query.len() > 200 {
-        return Err(format!("the media query of load is {} bytes long, and at most 200 are allowed", query.len()));
-    }
-    if let Some(bad) = query.chars().find(|c| !(c.is_ascii_alphanumeric() || " ():.,-/%<>=+*_".contains(*c))) {
-        return Err(format!("the media query of load has {bad:?}, which a media query is not written with: {example}"));
-    }
-    let mut depth = 0i32;
-    for c in query.chars() {
-        depth += match c {
-            '(' => 1,
-            ')' => -1,
-            _ => 0,
-        };
-        if depth < 0 {
-            break;
-        }
-    }
-    if depth != 0 {
-        return Err(format!("the brackets of the media query of load do not match: {example}"));
-    }
-    Ok(query)
-}
-
-/// A custom element's name as Hermet reads it in `for`: lowercase ASCII letters, digits and `-`, starting with a letter,
-/// with at least one `-` and none at the end. (HTML allows more characters; these are the ones a selector and a JSON
-/// string take as they are.)
-fn custom_element_name_ok(name: &str) -> bool {
-    name.len() <= 64
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name.contains('-')
-        && !name.ends_with('-')
-        && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-}
-
-/// The inline script that loads the Client Island JS that is not loaded with the page (`load`), each file once.
-///
-/// - `load="hover"`: when the pointer first comes over one of the named elements, or the keyboard focus first enters it.
-///   `pointerover` also comes before a touch's `pointerdown`, so a first tap starts the load; the tap itself is not
-///   replayed. One listener on the window for each event, in the capture phase: it sees elements that arrive later (a
-///   Server Island's fragment) and elements inside an open shadow root (`composedPath`). Once every file has been asked
-///   for, the listeners return at once.
-/// - `load="visible"`: when one of the named elements comes within [`VISIBLE_MARGIN`] of the part of the page on screen
-///   (an `IntersectionObserver`).
-/// - `load="media …"`: when the page has one of the named elements and the media query matches: at once, or when it
-///   starts to match (`matchMedia`).
-///
-/// For the last two the loader has to find the elements: while the document is loading it schedules an early
-/// `requestAnimationFrame` scan (so above-the-fold islands do not wait for a slow streamed Server Island) and a
-/// `DOMContentLoaded` scan (cancelling the pending frame if parsing finishes first), or runs at once if already parsed.
-/// It scans the document including open shadow roots it meets, and attaches a `MutationObserver` only when the page can
-/// add elements later (a Server Island's `[data-island]`, a `script[type="module"]`, a `load="hover"` element, or right
-/// before a lazy import starts while other `visible`/`media` assets remain unresolved). A shadow root that a script
-/// attaches after that, to an element that is already in the page, adds nothing to the document that an observer is told
-/// of, so the loader does not find what is put in it (the README says so: such a Client Island is written without
-/// `load`). The loader replaces no function of the page. It creates `IntersectionObserver` lazily, unobserves elements
-/// and removes `matchMedia` listeners as each file loads, disconnects `IntersectionObserver` once every visible file has
-/// loaded, and disconnects `MutationObserver` when there is nothing left to load.
-///
-/// `media` loads for an element that is in the page when the query matches: one that was there and has been removed
-/// does not count.
-///
-/// A file that several elements share is asked for once: all of its elements are taken out together, and if the import
-/// fails (the network) they are put back together, so the next time tries again (the next hover, the next time the
-/// element comes on screen, the next time the query starts to match).
-fn loader(later: &[Later]) -> String {
-    let map = |want: fn(&When) -> bool| -> String {
-        let entries: Vec<String> = later.iter().filter(|l| want(&l.when)).flat_map(|l| l.elements.iter().map(move |e| format!("[{e:?},{:?}]", l.asset.path))).collect();
-        format!("new Map([{}])", entries.join(","))
-    };
-    let mut out = String::from(
-        "(()=>{let p=0,S=0,D=()=>{},E=()=>{};const L=(m,k,a,b)=>{const u=m.get(k);if(u){const s=[...m.keys()].filter(x=>m.get(x)===u);for(const x of s)m.delete(x);p++;a&&a();import(u).then(()=>{p--;b&&b(s,1);D()},()=>{p--;b&&b(s,0);for(const x of s)m.set(x,u)})}};",
-    );
-    let has_hover = later.iter().any(|l| l.when == When::Hover);
-    if has_hover {
-        out.push_str(&format!(
-            "const h={},go=e=>{{if(!h.size)return;for(const n of e.composedPath())L(h,n.localName,E)}};addEventListener(\"pointerover\",go,{{capture:true,passive:true}});addEventListener(\"focusin\",go,true);",
-            map(|w| *w == When::Hover)
-        ));
-    }
-    if later.iter().any(|l| l.when != When::Hover) {
-        // The media query of each element. Its characters need no escaping in a string (media_query), but `<` is
-        // written as an escape: no `</` or `<!--` can then be in the script
-        let queries: Vec<String> = later
-            .iter()
-            .filter_map(|l| match &l.when {
-                When::Media(query) => Some(l.elements.iter().map(move |e| format!("{e:?}:\"{}\"", query.replace('<', "\\x3c")))),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        let watch = if has_hover {
-            "[\"[data-island]\",'script[type=\"module\"]',...h.keys()].join(\",\")"
-        } else {
-            "'[data-island],script[type=\"module\"]'"
-        };
-        out.push_str(&format!(
-            "let io,pv=0,pm=0,O=0,F=0;const v={},q={},Q={{{}}},V=new Map,W=new Map,Z=new WeakSet,U=[],M={},uv=s=>{{for(const x of s){{const e=V.get(x);if(e){{for(const n of e)io.unobserve(n);V.delete(x)}}}}}},um=s=>{{for(const x of s){{const w=W.get(x);if(w){{w.x.removeEventListener(\"change\",w.f);W.delete(x)}}}}}},see=n=>{{if(n&&n.nodeType===1){{const k=n.localName;if(v.has(k)){{if(!io)io=new IntersectionObserver(es=>{{for(const e of es)if(e.isIntersecting)L(v,e.target.localName,()=>{{pv++;E()}},(s,ok)=>{{pv--;if(ok&&io)uv(s)}})}},{{rootMargin:\"{VISIBLE_MARGIN}\"}});let e=V.get(k);if(!e)V.set(k,e=new Set);if(!e.has(n)){{e.add(n);io.observe(n)}}}}if(q.has(k)){{let w=W.get(k);if(!w){{const x=matchMedia(Q[k]),s=new Set;w={{x,s,f:()=>{{for(const e of s)e.isConnected||s.delete(e);if(s.size&&x.matches)L(q,k,()=>{{pm++;E()}},(s,ok)=>{{pm--;if(ok)um(s)}})}}}};x.addEventListener(\"change\",w.f);W.set(k,w)}}w.s.add(n);w.f()}}if(n.shadowRoot)R(n.shadowRoot);for(const c of n.children)see(c)}}}},mo=new MutationObserver(rs=>{{if(S||(!v.size&&!q.size))return;for(const r of rs)for(const n of r.addedNodes)see(n)}}),R=r=>{{if(!S&&!Z.has(r)){{Z.add(r);if(O)mo.observe(r,{{childList:true,subtree:true}});else U.push(r);for(const c of r.children)see(c)}}}},I=()=>{{if(S)return;if(!O&&(!document.querySelector||document.querySelector(M)))E();see(document.documentElement)}},P=()=>{{F=0;if(S||document.readyState!==\"loading\")return;if(!document.body){{F=requestAnimationFrame(P);return}}I()}};E=()=>{{if(S||O||(!v.size&&!q.size))return;O=1;if(!Z.has(document)){{Z.add(document);mo.observe(document,{{childList:true,subtree:true}})}}for(const r of U)mo.observe(r,{{childList:true,subtree:true}});U.length=0}};D=()=>{{if(io&&!v.size&&!pv){{io.disconnect();io=null}}if(!S&&!v.size&&!q.size&&!pv&&!pm){{S=1;mo.disconnect();U.length=0}}}};if(document.readyState===\"loading\"){{if(typeof requestAnimationFrame==\"function\")F=requestAnimationFrame(P);addEventListener(\"DOMContentLoaded\",()=>{{if(F&&typeof cancelAnimationFrame==\"function\")cancelAnimationFrame(F);F=0;I()}},{{once:true}})}}else I();",
-            map(|w| *w == When::Visible),
-            map(|w| matches!(w, When::Media(_))),
-            queries.join(","),
-            watch
-        ));
-    }
-    out.push_str("})()");
-    out
-}
-
-/// What to write instead of a static `import` (or `export … from`), found in `what`. Safari stops a file loaded that way
-/// under a policy of hashes, whatever the import map says, so the build stops it for every browser (Issue #53).
-fn static_import_problem(found: &hermet_syntax::js::StaticImport, what: &str) -> String {
-    format!(
-        "{} is a static import, and {what} cannot have one: Safari stops the imported file under Hermet's Content-Security-Policy (scripts are allowed by hash only). Put the file in src/modules/ and load it where it is used, with const {{ … }} = await import(\"<its name>\")",
-        found.form
-    )
 }
 
 /// The site's CSS (plan 11.1, D39).
@@ -2521,40 +2279,6 @@ fn collect_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<(), Stri
 
 /// Size limit of the CSP header (bytes). Plan D26.
 ///
-/// Whether Client Island JS uses APIs that build HTML from strings (plan chapter 9, D36).
-///
-/// Elements are built by cloning a server-rendered `<template>`, and values go in through `textContent` or attributes.
-/// The core protection is CSP Trusted Types (the browser rejects the assignment itself); this is an early-warning check for browsers
-/// that do not support it. It only searches strings, so forms like `el["inner" + "HTML"]` are not found.
-/// It also stops when the name appears inside a comment.
-pub fn check_client_script(script: &str) -> Option<String> {
-    const SINKS: &[(&str, &str)] = &[
-        ("innerHTML", "innerHTML"),
-        ("outerHTML", "outerHTML"),
-        ("insertAdjacentHTML", "insertAdjacentHTML"),
-        ("setHTMLUnsafe", "setHTMLUnsafe"),
-        ("parseHTMLUnsafe", "parseHTMLUnsafe"),
-        ("createContextualFragment", "createContextualFragment"),
-        ("DOMParser", "DOMParser"),
-        ("document.write", "document.write"),
-        ("srcdoc", "srcdoc"),
-        ("eval(", "eval"),
-        ("Function(", "Function"),
-        ("trustedTypes", "trustedTypes"),
-    ];
-    // `eval(` and `Function(` are calls of those two names only: not the end of a longer name (`retrieval(`, `isFunction(`).
-    // After a `.` they still count (`window.eval(`)
-    let hit = |needle: &str| {
-        script.match_indices(needle).any(|(at, _)| {
-            !needle.ends_with('(') || !script[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
-        })
-    };
-    let (_, name) = SINKS.iter().find(|(needle, _)| hit(needle))?;
-    Some(format!(
-        "{name} is not allowed in a Client Island <script>. Build elements by cloning a server-rendered <template> and set values through textContent or attributes"
-    ))
-}
-
 /// There is one CSP for the whole site (hashes of every `<style>` and `<script>` in the site), attached to every page.
 /// Which page renders which template is decided inside Rust functions and cannot be known at build time.
 /// One hash is about 55 bytes, so 8 KB fits about 140. If it goes over, consider combining component `<style>` blocks, etc.
@@ -2836,35 +2560,6 @@ mod tests {
 
 
     #[test]
-    fn client_script_sinks_are_refused() {
-        let ok = "const li = tpl.content.firstElementChild.cloneNode(true);\nli.querySelector('a').textContent = h.textContent;\nel.replaceChildren(li);";
-        assert!(super::check_client_script(ok).is_none());
-        for bad in [
-            "el.innerHTML = s",
-            "el.outerHTML = s",
-            "el.insertAdjacentHTML('beforeend', s)",
-            "el.setHTMLUnsafe(s)",
-            "Document.parseHTMLUnsafe(s)",
-            "range.createContextualFragment(s)",
-            "new DOMParser().parseFromString(s, 'text/html')",
-            "document.write(s)",
-            "frame.srcdoc = s",
-            "eval(s)",
-            "new Function(s)",
-            "trustedTypes.createPolicy('x', {})",
-        ] {
-            assert!(super::check_client_script(bad).is_some(), "{bad}");
-        }
-        // `eval(` and `Function(` at the end of a longer name are ordinary calls
-        for ok in ["handlerFunction(e)", "isFunction(x)", "retrieval(id)", "$eval(x)", "my_eval(x)"] {
-            assert!(super::check_client_script(ok).is_none(), "{ok}");
-        }
-        for bad in ["window.eval(s)", "globalThis.Function(s)", "x = eval(s)", "(eval(s))", "\neval(s)", "a;Function(s)()"] {
-            assert!(super::check_client_script(bad).is_some(), "{bad}");
-        }
-    }
-
-    #[test]
     fn csp_size_limit() {
         let one = "'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' ";
         assert!(super::check_csp_size(&one.repeat(100)).is_ok());
@@ -2903,6 +2598,13 @@ mod tests {
     }
 
     use super::*;
+
+    /// The JS of a Client Island that is loaded later, as the build makes it from the file's name and its `<script>`.
+    #[cfg_attr(feature = "experimental-island-bundle", allow(dead_code))]
+    fn later_js(elements: &[&str], when: When, stem: &str, body: &str) -> Later {
+        let asset = asset(stem, body, Kind::Module);
+        Later { elements: elements.iter().map(|e| e.to_string()).collect(), when, path: asset.path, integrity: asset.integrity, body: asset.body }
+    }
 
     const GOOD: &str = r#"
 name = "x"
@@ -3783,7 +3485,7 @@ binding = "HERMET_WORKER_VERSION"
         // The import map: no name to import it by, only its integrity
         assert!(code.contains(&escaped(&format!("<script type=\"importmap\">{{\"imports\":{{}},\"integrity\":{{\"{menu_url}\":\"sha256-{menu_integrity}\"}}}}</script>"))), "{code}");
         // The loader, right after the import map and before the module scripts, with each element and the URL
-        let loader = loader(&[Later { elements: vec!["x-menu".to_string(), "x-menu-item".to_string()], when: When::Hover, asset: asset("menu", menu, Kind::Module) }]);
+        let loader = client::loader(&[later_js(&["x-menu", "x-menu-item"], When::Hover, "menu", menu)]);
         assert!(loader.contains(&format!("const h=new Map([[\"x-menu\",\"{menu_url}\"],[\"x-menu-item\",\"{menu_url}\"]])")), "{loader}");
         // A site with load="hover" alone gets the part of the loader that listens, and not the part that reads the document
         assert!(!loader.contains("IntersectionObserver") && !loader.contains("MutationObserver") && !loader.contains("matchMedia"), "{loader}");
@@ -3829,7 +3531,7 @@ binding = "HERMET_WORKER_VERSION"
             assert!(code.contains(&escaped(&part)), "{part}\n{code}");
         }
         // A visible/media-only loader (without hover) still builds a valid querySelector without referencing `h`, and contains no `</` or `<!--`
-        let vis_only = super::loader(&[Later { elements: vec!["x-seen".to_string()], when: When::Visible, asset: asset("seen", seen, Kind::Module) }]);
+        let vis_only = client::loader(&[later_js(&["x-seen"], When::Visible, "seen", seen)]);
         assert!(vis_only.contains("'[data-island],script[type=\"module\"]'") && !vis_only.contains("h.keys()"), "{vis_only}");
         assert!(!vis_only.contains("</") && !vis_only.contains("<!--"), "{vis_only}");
         // The loader replaces no function of the page (it does not wrap attachShadow to be told of new shadow roots)
@@ -3932,9 +3634,9 @@ binding = "HERMET_WORKER_VERSION"
     #[test]
     fn client_loading_declarations_are_checked() {
         let attrs = |pairs: &[(&str, Option<&str>)]| pairs.iter().map(|(n, v)| (n.to_string(), v.map(str::to_string))).collect::<Vec<_>>();
-        assert_eq!(client_loading(&attrs(&[("type", Some("module"))])), Ok(Loading::default()));
-        assert_eq!(client_loading(&attrs(&[("type", Some("module")), ("for", Some("x-menu  x-menu-item")), ("load", Some("hover"))])), Ok(Loading { elements: vec!["x-menu".into(), "x-menu-item".into()], when: Some(When::Hover) }));
-        assert_eq!(client_loading(&attrs(&[("for", Some("x-map")), ("load", Some(" visible "))])), Ok(Loading { elements: vec!["x-map".into()], when: Some(When::Visible) }));
+        assert_eq!(client::loading(&attrs(&[("type", Some("module"))])), Ok(Loading::default()));
+        assert_eq!(client::loading(&attrs(&[("type", Some("module")), ("for", Some("x-menu  x-menu-item")), ("load", Some("hover"))])), Ok(Loading { elements: vec!["x-menu".into(), "x-menu-item".into()], when: Some(When::Hover) }));
+        assert_eq!(client::loading(&attrs(&[("for", Some("x-map")), ("load", Some(" visible "))])), Ok(Loading { elements: vec!["x-map".into()], when: Some(When::Visible) }));
         // The media query, with each run of whitespace as one space
         for (written, query) in [
             ("media (max-width: 600px)", "(max-width: 600px)"),
@@ -3944,10 +3646,10 @@ binding = "HERMET_WORKER_VERSION"
             ("media not all and (min-aspect-ratio: 16/9)", "not all and (min-aspect-ratio: 16/9)"),
             ("media print", "print"),
         ] {
-            assert_eq!(client_loading(&attrs(&[("for", Some("x-menu")), ("load", Some(written))])), Ok(Loading { elements: vec!["x-menu".into()], when: Some(When::Media(query.into())) }), "{written}");
+            assert_eq!(client::loading(&attrs(&[("for", Some("x-menu")), ("load", Some(written))])), Ok(Loading { elements: vec!["x-menu".into()], when: Some(When::Media(query.into())) }), "{written}");
         }
         // for alone: loaded with the page, on the pages that have the element
-        assert_eq!(client_loading(&attrs(&[("for", Some("x-menu"))])), Ok(Loading { elements: vec!["x-menu".into()], when: None }));
+        assert_eq!(client::loading(&attrs(&[("for", Some("x-menu"))])), Ok(Loading { elements: vec!["x-menu".into()], when: None }));
         for bad in [
             attrs(&[("load", Some("hover"))]),
             attrs(&[("load", Some("hover")), ("for", Some(""))]),
@@ -3987,7 +3689,7 @@ binding = "HERMET_WORKER_VERSION"
             attrs(&[("for", Some("x-menu")), ("load", Some("hover")), ("load", Some("hover"))]),
             attrs(&[("for", Some("x-menu")), ("load", None), ("load", Some("hover"))]),
         ] {
-            assert!(client_loading(&bad).is_err(), "{bad:?}");
+            assert!(client::loading(&bad).is_err(), "{bad:?}");
         }
         // The same element named by two files
         let root = std::env::temp_dir().join(format!("hermet-hover-bad-{}", std::process::id()));
