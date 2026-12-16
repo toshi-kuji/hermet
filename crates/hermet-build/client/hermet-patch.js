@@ -27,7 +27,7 @@ customElements.define("hermet-end", class extends HTMLElement {
     rm(t, "aria-busy");
     if (s.length) {
       const o = { preventScroll: true };
-      for (const k of s) { const e = t.querySelector(k); if (e) { e.focus(o); if (t.contains(d.activeElement)) break; } }
+      L: for (const k of s) for (const e of t.querySelectorAll(k)) { e.focus(o); if (t.contains(d.activeElement)) break L; }
       if (!t.contains(d.activeElement)) {
         if (!t.hasAttribute("tabindex")) { t.tabIndex = -1; t.addEventListener("blur", () => rm(t, "tabindex"), O); }
         t.focus(o);

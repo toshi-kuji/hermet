@@ -60,6 +60,7 @@ const server = http.createServer((req, res) => {
       `</header>\n` +
       `<main>` +
       `<div class="section" data-island="fail-island" aria-busy="true"><a href="/cart">Cart fallback</a></div>` +
+      `<div class="section" data-island="hidden-first" aria-busy="true"><button>Loading…</button></div>` +
       `<div class="section" data-island="match-id" aria-busy="true"><button id="save-btn" name="save">Save</button></div>` +
       `<div class="section" data-island="match-name" aria-busy="true"><input name="q" type="search" aria-label="Search"></div>` +
       `<div class="section" data-island="match-href" aria-busy="true"><a href="/items?a=1&amp;b=2#top">Items</a></div>` +
@@ -160,6 +161,28 @@ server.listen(0, "127.0.0.1", async () => {
       "when focused fallback link is absent, focus moves to first focusable descendant and clears aria-busy",
       afterKb.tag === "a" && afterKb.href === "/account" && afterKb.inside && !afterKb.hasBusy,
       afterKb
+    );
+
+    // 2b. First matching focusable element is hidden -> skips it in document order and focuses Continue
+    await page.locator('[data-island="hidden-first"] button').focus();
+    stream.write(patchHtml("hidden-first", '<button hidden>Hidden</button><button>Continue</button>'));
+    await page.waitForSelector('[data-island="hidden-first"][data-filled]');
+    const afterHiddenFirst = await page.evaluate(() => {
+      const el = document.activeElement;
+      const island = document.querySelector('[data-island="hidden-first"]');
+      return {
+        tag: el?.localName,
+        text: el?.textContent,
+        inside: island?.contains(el),
+        activeIsContainer: el === island,
+        hasTabindex: island?.hasAttribute("tabindex"),
+        hasBusy: island?.hasAttribute("aria-busy"),
+      };
+    });
+    check(
+      "when first matching focusable element is hidden, fallback iterates in document order and focuses Continue instead of container",
+      afterHiddenFirst.tag === "button" && afterHiddenFirst.text === "Continue" && afterHiddenFirst.inside && !afterHiddenFirst.activeIsContainer && !afterHiddenFirst.hasTabindex && !afterHiddenFirst.hasBusy,
+      afterHiddenFirst
     );
 
     // 3. Focused fallback replaced by ISLAND_FAILED (<p role="alert">Could not load.</p>) -> temporary tabindex="-1" removed on blur
