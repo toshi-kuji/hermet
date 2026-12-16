@@ -10,6 +10,9 @@ pub mod prerender;
 pub mod css;
 pub mod js;
 pub mod markdown_layout;
+// The rules of a Client Island's <script> run where a site is built, and are not in a Worker
+#[cfg(not(target_arch = "wasm32"))]
+pub mod client;
 pub use css::{layer_of, local_class_name, scope_file, site_css, Scoped};
 pub use trusted::{check_trusted_html, fragment_name_ok, trusted_href_ok, validate_trusted_html};
 pub use anchors::{collect_content_ids, rewrite_content_anchors};
