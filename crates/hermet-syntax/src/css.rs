@@ -1587,10 +1587,131 @@ fn attr_end(sel: &str, open: usize) -> Option<usize> {
     None
 }
 
-/// The names of the `@keyframes` of CSS that is not parsed (the `style.css` of a folder of Markdown), read as the ones
-/// of `global.css` are.
+/// The names of the `@keyframes` of CSS that is not parsed (`global.css`, and the `style.css` of a folder of Markdown),
+/// each as a browser reads it, so that two spellings of one name are one name:
+/// - The word after `@` is in any case (`@KEYFRAMES`), and `@-webkit-keyframes` is the same rule.
+/// - The name is an identifier or a string, and both name the same animation (`appear` and `"appear"`). Its case is
+///   kept (`appear` and `APPEAR` are two animations), and an escape is the character it stands for (`app\65 ar`).
+/// - A string or a comment anywhere else is not read.
 pub fn unchecked_keyframes(css: &str) -> BTreeSet<String> {
-    lenient_names(css).1
+    let b = css.as_bytes();
+    let mut names = BTreeSet::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'/' if b[i..].starts_with(b"/*") => i = comment_end(css, i),
+            b'"' | b'\'' => i = loose_string(css, i).1,
+            b'\\' => i = loose_escape(css, i + 1, false).1,
+            b'@' => {
+                let (word, end) = loose_ident(css, i + 1);
+                i = end;
+                if !matches!(word.to_ascii_lowercase().as_str(), "keyframes" | "-webkit-keyframes") {
+                    continue;
+                }
+                loop {
+                    match b.get(i) {
+                        Some(c) if c.is_ascii_whitespace() => i += 1,
+                        Some(b'/') if b[i..].starts_with(b"/*") => i = comment_end(css, i),
+                        _ => break,
+                    }
+                }
+                let (name, end) = if matches!(b.get(i), Some(b'"' | b'\'')) { loose_string(css, i) } else { loose_ident(css, i) };
+                i = end;
+                // No name before the {: not a rule a browser keeps, and nothing to compare
+                if !name.is_empty() {
+                    names.insert(name);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    names
+}
+
+/// The byte after the comment that starts at `i` (the end of the text when it is not closed).
+fn comment_end(css: &str, i: usize) -> usize {
+    css[i + 2..].find("*/").map_or(css.len(), |e| i + 2 + e + 2)
+}
+
+/// The identifier at `i` as CSS reads it, and the byte after it: its escapes are the characters they stand for. Empty
+/// when no identifier starts there.
+fn loose_ident(css: &str, mut i: usize) -> (String, usize) {
+    let b = css.as_bytes();
+    let mut out = String::new();
+    while i < b.len() {
+        match b[i] {
+            c if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_') => {
+                out.push(c as char);
+                i += 1;
+            }
+            c if c >= 0x80 => {
+                let ch = css[i..].chars().next().unwrap();
+                out.push(ch);
+                i += ch.len_utf8();
+            }
+            // A backslash before a line break is not an escape, and the identifier ends there
+            b'\\' if !matches!(b.get(i + 1), Some(b'\n' | b'\r' | 0x0c)) => {
+                let (ch, end) = loose_escape(css, i + 1, false);
+                out.extend(ch);
+                i = end;
+            }
+            _ => break,
+        }
+    }
+    (out, i)
+}
+
+/// The string whose quote is at `i` as CSS reads it, and the byte after its closing quote. A string that is not closed
+/// ends at the end of its line.
+fn loose_string(css: &str, i: usize) -> (String, usize) {
+    let b = css.as_bytes();
+    let quote = b[i];
+    let mut out = String::new();
+    let mut k = i + 1;
+    while k < b.len() {
+        match b[k] {
+            c if c == quote => return (out, k + 1),
+            b'\n' | b'\r' | 0x0c => return (out, k),
+            b'\\' => {
+                let (ch, end) = loose_escape(css, k + 1, true);
+                out.extend(ch);
+                k = end;
+            }
+            _ => {
+                let ch = css[k..].chars().next().unwrap();
+                out.push(ch);
+                k += ch.len_utf8();
+            }
+        }
+    }
+    (out, k)
+}
+
+/// What the escape whose backslash is before `i` stands for, and the byte after it: one to six hex digits with the
+/// one white space after them, or the character itself. In a string, a backslash before a line break is nothing.
+fn loose_escape(css: &str, i: usize, in_string: bool) -> (Option<char>, usize) {
+    let b = css.as_bytes();
+    let Some(&first) = b.get(i) else {
+        return (if in_string { None } else { Some('\u{fffd}') }, i);
+    };
+    if first.is_ascii_hexdigit() {
+        let mut k = i;
+        while k < b.len() && k < i + 6 && b[k].is_ascii_hexdigit() {
+            k += 1;
+        }
+        let code = u32::from_str_radix(&css[i..k], 16).unwrap_or(0);
+        if b[k..].starts_with(b"\r\n") {
+            k += 2;
+        } else if b.get(k).is_some_and(|c| c.is_ascii_whitespace()) {
+            k += 1;
+        }
+        return (Some(char::from_u32(code).filter(|c| *c != '\0').unwrap_or('\u{fffd}')), k);
+    }
+    if in_string && matches!(first, b'\n' | b'\r' | 0x0c) {
+        return (None, if b[i..].starts_with(b"\r\n") { i + 2 } else { i + 1 });
+    }
+    let ch = css[i..].chars().next().unwrap();
+    (Some(ch), i + ch.len_utf8())
 }
 
 /// Loosely collects `global.css` class names and `@keyframes` names (global.css is not checked and is included as is, so this reads it only to detect name collisions).
@@ -1598,7 +1719,6 @@ fn lenient_names(css: &str) -> (BTreeSet<String>, BTreeSet<String>) {
     let text = strip_strings_and_comments(css);
     let b = text.as_bytes();
     let mut classes = BTreeSet::new();
-    let mut keyframes = BTreeSet::new();
     let mut prelude_start = 0;
     // Only look at "the chunk before {" (a selector or @ rule). A . inside declarations is ignored
     let mut i = 0;
@@ -1606,9 +1726,7 @@ fn lenient_names(css: &str) -> (BTreeSet<String>, BTreeSet<String>) {
         match b[i] {
             b'{' => {
                 let prelude = text[prelude_start..i].trim();
-                if let Some(rest) = prelude.strip_prefix("@keyframes") {
-                    keyframes.insert(rest.trim().to_string());
-                } else if !prelude.starts_with('@') {
+                if !prelude.starts_with('@') {
                     let pb = prelude.as_bytes();
                     let mut k = 0;
                     while k < pb.len() {
@@ -1634,11 +1752,55 @@ fn lenient_names(css: &str) -> (BTreeSet<String>, BTreeSet<String>) {
         }
         i += 1;
     }
-    (classes, keyframes)
+    (classes, unchecked_keyframes(css))
 }
 
 #[cfg(test)]
 mod tests {
+    /// The @keyframes of CSS that is not parsed are read as a browser reads them: two spellings of a name are one
+    /// name, and two names are never one
+    #[test]
+    fn the_keyframes_of_unparsed_css_are_read_as_a_browser_reads_them() {
+        let names = |css: &str| unchecked_keyframes(css).into_iter().collect::<Vec<_>>();
+        // One name, however it is written
+        for css in [
+            "@keyframes appear { to { opacity: 1 } }",
+            "@keyframes \"appear\" { to { opacity: 1 } }",
+            "@keyframes 'appear'{ to { opacity: 1 } }",
+            "@KEYFRAMES appear { to { opacity: 1 } }",
+            "@KeyFrames/* a */appear/* b */{ to { opacity: 1 } }",
+            "@-webkit-keyframes appear { to { opacity: 1 } }",
+            "@keyframes app\\65 ar { to { opacity: 1 } }",
+            "@keyframes \"app\\000065ar\" { to { opacity: 1 } }",
+            "@keyframes \\61ppear { to { opacity: 1 } }",
+            "@\\6b eyframes appear { to { opacity: 1 } }",
+            "@media (min-width: 40em) { @supports (display: grid) { @keyframes\n\tappear { to { opacity: 1 } } } }",
+        ] {
+            assert_eq!(names(css), ["appear"], "{css}");
+        }
+        // The case of a name is kept, and a name in quotes is its own
+        assert_eq!(names("@keyframes APPEAR { to { opacity: 1 } }"), ["APPEAR"]);
+        assert_eq!(names("@keyframes \"global-fade\" { to { opacity: .5 } }\n@keyframes \"blog-slide\" { to { opacity: .8 } }"), ["blog-slide", "global-fade"]);
+        assert_eq!(names("@keyframes \"a b\" {} @keyframes 'it\\'s' {} @keyframes \u{e9}t\u{e9} {} @keyframes a\\{b {}"), ["a b", "a{b", "it's", "\u{e9}t\u{e9}"]);
+        // What is in a string or a comment is not a rule, and neither is another at-rule or an escaped @
+        assert_eq!(names("/* @keyframes a {} */ .x::before { content: \"@keyframes b {}\" } .y::after { content: '\\'@keyframes c {}' }"), [] as [&str; 0]);
+        assert_eq!(names("@font-face { font-family: keyframes } @keyframesx d {} .a\\@keyframes e {} @keyframes { }"), [] as [&str; 0]);
+        // Text that ends early is read to its end
+        for css in ["@keyframes", "@keyframes \"ab", "@keyframes a\\", "/* @keyframes a", "@"] {
+            unchecked_keyframes(css);
+        }
+        assert_eq!(names("@keyframes \"ab"), ["ab"]);
+
+        // The check of the site's CSS has the names in one spelling, and the message has the name itself
+        let file = |rel: &str, css: &str| (rel.to_string(), Scoped { html: String::new(), css: String::new(), classes: BTreeSet::new(), keyframes: unchecked_keyframes(css), inline_styles: Vec::new() });
+        for style in ["@keyframes \"appear\" { to { opacity: .3 } }", "@KEYFRAMES appear { to { opacity: .3 } }", "@-webkit-keyframes appear { to { opacity: .3 } }"] {
+            assert_eq!(name_problems(&[file("content/blog/style.css", style)], Some("@keyframes appear { to { opacity: .9 } }")), ["content/blog/style.css: @keyframes appear has the same name as one in global.css"], "{style}");
+            assert_eq!(name_problems(&[file("content/blog/style.css", "@keyframes appear { to { opacity: .9 } }")], Some(style)), ["content/blog/style.css: @keyframes appear has the same name as one in global.css"], "{style}");
+        }
+        assert_eq!(name_problems(&[file("content/blog/style.css", "@keyframes APPEAR { to { opacity: .3 } }")], Some("@keyframes appear { to { opacity: .9 } }")), [] as [&str; 0]);
+        assert_eq!(name_problems(&[file("content/blog/style.css", "@keyframes \"blog-slide\" { to { opacity: .8 } }")], Some("@keyframes \"global-fade\" { to { opacity: .5 } }")), [] as [&str; 0]);
+    }
+
     /// The style.css of a folder of Markdown: what is refused comes with its line, and strings and comments are not read
     #[test]
     fn the_css_of_a_folder_of_markdown_is_checked() {

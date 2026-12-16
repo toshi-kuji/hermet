@@ -1882,7 +1882,7 @@ mod tests {
         let dir = temp("names");
         // The site: src/global.css and a component with a <style>. The folder is content/, beside src/
         for (file, text) in [
-            ("src/global.css", ".wide { max-width: 60rem }\n@keyframes spin { to { rotate: 1turn } }\n"),
+            ("src/global.css", ".wide { max-width: 60rem }\n@keyframes spin { to { rotate: 1turn } }\n@keyframes \"global-fade\" { to { opacity: .5 } }\n"),
             ("src/components/card.html", "<div class=\"box\">x</div>\n<style>\n.box { animation: fade 1s }\n@keyframes fade { from { opacity: 0 } }\n</style>\n"),
         ] {
             std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
@@ -1909,10 +1909,23 @@ mod tests {
         // A name that global.css, a template of the site or that layout.html has stops the build
         let with_style = |layout_style: &str, style: &str, standard: bool| super::read(&folder_of(&dir, "content", &[("layout.html", &layout(layout_style)), ("style.css", style)]), standard);
         let slide = ".box { animation: slide 1s }\n@keyframes slide { from { translate: 0 1rem } }";
-        for (style, other) in [("@keyframes spin { to { rotate: 3turn } }", "global.css"), ("@keyframes fade { to { opacity: .5 } }", "components/card.html"), ("@keyframes slide { to { translate: 0 0 } }", "content/layout.html")] {
+        for (style, name, other) in [
+            ("@keyframes spin { to { rotate: 3turn } }", "spin", "global.css"),
+            ("@keyframes fade { to { opacity: .5 } }", "fade", "components/card.html"),
+            ("@keyframes slide { to { translate: 0 0 } }", "slide", "content/layout.html"),
+            // The name is the one a browser reads: in quotes, after @KEYFRAMES, or with an escape, it is the same name
+            ("@keyframes \"spin\" { to { rotate: 3turn } }", "spin", "global.css"),
+            ("@keyframes global-fade { to { opacity: 1 } }", "global-fade", "global.css"),
+            ("@KEYFRAMES fade { to { opacity: .5 } }", "fade", "components/card.html"),
+            ("@keyframes 'slide' { to { translate: 0 0 } }", "slide", "content/layout.html"),
+            ("@Keyframes sl\\69 de { to { translate: 0 0 } }", "slide", "content/layout.html"),
+        ] {
             let why = with_style(slide, style, true).err().unwrap();
-            let name = style.split_whitespace().nth(1).unwrap();
-            assert!(why.starts_with("1 problem(s) in the Markdown of content:") && why.contains(&format!("\n  content/style.css: @keyframes {name} has the same name as one in {other}")), "{why}");
+            assert!(why.starts_with("1 problem(s) in the Markdown of content:") && why.contains(&format!("\n  content/style.css: @keyframes {name} has the same name as one in {other}")), "{style}: {why}");
+        }
+        // And two names are not one: a name in another case, and a name in quotes beside another name in quotes
+        for style in ["@keyframes SPIN { to { rotate: 3turn } }", "@keyframes Slide { to { translate: 0 0 } }", "@keyframes \"blog-slide\" { to { opacity: .8 } }"] {
+            assert!(with_style(slide, style, true).is_ok(), "{style}");
         }
         // The same for a folder given to a page function of the site's own: its layout.html is not read, so only the
         // site's names count

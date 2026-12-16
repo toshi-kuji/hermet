@@ -216,9 +216,10 @@ try {
   const third = build();
   check("a class the file does not have in the <style> of layout.html, and where its rule goes", third.status !== 0 && third.all.includes("content/blog/layout.html:23: the CSS class .md-nav does not appear in any class attribute in this file") && third.all.includes("write their rules in the folder's style.css"), third.all.slice(-2000));
   // A class of the layout's <style> with the name of a class of src/global.css: the check of the site's templates
-  // And a @keyframes of the folder's style.css with the name of one of its layout.html: both are on the same pages
+  // And a @keyframes of the folder's style.css with the name of one of its layout.html: both are on the same pages.
+  // The name is compared as a browser reads it, so @KEYFRAMES and a name in quotes are no way around the check
   fs.writeFileSync(path.join(blog, "layout.html"), kept["layout.html"].replace('class="colophon"', 'class="colophon footnotes"').replace("  .colophon {", "  .footnotes { margin: 0; }\n  @keyframes appear { from { opacity: 0; } }\n  .colophon {"));
-  fs.writeFileSync(path.join(blog, "style.css"), kept["style.css"] + "@keyframes appear { from { opacity: .5; } }\n");
+  fs.writeFileSync(path.join(blog, "style.css"), kept["style.css"] + "@KEYFRAMES \"appear\" { from { opacity: .5; } }\n");
   const fourth = build();
   check("a @keyframes of style.css with the name of one of the folder's layout.html", fourth.all.includes("2 problem(s) in the Markdown of content/blog:") && fourth.all.includes("content/blog/style.css: @keyframes appear has the same name as one in content/blog/layout.html"), fourth.all.slice(-2000));
   check("a class of the <style> of layout.html with the name of a class of global.css", fourth.status !== 0 && fourth.all.includes("content/blog/layout.html: the local class .footnotes has the same name as a class in global.css. Rename one of them"), fourth.all.slice(-2000));
