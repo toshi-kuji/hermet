@@ -585,9 +585,11 @@ struct Turn {
 struct TurnHeld<'a>(&'a Turn);
 
 impl Turn {
-    async fn take(&self) -> TurnHeld<'_> {
+    async fn take(&self) -> (TurnHeld<'_>, bool) {
+        let mut waited = false;
         std::future::poll_fn(|cx| {
             if self.taken.replace(true) {
+                waited = true;
                 self.waiting.borrow_mut().push(cx.waker().clone());
                 Poll::Pending
             } else {
@@ -595,7 +597,7 @@ impl Turn {
             }
         })
         .await;
-        TurnHeld(self)
+        (TurnHeld(self), waited)
     }
 }
 
@@ -644,10 +646,10 @@ pub struct WebSocketRegistryObject {
     #[cfg(feature = "test-faults")]
     ignore_leave: std::cell::Cell<bool>,
     /// For Hermet's own tests: the calls answered, the writes of the record, the writes of the alarm, the runs of
-    /// the alarm, the saves (written or not) and the notices carried to rooms (each try) since the counts were last
-    /// asked for (`counts`)
+    /// the alarm, the saves (written or not), the notices carried to rooms (each try), and the loads of the record
+    /// since the counts were last asked for (`counts`)
     #[cfg(feature = "test-faults")]
-    counts: std::cell::Cell<[u32; 6]>,
+    counts: std::cell::Cell<[u32; 7]>,
 }
 
 impl WebSocketRegistryObject {
@@ -675,7 +677,7 @@ impl WebSocketRegistryObject {
 
     /// For Hermet's own tests: one more of what `counts` answers (0: a call, 1: a write of the record, 2: a write of
     /// the alarm, 3: a run of the alarm, 4: a save of a record that holds something, written or not, 5: a notice
-    /// carried to a room). Nothing in a build without the feature.
+    /// carried to a room, 6: a load of the record). Nothing in a build without the feature.
     #[allow(unused_variables)]
     fn count(&self, what: usize) {
         #[cfg(feature = "test-faults")]
@@ -705,6 +707,7 @@ impl WebSocketRegistryObject {
     }
 
     async fn load(&self) -> Result<Record> {
+        self.count(6);
         let text = self.state.storage().get::<String>(RECORD_KEY).await?;
         let record: Record = match &text {
             Some(text) => serde_json::from_str(text).map_err(|e| Error::RustError(format!("the record of a user's WebSocket connections cannot be read: {e}")))?,
@@ -795,9 +798,11 @@ impl WebSocketRegistryObject {
     ///
     /// A write that fails leaves the time in the record as still to be written, and the alarm writes again
     /// ([`Record::not_stored`]). `Err`: the record itself could not be read or written.
-    async fn store(&self, tag: &str, at_least: Option<u64>) -> Result<Stored> {
-        let _turn = self.storing.take().await;
-        let record = self.load().await?;
+    async fn store(&self, tag: &str, record: &mut Record, at_least: Option<u64>) -> Result<Stored> {
+        let (_turn, waited) = self.storing.take().await;
+        if waited {
+            *record = self.load().await?;
+        }
         if at_least.is_some_and(|at| record.has_stored(at)) {
             return Ok(Stored::Stored);
         }
@@ -807,7 +812,7 @@ impl WebSocketRegistryObject {
         let written = self.put_marker(tag, at_ms).await;
         // Other calls came while KV was waited for: the record is read again before it is changed
         let now = runtime::now_ms();
-        let mut record = self.load().await?;
+        *record = self.load().await?;
         let stored = match &written {
             Ok(()) => {
                 record.stored(at_ms);
@@ -824,7 +829,7 @@ impl WebSocketRegistryObject {
                 }
             }
         };
-        self.save(&mut record, now).await?;
+        self.save(record, now).await?;
         Ok(stored)
     }
 
@@ -858,18 +863,17 @@ impl WebSocketRegistryObject {
 
     /// Carries notices to their rooms, side by side, and writes into the record which of them were confirmed. Other
     /// calls can reach the record while the rooms are asked, so the record is read again before it is changed.
-    async fn carry(&self, tag: &str, notices: Vec<Notice>) -> Result<()> {
+    async fn carry(&self, tag: &str, record: &mut Record, notices: Vec<Notice>) -> Result<()> {
         if notices.is_empty() {
             return Ok(());
         }
         // How often each was tried when this try begins: a try that fails counts once, also when another carries
         // the same notice at the same time (a call of the site's and the alarm)
-        let before = self.load().await?;
-        let seen: Vec<u32> = notices.iter().map(|notice| before.attempts(notice.closing).unwrap_or(0)).collect();
+        let seen: Vec<u32> = notices.iter().map(|notice| record.attempts(notice.closing).unwrap_or(0)).collect();
         let confirmed = all(notices.iter().map(|notice| Box::pin(self.notify(tag, notice)) as Hooked<'_, bool>).collect()).await;
         let now = runtime::now_ms();
         let variation = runtime::random_16().map_or(0.5, |random| random[0] as f64 / 255.0);
-        let mut record = self.load().await?;
+        *record = self.load().await?;
         for ((notice, confirmed), seen) in notices.iter().zip(confirmed).zip(seen) {
             if confirmed {
                 record.confirmed(notice.closing);
@@ -877,7 +881,7 @@ impl WebSocketRegistryObject {
                 record.not_confirmed(notice.closing, seen, now, variation);
             }
         }
-        self.save(&mut record, now).await
+        self.save(record, now).await
     }
 
     pub async fn fetch(&self, mut req: Request) -> Result<Response> {
@@ -903,9 +907,9 @@ impl WebSocketRegistryObject {
                     return Response::ok(serde_json::to_string(&Answer::<(), ()>::Done(())).map_err(failed)?);
                 }
                 if kind == "counts" {
-                    let [calls, record_writes, alarm_writes, alarm_runs, saves, notices] = self.counts.take();
+                    let [calls, record_writes, alarm_writes, alarm_runs, saves, notices, loads] = self.counts.take();
                     let stored_bytes = self.state.storage().get::<String>(RECORD_KEY).await?.map_or(0, |text| text.len());
-                    let counts = format!("{{\"calls\":{calls},\"saves\":{saves},\"record_writes\":{record_writes},\"alarm_writes\":{alarm_writes},\"alarm_runs\":{alarm_runs},\"notices\":{notices},\"stored_bytes\":{stored_bytes}}}");
+                    let counts = format!("{{\"calls\":{calls},\"loads\":{loads},\"saves\":{saves},\"record_writes\":{record_writes},\"alarm_writes\":{alarm_writes},\"alarm_runs\":{alarm_runs},\"notices\":{notices},\"stored_bytes\":{stored_bytes}}}");
                     return Response::ok(serde_json::to_string(&Answer::<String, ()>::Done(counts)).map_err(failed)?);
                 }
                 let which = if kind.starts_with("store-") { &self.store_fault } else { &self.fault };
@@ -1000,8 +1004,8 @@ impl WebSocketRegistryObject {
                 };
                 // Saved before a room hears of it: an object's write is durable before anything leaves the object
                 self.save(&mut record, now).await?;
-                self.carry(tag, fixed.notices).await?;
-                answer(Answer::<Closing, EndRefused>::Done(self.load().await?.session_closing(&session).state))
+                self.carry(tag, &mut record, fixed.notices).await?;
+                answer(Answer::<Closing, EndRefused>::Done(record.session_closing(&session).state))
             }
             Ask::Revoke { operation, at_ms, store } => match record.revoke(now, &operation, at_ms) {
                 Err(refused) => answer(Answer::<RevokedAt, _>::Refused(refused)),
@@ -1022,10 +1026,10 @@ impl WebSocketRegistryObject {
                     let stored = match (store, to_write) {
                         (false, _) => None,
                         (true, false) => Some(Stored::Stored),
-                        (true, true) => Some(self.store(tag, Some(revoked.at_ms)).await?),
+                        (true, true) => Some(self.store(tag, &mut record, Some(revoked.at_ms)).await?),
                     };
-                    self.carry(tag, revoked.fixed.notices).await?;
-                    let closing = self.load().await?.operation_closing(&operation);
+                    self.carry(tag, &mut record, revoked.fixed.notices).await?;
+                    let closing = record.operation_closing(&operation);
                     answer(Answer::<_, OperationRefused>::Done(RevokedAt { latest_ms: revoked.latest_ms, closing, store: stored }))
                 }
             },
@@ -1033,8 +1037,8 @@ impl WebSocketRegistryObject {
                 Err(refused) => answer(Answer::<Closing, _>::Refused(refused)),
                 Ok(fixed) => {
                     self.save(&mut record, now).await?;
-                    self.carry(tag, fixed.notices).await?;
-                    answer(Answer::<_, OperationRefused>::Done(self.load().await?.operation_closing(&operation)))
+                    self.carry(tag, &mut record, fixed.notices).await?;
+                    answer(Answer::<_, OperationRefused>::Done(record.operation_closing(&operation)))
                 }
             },
             #[cfg(feature = "test-faults")]
@@ -1062,9 +1066,9 @@ impl WebSocketRegistryObject {
         let store = record.store_due(now);
         self.save(&mut record, now).await?;
         if store {
-            self.store(&tag, None).await?;
+            self.store(&tag, &mut record, None).await?;
         }
-        self.carry(&tag, due).await?;
+        self.carry(&tag, &mut record, due).await?;
         Response::empty()
     }
 }
@@ -1246,5 +1250,51 @@ mod tests {
         ] {
             assert_eq!(retry_parts(not_one), None, "{not_one}");
         }
+    }
+
+    #[test]
+    fn turn_reports_contention_and_wakes_waiters() {
+        use std::{
+            sync::{
+                atomic::{AtomicUsize, Ordering},
+                Arc,
+            },
+            task::{Context, Wake},
+        };
+        struct CountWaker(AtomicUsize);
+        impl Wake for CountWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let woken = Arc::new(CountWaker(AtomicUsize::new(0)));
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+
+        let turn = Turn::default();
+        let mut first = Box::pin(turn.take());
+        let Poll::Ready((held, waited)) = first.as_mut().poll(&mut cx) else {
+            panic!("uncontended turn did not complete immediately");
+        };
+        assert!(!waited);
+
+        let mut second = Box::pin(turn.take());
+        assert!(matches!(second.as_mut().poll(&mut cx), Poll::Pending));
+        assert_eq!(woken.0.load(Ordering::SeqCst), 0);
+
+        drop(held);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1);
+
+        let Poll::Ready((held2, waited2)) = second.as_mut().poll(&mut cx) else {
+            panic!("contended turn did not complete after release");
+        };
+        assert!(waited2);
+        drop(held2);
+
+        let mut third = Box::pin(turn.take());
+        let Poll::Ready((_held3, waited3)) = third.as_mut().poll(&mut cx) else {
+            panic!("uncontended turn after release did not complete immediately");
+        };
+        assert!(!waited3);
     }
 }

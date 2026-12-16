@@ -627,7 +627,7 @@ impl SessionCtl {
     }
 
     /// For Hermet's own tests: what the record of a user's connections did since it was last asked (JSON: `calls`,
-    /// `saves`, `record_writes`, `alarm_writes`, `alarm_runs`, `notices`, `stored_bytes`).
+    /// `loads`, `saves`, `record_writes`, `alarm_writes`, `alarm_runs`, `notices`, `stored_bytes`).
     #[cfg(feature = "test-faults")]
     #[doc(hidden)]
     pub async fn test_record_counts(&self, user: &crate::User) -> std::result::Result<String, Reject> {
