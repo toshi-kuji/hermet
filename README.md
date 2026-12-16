@@ -151,6 +151,31 @@ Hermet reads the site's Cloudflare configuration from `cloudflare.rs` and from n
 - To see the site in a browser, run `hermet dev` (workflow B), or continue with workflow A (deploy to a development Worker) or C (run `wrangler dev` locally) under [Development workflow](#development-workflow-with-or-without-wrangler). Both work with this same `my-site`.
 - To add pages and forms, see [Writing a site](#writing-a-site). To render HTML at build time, see the next table.
 
+#### A site of Markdown pages (`hermet new --markdown`)
+
+```sh
+hermet new my-docs --markdown
+cd my-docs
+hermet dev                  # the first page, at http://127.0.0.1:8787, is content/index.md
+```
+
+With `--markdown`, the new site is a documentation site or a blog to write in Markdown: its pages are the `.md` files of the folder `content/`, served at `/`, in Hermet's standard layout with its standard CSS ([Pages from a folder of Markdown](#rendering-and-serving-html)). You write Markdown to start, and no Rust. `hermet check --full` and `hermet build` pass on the site as it is made.
+
+| File | Contents |
+|---|---|
+| `content/index.md` | The first page of the site, at `/`, with the project's name as its title |
+| `content/about.md` | The second page, at `/about/`: how to add a page, and what to add to change the look (`content/style.css`), the HTML around the content (`content/layout.html`) and what a page is made of (a page function in Rust). The new site is its own first lesson |
+| `src/manifest.rs` | One line: `.markdown(hermet::markdown!("content").at("/"), hermet::markdown::page)` |
+| `src/lib.rs`, `src/bin/render.rs` | The Gate and Renderer entrypoints, and the render program, as in the site without the flag |
+| `Cargo.toml`, `build.rs`, `cloudflare.rs`, `.gitignore` | As in the site without the flag, with `features = ["markdown"]` on the `hermet` dependency |
+| `AGENTS.md` | The notes for AI coding agents of every site, and after them what is true of this one: where its pages come from and where they are served |
+
+- **The folder holds Markdown alone** (10 files in the site, two of them in `content/`). There is no `style.css` and no `layout.html`: the pages have the standard look until you add one of the two files, and a newer Hermet can improve that look.
+- **The site has no page of its own**: no template, no component, no page function, and none of the parts the site without the flag has (`src/pages/`, `src/components/`). The navigation and the links to the pages before and after are made from the files.
+- **It is a Hermet site like any other.** A page the Worker renders, a form, an API or a login is added in `src/manifest.rs` later, as in [Writing a site](#writing-a-site).
+- **A site with pages the Worker renders and pages from Markdown** starts from `hermet new` without the flag, which has the render program already. Add three things to it: `features = ["markdown"]` on the `hermet` dependency in `Cargo.toml` (`hermet = { git = "…", tag = "…", features = ["markdown"] }`), a line in the manifest (`.markdown(hermet::markdown!("content").at("/docs/"), hermet::markdown::page)`, at a path no other page has), and the folder with a first file (`content/index.md`).
+- `hermet update` moves a site made with the flag as any other: the tag changes, and the feature stays.
+
 #### The settings, and how they follow Cloudflare's `cloudflare.config.ts`
 
 `cloudflare.rs` is written in the shape of Cloudflare's own programmatic configuration (`cloudflare.config.ts` of the Cloudflare CLI), as far as Rust allows: the same settings, in the same places, under the same names in Rust's spelling. Someone who has read Cloudflare's documentation finds each setting where it says, and a setting Hermet adds later has its place already. What is sent to Cloudflare is the same either way.
@@ -1180,7 +1205,7 @@ Guidelines for where HTML is rendered, where it is served from, and when it is c
       └── links.md
   ```
 
-  Enable `features = ["markdown"]` on the `hermet` dependency in the site's Cargo.toml. Without the feature, `hermet::markdown!` does not compile, and the message names the feature to add. In a mode whose `cloudflare.rs` has no `Build::prerender()` it does not compile either: the folder would have no pages. The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml.
+  Enable `features = ["markdown"]` on the `hermet` dependency in the site's Cargo.toml. Without the feature, `hermet::markdown!` does not compile, and the message names the feature to add. In a mode whose `cloudflare.rs` has no `Build::prerender()` it does not compile either: the folder would have no pages. The rest of the setup is that of the render program in the site's own package: `Build::prerender()` in `cloudflare.rs`, the `[[bin]]` with `hermet::render_main!`, and `native = "<the site's package>"` in Cargo.toml. A site made by `hermet new` has that rest already, and `hermet new my-docs --markdown` makes a site with all of it, the feature and a folder of two pages ([A site of Markdown pages](#a-site-of-markdown-pages-hermet-new---markdown)).
 
   - **The standard page** (`hermet::markdown::page`): the site writes no Rust and no template for its pages. Each page is put in the standard layout, a whole document with the title and the description in `<head>`, a navigation of the folder's pages (`{nav}`, below), the content in `<main class="md-content">`, and links to the pages before and after (`{pagination}`). With no file but `.md` files in the folder, the pages are complete.
     - **The standard CSS** comes with the standard layout: a readable text size and line height, a maximum width, the navigation beside the content on a wide screen and above it on a narrow one, light and dark by the browser's setting, code blocks and tables that scroll, footnotes and quotes. No JavaScript. Its selectors have no specificity (each is inside `:where()`), and it is in the first layer of the page (below).
@@ -3292,6 +3317,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 ```sh
 # hermet is installed as in "Prerequisites" above
 hermet new my-site                          # creates a small site (see "Create a minimal site" above)
+hermet new my-docs --markdown               # creates a site of Markdown pages instead (content/*.md, no Rust to write)
 cd my-site
 hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)
 hermet check --deploy                       # also checks that hermet deploy can deploy mode default (--mode <name> for that mode)
@@ -3355,13 +3381,14 @@ Hermet is new, and an AI coding agent does not know it from its training: asked 
 
 ```sh
 hermet new my-site              # writes the notes to my-site/AGENTS.md
+hermet new my-docs --markdown   # the notes, and after them what is true of that site
 hermet agents > AGENTS.md       # a site that has none
 hermet agents >> CLAUDE.md      # into a file the site keeps for another agent
 ```
 
 - **`hermet new` writes them to `AGENTS.md`**, and `hermet agents` prints the same text on standard output. It writes no file and takes no argument: where the notes go, and under which file name, is yours to choose.
 - **Two lines stand around the notes.** The first names them and the version of the `hermet` that wrote them (`<!-- hermet agents, X.Y.Z -->`). The last marks where they end and carries the SHA-256 of the text between the two (`<!-- end of hermet agents, sha256 … -->`). Both are HTML comments, which Markdown does not show.
-- **Write text of your own outside the two lines.** `hermet update` replaces what is between them with the notes of its version and leaves the rest of the file as it is, line endings included.
+- **Write text of your own outside the two lines.** `hermet update` replaces what is between them with the notes of its version and leaves the rest of the file as it is, line endings included. `hermet new --markdown` writes there itself: after the last line, a section `## This site` says that the pages are the Markdown files of `content/`, served at `/`.
 - **Notes whose text you changed are kept.** When the text between the two lines no longer has the hash its last line names, `hermet update` names the file and the line, leaves the notes as they are, and goes on with the rest. It does the same for notes without their last line, and for notes of a newer `hermet`. To take the new notes there, remove the old ones and run `hermet agents >> <file>`.
 - **Where `hermet update` looks**: every file under the site folder (the folder it is run in, or `--dir`), to its depth, whatever its name. Not looked at: what a symbolic link leads to, the folders tools write (`.git`, `target`, `node_modules`, `.hermet`, `.wrangler` at any depth, and `build` directly in the site folder), files larger than 1 MiB, and files that are not UTF-8 text. Notes in a folder above the site folder (a repository that holds several sites, with one file for all of them) are not looked at: refresh those with `hermet agents`.
 - **A first line counts only as a line of its own**, at the start of the line and outside a fenced code block: a file that shows the line as an example is not changed.

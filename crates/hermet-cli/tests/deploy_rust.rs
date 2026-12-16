@@ -900,15 +900,99 @@ fn files_replaced_during_the_deploy_are_not_sent() {
 /// One thing is put in place that a person's machine supplies itself: the repository's Cargo.lock (the versions this
 /// repository is tested with, so nothing is resolved anew).
 fn new_site(name: &str) -> (String, PathBuf, PathBuf) {
+    new_site_with(name, &[])
+}
+
+/// [`new_site`], with flags of `hermet new` (`--markdown`).
+fn new_site_with(name: &str, flags: &[&str]) -> (String, PathBuf, PathBuf) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     let base = std::env::temp_dir().join(format!("hermet-deploy-rust-new-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", name, "--hermet-path"]).arg(&repo).current_dir(&base).output().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", name]).args(flags).arg("--hermet-path").arg(&repo).current_dir(&base).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let site = base.join(name);
     fs::copy(repo.join("Cargo.lock"), site.join("Cargo.lock")).unwrap();
     (String::from_utf8_lossy(&out.stdout).to_string(), base, repo)
+}
+
+/// `hermet new --markdown` (Issue #348): the site builds as it is made, with nothing changed, and its pages are the two
+/// files of `content/`, the first at `/`, each with its title, the list of pages and the link to the other page. It has
+/// no `style.css`, no `layout.html`, and no page that is not from the folder.
+///
+/// The second page says how to add a page and how to change the look and the HTML. What it shows is then done as it
+/// is written there: its three examples are written to the files it names, and the site builds with them.
+#[test]
+fn a_new_site_of_markdown_pages_builds_as_it_is_made() {
+    if !real_tools() {
+        return;
+    }
+    let (printed, base, repo) = new_site_with("pages", &["--markdown"]);
+    let site = base.join("pages");
+    assert!(printed.contains("Created pages (10 files).") && printed.contains("content/about.md says how to add a page"), "{printed}");
+    assert!(!site.join("content/style.css").exists() && !site.join("content/layout.html").exists() && !site.join("src/pages").exists() && !site.join("src/components").exists());
+    let run = |script: &str, log: &str| {
+        let log = base.join(log);
+        let status = shell(&format!("export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
+        (status, fs::read_to_string(&log).unwrap_or_default())
+    };
+
+    let (status, output) = run("hermet check --full", "check.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("No problems. Warnings: 0"), "{output}");
+    let (status, output) = run("hermet build", "build.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("rendered 2 page(s)"), "{output}");
+
+    // The two pages, and no other file: the first is /
+    let public = site.join(".hermet/public");
+    let page = |path: &str| fs::read_to_string(public.join(path)).unwrap_or_else(|e| panic!("{path}: {e}\n{output}"));
+    let (first, second) = (page("index.html"), page("about/index.html"));
+    let mut written = Vec::new();
+    list_files(&public, &public, &mut written);
+    written.sort();
+    assert_eq!(written, ["_headers", "about/index.html", "index.html"]);
+    let nav = "<nav class=\"md-nav\" aria-label=\"Pages\">\n<ul>\n<li><a href=\"/\" aria-current=\"page\">pages</a></li>\n<li><a href=\"/about/\">How this site is made</a></li>\n</ul>\n</nav>";
+    assert!(first.contains("<title>pages</title>") && first.contains("<h1 id=\"c-pages\">pages</h1>") && first.contains(nav), "{first}");
+    // The link written to the file (about.md) is the page's address, and the link to the next page is the second page
+    assert!(first.contains("<a href=\"/about/\">how this site is made, and how to change it</a>") && first.contains("<a href=\"/about/\" rel=\"next\"><span>Next</span> How this site is made</a>"), "{first}");
+    assert!(second.contains("<title>How this site is made</title>") && second.contains("<li><a href=\"/about/\" aria-current=\"page\">How this site is made</a></li>") && second.contains("<a href=\"/\" rel=\"prev\"><span>Previous</span> pages</a>"), "{second}");
+    // The standard layout and the standard CSS: the folder has no file to change them
+    assert!(first.contains("@layer markdown-default {") && first.contains("<main class=\"md-content\">") && !first.contains("<script"), "{first}");
+
+    // What the second page says to do, done as it is written there. Its fenced blocks, in order: a file with the
+    // block of information at its top, a style.css, a layout.html
+    let about = fs::read_to_string(site.join("content/about.md")).unwrap();
+    let blocks: Vec<(&str, &str)> = about.split("\n```").skip(1).step_by(2).map(|block| block.split_once('\n').unwrap()).collect();
+    assert_eq!(blocks.iter().map(|(language, _)| *language).collect::<Vec<_>>(), ["", "css", "html"], "{about}");
+    assert!(about.contains("| `content/guide/install.md` | `/guide/install/` |") && about.contains("`content/style.css`") && about.contains("`content/layout.html`"), "{about}");
+    fs::create_dir_all(site.join("content/guide")).unwrap();
+    for (file, (_, text)) in ["content/guide/install.md", "content/style.css", "content/layout.html"].iter().zip(&blocks) {
+        fs::write(site.join(file), format!("{text}\n")).unwrap();
+    }
+    let (status, output) = run("hermet build", "more.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("rendered 3 page(s)"), "{output}");
+    let added = page("guide/install/index.html");
+    // The new page at the address the table gives, with the title of its block; the layout of the example around
+    // it; the CSS of the example, and no standard CSS (a folder with a layout.html has none)
+    assert!(added.contains("<title>Install</title>") && added.contains("<header><nav class=\"md-nav\"") && added.contains("<main class=\"md-content\"><h1 id=\"c-install\">Install</h1>"), "{added}");
+    assert!(added.contains("max-width:50rem") && !added.contains("@layer markdown-default {"), "{added}");
+    // `order = 3` in the block: after the two pages the site came with
+    assert!(added.contains("<span>Previous</span> How this site is made</a>"), "{added}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// The files under `dir`, by their paths from `base`.
+fn list_files(base: &Path, dir: &Path, out: &mut Vec<String>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            list_files(base, &path, out);
+        } else {
+            out.push(path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"));
+        }
+    }
 }
 
 /// Runs `script` with sh in `dir`, as typed in a shell where `hermet` is installed. Output goes to `log`.

@@ -45,8 +45,10 @@ const USAGE: &str = "Usage:
   hermet --version   (or -V)
       Print the version of hermet, then the workerd and the worker-build pinned in it (the versions it is tested
       with and downloads; not read from the executables that run, which HERMET_WORKERD_BIN or the build command can change)
-  hermet new <project> [--hermet-path <path to the Hermet repository>]
+  hermet new <project> [--markdown] [--hermet-path <path to the Hermet repository>]
       Create a minimal Hermet project in the folder <project>, with the notes for AI coding agents in AGENTS.md
+      --markdown: a site of Markdown pages instead. Its pages are the .md files of content/, served at /, in Hermet's
+      standard layout; it has no page, template or component of its own, and no Rust is written to start
   hermet agents
       Print the notes for AI coding agents that work on a Hermet site: the rules that differ from other frameworks,
       the commands, and where the whole guide is. hermet new writes the same text to AGENTS.md. Writes no file: send
