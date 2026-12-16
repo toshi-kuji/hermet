@@ -148,9 +148,9 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
         ("AGENTS.md", crate::agents::notes()),
         ("src/lib.rs", LIB_RS.to_string()),
         ("src/bin/render.rs", RENDER_RS.to_string()),
-        ("src/manifest.rs", MANIFEST_RS.to_string()),
+        ("src/manifest.rs", MANIFEST_RS.replace("{name}", name)),
         ("src/components/mod.rs", COMPONENTS_MOD_RS.to_string()),
-        ("src/components/layout.html", LAYOUT_HTML.replace("{name}", name)),
+        ("src/components/layout.html", LAYOUT_HTML.to_string()),
         ("src/components/footer.html", FOOTER_HTML.to_string()),
         ("src/components/counter.html", COUNTER_HTML.to_string()),
         ("src/components/visit.rs", VISIT_RS.to_string()),
@@ -341,13 +341,13 @@ pub fn app() -> App {
     App::new(hermet::generated!())
         // Rendered on request (SSR): the Worker renders the page when it is first asked for, and the HTML is cached.
         // `.until_deploy()` keeps it until the next deploy; `.cache(…)` sets a time instead.
-        // `.layout(layout)` puts the page's HTML into the shared layout (src/components/layout.html)
-        .page(Page::at("/", home::load).layout(layout).until_deploy())
+        // `.layout(layout("…"))` puts the page's HTML into the shared layout (src/components/layout.html)
+        .page(Page::at("/", home::load).layout(layout("Home | {name}")).until_deploy())
         // Rendered at build time (prerender): `hermet build` writes the HTML to a file, and Cloudflare serves the file.
         // The Worker does not run for this page, so it cannot have a Server Island: nothing is rendered per request.
         // This page is an HTML file alone (src/pages/about.html): it shows no value, so it has no Rust file.
         // A page that shows values has a type and a `load`, as the home page: `Page::at("/about", about::load)`
-        .page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout).prerender())
+        .page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout("About | {name}")).prerender())
 }
 "#;
 
@@ -360,16 +360,18 @@ use hermet::{Markup, PageMain, PageMarkup, Template};
 pub mod visit;
 
 /// The shared layout: the document (`<head>`, `<body>`) that every page's HTML goes into.
-/// `main` is the page's HTML and `footer` is the footer below, both already rendered.
+/// `title` is the document `<title>`, `main` is the page's HTML, and `footer` is the footer below, both already rendered.
 pub struct Layout {
+    title: String,
     main: PageMarkup,
     footer: Markup,
 }
 hermet::template!(Layout, "components/layout.html");
 
-/// Puts a page's view into the layout. The manifest passes this function to `.layout(…)`.
-pub fn layout<V: Template>(main: PageMain<V>) -> Layout {
-    Layout { main: main.into_markup(), footer: Markup::of(&Footer) }
+/// Puts a page's view into the layout with the given `<title>`. The manifest passes `layout("…")` to `.layout(…)`.
+pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static {
+    let title = title.into();
+    move |main: PageMain<V>| Layout { title: title.clone(), main: main.into_markup(), footer: Markup::of(&Footer) }
 }
 
 /// A plain component: HTML that is rendered into whatever uses it (here, the layout).
@@ -388,7 +390,7 @@ const LAYOUT_HTML: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{name}</title>
+<title>{title}</title>
 {hermet:head}
 </head>
 <body>
@@ -819,5 +821,24 @@ mod tests {
         let text = CLOUDFLARE_RS.replace(TEMPLATE_NAME, "my-site");
         assert!(text.contains("Worker::new(\"my-site\")") && !text.contains(TEMPLATE_NAME), "{text}");
         assert_eq!(CLOUDFLARE_RS.matches(TEMPLATE_NAME).count(), 1);
+    }
+
+    #[test]
+    fn scaffold_layout_uses_distinct_per_page_titles() {
+        let generated = files("demo", None).unwrap();
+        let file = |path: &str| generated.iter().find(|(p, _)| *p == path).map(|(_, body)| body.as_str()).unwrap();
+
+        let components_mod = file("src/components/mod.rs");
+        assert!(components_mod.contains("title: String,"), "{components_mod}");
+        assert!(components_mod.contains("pub fn layout<V: Template>(title: impl Into<String>) -> impl Fn(PageMain<V>) -> Layout + 'static"), "{components_mod}");
+
+        let layout_html = file("src/components/layout.html");
+        assert!(layout_html.contains("<title>{title}</title>"), "{layout_html}");
+        assert!(!layout_html.contains("{name}") && !layout_html.contains("<title>demo</title>"), "{layout_html}");
+
+        let manifest = file("src/manifest.rs");
+        assert!(manifest.contains(r#".page(Page::at("/", home::load).layout(layout("Home | demo")).until_deploy())"#), "{manifest}");
+        assert!(manifest.contains(r#".page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout("About | demo")).prerender())"#), "{manifest}");
+        assert!(!manifest.contains("{name}"), "{manifest}");
     }
 }

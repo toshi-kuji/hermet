@@ -6870,7 +6870,7 @@ fn postprocess_owned_html(
 }
 
 fn renderer_message(message: &str) -> String {
-    format!("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>{message}</title></head><body><h1>{message}</h1>\n")
+    format!("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{message}</title></head><body><main><h1>{message}</h1></main>\n")
 }
 
 /// The Renderer response is built only here. Site code has no way to add headers (Set-Cookie, etc.) (plan 7.1).
@@ -8430,6 +8430,24 @@ mod tests {
         assert!(err.contains("session"), "expected error to mention session kind, got: {err}");
         assert!(!err.contains(sample_id), "error must not leak session id, got: {err}");
         assert!(!err.contains(sample_tag), "error must not leak user tag, got: {err}");
+    }
+
+    #[test]
+    fn renderer_message_emits_viewport_and_main_landmark_for_gate_streaming() {
+        for message in ["Forbidden", "Not found", "Method Not Allowed", "Payload Too Large", "Something went wrong"] {
+            let html = renderer_message(message);
+            assert_eq!(
+                html,
+                format!(
+                    "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{message}</title></head><body><main><h1>{message}</h1></main>\n"
+                )
+            );
+            assert!(!html.contains("maximum-scale=1") && !html.contains("user-scalable=no"), "{html}");
+            // Gate appends prerender::TAIL (`</body></html>\n`) after streaming the response.
+            assert!(!html.contains("</body>") && !html.contains("</html>"), "{html}");
+            let full = format!("{html}{}", crate::prerender::TAIL);
+            assert!(full.ends_with("</main>\n</body></html>\n"), "{full}");
+        }
     }
 
 }
