@@ -176,6 +176,107 @@ const isVisibleSkipLink = (state, href, text) =>
         await page.close();
       }
     }
+
+    const expectedNavLinks = ["Guide", "Q&A", "Docs", "GitHub"];
+    for (const path of ["/", "/guide", "/guide/pages", "/faq"]) {
+      const page = await browser.newPage({ viewport: { width: 320, height: 568 } });
+      const errors = [];
+      page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+      page.on("pageerror", (e) => errors.push(String(e)));
+
+      try {
+        const res = await page.goto(`${base}${path}`);
+        check(`${path} (320x568): answers 200`, res !== null && res.status() === 200, res && res.status());
+
+        const layout = await page.evaluate(() => {
+          const links = [...document.querySelectorAll('header nav[aria-label="Site"] a')].map((a) => {
+            const s = getComputedStyle(a);
+            const r = a.getBoundingClientRect();
+            return {
+              text: a.textContent.trim(),
+              href: a.getAttribute("href"),
+              display: s.display,
+              visibility: s.visibility,
+              width: r.width,
+              height: r.height,
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+            };
+          });
+          const header = document.querySelector("header");
+          const nav = document.querySelector('header nav[aria-label="Site"]');
+          const brand = document.querySelector("header a[href='/']");
+          const tools = document.querySelector("header button");
+          const headerRect = header ? header.getBoundingClientRect() : null;
+          const navRect = nav ? nav.getBoundingClientRect() : null;
+          const brandRect = brand ? brand.getBoundingClientRect() : null;
+          const toolsRect = tools ? tools.getBoundingClientRect() : null;
+          return {
+            innerWidth: window.innerWidth,
+            header: header && headerRect
+              ? {
+                  scrollWidth: header.scrollWidth,
+                  clientWidth: header.clientWidth,
+                  left: headerRect.left,
+                  right: headerRect.right,
+                }
+              : null,
+            nav: nav && navRect
+              ? {
+                  scrollWidth: nav.scrollWidth,
+                  clientWidth: nav.clientWidth,
+                  left: navRect.left,
+                  right: navRect.right,
+                }
+              : null,
+            links,
+            brandAndToolsShareRow: Boolean(
+              brandRect && toolsRect && toolsRect.top < brandRect.bottom && brandRect.top < toolsRect.bottom,
+            ),
+          };
+        });
+
+        check(
+          `${path} (320x568): header and nav have no horizontal overflow`,
+          layout.header !== null &&
+            layout.nav !== null &&
+            layout.header.scrollWidth <= layout.innerWidth &&
+            layout.header.left >= 0 &&
+            layout.header.right <= layout.innerWidth &&
+            layout.nav.scrollWidth <= layout.nav.clientWidth &&
+            layout.nav.left >= 0 &&
+            layout.nav.right <= layout.innerWidth,
+          { innerWidth: layout.innerWidth, header: layout.header, nav: layout.nav },
+        );
+        check(
+          `${path} (320x568): all four header nav links are visible and within viewport`,
+          layout.links.length === expectedNavLinks.length &&
+            expectedNavLinks.every((label, i) => {
+              const link = layout.links[i];
+              return (
+                link &&
+                link.text === label &&
+                link.display !== "none" &&
+                link.visibility === "visible" &&
+                link.width > 0 &&
+                link.height >= 44 &&
+                link.left >= 0 &&
+                link.right <= layout.innerWidth
+              );
+            }),
+          layout.links,
+        );
+        check(
+          `${path} (320x568): brand and tools remain on the top row`,
+          layout.brandAndToolsShareRow,
+        );
+        check(`${path} (320x568): raised no error`, errors.length === 0, errors);
+      } finally {
+        await page.close();
+      }
+    }
   } finally {
     await browser.close();
   }

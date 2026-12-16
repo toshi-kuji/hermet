@@ -827,6 +827,22 @@ mod tests {
         assert!(decided.changes.is_empty() && decided.refused.is_empty() && decided.seen == 4);
     }
 
+    /// The site of `hermet new --markdown` has a feature on the `hermet` crate: the update moves its tag as any other,
+    /// and the feature stays.
+    #[test]
+    fn a_site_of_markdown_pages_is_updated_and_keeps_its_feature() {
+        let new = crate::new::cargo_toml_with("site", None, &["markdown"]).unwrap();
+        assert!(new.contains("features = [\"markdown\"]"), "{new}");
+        let old = older(&new);
+        let files = [file("Cargo.toml", &old)];
+        let decided = decide(&files);
+        assert!(decided.refused.is_empty(), "{:?}", decided.refused);
+        assert_eq!((decided.changes.len(), decided.seen, decided.from.as_deref()), (4, 4, Some("0.0.1")));
+        assert_eq!(rewritten(&old, &decided.changes.iter().collect::<Vec<_>>()), new);
+        let decided = decide(&[file("Cargo.toml", &new)]);
+        assert!(decided.changes.is_empty() && decided.refused.is_empty() && decided.seen == 4);
+    }
+
     #[test]
     fn what_is_around_a_value_stays_as_it_is() {
         let (git, tag) = (crate::new::HERMET_GIT, crate::new::HERMET_TAG);
