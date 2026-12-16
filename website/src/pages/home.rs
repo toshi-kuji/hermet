@@ -19,14 +19,14 @@ hermet::template!(Home, "pages/home.html");
 /// function as it is. At build time the render program calls it once, for `/` (`.prerender()` in the manifest); it
 /// takes no `Shared`, so it uses only what is deployed with the code.
 pub async fn load(_params: RouteParams) -> Result<Option<Home>> {
-    // Each demo has its own play button: the same component, rendered once per demo
-    let play = || Markup::of(&PlayButton);
+    // Each demo has its own play button: the same component, rendered once per demo with its label
+    let play = |demo| Markup::of(&PlayButton { demo });
     Ok(Some(Home {
         font_preload: FontPreload::markup(),
         header: SiteHeader::markup(),
-        island_demo: Markup::of(&IslandDemo { play: play() }),
-        terminal: Markup::of(&Terminal { play: play() }),
-        code_check: Markup::of(&CodeCheck { play: play() }),
+        island_demo: Markup::of(&IslandDemo { play: play("Server Islands demo") }),
+        terminal: Markup::of(&Terminal { play: play("CLI workflow demo") }),
+        code_check: Markup::of(&CodeCheck { play: play("Compiler check demo") }),
         start_commands: Markup::of(&StartCommands),
     }))
 }
