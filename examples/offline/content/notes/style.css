@@ -1,0 +1,2 @@
+/* The CSS of the pages of content/notes/. tests/offline.cjs changes this colour, then removes the file */
+h1 { color: rgb(1, 2, 3); }

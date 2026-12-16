@@ -4,7 +4,7 @@
 # Nothing is deployed and no Cloudflare token is used: the test starts hermet dev and makes its deploys by editing the site.
 #
 # When it runs: by hand (workflow_dispatch), and on a pull request that changes the Service Worker, the test or this file. Not on every
-# pull request: it builds the site eight times in each of three jobs.
+# pull request: it builds the site ten times in each of three jobs.
 name: Offline pages in Firefox and WebKit
 on:
   workflow_dispatch:
