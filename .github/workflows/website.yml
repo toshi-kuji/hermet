@@ -152,6 +152,9 @@ jobs:
       - name: Skip links and keyboard navigation in Chromium (tests/skip-links.cjs)
         working-directory: website
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/skip-links.cjs http://127.0.0.1:8787
+      - name: Contrast tokens in Chromium (tests/contrast.cjs)
+        working-directory: website
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/contrast.cjs http://127.0.0.1:8787
       # .hermet/public starts with a dot, which upload-artifact leaves out unless told otherwise
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
