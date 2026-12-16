@@ -163,8 +163,9 @@ fn shared_kv_err(kv: &str, key: &str, e: impl std::fmt::Display) -> Error {
 /// The entry point to the site's bindings (D1, KV, secrets, variables). Used by `Deps`, `GetDeps`, the scheduled job and
 /// middleware (plan chapter 13, D27).
 ///
-/// Refused: the session KV (use `Deps::sessions`), webhook signing secrets (Hermet verifies the signature) and the
-/// secret of a login flow (`EmailLogin::secret`; Hermet reads it for the codes). Everything
+/// Refused: the session KV (use `Deps::sessions`), Hermet session signing keys (`HERMET_SESSION_KEY_*`; Hermet owns
+/// session keys), webhook signing secrets (Hermet verifies the signature) and the secret of a login flow
+/// (`EmailLogin::secret`; Hermet reads it for the codes). Everything
 /// else is the site's, including a D1 or KV the Renderer reads (`App::shared_d1`, `App::shared_kv`): a form can write the
 /// articles and purge their pages (2026-11-28; before, those were refused here and only the scheduled job could write them).
 #[derive(Clone)]
