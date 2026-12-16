@@ -4,25 +4,24 @@ It’s been a while since Aki told a customer, “That’s on the head of the bo
 
 On the first screen of the dictionary at the counter are 小口, 背, 地, and 天. Each has its reading right beside it. Follow along from the top, reading aloud, and the last word is てん (*ten*).
 
-### Two ways to search, one source for the text
+### Two lookup paths from a single data source
 
-Someone else comes in who didn’t hear the explanation that day. They have no idea what the word sounds like. They point to the top of the book and say, “The part with the cut edge.”
+Including both readings and definitions on the list page lets users reach the same headword either by scanning readings or by filtering definition text.
 
-Entering “切り口” (cut edge) in “Search the definitions” leaves three candidates. They compare “at the bottom” with “at the top” and open 天. They’ve reached the same place as the first visitor. We could give both people the same answer because we included both readings and definitions in the list.
+- **Multiple lookup paths**: Even without knowing the reading, entering “切り口” (cut edge) in “Search the definitions” narrows the list to three candidates, allowing the user to compare “at the bottom” and “at the top” and open 天.
+- **Single source of truth**: Each entry's text is maintained in one place (`src/pages/words.rs`). Rebuilding regenerates both the list page and the individual entry page from the same definition.
+- **Service Worker version switching**: When updated text reaches a browser that cached an earlier version must be verified separately. The Service Worker in this version of Hermet waits to activate a new version until all tabs opened with the previous version have closed.
 
-There’s something else about the design of this little dictionary that Aki likes. There’s just one place to edit the text for 天. Run a new build and both the list and the page for that word are made again from the same definition. When the new wording reaches a browser that saved the previous version is a separate question to check. The Service Worker in this version of Hermet waits to switch to a new version until all the pages opened with the previous one have closed.
+### Design trade-offs at larger scale and recording test conditions
 
-### When an advantage becomes a problem in the next edition
+Embedding all definitions on the list page and precaching everything works well for four entries, but creates an initial loading burden as the dataset grows.
 
-What if Hidamari Books takes on a much bigger dictionary? Each word comes with a picture and several paragraphs of explanation. A visitor needs just one of a thousand words, yet the first thing we do is go and get the full text of all thousand. That’s quite a different burden from our four words.
+- **Scaling to larger dictionaries**: If the dictionary grows to 1,000 entries with an image and multi-paragraph definitions each, downloading the full text upfront for a user who needs only one entry becomes inefficient. Sending only headwords, readings, and a search index first—then fetching definitions on demand—is an alternative, with the trade-off that entries cannot be opened if the connection drops before they are fetched. Define the precaching boundary based on where the site will be used.
+- **Recording measurement conditions**: Six local timing pairs alone do not predict load speed on distant networks or other devices. Always record the target page and cache state (first visit vs. already precached) alongside the numbers.
 
-One option then would be to send the readings and headwords and an index for searching the definitions first, then fetch a definition when someone chooses it. The trade-off is that if the connection drops before they have the text, they won’t be able to read the entry in their search results. Ask where people want to use the dictionary and think together about how much they’d like to take along in advance.
+### Verified locally versus items to verify in production
 
-Likewise, our six local pairs of numbers alone can’t tell us how quickly someone in a distant town can read the dictionary. Which page did we open? Was it a first visit or had we already saved the dictionary? Even for a little dictionary we had plenty to write down alongside the numbers.
-
-### What we checked locally and what to check in production
-
-We checked a lot in this chapter with `hermet dev` and Chrome on our machine. Some of those results won’t carry straight over to production. Let’s write the two groups down separately before publishing.
+Among the items verified with `hermet dev` and local Chrome, behaviors that depend on hosting infrastructure or network paths must be verified separately in production.
 
 | Question | What we found locally | What to check separately in production |
 | --- | --- | --- |
@@ -32,7 +31,7 @@ We checked a lot in this chapter with `hermet dev` and Chrome on our machine. So
 | What can we read if we lose the connection? | Six pages, the picture, and search worked. Audio and video didn’t, even after we’d played them | Follow the same steps from the first visit at the production URL |
 | How long until something appears? | First content appeared in 44 to 76 milliseconds on the same computer | Values on other devices and connections from farther away |
 
-There’s a lot in the right column even after all our local checks. Production uses a different way to serve the files and a different route to the browser. Writing down how far we got locally lets us see from the table what to try after publishing.
+Local and production environments differ in both file serving and network routes to the browser. Separating what was verified locally makes post-deployment checks explicit.
 
 ### Check your understanding
 
@@ -44,11 +43,11 @@ There’s a lot in the right column even after all our local checks. Production 
 
 ### Answers and explanations
 
-1. This field searches only the paragraph with the definition inside each `li`. To follow the readings, clear your input and choose the “天（てん）” link.
-2. We can make all six in advance. We first need the search term when we decide which definitions already on the list to hide.
-3. Check whether the video itself was among the files to save for offline use. This version of Hermet includes the explanation page and the drawing placed on it as an image, but leaves out the audio and video contents. Playing them once while connected makes no difference. The Service Worker doesn’t save what it receives after it’s gathered the initial set and doesn’t answer playback requests with Range. If you want to show video without a connection, the Service Worker in this version of Hermet alone can’t do that.
-4. 52 milliseconds. Both times start at the same point. This number alone can’t tell us whether the whole definition of 天 was readable by then.
-5. In the `words` function in `src/pages/words.rs`, edit the `body` of the entry whose `id` is `bottom`, then rebuild. Check the definition in both places, on the list and on the individual page.
+1. No. The search field inspects only the definition paragraph inside each `li`, so it does not match readings such as `てん`. To browse by reading, clear the input and select the “天（てん）” link.
+2. All six pages can be built in advance. A search term is needed only in the browser to decide which definitions already on the list to hide.
+3. Check whether the video file is included in the offline precache. This version of Hermet precaches the guide page and its `<img>` diagram, but excludes audio and video contents. Playing them while online does not change this: the Service Worker does not cache responses beyond the initial set and passes Range playback requests straight through to the network, so this version of Hermet's Service Worker alone cannot support offline video playback.
+4. 52 ms. Both timestamps are measured from the same navigation start, so they are not added together. This figure alone does not confirm whether the entire definition of 天 was readable at that moment.
+5. Edit the `body` field of the entry with `id` `bottom` inside the `words` function in `src/pages/words.rs`, then rebuild and verify the updated text on both the list page and the individual entry page.
 
 ### Key terms
 
@@ -74,8 +73,8 @@ There’s a lot in the right column even after all our local checks. Production 
 
 ### On to the next chapter
 
-Three results for “切り口.” One for “棚.” Today we entered a term and counted what was left by eye, over and over. Whenever we edit a sentence in a definition, do we have to repeat those same checks by eye? Could we write down the words to enter and the counts we expect in advance and have a program check them for us?
+In this chapter, search results such as 3 matches for “切り口” and 1 match for “棚” were verified by typing terms and counting manually. Instead of repeating manual checks after every text edit, you can write inputs and expected outputs in code and verify them automatically.
 
-The store has other concerns too. A name displayed properly with a one-digit member number. Will it still look right with two digits? Next, starting with a short function, we’ll check what we expect to get out when we put something in.
+Edge cases such as display behavior when a member number grows from one digit to two digits can be verified the same way. Next, Chapter 37 introduces testing and debugging by verifying inputs and expected outputs on short functions.
 
 Next up — Chapter 37 — Testing and debugging

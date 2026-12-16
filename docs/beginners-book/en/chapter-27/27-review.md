@@ -1,8 +1,8 @@
 ## Chapter 27 review — Same book, separate stars
 
-At the beginning of this chapter, Suzuki saw a star next to the same book title without ever clicking the button. Now that we’ve built two shelves, you can explain the difference between two people starring the same book and one person’s star showing up for someone else. In the first case, the table keeps separate rows for the two people. The second means we’ve made a mistake, either reading someone else’s rows or drawing a star in shared HTML. In 27-6 we compared the two responses side by side to check that neither mistake had happened.
+At the start of this chapter, Suzuki saw a star next to a book title without having clicked anything. Having built per-member shelves, you can now distinguish “two members starring the same book” (stored as separate rows) from “another member’s star leaking” (a bug from mixing personal data into shared HTML or omitting `WHERE`). In 27-6 we compared raw responses for both members to verify neither bug occurred.
 
-### Where we paired a book with a member
+### Summary of member-book linking design
 
 | What we want to do | What the bookstore checks |
 |---|---|
@@ -13,9 +13,11 @@ At the beginning of this chapter, Suzuki saw a star next to the same book title 
 | Remove a star | Remove only the row matching both the member in the session and the chosen book |
 | Welcome the same visitor back | Once we’ve checked the one-time code, can we identify the same person in the members table? |
 
-For each row in `favorites`, we used the member’s `user.id` from the session. The session ID changes when you sign in again. We could read the same member ID from the new session, so Tanaka could come back to the same shelf.
+Each row in `favorites` uses `user.id` tied to the member record rather than a session ID (which changes on re-login). The `/shelf` page maps to the three questions from 1-8:
 
-We used the three questions from 1-8 to put the shelf page together. Descriptions and buttons get a yes to the sharing question, so they went in Renderer’s shared HTML. The address and starred titles get a yes to the personalization question, so they went in a Server Island where Gate reads the visitor’s own rows. A star that changes color the moment you click it gets a yes to the in-browser question, but the change disappears on reload, so we left it out of this chapter.
+- **Sharing question (yes)**: Descriptions and buttons → Renderer’s shared HTML (`shelf.html`).
+- **Personalization question (yes)**: Email address and starred titles → Server Island (`mine`) where Gate reads the member’s own rows.
+- **In-browser question (yes)**: Instant color change on click → Client Island (deferred in favor of persistence).
 
 ### Check your understanding
 
@@ -29,13 +31,13 @@ We used the three questions from 1-8 to put the shelf page together. Description
 
 ### Answers and explanations
 
-1. The second reader can’t add a star for the same book because the book number would be a duplicate. Pairing the member and book lets us distinguish the two readers’ stars for book 1 and keep just one row when Tanaka picks book 1 twice.
-2. Get `user.id` from the session for the person verified with a one-time code. Even if someone sends a number in another form field, there’s nowhere in this store that uses it as a member ID.
-3. Suzuki’s row for book 2 disappears, too. Conversely, checking just the member would also remove Tanaka’s book 1. Join the two conditions with `AND`.
-4. The browser already has everyone else’s stars. Open Response and you can read what came in before JavaScript put the list together. In this example we select only the visitor’s rows when we read the table.
-5. We can’t tell yet. The title also appears in the shared HTML with the descriptions and buttons. A `HIT` tells us only that we could use a copy of that shared HTML. Compare the titles that arrived with stars inside `hermet-patch` against the shelf’s owner. Both people could like the same book, so start by choosing a different book for each to make the difference clear.
-6. If the same member row exists and the stars with that member ID are still there, you can find them from the new session. You don’t have to keep the old one-time code or the old cookie to use again.
-7. No. Changing color on the spot is a yes to the in-browser question. You could build that in a Client Island. But a change made entirely in the browser resets on reload. To see the star on a different computer that evening, answer yes to the personalization question, let the bookstore remember whose star it is, and read only that person’s stars in the island. You can add the color change on top of that.
+1. The second member cannot star the same book because `book_id` collides. A composite primary key `(member_id, book_id)` distinguishes both members’ stars while preventing duplicate rows for the same member.
+2. Read `user.id` from the authenticated session. Any member ID sent in a form field can be tampered with, so only the server-side session is trusted.
+3. Suzuki’s row for book 2 is deleted too. Conversely, filtering only by `member_id` would delete Tanaka’s book 1. Always combine both conditions with `WHERE member_id = ?1 AND book_id = ?2`.
+4. No. All members’ data still arrives in the raw HTTP `Response`. Filter on the server with `WHERE member_id = ?1` so only the signed-in member’s rows leave D1.
+5. No. The title also appears in the shared HTML descriptions, and `HIT` only reflects reuse of that shared HTML cache. Check the starred titles and owner address inside `<hermet-patch for="mine">` (having the two members star different books makes this unambiguous).
+6. Yes. As long as the member row in `members` and the `favorites` rows for that `user.id` remain, a new session retrieves them (old one-time codes and cookies are not needed).
+7. No. Instant color change falls under the in-browser question (Client Island) and resets on reload or on another device. Cross-device persistence requires answering yes to the personalization question: storing ownership in D1 and loading only that member’s rows in a Server Island.
 
 ### Key terms
 
@@ -48,24 +50,19 @@ We used the three questions from 1-8 to put the shelf page together. Description
 | 27-4 | .all() | Here, a method that runs SQL and gets all matching rows together |
 | 27-4 | .results() | A method that extracts rows from a D1 result as a sequence of values of a Rust type |
 
-### A promise kept from Volume 2
+### Where Volume 2 stands
 
-We made a couple of promises at the start of Chapter 14. By the end of this volume, you’d check for yourself whether two members could use the same store and keep their private records separate. And in Chapter 27 we’d revisit the personalization question from Chapter 1 as we built a shelf for each member. We’ve kept that second promise here.
+This chapter fulfills the Chapter 14 goal of answering the personalization question from Chapter 1 by building per-member shelves. It brings together all three pillars of Volume 2 on a single page:
 
-Looking back, we got here in three stages. In Chapters 14 through 17, we took input from customers. We started with a contact form, then added a confirmation page before submission, a book search, and an email notification for the owner. In Chapters 18 through 23, we stored what we received and the store’s own information in D1, KV, and R2, and showed changes on the page. In Chapters 24 through 26, we checked who’d come to visit and built an entrance only members could use. This chapter brought all three together on a single page. We took a book number from a button, paired it with the member from a verified session, saved the pair in D1, and read only that member’s rows into an island. Then we put two screens side by side to check that nothing got mixed up.
+- **Chapters 14–17 (Input handling)**: Form submission, validation, and email notifications.
+- **Chapters 18–23 (Persistence)**: Reading and writing D1, KV, and R2.
+- **Chapters 24–26 (Authentication & authorization)**: One-time-code sign-in and role-based access control.
+- **Chapter 27 (Integration)**: Receiving `book_id` from a form, combining it with `user.id` from the session to persist in D1, and rendering only that member’s rows in a Server Island.
 
-We can also answer the reading group organizer’s third wish from Chapter 13. “I’d like to pick things out at the store and read them on a different device when I get home.” Check who it is, save the records under that person’s ID, and read back only their records. It works the same way for book counts and stars.
-
-So far, though, our checks have gone only as far as the page you see in the browser. We still have one chapter left in this volume.
+This also satisfies the Chapter 13 requirement of accessing personal selections from another device.
 
 ### On to the next chapter
 
-As they finished tidying up, Suzuki thought of the one book on the shelf and turned to Aki.
-
-“Can I take this shelf home?”
-
-When Tanaka and Suzuki opened their favorites shelves at the store, it was handy for both of them to have descriptions of both books. But when someone wants to take a shelf home, what should we hand over? The descriptions of both books? Or the one book with a star?
-
-The bookstore already knows how to retrieve just the books that person picked. Next we’ll turn the shelf you see in the browser into a file you can keep. Could someone else’s rows slip into the file? At the end of this volume we’ll compare what each reader gets one more time.
+Suzuki asks Aki, “Can I take this favorites shelf home as a file?” Next, we implement a CSV download of each member’s own favorites list. To close Volume 2, we verify that download responses never leak another member’s rows and handle caching and security precautions properly.
 
 Next up — Chapter 28 — Downloading files

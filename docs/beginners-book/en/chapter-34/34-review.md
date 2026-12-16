@@ -1,12 +1,12 @@
 ## Chapter 34 review — Recommending one book to two people
 
-We passed along the same address without handing over someone else’s basket with it. Tanaka and Suzuki opened the same book, read the same description, and saw the same price. Then they put different numbers of copies in their baskets.
+We passed along the same URL without handing over someone else’s cart with it. Tanaka and Suzuki opened the same product page, read the same description and price, and saved different quantities in their own carts.
 
-What if the address alone determined everything you could see on that first page? We could bring both people to the same book, but we couldn’t tell their baskets apart. We got another clue from a session that identified the visitor and a table with separate rows for each person.
+If the URL alone determined everything on screen, both visitors could reach the same book, but their carts could not be told apart. Combining authenticated sessions with per-member database rows—and assigning the three questions from 1-8 (sharing, personalization, and in-browser state) to three separate layers (shared HTML, Gate Server Islands, and browser input fields)—prevented the data mix-up sketched in 1-8.
 
-In 34-10 we used this bookstore to answer all three questions from 1-8 together. What’s shared, what varies per request, and what happens in the browser? We put the description and price tag on the same page for everyone, got the name and cart count using each person’s session, and kept the quantity in the browser until submission. Giving those three answers three separate places kept the mishap we drew on paper in 1-8 from happening.
+### Mapping features to source files and the three questions
 
-### If you built it again, where would you look first?
+The table below maps each store feature to its source files, implementation details, and corresponding question:
 
 | What you want to know | Files to read | What to follow | Question involved |
 |---|---|---|---|
@@ -17,13 +17,9 @@ In 34-10 we used this bookstore to answer all three questions from 1-8 together.
 | Where do the name and cart count go? | `src/pages/book.html`, `src/pages/cart.rs` | The spot for `cart` and the result of `summary` | Personalization |
 | Which description do we rebuild? | `src/pages/manage.rs` | The condition on `UPDATE` and the destination of `Purge::Page` | Sharing |
 
-The rightmost column shows how lines that answer different questions can sit together in one file. In `cart.rs` we have both `put`, which takes a quantity, and `total`, which works out the cart count. One turns the submitted quantity into a record for that person. The other reads that person’s records. You’re less likely to get lost if you use the values each part receives and where they come from as your guide, even within a single file.
+As the rightmost column shows, functions with different responsibilities can live in the same file. In `src/pages/cart.rs`, `put` writes a submitted quantity into the member’s database row, while `total` sums the member’s existing rows. Tracing where each value comes from and which layer it enters is more reliable than organizing solely by filename.
 
-Let’s take just one more request. Aki says, “I’d like people to be able to read the new description inside the cart, too.” Where would you start looking?
-
-One line of the cart lives in `line.html`, and we prepare the values for it in `mine`. Here `find` already retrieves a whole book, description included. But the only fields we made directly available outside `Book` were the title and price. Where should we make it possible to pass the description? Do we really need several lines of explanation in the cart details? You can see why even a request to show something in one more place takes you back and forth between the actual screen and the source.
-
-Just think through the design here. Leave the local bookstore as it is, with the description available only on the product page.
+As a design exercise, consider a request from Aki to display the updated description inside `/cart` as well. Each cart row is rendered by `line.html` using values prepared in `cart::mine`. Although `book::find` already loads the full `Book` including its description, only the title and price are exposed outside `Book`. Implementing this change requires deciding both how to expose the description and whether multi-line descriptions belong in cart line items. Treat this as a design exercise only and leave the local store displaying descriptions on product pages alone.
 
 ### Check your understanding
 
@@ -36,12 +32,12 @@ Just think through the design here. Leave the local bookstore as it is, with the
 
 ### Answers and explanations
 
-1. The friend’s cart won’t change. Before submission the 5 lives only in Tanaka’s browser. That’s a yes to the browser question. Even after submission, the bookstore changes the row belonging to the owner of the verified session.
-2. Three copies. We specified `SET qty = excluded.qty` for `ON CONFLICT`, so we replace the count with the newly requested one. We don’t add the previous two.
-3. We stopped the signed-out visitor at the entrance to the write. Verifying the six digits doesn’t automatically repeat the previous submission. We can create the member’s row once they come back, choose a quantity again, and ask for it.
-4. We shared a page containing the title, price tag, description, and quantity field. For the name and cart count, `summary` used that person’s session and the rows from `items` to prepare a separate line at Gate.
-5. No. The destination itself is a route that accepts writes. Even with a hidden link, someone who knows the path can submit a request. Wherever we put the link, we check whether the person can edit when we receive the form.
-6. In the current store we’d first need to give the owner a separate way to change a price tag. We’d update book 1 in `books` in `CATALOG` and purge `/books/1`. The cart details will use `find` to fetch the price tag the next time someone opens the cart. Remember, we left prices off the book list. Keeping the price at the time of a confirmed order is outside the scope of this store.
+1. No. Before submission, `5` exists only in Tanaka’s browser (in-browser state). Even after submission, the server updates only the row belonging to the owner of the verified session.
+2. Three copies. Because `ON CONFLICT` specifies `SET qty = excluded.qty`, the newly submitted quantity replaces the existing count rather than adding to the previous two.
+3. The signed-out visitor was stopped at the form write boundary. Completing 6-digit authentication does not automatically replay the prior POST request; the member’s row is created only when they submit the quantity again after signing in.
+4. The shared HTML containing the title, price, description, and quantity field was reused from cache. The member’s name and cart count were rendered per request at Gate by `cart::summary` using the session and rows from `cart::items`.
+5. No. `/manage/save` is itself a write endpoint. Hiding the UI link does not stop someone who knows the URL from sending a direct POST request, so `only_for([EDITOR])` must remain on the form handler.
+6. After adding an owner-only price-editing feature, update book 1 in `CATALOG`’s `books` table and purge `/books/1`. The cart details fetch the latest price via `book::find` on the next visit, and the home page list does not display prices. (Recording historical prices at checkout time is outside the scope of this store.)
 
 ### Key terms
 
@@ -65,10 +61,10 @@ Just think through the design here. Leave the local bookstore as it is, with the
 
 ### On to the next chapter
 
-What we tried locally was a store with fictional members and two books. We didn’t deliver email to real people or deploy to Cloudflare. We didn’t take payments or reserve stock, test simultaneous writes from different places, or measure how long updates take to reach distant locations.
+All verification in this chapter ran locally on `hermet dev` with fictional members and two books. Real email delivery, Cloudflare deployment, payments, inventory reservation, concurrent remote writes, and edge propagation times were outside our scope.
 
-Still, you can probably tell someone where to look if Aki revised a description and the old wording was still visible. Read the text in the catalog. Read the body received on the next request. Check the cache headers. Write down the steps in the order you tried them and the next time this happens at the store, someone else can avoid getting stuck in the same place.
+Even so, we established a repeatable troubleshooting order when an updated description still looks stale: query `CATALOG` in D1, inspect the Response body of a fresh request, and check the cache headers.
 
-In this chapter only one person could rewrite descriptions, Aki, the owner. In the next chapter we’ll have more than one writer. Some people work at Hidamari Books on different days of the week. If we want anyone who’s noticed something useful to write it down and everyone at the store to be able to look it up later, who should we let do what?
+In this chapter, write access to descriptions was restricted to a single owner (`EDITOR`), Aki. In Chapter 35, we design and build a multi-contributor web service where multiple authors submit posts that everyone at the store can read.
 
 Next up — Chapter 35 — Building a site where readers can contribute

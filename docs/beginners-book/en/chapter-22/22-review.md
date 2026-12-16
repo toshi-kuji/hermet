@@ -1,51 +1,51 @@
 ## Chapter 22 review — Changing the color of the sunrise
 
-Aki brings the sunrise picture over again. The red circle is a little bigger now so people can spot it farther away from the shelf. “We used the same cover on that booklet too, didn’t we?” Aki pauses to think.
+Aki brings a revised sunrise cover with a larger red circle so customers can spot it more easily. Imagine we are back in the state where both book `1` and booklet `4` point to `shared/morning.png`. Below we compare the procedures for updating only one book versus updating all books sharing that cover key.
 
-We’ve already cleared away the practice row, but just for now let’s go back to when the first and fourth books used the same picture. Both have cards that say `shared/morning.png`.
+### Replacing the cover for one book only
 
-### Change just one book
+To update book `1` without changing booklet `4`, store the revised image under a **new R2 key** (such as `shared/morning-large.png`):
 
-The booklet’s already been printed, so Aki wants to leave its cover alone. What would happen if we saved the new picture under `shared/morning.png` in this case? Both cards would point to the new picture together.
+1. Upload the new image to `shared/morning-large.png` in R2 and verify it is readable.
+2. Update `cover_key` in D1 for book `1` only (keep `shared/morning.png` intact for book `4`).
 
-Give the newly drawn picture a different key, say `shared/morning-large.png`. Save it under that name first and check that you can read it back. Then change just `cover_key` in the first book’s row. Keep the old picture for the fourth book.
+Because book `1` is still served at `/covers/1`, existing browser caches remain valid for up to 60 seconds (`Cache::Ttl(60)` from 22-4). Purges clear only server-side caches; if an image cannot wait 60 seconds, assign a new delivery URL as well as a new key.
 
-From the browser’s point of view the first book’s cover is still at `/covers/1`. Allow for the possibility that the browser will use a copy it’s already received from that location for a while. As we checked in 22-4, “a while” at this bookstore is at most 60 seconds. The purge from Chapter 20 can only clear away copies on the bookstore’s side. It won’t reach copies the browser has already received. For a picture that can’t wait those seconds, we’ll need a new location for the browser to open as well as a new key.
+### Replacing the cover for all books sharing the key
 
-### Change all the books that use the same picture
+When all books using that artwork should switch to the new image, overwriting the existing key (`shared/morning.png`) is an option:
 
-What if the booklet’s going back to print too and Aki says, “Please switch all the books that use this picture to the new one”? One possibility is to save the new picture under the same key. We’d want to check which cards use that key first. The change might reach books we weren’t expecting.
+- **Check references first**: Query D1 for every row referencing `shared/morning.png` before overwriting so no unintended book changes.
+- **Account for staggered cache expiry**: Even though R2 is updated once, browsers request `/covers/1` and `/covers/4` separately, so visitors will not see the change simultaneously across all screens.
 
-Even with two books pointing to the same picture, the places the browser goes to get them are `/covers/1` and `/covers/4`. Someone who looked at the first book a while ago and someone seeing the booklet for the first time just now will have different copies on hand too. Keep being able to save just once separate from everyone’s screens changing at the same time.
+### Comparing the two replacement strategies
 
-### When someone asks for a change, start by pointing to one book
-
-| Where to check | Change just the first book | Change all books with the same picture |
+| Check / step | Replace book 1 only | Replace all books using the key |
 |---|---|---|
-| New local picture | Check format, dimensions, size, and appearance | Make the same checks and confirm we may use it for the other books too |
-| R2 | Store under a different key | Updating the contents of the same key is an option too |
-| D1 | Change `cover_key` for the first book | No need to change rows if we use the same key |
-| Paths to reopen | `/covers/1` and `/covers/4`, the one we wanted to leave alone | Path for each book number that uses the picture |
+| New local image | Verify format, dimensions, size, and appearance | Same checks plus confirm approval for all referenced books |
+| R2 | Upload under a new key (`shared/morning-large.png`) | Overwriting `shared/morning.png` is also an option |
+| D1 | Update `cover_key` for book 1 | No row updates required if reusing the key |
+| URLs to verify | `/covers/1` and unchanged `/covers/4` | `/covers/{id}` for every referencing book |
 
-Either request gives us the same result as far as seeing the first book’s picture change. Compare the cover of one more book at the end and Aki can check too whether we’ve changed exactly the books intended.
+Checking both the updated book and an unaffected book (`/covers/4`) confirms the change affected the exact intended scope.
 
 ### Check your understanding
 
-1. Three picture keys appear in the list, but there are only two pictures on the sample page. Where did we specify two?
-2. If we specify just the six letters `shared` instead of `shared/`, does `shared-old/morning.png` fall inside that range?
-3. In this chapter’s experiment, `/covers/3` first gave us a 500 and after the fix a 404. What changed?
-4. `file` says PNG and the size is 247 bytes too. How do you check whether it’s identical to the original file you stored?
-5. If we delete one book row from D1, may we delete the picture under the key written in that row too?
-6. We’d like to build the headings and covers in `/gallery` from the rows of `books` in D1 too. What would you use from which section, and what choice would you revisit about copies of the page?
+1. Three keys appear in R2 `list`, yet `/gallery` shows only two covers. Where is that count of two defined?
+2. If `.shared_r2` specifies the six characters `shared` instead of `shared/`, does `shared-old/morning.png` fall inside the allowed scope?
+3. In this chapter’s experiment, `/covers/3` first returned `500` and later returned `404`. What changed?
+4. `file` reports PNG and `wc -c` reports 247 bytes. How do you verify the retrieved file is byte-for-byte identical to the original?
+5. When deleting a row from `books` in D1, can you immediately delete the R2 object referenced by its `cover_key`?
+6. To generate `/gallery` headings and covers dynamically from D1 `books`, which section’s tools do you use, and what cache setting must you reconsider?
 
 ### Answers and explanations
 
-1. We put two `<img>` elements in `src/pages/gallery.html`. This page never looks at the R2 list to decide how many pictures to show. We still had two headings after adding the row for number 4 because we wrote the titles directly in this HTML too.
-2. Yes. We can’t distinguish `shared/` from `shared-old/` until we compare the seventh character. Our setting this time specifies seven characters including the final slash.
-3. When the function chose a proof outside the declaration, Hermet stopped before serving it and returned a 500. Once we removed the line we’d added, the function answered that it had no picture to give for that number, so we got a 404. We never changed the contents of the bucket.
-4. Use `cmp` to compare what you retrieved locally with the file you used when storing it. A different picture could have the same type and size.
-5. That row alone can’t tell you. First check whether other books use the same key and whether there’s anywhere else that needs the picture.
-6. As with the list in 18-8, use `shared.all` to read the rows of `books` together and `Markup::each` to join the `<h2>` and `<img>` pairs for each book. Build `src` in `<img>` from the row’s `id` to get something like `/covers/1`. There’s no need to write `cover_key` into the HTML. Picking the key is still the job of the function for `/covers/{id}`. Our current `/gallery` uses `.until_deploy()`, so left as it is, the old list would stay until the next deployment even after we added a row. Reconsider whether to put an expiration time on the copy or use a purge from Chapter 20 after adding a row.
+1. `src/pages/gallery.html` hardcodes two `<img>` elements. `/gallery` does not read R2’s object list, which is also why inserting row `4` in D1 left `/gallery` with two headings.
+2. Yes. Prefix matching cannot distinguish `shared/` from `shared-old/` until the seventh character, which is why `.shared_r2` includes the trailing slash (`"shared/"`).
+3. Before the fix, the handler returned `draft/test.png` (outside `.shared_r2`), causing Hermet to abort with `500` before reading R2. After removing that branch, the handler returned `Ok(None)`, producing `404` (the bucket contents did not change).
+4. Compare the downloaded file against the original source file using `cmp`, because different images can share the same format and byte count.
+5. Not without checking first. Verify that no other book rows or features reference the same R2 key before deleting the object.
+6. As in 18-8, fetch all rows with `shared.all` and render each book’s `<h2>` and `<img src="/covers/{id}">` with `Markup::each` (`cover_key` does not need to appear in HTML). Because `.until_deploy()` would keep serving the old list until the next deployment, switch to a TTL cache or purge on update (Chapter 20).
 
 ### Key terms
 
@@ -63,7 +63,7 @@ Either request gives us the same result as far as seeing the first book’s pict
 | 22-2 | `hermet dev r2` | Command for working with R2 on a site running locally |
 | 22-2 | `list` (R2) | Get the objects currently in a bucket, listed in the order of the characters in the keys |
 | 22-3 | `--path` | Specify which file to read for the contents we want to store |
-| 22-3 | `--content-type` | Keep the type of what we store as a label alongside it |
+| 22-3 | `--content-type` | Keep the type of what we store as metadata alongside it |
 | 22-3 | `image/png` | Name for a PNG image |
 | 22-3 | Byte | Unit for measuring the amount of data in a file |
 | 22-3 | `etag` | Mark that helps us tell stored contents apart |
@@ -87,8 +87,6 @@ Either request gives us the same result as far as seeing the first book’s pict
 
 ### On to the next chapter
 
-Aki entered the pairs of book numbers and covers locally. It’s a job where you can check which picture to use one at a time. But there are numbers at the bookstore that Aki can’t decide alone.
-
-How many new books are due in tomorrow? Come morning, the person in charge of the new releases shelf gets in touch with Aki. “Report 31, 12 books.” Next let’s save Aki the job of copying out that message every morning.
+In this chapter, we managed and served binary cover files by combining CLI uploads with D1 and R2. In Chapter 23, we automate recurring data imports—such as daily new-release shipment reports (“Report 31, 12 books”)—by implementing **scheduled tasks (Cron Triggers)**.
 
 Next up — Chapter 23 — Running tasks on a schedule

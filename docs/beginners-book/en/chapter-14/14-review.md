@@ -2,128 +2,132 @@
 
 “What time does the reading group start?”
 
-That’s Hinata’s short question. When the form first opened, the question field had nothing in it. When Hinata forgot to write a name, those words stayed in the same field. Once the store accepted the form, all we saw on the screen was a brief acknowledgment.
+Where does Hinata’s question live at each step—initial page load, validation error, resubmission, and completion? Here we trace the request flow and data lifecycle from the server’s side.
 
-Where was the question at each point? This time, let’s trace it from the bookstore’s end.
+### Initial form rendering on GET /contact and submission via POST /contact
 
-### Prepare the first slip
+The first request reaching the server is `GET /contact`. The `contact::load` handler registered with `Page::at` returns a blank form HTML that can be served to any visitor.
 
-The first thing to reach the store was `GET /contact`. The `contact::load` we registered with `Page::at` prepares a blank form we can give to anyone. However many customers Aki welcomes, that form never contains Hinata’s question.
+While the user types a question into the field, that text exists only in the browser. The server receives the input only when the user clicks Send and sends `POST /contact`.
 
-Then Hinata typed in a field. Hinata could read the question right there on the screen. Aki’s side could receive it only once Hinata clicked Send and `POST /contact` arrived.
+### Why validation errors (422) and resubmission send the same value twice
 
-### Why the same question arrived twice
+On the first `POST /contact` with an empty name, `contact::receive` (registered with `Form::at`) detects the missing name and returns HTTP `422` with the submitted question embedded in the response HTML. Including the question in the `422` response saves the user from retyping it.
 
-The first time, Hinata sent the question with the name blank. The `contact::receive` we registered with `Form::at` read the submission and found the name empty. So we sent back a form with a 422. By putting the question we’d just received on the form we were making, we saved Hinata the work of writing it again.
+On the second submission, the user adds only the name, yet the browser submits the current values of both fields together. As a result, `receive` does not need to store the question on the server between requests.
 
-The second time, all Hinata added was a name. But when Hinata clicked Send, there was text in both the name field and the question field. The browser delivered both values in the fields at that moment. So `receive` had no need to put the question away somewhere and go back for it the second time.
+Because both requests arrive at `receive` with the same question, counting raw `POST /contact` arrivals as accepted inquiries would overcount whenever a validation error occurs.
 
-We want `receive` to get the same question both times here. If we counted every arrival at the store as an accepted inquiry, we’d already be one over.
+### Transition to GET /thanks via 303 redirect and scope of this chapter
 
-### Trace the steps to check what happened
+When the second `POST /contact` contains non-whitespace text in both fields, `receive` returns a `303` redirect, and the browser requests `GET /thanks`. Neither the name nor the question is attached to that `GET` request, so reloading `/thanks` repeats `GET /thanks` rather than resending `POST /contact`.
 
-The second time, both fields had text. The function `receive` gave the browser its next destination, and the browser asked for `GET /thanks`. Neither Hinata’s name nor the question accompanied this request. When we reloaded that page, the request that came to the store was again a `GET` to open the acknowledgment.
+| Stage | HTTP request | Server behavior | Where the question text lives |
+|---|---|---|---|
+| Initial load | `GET /contact` | `contact::load` returns blank form HTML (200) | Does not exist yet |
+| Typing | None | None | Browser field only |
+| First submit (name blank) | `POST /contact` | `contact::receive` detects invalid input and returns form with question pre-filled (422) | Request body → 422 response HTML |
+| Second submit (name filled) | `POST /contact` | `contact::receive` accepts input and redirects to `/thanks` (303) | Request body |
+| Acknowledgment / reload | `GET /thanks` | Returns acknowledgment page (200) | Not included in request |
 
-What the store checked this time was that both fields contained text besides whitespace. We haven’t recorded the question or emailed Aki yet. If you can explain in your own words just how far the form now gets when we accept input, you’ve done the work of this chapter.
+This chapter verifies only that both fields contain non-whitespace text and handles the `422` and `303` responses; it does not yet persist inquiries or send email. Being able to trace which request carries the input to the server and which response returns it to the screen is the goal of this chapter.
 
 ### Check your understanding
 
-1. You can open `/contact` in the browser. You get a 405 only when you click Send. Where in the manifest would you start looking?
-2. You change “Name” on the page to “What should we call you?” Do you also need to rewrite `form.get("name")`?
-3. How does the answer to `form.get("message")` differ between an empty question field and a field that didn’t arrive at all?
-4. Someone sends “Hinata” for the name and only a full-width space for the question. Will execution go inside the `if` in `receive`? Which page will you use for the reply?
-5. To keep the name on the form returned with a 422, would you change `load` or `receive`?
-6. You correct the name, send the form, and reload at `/thanks`. Are you asking for the same job as clicking Send again?
+1. `/contact` opens in the browser, but clicking Send returns `405`. Where in the manifest do you start investigating?
+2. You change the visible label “Name” to “What should we call you?” Do you also need to change `form.get("name")`?
+3. How does the return value of `form.get("message")` differ between an empty question field and a request where the field is missing entirely?
+4. If someone submits “Hinata” for the name and only a full-width space for the question, does execution enter the `if` branch in `receive`? Which page is returned in the response?
+5. To preserve the submitted name in the `422` form HTML, do you modify `load` or `receive`?
+6. After fixing the name, submitting, and reloading `/thanks`, is the HTTP request the same as clicking Send again?
 
 ### Answers and explanations
 
-#### 1 A 405 only on submission
+#### 1 Why 405 occurs only on submission
 
-`Page::at` handles opening the form to read it. Compare the HTML `action` with `Form::at` and see whether it’s set up to take submissions at the same `/contact`.
+`Page::at` handles `GET` requests for displaying the page. Check whether `Form::at` is registered for `POST` at the same `/contact` path specified in the HTML `action` attribute.
 
-#### 2 A friendlier label
+#### 2 Independence of label text and the name attribute
 
-As long as `name="name"` stays the same, the receiving code needs no change. The words for people to read and the name for retrieving a value can be different.
+As long as `name="name"` remains unchanged, `form.get("name")` on the server needs no change. The visible label text and the `name` attribute used as the submission key are independent.
 
-#### 3 Two kinds of blank
+#### 3 Difference between an empty field (Some("")) and a missing field (None)
 
-A blank field gives `Some("")`. A missing field gives `None`. At this store we chose to treat both as empty strings after `unwrap_or("")`.
+An empty field returns `Some("")`, whereas a missing field returns `None`. In this chapter we used `unwrap_or("")` to normalize both to the empty string `""`.
 
-#### 4 A question that’s all whitespace
+#### 4 Validation and response for whitespace-only input
 
-Removing the whitespace leaves an empty question, so we go inside the `if`. We make a form with instructions for correcting it and return it with a 422.
+`trim()` removes the full-width space and leaves an empty string, so execution enters the `if` branch. The handler builds the form HTML with correction instructions and returns it with HTTP `422`.
 
-#### 5 Which function prepared the form?
+#### 5 Which handler restores values in a 422 response
 
-Change `receive`, the one that got the values from this person. We’ll also use `load` for the next person who wants a fresh form.
+Modify `receive`, which received the submitted values. Leave `load` unchanged because it serves a blank form to new visitors.
 
-#### 6 Rereading after acceptance
+#### 6 HTTP request sent when reloading /thanks
 
-The submit button requests `POST /contact`. Once the store accepted the form, a 303 took us to a different page, so reloading requests `GET /thanks`.
+No. Clicking Send issues `POST /contact`, whereas accepting the form redirected the browser via `303`, so reloading `/thanks` sends `GET /thanks`.
 
 ### Key terms
 
-#### Build the form in HTML
+#### Building forms in HTML
 
 | First seen | Term | What to remember |
 |---|---|---|
-| 14-1 | Form | A way to send the values entered in fields together |
-| 14-1 | Field | A place where a customer can enter text or other input |
-| 14-1 | input | Here, a tag for a single line of text input |
-| 14-1 | textarea | A tag for a field that can hold several lines of text |
-| 14-1 | label | A tag that connects instructions about what to write to the field |
-| 14-1 | name | The attribute that identifies a field by name when sent |
-| 14-2 | method | The attribute that specifies the HTTP method for submitting the form |
-| 14-2 | action | The attribute that specifies where to send the form |
-| 14-2 | Submit button | A button with type set to submit that sends the form when clicked |
-| 14-7 | value | Here, the attribute that sets the initial text of a single-line field |
+| 14-1 | Form | A container that sends values entered in fields together |
+| 14-1 | Field | An input control where a user enters text or other values |
+| 14-1 | input | Here, a tag for a single-line text field |
+| 14-1 | textarea | A tag for a multi-line text field |
+| 14-1 | label | A tag that associates descriptive text with an input field |
+| 14-1 | name | Attribute specifying the key name used to identify a field on submission |
+| 14-2 | method | Attribute specifying the HTTP method used to submit the form |
+| 14-2 | action | Attribute specifying the submission destination URL |
+| 14-2 | Submit button | A button with `type="submit"` that submits the form when clicked |
+| 14-7 | value | Here, the attribute setting the initial text of a single-line field |
 
-#### Send with HTTP and read the result
-
-| First seen | Term | What to remember |
-|---|---|---|
-| 14-2 | HTTP method | Says what job you’re asking the other end to do over HTTP |
-| 14-2 | POST | The HTTP method asking the recipient to take and process what you send |
-| 14-2 | Request body | The part of a request that carries the content you’re sending |
-| 14-2 | 405 | The requested HTTP method isn’t accepted at this location |
-| 14-3 | 400 | The server judged the request faulty and couldn’t process it |
-| 14-6 | Redirect | A way to direct the browser to another location |
-| 14-6 | 303 | After POST, this can direct the browser to fetch a specified location with GET |
-| 14-6 | Location | The response header that tells the browser where to go next |
-| 14-7 | 422 | The format was readable, but the contents prevented the requested work |
-
-#### Receive and respond in Hermet
+#### Sending requests and reading responses over HTTP
 
 | First seen | Term | What to remember |
 |---|---|---|
-| 14-3 | Handler | A function that receives a request, processes it, and returns an answer |
-| 14-3 | Form::at | A function that pairs a path for accepting form POSTs with a handler |
-| 14-3 | Deps | The type for getting the capabilities needed for work on the server |
-| 14-3 | FormData | The type that holds the field names and values from a form |
-| 14-3 | Redirect | The type for telling the browser where to go after accepting input |
-| 14-3 | Reject | The type for telling Hermet why a request was turned down |
-| 14-6 | LocalUrl | Holds a value checked for the right form for a destination on the same site |
-| 14-7 | InvalidPage | The type for a page sent in a form response so the customer can make corrections |
-| 14-7 | Reject::Invalid | Declines the submission because of invalid input and includes a page |
+| 14-2 | HTTP method | Indicates what action the request asks the server to perform |
+| 14-2 | POST | HTTP method asking the server to receive and process submitted content |
+| 14-2 | Request body | The payload section of an HTTP request carrying submitted data |
+| 14-2 | 405 | Status code indicating the requested HTTP method is not allowed at that path |
+| 14-3 | 400 | Status code indicating the request was malformed and could not be processed |
+| 14-6 | Redirect | Mechanism directing the browser to navigate to another URL |
+| 14-6 | 303 | Status code directing the browser to fetch the target URL with `GET` after a `POST` |
+| 14-6 | Location | Response header specifying the redirect target URL |
+| 14-7 | 422 | Status code indicating the request syntax was valid, but its content failed validation |
 
-#### Read values and check conditions in Rust
+#### Receiving and responding in Hermet
 
 | First seen | Term | What to remember |
 |---|---|---|
-| 14-4 | get | Asks FormData for the first value under a given name |
-| 14-4 | Empty string | A string with no characters |
-| 14-4 | unwrap_or | Uses the value inside an Option if present, or a specified substitute otherwise |
-| 14-5 | is_empty | Asks whether a string or Vec is empty and returns true if so |
-| 14-5 | trim | Borrows the part of a string left after removing whitespace from both ends |
-| 14-5 | Or | Two vertical bars make the whole expression true if at least one side is true |
-| 14-6 | expect | Takes the value from an Option if present, or stops execution with a specified message |
+| 14-3 | Handler | A function that receives a request, processes it, and returns a response |
+| 14-3 | Form::at | Function pairing a `POST` path with a form handler |
+| 14-3 | Deps | Type providing server-side capabilities to a handler |
+| 14-3 | FormData | Type holding field names and values submitted from a form |
+| 14-3 | Redirect | Type telling the browser where to navigate after accepting input |
+| 14-3 | Reject | Type informing Hermet why a submission was rejected |
+| 14-6 | LocalUrl | Type holding a validated destination path within the same site |
+| 14-7 | InvalidPage | Page type returned in a form error response for re-entry |
+| 14-7 | Reject::Invalid | Rejection variant that returns a page alongside invalid-input status |
+
+#### Reading values and checking conditions in Rust
+
+| First seen | Term | What to remember |
+|---|---|---|
+| 14-4 | get | Method retrieving the first value for a given field name from `FormData` |
+| 14-4 | Empty string | A string containing zero characters |
+| 14-4 | unwrap_or | Method returning the inner value of an `Option`, or a fallback value if `None` |
+| 14-5 | is_empty | Method returning `true` when a string or `Vec` is empty |
+| 14-5 | trim | Method returning a string slice with leading and trailing whitespace removed |
+| 14-5 | Or | The `||` operator, evaluating to `true` if at least one operand is `true` |
+| 14-6 | expect | Method extracting the value from an `Option`, or panicking with a specified message |
 
 ### On to the next chapter
 
-Hinata’s submission had a name and the words of a question. It met every rule we set for the bookstore in this chapter.
+In this chapter, you implemented the core form-handling flow: receiving `POST /contact`, validating non-whitespace fields, restoring input on `422`, and redirecting via `303`.
 
-But remember the exchange at the counter at the beginning of 14-1. When Aki heard the same question, there was a quick follow-up before answering. At the counter, Aki can ask someone to add a few words on the spot. Someone writing alone at a screen doesn’t have anyone there to ask. The bookstore program can check only whether the fields contain text. Only the writer can judge whether those words get the point across.
-
-Given time to reread a finished message through the reader’s eyes before sending, you might think of something to add. In the next chapter, let’s give the form we’ve just built a place where the writer can check the contents before sending.
+However, the server can verify only that fields are non-empty; only the writer can judge whether the message itself is complete. In the next chapter, you will add an in-browser confirmation dialog before submission, along with protections against duplicate submissions and CSRF.
 
 Next up — Chapter 15 — Building a form that’s easy to use

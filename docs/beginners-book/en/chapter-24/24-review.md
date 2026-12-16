@@ -1,76 +1,74 @@
 ## Chapter 24 review — Back in the same seat
 
-### Follow one little greeting
+Hidamari Books’ `/name` page now displays “Hello, Tanaka.” even when reopened from a bookmark, while keeping Suzuki’s session in another browser completely isolated.
 
-“Hello, Tanaka.”
+### End-to-end flow: session creation, display, and sign-out
 
-Once when you pressed “Try Tanaka,” then again when you came back to the bookstore from a bookmark. This time, let’s follow the whole sequence that gave you the same sentence both times.
+The full lifecycle from selecting a name to personalized rendering and sign-out runs as follows:
 
-1. `remember` gets `POST /name` and checks whether what came in is “Tanaka” or “Suzuki.”
-2. We make a new session with `start`. If the browser still has a previous session, we end it first. The chosen name goes into the record for this session as the `id` of our practice `User`.
-3. In the `303` response we hand over the next destination and the cookie we’d like the browser to save.
-4. The browser sends `GET /name`. If there’s a cookie that meets the conditions, it attaches it.
-5. The Gate looks up the record for this session. If `greet` gets a usable session, it makes a greeting with that person’s name in it.
+1. `remember` receives `POST /name` and validates that the submitted value is `"Tanaka"` or `"Suzuki"`.
+2. `deps.sessions().start` creates a new session in KV (`SESSIONS`), invalidating any prior session for that browser first, and stores the chosen name in `User.id`.
+3. The server returns a `303` redirect with `Location: /name` and `Set-Cookie` (`__Host-hermet-session`, `Max-Age=86400`).
+4. The browser sends `GET /name` with the `Cookie` header attached.
+5. Gate validates the session and passes `Option<Session>` to the `greet` Server Island, which reads `record.user.id` and renders the greeting.
 
-When you reopen the page from a bookmark, start at 4. Finally, when you press “Sign out,” we end the current session with `POST /logout` and, on success, ask the browser to let go of the cookie too. Go back to 4 from there and the greeting is “You haven’t chosen a name yet.”
+Reopening from a bookmark starts at Step 4. Clicking “Sign out” sends `POST /logout` (`forget`), which calls `deps.sessions().end()` and returns `Set-Cookie` with `Max-Age=0`, returning Step 4 to “You haven’t chosen a name yet.”
 
-### Where to look from setup to sign-out
+### Implementation reference by feature
 
-| What you want to know | File and function | What to look for |
+| Feature | File and function | Key APIs |
 |---|---|---|
 | Storage and expiration | `app` in `src/manifest.rs` | `Sessions::kv` and `ttl_days` inside `.sessions` |
-| Make one session | `remember` in `src/pages/name.rs` | `deps.sessions().start` and `set_cookie` on the response |
-| Choose the greeting | `greet` in the same file | Whether `Option<Session>` is `Some` or `None` |
-| End this session | `forget` in the same file | `deps.sessions().end` and `set_cookie` on the response |
+| Starting a session | `remember` in `src/pages/name.rs` | `deps.sessions().start` and `set_cookie` on the redirect |
+| Personalized rendering | `greet` in `src/pages/name.rs` | Matching `Option<Session>` (`Some` / `None`) |
+| Ending a session | `forget` in `src/pages/name.rs` | `deps.sessions().end` and `set_cookie` on the redirect |
 
-Only the first row is something the bookstore can decide before a single customer arrives. In the other three rows, the functions that get each incoming request go to work. When we choose a greeting, there’s no line that saves the name we got all over again.
+The first row is startup configuration; the remaining three run per request. `greet` only reads session state without writing.
 
 ### Check your understanding
 
-1. We pressed “Try Tanaka” in A. If we pass just the page’s URL to B, will B see Tanaka too? B is a separate browser opening this bookstore for the first time.
-2. Someone suggests moving the greeting from a Server Island to the `title` of `NamePage`. What part of the bookstore’s design would we lose?
-3. We signed out in A. We can see Tanaka in A’s other tab. To decide whether signing out worked, what would you try first in that tab?
-4. We haven’t asked Suzuki in B to press Sign out. What would you do and what would you need to see to tell that B can carry on after A signs out?
-5. Someone wants to put a copy of a question Tanaka sent us on the greeting page under “Your question.” Would it be OK if we showed it only to someone who pressed “Try Tanaka”?
+1. After clicking “Try Tanaka” in browser A, you share only the URL with a separate browser B. Does browser B also display Tanaka?
+2. What problem occurs if you move the greeting from a Server Island into `NamePage.title`?
+3. After signing out in browser A, another open tab in A still shows “Hello, Tanaka.” What should you do first to verify sign-out succeeded?
+4. How can you verify that Suzuki’s session in browser B remained active after browser A signed out?
+5. Is it safe to display Tanaka’s private inquiry history only to visitors who clicked “Try Tanaka”?
 
 ### Answers and explanations
 
-1. B sees “You haven’t chosen a name yet.” The same URL can open the same bookstore, but the cookie A received isn’t part of the URL.
-2. We fill in the values in `NamePage` when we make the shared page, and we use that HTML again when someone else opens it. Put one person’s name in there and we could end up showing their greeting to another person. In `greet` we could take the session for that request and make just one line.
-3. Reload the other tab too. A screen we’ve left open may keep showing the words we got before signing out. Check whether the bookstore answers the next request with “You haven’t chosen a name yet.”
-4. Open `/name` afresh in B and check that you get back “Hello, Suzuki.” A and B each had a separate session, and what we ended in A was one of those two.
-5. Keep it private. We designed this button so anyone who presses it can play Tanaka. Being able to press “Try Tanaka” tells us nothing about whether they’re the Tanaka who wrote the question. That’s why in 24-1 we decided to show someone who pressed the button only the name that’s already on it. Making the practice category `DEMO` a condition leaves us in the same situation.
+1. No—browser B displays “You haven’t chosen a name yet.” Even with the identical URL, browser A’s cookie is not part of the URL.
+2. `NamePage` is cached as shared HTML (`.until_deploy()`) and reused across visitors, risking leaking Tanaka’s name to other users. Per-user content must stay inside the Server Island (`greet`).
+3. Reload that other tab. It is still showing HTML rendered before sign-out; reloading sends a fresh request and confirms the server returns “You haven’t chosen a name yet.”
+4. Reload `/name` in browser B and verify that a fresh response returns “Hello, Suzuki.” A and B hold independent sessions, so signing out in A does not affect B.
+5. No. Anyone can click “Try Tanaka,” so it provides no identity verification (authentication). Gating on the practice `DEMO` role has the same flaw; never expose private data behind it.
 
 ### Key terms
 
-| First seen | Term | A reminder |
+| First seen | Term | Summary |
 |---|---|---|
-| 24-1 | Stateless | HTTP treats each request independently without assuming it knows the previous exchange |
-| 24-2 | Cookie | Small value the browser remembers with a name for a site and attaches to requests that meet the conditions |
-| 24-2 | `Set-Cookie` | Response header that asks the browser to save or update a cookie |
-| 24-2 | `__Host-` | Mark on a cookie name that gets the browser to ensure it goes only to the host it came from and other hosts can’t overwrite it |
-| 24-2 | `localhost` | Hostname pointing to the computer you’re using |
-| 24-3 | Session ID | Value that tells one session apart from the others |
-| 24-3 | `Member` | Hermet type that says which membership category to use |
-| 24-3 | `!=` | Gives true when the values on the left and right are unequal |
-| 24-3 | `&&` | Checks the right condition only when the left holds and gives true when both hold |
-| 24-3 | `User` | Hermet type holding the ID the site uses to tell users apart |
-| 24-3 | `.sessions()` | Method that gets the tools for working with this request’s session from `Deps` |
-| 24-3 | `.start()` | Method that makes a new session record and returns a cookie on success. Ends the browser’s previous session first |
-| 24-3 | `.set_cookie()` | Method that adds instructions to the response to pass a cookie to the browser |
-| 24-4 | `.sessions()` on `App` | Method that registers session settings for the site |
-| 24-4 | `Sessions::kv` | Function that builds session settings by choosing which KV store to use |
-| 24-4 | `.ttl_days()` | Method that sets how many days a session can be used from the time it starts |
-| 24-4 | `.members()` | Method that lists the membership categories allowed in sessions |
-| 24-4 | `Max-Age` | Sets how many seconds at most to keep a cookie from the time it arrives |
-| 24-6 | Signing out | Ending the current session so nobody gets treated as continuing it |
-| 24-6 | `.end()` | Method that ends the session for this request and, on success, returns a value to use in instructions to delete the cookie |
-| 24-7 | Profile | Separate space a browser uses to keep one person’s settings, cookies, and so on together |
+| 24-1 | Stateless | Property of HTTP where each request is handled independently without retaining prior exchanges |
+| 24-2 | Cookie | Small name-value pair stored by the browser per site and attached automatically to matching requests |
+| 24-2 | `Set-Cookie` | Response header instructing the browser to save, update, or delete a cookie |
+| 24-2 | `__Host-` | Cookie name prefix enforcing `Secure`, `Path=/`, and no `Domain`, preventing cross-host reads or overwrites |
+| 24-2 | `localhost` | Hostname pointing to the local machine (treated as a distinct host from `127.0.0.1` for cookies) |
+| 24-3 | Session ID | Hard-to-guess value uniquely identifying one session from all others |
+| 24-3 | `Member` | Hermet type representing a membership category |
+| 24-3 | `!=` | Inequality operator returning `true` when two values differ |
+| 24-3 | `&&` | Short-circuiting logical AND operator returning `true` only when both conditions hold |
+| 24-3 | `User` | Hermet type holding the site’s user identifier |
+| 24-3 | `.sessions()` | Method on `Deps` returning the session manager for the current request |
+| 24-3 | `.start()` | Method that ends any prior session for the browser, stores a new session, and returns its cookie |
+| 24-3 | `.set_cookie()` | Method attaching a `Set-Cookie` header to a redirect response |
+| 24-4 | `.sessions()` on `App` | Method registering site-wide session configuration |
+| 24-4 | `Sessions::kv` | Function building session configuration backed by a KV binding |
+| 24-4 | `.ttl_days()` | Method setting session lifetime in days from creation |
+| 24-4 | `.members()` | Method listing membership categories allowed in sessions |
+| 24-4 | `Max-Age` | Cookie attribute specifying maximum lifetime in seconds (`0` deletes the cookie) |
+| 24-6 | Signing out | Explicitly ending the active session and discarding its cookie |
+| 24-6 | `.end()` | Method that invalidates the current session and returns a cookie-clearing instruction |
+| 24-7 | Profile | Browser boundary isolating settings and cookie storage |
 
-### On to the next chapter
+### Next chapter
 
-The bookstore we have now can handle a return visit in the same browser from someone who said “Tanaka” at the start. To look after a treasured book for them, we’d like to check one more thing right where they first tell us who they are. Once we can do that, we’ll also have a way to welcome someone coming in from another browser or another machine as the same member.
-
-Next we’ll practice making a short message from the bookstore that only someone who received it can answer.
+This chapter connected repeat visits within a single browser using sessions. Supporting cross-device continuity and protecting private data requires verifying user identity (authentication). In the next chapter, we implement email verification.
 
 Next up — Chapter 25 — Verifying identity by email
