@@ -100,7 +100,7 @@
 <td data-label="What to check and how to fix it">Check whether the manifest's URL needs a login, as on a site behind Cloudflare Access. In the browser's developer tools, open Network and look at the request for the manifest. If its response is the login page, or a redirect to it, the request was not signed in. Then look at the cookies the request carried: a browser asks for a manifest without cookies, on the same origin too, so a signed-in page that is shown does not tell you. If the login's cookie is not among them, write <code>crossorigin="use-credentials"</code> on the link (if it is there, the session has ended or was refused: sign in again): <code>&lt;link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"&gt;</code>.</td>
 </tr>
 </tbody>
-</table></div><h3>Mistakes the build catches (some of them)</h3><ul>
+</table></div><h2>Mistakes the build catches (some of them)</h2><ul>
 <li>A misspelled template field, a string in <code>href</code>, <code>onclick</code></li>
 <li>A page that does not say how it is cached</li>
 <li>Adding the request to Load's arguments</li>
@@ -114,7 +114,7 @@
 <li>A static <code>import</code> in a module, or in Client Island JS on a site that has modules (write <code>await import("name")</code>; see <a href="/guide/client#libraries">Using a library</a>)</li>
 <li><code>disable_ctx_exports</code> in <code>compatibility_flags</code>, or a compatibility date before 2025-11-17</li>
 <li>Two bindings in the same mode that point to the same storage</li>
-</ul><h3>Mistakes that stop the Worker when it starts</h3><ul>
+</ul><h2>Mistakes that stop the Worker when it starts</h2><ul>
 <li>The same route shape declared twice (<code>/products/&#123;id}</code> and <code>/products/&#123;slug}</code>)</li>
 <li>A page under <code>/assets/</code> or <code>/__hermet/</code></li>
 <li>A path that ends in <code>/</code> (other than <code>/</code> itself), or that contains <code>//</code>, <code>?</code> or <code>#</code></li>

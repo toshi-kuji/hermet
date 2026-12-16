@@ -141,10 +141,13 @@ jobs:
         working-directory: website
       - run: hermet build
         working-directory: website
-      # Node.js runs the browser regression test script only
+      # Node.js runs the regression test scripts only
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - name: Scoped Client Island scripts on prerendered pages (tests/island-scripts.cjs)
+        working-directory: website
+        run: node tests/island-scripts.cjs
       - name: Playwright and Chromium
         run: |
           npm install --no-save --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
@@ -152,6 +155,9 @@ jobs:
       - name: Skip links and keyboard navigation in Chromium (tests/skip-links.cjs)
         working-directory: website
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/skip-links.cjs http://127.0.0.1:8787
+      - name: Code copy and overflow batching in Chromium (tests/code-copy.cjs)
+        working-directory: website
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/code-copy.cjs http://127.0.0.1:8787
       - name: Guide search live region and keyboard focus in Chromium (tests/guide-search.cjs)
         working-directory: website
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" sh ../scripts/with-hermet-dev.sh 8787 / default node tests/guide-search.cjs http://127.0.0.1:8787

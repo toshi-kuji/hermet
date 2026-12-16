@@ -55,7 +55,8 @@ const CHILDREN: &[(&str, &[&str])] = &[
     ("tr", &["td", "th"]),
 ];
 /// Attributes allowed on every tag. `aria-label` is text (a name for a region such as the footnotes; added 2026-12-06, Issue #128).
-const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label"];
+/// `aria-labelledby` and `aria-describedby` reference `c-…` ids, and `aria-hidden` is `"true"` or `"false"`.
+const GLOBAL_ATTRS: &[&str] = &["id", "class", "lang", "title", "aria-label", "aria-labelledby", "aria-describedby", "aria-hidden"];
 /// The values of `role`, each with the tags that may carry it: the ones a Markdown converter writes on footnotes
 /// (goldmark's form, as fhl 0.8.0 writes them), from the Digital Publishing WAI-ARIA Module. They say what the element
 /// is to a screen reader: the link to a note, the link back from a note (each an `<a>` with `href`: a link that leads
@@ -66,8 +67,8 @@ const ROLES: &[(&str, &[&str])] = &[("doc-noteref", &["a"]), ("doc-backlink", &[
 const TAG_ATTRS: &[(&str, &[&str])] = &[
     ("a", &["href"]),
     ("img", &["src", "alt", "width", "height"]),
-    ("td", &["colspan", "rowspan"]),
-    ("th", &["colspan", "rowspan", "scope"]),
+    ("td", &["colspan", "rowspan", "headers"]),
+    ("th", &["colspan", "rowspan", "scope", "headers"]),
     ("ol", &["start"]),
     ("time", &["datetime"]),
 ];
@@ -151,11 +152,18 @@ fn id_ok(v: &str) -> bool {
     v.strip_prefix("c-").is_some_and(|rest| fragment_name_ok(rest) && !v.contains('%') && !v.contains(":~:"))
 }
 
+/// One or more `c-…` ids separated by single ASCII spaces (`headers`, `aria-labelledby`, `aria-describedby`).
+fn idrefs_ok(v: &str) -> bool {
+    !v.is_empty() && v.split(' ').all(id_ok)
+}
+
 fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
     match attr {
         "href" => trusted_href_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} href> URL must be a same-site path, https, or #c-… (the only character reference is &amp;; no whitespace): {v}")),
         "src" => trusted_src_ok(v).then_some(()).ok_or_else(|| format!("a <{tag} src> URL must be a same-site path starting with / (the only character reference is &amp;; no whitespace): {v}")),
         "id" => id_ok(v).then_some(()).ok_or_else(|| format!("id must start with c-, and what follows must not be empty or hold whitespace, a control character, \" ' < > & `, a character that changes the direction of text, % or :~: : {v:?}")),
+        "headers" | "aria-labelledby" | "aria-describedby" => idrefs_ok(v).then_some(()).ok_or_else(|| format!("{attr} must be one or more c-… ids separated by single spaces: {v:?}")),
+        "aria-hidden" => matches!(v, "true" | "false").then_some(()).ok_or_else(|| format!("aria-hidden must be true or false: {v:?}")),
         "colspan" | "rowspan" | "start" | "width" | "height" => (!v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit())).then_some(()).ok_or_else(|| format!("{attr} must be digits only")),
         "role" => {
             if ROLES.iter().any(|(role, tags)| *role == v && tags.contains(&tag)) {
@@ -165,7 +173,7 @@ fn value_ok(tag: &str, attr: &str, v: &str) -> Result<(), String> {
                 Err(format!("role on <{tag}> must be {}: {v}", allowed.join(" or ")))
             }
         }
-        "scope" => matches!(v, "row" | "col").then_some(()).ok_or_else(|| "scope must be row or col".to_string()),
+        "scope" => matches!(v, "row" | "col" | "rowgroup" | "colgroup").then_some(()).ok_or_else(|| "scope must be row, col, rowgroup, or colgroup".to_string()),
         "class" => v.split(' ').all(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then_some(()).ok_or_else(|| format!("class must be names of alphanumerics, -, and _ separated by single spaces: {v}")),
         _ => text_ok(v, true),
     }
@@ -468,6 +476,8 @@ mod tests {
             "<h2 id=\"c-art-1\">第一章</h2><p class=\"note small\">注</p>",
             "<ul><li>一</li><li><p>二</p></li></ul>",
             "<table><tbody><tr><th scope=\"row\">a</th><td colspan=\"2\">b</td></tr></tbody></table>",
+            "<table><thead><tr><th id=\"c-h1\" scope=\"colgroup\" colspan=\"2\">G</th></tr><tr><th id=\"c-h2\" scope=\"col\">A</th><th id=\"c-h3\" scope=\"col\">B</th></tr></thead><tbody><tr><th scope=\"rowgroup\" headers=\"c-h1\">R</th><td headers=\"c-h1 c-h2\">1</td><td headers=\"c-h1 c-h3\">2</td></tr></tbody></table>",
+            "<section aria-labelledby=\"c-sec-1 c-sec-2\" aria-describedby=\"c-fn:1\"><h2 id=\"c-sec-1\">Title</h2><p aria-hidden=\"false\">Body <a href=\"#c-fn:1\" aria-label=\"Back\"><span aria-hidden=\"true\">↩</span></a></p></section>",
             "<p>改行<br>あり</p><hr>",
             "<p><ruby>漢<rt>かん</rt></ruby></p>",
             "<a href=\"https://elaws.e-gov.go.jp/document?lawid=129AC0000000089\">e-Gov</a>",
@@ -566,7 +576,51 @@ mod tests {
             "<a href=\"/記事\">x</a>",
             "<a href=\"https://例え.jp/\">x</a>",
             "<p aria-label=\"<x>\">a</p>",
-            "<p aria-hidden=\"true\">a</p>",
+            // aria-hidden: only "true" or "false"
+            "<p aria-hidden=\"\">a</p>",
+            "<p aria-hidden=\"yes\">a</p>",
+            "<p aria-hidden=\"TRUE\">a</p>",
+            "<p aria-hidden=\"False\">a</p>",
+            "<p aria-hidden=\"true \">a</p>",
+            "<p aria-hidden=\"1\">a</p>",
+            // scope: only row, col, rowgroup, colgroup, and only on <th>
+            "<table><tbody><tr><th scope=\"\">a</th></tr></tbody></table>",
+            "<table><tbody><tr><th scope=\"auto\">a</th></tr></tbody></table>",
+            "<table><tbody><tr><th scope=\"COL\">a</th></tr></tbody></table>",
+            "<table><tbody><tr><th scope=\"row col\">a</th></tr></tbody></table>",
+            "<table><tbody><tr><td scope=\"col\">a</td></tr></tbody></table>",
+            // headers (only on <td>/<th>), aria-labelledby, aria-describedby: non-empty single-space-separated c-… ids
+            "<p headers=\"c-h1\">a</p>",
+            "<table><tbody><tr><td headers=\"\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"h1\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-h1 h2\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><th headers=\" c-h1\">a</th></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-h1 \">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-h1  c-h2\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-h1\tc-h2\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-h1\nc-h2\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-100%\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-a:~:b\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-a&amp;b\">a</td></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-a\u{202e}b\">a</td></tr></tbody></table>",
+            "<section aria-labelledby=\"\">a</section>",
+            "<section aria-labelledby=\"sec-1\">a</section>",
+            "<section aria-labelledby=\"c-sec-1  c-sec-2\">a</section>",
+            "<section aria-labelledby=\"c-sec-1\tc-sec-2\">a</section>",
+            "<section aria-labelledby=\" c-sec-1\">a</section>",
+            "<section aria-labelledby=\"c-sec-1 \">a</section>",
+            "<section aria-labelledby=\"c-a<b\">a</section>",
+            "<section aria-labelledby=\"c-a>b\">a</section>",
+            "<section aria-labelledby=\"c-a'b\">a</section>",
+            "<section aria-labelledby=\"c-a`b\">a</section>",
+            "<section aria-labelledby=\"c-a\u{0}b\">a</section>",
+            "<p aria-describedby=\"\">a</p>",
+            "<p aria-describedby=\"fn:1\">a</p>",
+            "<p aria-describedby=\"c-fn:1 fn:2\">a</p>",
+            "<p aria-describedby=\"c-fn:1\u{3000}c-fn:2\">a</p>",
+            "<p aria-describedby=\"c-fn:1%20c-fn:2\">a</p>",
+            "<p aria-describedby=\"c-a:~:b\">a</p>",
             // role: the three footnote values alone, one value
             "<p role=\"note\">a</p>",
             "<a href=\"/x\" role=\"button\">a</a>",
@@ -665,11 +719,19 @@ mod tests {
             "日本語のテキストのみ",
             "<p>日本語<a href=\"/a\">リンク</a>終わり</p>",
             "<ul>日本語<li>a</li></ul>",
+            // Table scope/headers and ARIA attributes (valid and invalid)
+            "<table><tbody><tr><th scope=\"colgroup\">a</th><th scope=\"rowgroup\" headers=\"c-h1\">b</th><td headers=\"c-h1 c-h2\">c</td></tr></tbody></table>",
+            "<table><tbody><tr><th scope=\"invalid\">a</th></tr></tbody></table>",
+            "<table><tbody><tr><td headers=\"c-h1  c-h2\">a</td></tr></tbody></table>",
+            "<section aria-labelledby=\"c-sec-1 c-sec-2\" aria-describedby=\"c-fn:1\"><span aria-hidden=\"true\">x</span><span aria-hidden=\"false\">y</span></section>",
+            "<p aria-hidden=\"TRUE\">a</p>",
+            "<p aria-labelledby=\"sec-1\">a</p>",
+            "<p aria-describedby=\"\">a</p>",
         ];
         for h in cases {
             assert_eq!(validate_trusted_html(h), check_trusted_html(h).map(|_| ()), "{h}");
         }
-        // Verify exact role error messages
+        // Verify exact role, scope, aria-hidden, and IDREF error messages
         assert_eq!(
             validate_trusted_html("<a href=\"#c-1\" role=\"doc-endnotes\">1</a>").unwrap_err(),
             "role on <a> must be doc-noteref or doc-backlink: doc-endnotes",
@@ -677,6 +739,26 @@ mod tests {
         assert_eq!(
             validate_trusted_html("<div role=\"doc-noteref\">x</div>").unwrap_err(),
             "role on <div> must be doc-endnotes: doc-noteref",
+        );
+        assert_eq!(
+            validate_trusted_html("<table><tbody><tr><th scope=\"invalid\">a</th></tr></tbody></table>").unwrap_err(),
+            "scope must be row, col, rowgroup, or colgroup",
+        );
+        assert_eq!(
+            validate_trusted_html("<p aria-hidden=\"TRUE\">a</p>").unwrap_err(),
+            "aria-hidden must be true or false: \"TRUE\"",
+        );
+        assert_eq!(
+            validate_trusted_html("<table><tbody><tr><td headers=\"c-h1  c-h2\">a</td></tr></tbody></table>").unwrap_err(),
+            "headers must be one or more c-… ids separated by single spaces: \"c-h1  c-h2\"",
+        );
+        assert_eq!(
+            validate_trusted_html("<p aria-labelledby=\"sec-1\">a</p>").unwrap_err(),
+            "aria-labelledby must be one or more c-… ids separated by single spaces: \"sec-1\"",
+        );
+        assert_eq!(
+            validate_trusted_html("<p aria-describedby=\"\">a</p>").unwrap_err(),
+            "aria-describedby must be one or more c-… ids separated by single spaces: \"\"",
         );
     }
 }
