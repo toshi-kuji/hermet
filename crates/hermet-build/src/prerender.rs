@@ -33,7 +33,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hermet_syntax::prerender::{check_page, header_blocks, headers_problems, parse_headers, served_rules, served_url};
+use hermet_syntax::prerender::{check_page, header_blocks, headers_problems, parse_headers, served_url};
 
 use crate::Diagnostic;
 
@@ -99,8 +99,13 @@ pub struct Config {
 }
 
 pub fn config(root: &Path) -> Result<Config, String> {
-    let table = match crate::site_setting(root, "prerender")? {
-        None => toml::Table::new(),
+    config_from(&crate::SiteManifest::load(root))
+}
+
+pub(crate) fn config_from(manifest: &crate::SiteManifest) -> Result<Config, String> {
+    let empty = toml::Table::new();
+    let table = match manifest.setting("prerender")? {
+        None => &empty,
         Some(toml::Value::Table(t)) => t,
         Some(other) => return Err(format!("[package.metadata.hermet.prerender] in Cargo.toml must be a table: {other}")),
     };
@@ -716,8 +721,11 @@ fn check_pages(base: &Path, files: &[String], headers: &str, exists: &dyn Fn(&st
     let mut pages = Pages { problems: Vec::new(), html: 0, bytes: 0 };
     // The page CSP check uses the headers Wrangler and Cloudflare actually attach to that URL (including additions from other rules and removal lines)
     let urls: Vec<String> = files.iter().filter_map(|r| served_url(r)).collect();
-    let rules = served_rules(headers, &urls);
-    let rules = rules.as_slice();
+    let validator = hermet_syntax::prerender::HeaderValidator::new(headers);
+    let mut rules_by_url: std::collections::HashMap<String, Vec<hermet_syntax::prerender::Rule>> = std::collections::HashMap::with_capacity(urls.len());
+    for rule in validator.served_rules(&urls) {
+        rules_by_url.entry(rule.0.clone()).or_default().push(rule);
+    }
     for rel in files {
         let Some(url) = served_url(rel) else { continue };
         let text = match fs::read_to_string(base.join(rel)) {
@@ -729,8 +737,9 @@ fn check_pages(base: &Path, files: &[String], headers: &str, exists: &dyn Fn(&st
         };
         // If a rule that may apply removes the CSP, stop even if another rule adds it back (in production, rules are not necessarily applied in the order written; 2026-11-23).
         // In that case, print only the message naming the removing rule (not also "no CSP is attached")
-        let detached = hermet_syntax::prerender::csp_detach_problem(&url, headers);
-        let found: Vec<String> = check_page(&url, &text, rules, exists).into_iter().filter(|m| detached.is_none() || !m.contains("no content-security-policy")).collect();
+        let detached = validator.csp_detach_problem(&url);
+        let page_rules = rules_by_url.get(&url).map(Vec::as_slice).unwrap_or(&[]);
+        let found: Vec<String> = check_page(&url, &text, page_rules, exists).into_iter().filter(|m| detached.is_none() || !m.contains("no content-security-policy")).collect();
         pages.problems.extend(detached.into_iter().chain(found).map(|m| Diagnostic::new("public.page", rel.as_str(), m)));
         pages.html += 1;
         pages.bytes += text.len();
@@ -1977,6 +1986,119 @@ mod tests {
         fs::create_dir_all(&hermet).unwrap();
         keep_previous(&hermet, &hermet.join("public")).unwrap();
         assert!(hermet.join(PREVIOUS).is_dir() && !hermet.join(PREVIOUS).join("public").exists());
+    }
+
+    fn ref_check_pages(base: &Path, files: &[String], headers: &str, exists: &dyn Fn(&str) -> bool) -> Pages {
+        let mut pages = Pages { problems: Vec::new(), html: 0, bytes: 0 };
+        let urls: Vec<String> = files.iter().filter_map(|r| served_url(r)).collect();
+        let rules = hermet_syntax::prerender::served_rules(headers, &urls);
+        let rules = rules.as_slice();
+        for rel in files {
+            let Some(url) = served_url(rel) else { continue };
+            let text = match fs::read_to_string(base.join(rel)) {
+                Ok(t) => t,
+                Err(e) => {
+                    pages.problems.push(Diagnostic::new("public.unreadable", rel.as_str(), format!("cannot read {rel}: {e}")));
+                    continue;
+                }
+            };
+            let detached = hermet_syntax::prerender::csp_detach_problem(&url, headers);
+            let found: Vec<String> = check_page(&url, &text, rules, exists).into_iter().filter(|m| detached.is_none() || !m.contains("no content-security-policy")).collect();
+            pages.problems.extend(detached.into_iter().chain(found).map(|m| Diagnostic::new("public.page", rel.as_str(), m)));
+            pages.html += 1;
+            pages.bytes += text.len();
+        }
+        pages
+    }
+
+    fn build_public_fixture(name: &str, pages: usize, folders: usize, with_hosts: bool) -> (PathBuf, Vec<String>, String) {
+        let dir = tmp(name);
+        let mut files = vec!["assets/app.js".to_string()];
+        write(&dir.join("assets/app.js"), "console.log(1);");
+        let mut headers = String::from("/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n");
+        if with_hosts {
+            headers.push_str("https://preview.example/assets/*\n  X-Robots-Tag: noindex\nhttps://cdn.example/static/*\n  Cache-Control: public\n");
+        }
+        for f in 0..folders {
+            headers.push_str(&format!("/sec-{f:02}/:p/\n  Content-Security-Policy: default-src 'none'\n  X-Content-Type-Options: nosniff\n"));
+        }
+        let html = "<!doctype html><title>p</title><script type=\"module\" src=\"/assets/app.js\"></script><p>hello</p>";
+        for i in 0..pages {
+            let folder = i % folders;
+            let rel = format!("sec-{folder:02}/page-{i:04}/index.html");
+            write(&dir.join(&rel), html);
+            files.push(rel);
+        }
+        write(&dir.join("_headers"), &headers);
+        (dir, files, headers)
+    }
+
+    #[test]
+    fn check_pages_matches_reference_across_diagnostics() {
+        let dir = tmp("check-pages-equiv");
+        write(&dir.join("assets/app.js"), "1");
+        write(&dir.join("ok/index.html"), "<!doctype html><title>ok</title><script type=\"module\" src=\"/assets/app.js\"></script>");
+        write(&dir.join("missing-csp/index.html"), "<!doctype html><title>m</title><p>hi</p>");
+        write(&dir.join("detached/index.html"), "<!doctype html><title>d</title><p>hi</p>");
+        write(&dir.join("bad-hash/index.html"), "<!doctype html><title>b</title><script>alert(1)</script><img src=\"/missing.png\">");
+        let files: Vec<String> = ["assets/app.js", "ok/index.html", "missing-csp/index.html", "detached/index.html", "bad-hash/index.html", "does-not-exist/index.html"].map(String::from).to_vec();
+        let headers = "\
+/ok/
+  Content-Security-Policy: default-src 'none'
+/detached/
+  Content-Security-Policy: default-src 'none'
+https://one.example/detached/*
+  ! Content-Security-Policy
+/bad-hash/
+  Content-Security-Policy: default-src 'none'; script-src 'none'
+";
+        let exists = |rel: &str| !rel.is_empty() && dir.join(rel).is_file();
+        let expected = ref_check_pages(&dir, &files, headers, &exists);
+        let actual = check_pages(&dir, &files, headers, &exists);
+        assert_eq!(actual.html, expected.html);
+        assert_eq!(actual.bytes, expected.bytes);
+        assert_eq!(actual.problems, expected.problems);
+        assert!(actual.problems.iter().any(|d| d.file == "missing-csp/index.html" && d.message.contains("no content-security-policy")));
+        assert!(actual.problems.iter().any(|d| d.file == "detached/index.html" && d.message.contains("removes content-security-policy")));
+        assert!(actual.problems.iter().any(|d| d.file == "bad-hash/index.html" && d.message.contains("not covered by a hash")));
+        assert!(actual.problems.iter().any(|d| d.file == "does-not-exist/index.html" && d.code == "public.unreadable"));
+    }
+
+    #[test]
+    fn check_pages_scales_past_300_pages() {
+        let (dir, files, headers) = build_public_fixture("check-pages-scale-350", 350, 20, true);
+        let exists = |rel: &str| !rel.is_empty() && dir.join(rel).is_file();
+        let start = std::time::Instant::now();
+        let result = check_pages(&dir, &files, &headers, &exists);
+        let elapsed = start.elapsed();
+        assert!(result.problems.is_empty(), "unexpected problems: {:?}", result.problems);
+        assert_eq!(result.html, 350);
+        assert!(elapsed < std::time::Duration::from_secs(5), "check_pages on 350 pages took {elapsed:?}");
+    }
+
+    /// Reproducible release benchmark comparing reference vs single-pass `check_pages` at 200, 350, and 500 pages.
+    /// Run: `cargo test --release -p hermet-build check_pages_bench -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn check_pages_bench() {
+        for (pages, folders) in [(200, 10), (350, 18), (500, 25)] {
+            let (dir, files, headers) = build_public_fixture(&format!("check-pages-bench-{pages}"), pages, folders, true);
+            let exists = |rel: &str| !rel.is_empty() && dir.join(rel).is_file();
+
+            let t_ref = std::time::Instant::now();
+            let expected = ref_check_pages(&dir, &files, &headers, &exists);
+            let ref_ms = t_ref.elapsed().as_secs_f64() * 1000.0;
+
+            let t_opt = std::time::Instant::now();
+            let actual = check_pages(&dir, &files, &headers, &exists);
+            let opt_ms = t_opt.elapsed().as_secs_f64() * 1000.0;
+
+            assert_eq!(actual.html, expected.html);
+            assert_eq!(actual.bytes, expected.bytes);
+            assert_eq!(actual.problems, expected.problems);
+            let speedup = ref_ms / opt_ms.max(0.001);
+            eprintln!("[check_pages]         pages={pages:3} folders={folders:2} ref={ref_ms:9.2} ms  opt={opt_ms:7.2} ms  speedup={speedup:6.1}x");
+        }
     }
 }
 

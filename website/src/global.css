@@ -16,7 +16,7 @@
   --error: #F7818C; --error-surface: rgba(247, 129, 140, 0.10);
   --window-bar: #2B374B; --window-body: #1B2638; --window-edge: #4A5870;
   --light-red: rgba(255, 95, 87, 0.5); --light-yellow: rgba(254, 188, 46, 0.5); --light-green: rgba(40, 200, 64, 0.5);
-  --highlight-stroke: rgba(255, 152, 40, 0.8);
+  --highlight-stroke: rgba(255, 152, 40, 0.55);
   --brand-accent: var(--accent);
   --action-primary: var(--accent);
   --link-color: var(--accent-ink);
