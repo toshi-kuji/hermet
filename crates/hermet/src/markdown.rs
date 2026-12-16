@@ -208,6 +208,9 @@ pub(crate) struct MarkdownFolder {
 ///   `markdown-default, global, layout, components, pages, markdown`).
 /// - `layout.html`: the HTML around the content, in place of the standard layout (and of the standard CSS). A whole
 ///   document with the values `{title}`, `{description}`, `{body}`, `{nav}`, `{pagination}` and `{hermet:head}`.
+///   A `<style>` in it is the layout's own CSS, with its classes scoped as in a template of the site. It has no
+///   `<script>`: JavaScript is a Client Island of the site (a file under `src/components/`), whose element the layout
+///   can hold.
 ///
 /// The order of the navigation is the order of the links to the pages before and after: at each level by `order`, then
 /// the pages without one by URL, with a subfolder's pages under its own page.
@@ -229,7 +232,9 @@ pub struct StandardPage {
 
 impl crate::Islands for StandardPage {}
 impl crate::DocumentTemplate for StandardPage {
-    const __MARKDOWN_STANDARD: bool = true;
+    fn __markdown_standard() -> bool {
+        true
+    }
 }
 impl crate::Template for StandardPage {
     #[cfg(not(target_arch = "wasm32"))]
@@ -319,9 +324,16 @@ mod read {
                 None
             }
         };
+        // The CSS of the layout's <style>, for the layer of layouts
+        let mut layout_css = String::new();
         let layout = match (&own_layout, standard) {
-            (Some(text), true) => match hermet_syntax::markdown_layout::parse(text) {
-                Ok(layout) => layout,
+            // The file's own classes are named from its path as the manifest writes it: two folders can each have a
+            // class of one name
+            (Some(text), true) => match hermet_syntax::markdown_layout::parse(&format!("{}/layout.html", folder.written), text) {
+                Ok(layout) => {
+                    layout_css = layout.css;
+                    layout.pieces
+                }
                 Err(found) => {
                     problems.extend(found.into_iter().map(|e| at_line(&format!("{}/layout.html", folder.written), e.line, &e.msg)));
                     Vec::new()
@@ -333,7 +345,7 @@ mod read {
             }
             (None, _) => standard_layout(),
         };
-        let css = folder_css(dir, folder.written, standard && own_layout.is_none(), &mut problems);
+        let css = folder_css(dir, folder.written, standard && own_layout.is_none(), &layout_css, &mut problems);
 
         let mut sources = Vec::new();
         for rel in files {
@@ -393,7 +405,7 @@ mod read {
     pub(super) const STANDARD_CSS: &str = include_str!("markdown/style.css");
 
     fn standard_layout() -> Vec<Piece> {
-        hermet_syntax::markdown_layout::parse(STANDARD_LAYOUT).expect("Hermet's standard layout is a layout")
+        hermet_syntax::markdown_layout::parse("hermet/markdown/layout.html", STANDARD_LAYOUT).expect("Hermet's standard layout is a layout").pieces
     }
 
     /// What the standard page of a folder is made with: the layout, and the folder's pages as `{nav}` shows them.
@@ -533,7 +545,7 @@ mod read {
     /// The CSS of the folder's pages: the standard CSS (`standard`: the pages are in the standard layout) and the
     /// folder's `style.css`, each in its layer, after the statement that orders the layers. `None` when there is
     /// neither: the pages then have the site's head.
-    fn folder_css(dir: &Path, written: &str, standard: bool, problems: &mut Vec<String>) -> Option<String> {
+    fn folder_css(dir: &Path, written: &str, standard: bool, layout: &str, problems: &mut Vec<String>) -> Option<String> {
         let own = match fs::read(dir.join("style.css")) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => {
@@ -562,12 +574,17 @@ mod read {
             }
         };
         let own = own.filter(|own| !own.is_empty());
-        if !standard && own.is_none() {
+        let layout = hermet_syntax::css::minify(layout);
+        if !standard && own.is_none() && layout.is_empty() {
             return None;
         }
         let mut css = String::from(LAYERS);
         if standard {
             css.push_str(&format!("@layer markdown-default {{\n{}\n}}\n", hermet_syntax::css::minify(STANDARD_CSS)));
+        }
+        // The <style> of the folder's layout.html, in the layer the <style> of a site's layout is in
+        if !layout.is_empty() {
+            css.push_str(&format!("@layer layout {{\n{layout}\n}}\n"));
         }
         if let Some(own) = own {
             css.push_str(&format!("@layer markdown {{\n{own}\n}}\n"));
@@ -1623,16 +1640,20 @@ mod tests {
         let dir = temp("css");
         let out = dir.join("out");
         let layout = "<!doctype html><html><head><title>{title}</title>{hermet:head}</head><body>{body}</body></html>";
+        // A layout with a <style>, as a template of a site has one: after the document, with a class of its own
+        let styled = "<!doctype html><html><head><title>{title}</title>{hermet:head}</head><body><main class=\"article\">{body}</main></body></html>\n<style>\n.article h1 { color: blue }\n</style>\n";
         let app = crate::App::new(&WITH_STYLE_SRC)
             .page(crate::Page::at("/", plain).prerender())
             .markdown(folder_of(&dir, "docs", &[("index.md", "# Docs\n"), ("style.css", "\u{feff}h1 { color: green }\r\n")]).at("/docs/"), super::page)
             .markdown(folder_of(&dir, "bare", &[("index.md", "# Bare\n")]).at("/bare/"), super::page)
             .markdown(folder_of(&dir, "own", &[("index.md", "# Own\n"), ("layout.html", layout), ("style.css", "h1 { color: red }")]).at("/own/"), super::page)
             .markdown(folder_of(&dir, "plain", &[("index.md", "# Plain\n"), ("layout.html", layout)]).at("/plain/"), super::page)
+            .markdown(folder_of(&dir, "styled", &[("index.md", "# Styled\n"), ("layout.html", styled), ("style.css", "h1 { color: red }")]).at("/styled/"), super::page)
+            .markdown(folder_of(&dir, "wide", &[("index.md", "# Wide\n"), ("layout.html", styled)]).at("/wide/"), super::page)
             .markdown(folder_of(&dir, "blog", &[("index.md", "# Blog\n"), ("style.css", "h1 { color: blue }")]).at("/blog/"), with_head)
             .markdown(folder_of(&dir, "notes", &[("index.md", "# Notes\n"), ("style.css", "/* nothing yet */\n")]).at("/notes/"), with_head);
         // The site's head is the one of this test, whatever another test of this process set first
-        assert_eq!(crate::with_head(Some(""), || app.write_prerendered(&out)), Ok(7));
+        assert_eq!(crate::with_head(Some(""), || app.write_prerendered(&out)), Ok(9));
 
         let html = |at: &str| std::fs::read_to_string(out.join(at).join("index.html")).unwrap();
         let rules = hermet_syntax::prerender::parse_headers(&std::fs::read_to_string(out.join("_headers")).unwrap());
@@ -1651,6 +1672,15 @@ mod tests {
         // With a layout.html the standard CSS is not there: the folder's style.css alone
         let own_css = format!("{order}{}", own("h1{color:red}"));
         assert_eq!((styles(&html("own")), policy("/own/")), (vec![own_css.clone()], allowed(&own_css)));
+        // The <style> of a layout.html: in the layer of layouts, with its class renamed as in the page, from the
+        // folder's path (two folders with the same layout.html get two names). No <style> of the file is in the page
+        // as written: the one <style> there is the folder's, allowed by the folder's policy
+        for (at, written, css) in [("styled", "styled", Some("h1{color:red}")), ("wide", "wide", None)] {
+            let name = hermet_syntax::css::local_class_name(&format!("{written}/layout.html"), "article");
+            let all = format!("{order}@layer layout {{\n.{name} h1{{color:blue}}\n}}\n{}", css.map(own).unwrap_or_default());
+            assert_eq!((styles(&html(at)), policy(&format!("/{at}/"))), (vec![all.clone()], allowed(&all)), "{at}");
+            assert!(html(at).contains(&format!("<main class=\"{name}\"><h1 ")) && !html(at).contains("article\"") && !html(at).contains(".article "), "{}", html(at));
+        }
         // A function of the site's own with a style.css: the folder's CSS, and no standard CSS
         let blog = format!("{order}{}", own("h1{color:blue}"));
         assert_eq!((styles(&html("blog")), policy("/blog/")), (vec![blog.clone()], allowed(&blog)));
@@ -1660,7 +1690,7 @@ mod tests {
             assert_eq!(policy(&format!("/{at}{}", if at.is_empty() { "" } else { "/" })), WITH_STYLE_SRC.csp);
         }
         // The check static generation runs on every finished page passes: each <style> is allowed by its page's policy
-        for at in ["/docs/", "/bare/", "/own/", "/plain/", "/blog/", "/notes/", "/"] {
+        for at in ["/docs/", "/bare/", "/own/", "/plain/", "/styled/", "/wide/", "/blog/", "/notes/", "/"] {
             assert_eq!(hermet_syntax::prerender::check_page(at, &html(at.trim_matches('/')), &rules, &|_| true), Vec::<String>::new(), "{at}");
         }
         // And it is that page's policy that allows it: the docs page under the policy of the blog does not pass
@@ -1817,7 +1847,7 @@ mod tests {
     /// Hermet's own layout and CSS pass what a site's files are checked with
     #[test]
     fn the_standard_layout_and_css_pass_the_checks_of_a_folder() {
-        assert!(hermet_syntax::markdown_layout::parse(super::read::STANDARD_LAYOUT).is_ok());
+        assert!(hermet_syntax::markdown_layout::parse("hermet/markdown/layout.html", super::read::STANDARD_LAYOUT).is_ok_and(|layout| layout.css.is_empty()));
         assert_eq!(hermet_syntax::css::check_folder(super::read::STANDARD_CSS), Ok(()));
         // Every rule of the standard CSS has no specificity: a selector of the site wins over it in the same layer too
         let css = hermet_syntax::css::minify(super::read::STANDARD_CSS);

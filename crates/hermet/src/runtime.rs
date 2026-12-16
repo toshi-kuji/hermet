@@ -4204,7 +4204,7 @@ impl App {
         F: Fn(&crate::MarkdownPage) -> V + 'static,
         V: Template + DocumentTemplate,
     {
-        self.markdown.push(crate::markdown::MarkdownFolder { folder, standard: V::__MARKDOWN_STANDARD, render: Box::new(move |p| page(p).to_html()) });
+        self.markdown.push(crate::markdown::MarkdownFolder { folder, standard: V::__markdown_standard(), render: Box::new(move |p| page(p).to_html()) });
         self
     }
 

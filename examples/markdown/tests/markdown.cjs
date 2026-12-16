@@ -9,14 +9,18 @@
 //   3. The standard page (hermet::markdown::page): content/notes/ holds Markdown alone, and its pages are in the
 //      standard layout, with a navigation that follows the subfolders (one without an index.md is its name, without
 //      a link) and links to the pages before and after in the navigation's order. content/blog/ has a layout.html and
-//      a style.css, which take the place of the standard layout and the standard CSS
+//      a style.css, which take the place of the standard layout and the standard CSS. The <style> of that layout.html
+//      is its own CSS, with its classes renamed in the CSS and in the page, and the layout holds the element of a
+//      Client Island (src/components/menu.html): its JS is a file, loaded on the pages of that folder alone and
+//      allowed by the policy
 //   4. The CSS and the policy, page by page: the pages of a folder have that folder's CSS (the standard CSS, its
 //      style.css) in the first <style>, with the order of the layers, and their policy allows it; a page of another
 //      folder, and the page that is not from Markdown, have neither that CSS nor its hash. No policy has 'self'
 //   5. Nothing of the folders, the conversion, the standard page or the templates is in the Worker's Wasm
 //   6. A link to a heading no page has, HTML in a file, and a block at the top that cannot be read stop the build, with
-//      each file and line in the message, and the pages of the build before stay as they were. So do a <script> and
-//      a value layout.html does not have, url(…) in style.css, and a style.css in a subfolder
+//      each file and line in the message, and the pages of the build before stay as they were. So do a <script>, a
+//      value layout.html does not have and a value after </body> (which would be in no page), url(…) in style.css,
+//      a style.css in a subfolder, and a rule in the <style> of layout.html for a class the file does not have
 //   7. A layout.html in the folder of a page function of the site's own is a warning. A folder of more than 100 pages
 //      fits the limit of _headers rules, each page under its folder's policy
 //   8. With css = "external", the CSS of a folder is a file of its own, linked with its integrity, under the policy
@@ -121,6 +125,17 @@ const rulesOf = () => {
   }
   return rules;
 };
+// The layout's own CSS: its <style> is not in the page as written; the class is renamed in the CSS and in the HTML
+const masthead = (post.match(/<header class="(masthead_[0-9a-f]{6})">/) || [])[1];
+check("a class of the <style> of layout.html is renamed in the page", Boolean(masthead) && !post.includes('class="masthead"'), post.slice(0, 600));
+check("and in the CSS, in the layer of layouts", post.includes(`@layer layout {\n.${masthead}{border-bottom:2px solid currentColor;`), post.slice(0, 900));
+// The Client Island of the layout: on the pages of the folder alone, as a file with its integrity, allowed by the policy
+const menuTag = (post.match(/<script type="module" src="(\/assets\/menu\.[0-9a-f]{16}\.js)" integrity="sha256-([^"]+)">/) || []).slice(1);
+const menuFile = menuTag[0] && fs.existsSync(path.join(pub, menuTag[0])) ? fs.readFileSync(path.join(pub, menuTag[0])) : null;
+check("the layout holds the element of a Client Island, and its pages load the JS", post.includes('<x-menu><button type="button" aria-expanded="true">Pages</button><nav class="md-nav"') && BLOG.every((url) => page(url).includes(`src="${menuTag[0]}"`)), menuTag);
+check("the JS is a file with the integrity the page names", menuFile !== null && crypto.createHash("sha256").update(menuFile).digest("base64") === menuTag[1] && menuFile.includes('customElements.define("x-menu"'));
+check("the policy of those pages allows it by its hash", BLOG.every((url) => ((rulesOf()[url] || {})["content-security-policy"] || "").includes(`script-src 'sha256-${menuTag[1]}'`)));
+check("a page of another folder, and the page that is not from Markdown, do not load it", [...NOTES, ...URLS, "/"].every((url) => !page(url).includes("<script")));
 const styleSrc = (rules, url) => ((rules[url] || {})["content-security-policy"] || "").split(";").map((d) => d.trim()).find((d) => d.startsWith("style-src ")) || "";
 const stylesOf = (text) => [...text.matchAll(/<style>([\s\S]*?)<\/style>/g)].map((m) => m[1]);
 const hashOf = (css) => `'sha256-${crypto.createHash("sha256").update(css).digest("base64")}'`;
@@ -132,7 +147,7 @@ check("its policy allows that CSS and no other", styleSrc(rules, "/") === `style
 const folderCss = {};
 for (const [name, urls, has, hasNot] of [
   ["notes", NOTES, ["@layer markdown-default {\n:where(html){"], ["@layer markdown {"]],
-  ["blog", BLOG, ["@layer markdown {\nbody{max-width:40rem;", ".masthead{"], ["@layer markdown-default {"]],
+  ["blog", BLOG, ["@layer markdown {\nbody{max-width:40rem;", "@layer layout {\n.masthead_"], ["@layer markdown-default {", ".masthead{"]],
   ["docs", URLS, ["@layer markdown {\n.footnotes{font-style:italic}"], ["@layer markdown-default {"]],
 ]) {
   const found = urls.map((url) => stylesOf(page(url)));
@@ -149,7 +164,7 @@ check("no policy has 'self' in style-src", Object.keys(rules).every((url) => !st
 // 5. The Worker
 const wasm = fs.existsSync(path.join(root, "build/index_bg.wasm")) ? fs.readFileSync(path.join(root, "build/index_bg.wasm")) : null;
 check("build/index_bg.wasm is there to look in", wasm !== null);
-for (const marker of ["HERMET_MARKDOWN_LAYOUT", "HERMET_MARKDOWN_BODY", "Previous:", "/examples/markdown/content", "HERMET_MARKDOWN_BLOG_LAYOUT", "HERMET_MARKDOWN_HOME", "md-pagination", "markdown-default", "Previous and next"]) {
+for (const marker of ["HERMET_MARKDOWN_LAYOUT", "HERMET_MARKDOWN_BODY", "Previous:", "/examples/markdown/content", "HERMET_MARKDOWN_BLOG_LAYOUT", "HERMET_MARKDOWN_HOME", "md-pagination", "markdown-default", "Previous and next", "HERMET_MARKDOWN_MENU_JS", "border-bottom:2px solid currentColor"]) {
   check(`${marker} is not in the Worker's Wasm`, wasm !== null && !wasm.includes(marker));
 }
 
@@ -182,16 +197,22 @@ try {
   fs.writeFileSync(path.join(blog, "drafts/style.css"), "h1 { color: red }\n");
   const r = build();
   check("hermet build fails on what layout.html and style.css cannot hold", r.status !== 0 && r.all.includes("3 problem(s) in the Markdown of content/blog:"), r.all.slice(-2000));
-  check("<script> in layout.html, with its file and line", r.all.includes("content/blog/layout.html:19: <script> is not allowed in layout.html"), r.all.slice(-2000));
-  check("url(…) in style.css, with its file and line", r.all.includes("content/blog/style.css:12: url(…) is not allowed in style.css"), r.all.slice(-2000));
+  check("<script> in layout.html, with its file and line, and where the JS goes", r.all.includes("content/blog/layout.html:19: <script> is not allowed in layout.html. Put the JavaScript in a Client Island, a file under src/components/"), r.all.slice(-2000));
+  check("url(…) in style.css, with its file and line", r.all.includes("content/blog/style.css:9: url(…) is not allowed in style.css"), r.all.slice(-2000));
   check("a style.css in a subfolder", r.all.includes("content/blog/drafts/style.css: layout.html and style.css are read at the folder's root only (content/blog/style.css)"), r.all.slice(-2000));
   fs.rmSync(path.join(blog, "drafts"), { recursive: true, force: true });
   fs.writeFileSync(path.join(blog, "style.css"), '@import "other.css";\n' + kept["style.css"]);
-  fs.writeFileSync(path.join(blog, "layout.html"), kept["layout.html"].replace("{pagination}", "{sidebar}").replace("{hermet:head}\n", ""));
+  fs.writeFileSync(path.join(blog, "layout.html"), kept["layout.html"].replace("{pagination}", "{sidebar}").replace("{hermet:head}\n", "").replace("</body>\n</html>", "</body>\n{pagination}\n</html>"));
   const second = build();
   check("a value layout.html does not have, with its file and line", second.status !== 0 && second.all.includes("content/blog/layout.html:17: {sidebar} is not a value of layout.html. Its values are {title}, {description}, {body}, {nav}, {pagination} and {hermet:head}"), second.all.slice(-2000));
   check("a layout.html without {hermet:head}", second.all.includes("content/blog/layout.html: {hermet:head} is missing: write it once"), second.all.slice(-2000));
+  check("a value after </body>, which would be in no page", second.all.includes("content/blog/layout.html:20: {pagination} is after </body>, and a page ends at </body>"), second.all.slice(-2000));
   check("@import in style.css, with its file and line", second.all.includes("content/blog/style.css:1: @import is not allowed"), second.all.slice(-2000));
+  // A rule in the <style> of layout.html for a class Hermet writes: the class is not of the file
+  fs.writeFileSync(path.join(blog, "style.css"), kept["style.css"]);
+  fs.writeFileSync(path.join(blog, "layout.html"), kept["layout.html"].replace("  .colophon {", "  .md-nav a { color: red; }\n  .colophon {"));
+  const third = build();
+  check("a class the file does not have in the <style> of layout.html, and where its rule goes", third.status !== 0 && third.all.includes("content/blog/layout.html:23: the CSS class .md-nav does not appear in any class attribute in this file") && third.all.includes("write their rules in the folder's style.css"), third.all.slice(-2000));
   check("the pages of the build before stay as they were", page("/blog/first-post/") === post);
 } finally {
   fs.rmSync(path.join(blog, "drafts"), { recursive: true, force: true });

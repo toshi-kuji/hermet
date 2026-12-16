@@ -187,7 +187,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
     ├── index.md
     └── links.md</code></pre></x-code><h3 id="the-standard-page">The standard page</h3><p>With <code>hermet::markdown::page</code>, you write no Rust and no template for the pages. Each page is put in the standard layout: a whole document with the title and the description in <code>&lt;head&gt;</code>, a navigation of the folder's pages, the content in <code>&lt;main class="md-content"&gt;</code>, and links to the pages before and after. With no file but <code>.md</code> files in the folder, the pages are complete.</p><ul>
 <li><strong>The standard CSS</strong> comes with the standard layout: a readable text size and line height, a maximum width, the navigation beside the content on a wide screen and above it on a narrow one, light and dark by the browser's setting, and code blocks and tables that scroll. It has no JavaScript.</li>
-<li><strong>The language:</strong> the standard layout says <code>&lt;html lang="en"&gt;</code>, and the words Hermet writes in the navigation and the links (<code>Pages</code>, <code>Previous</code>, <code>Next</code>) are English. For another language, set <code>lang</code> in a <code>layout.html</code>. The three words stay.</li>
+<li><strong>The language:</strong> the standard layout says <code>&lt;html lang="en"&gt;</code>, and the words Hermet writes in the navigation and the links (<code>Pages</code>, <code>Previous</code>, <code>Next</code>) are English. For another language, set <code>lang</code> in a <code>layout.html</code>. The three words stay. This is how it is until a folder of Markdown has languages.</li>
 </ul><h3 id="style-css">The CSS of a folder: <code>style.css</code></h3><p>A <code>style.css</code> at the folder's root is the CSS of the folder's pages, and of no other page of the site. Two folders can look different (<code>content/blog/style.css</code>, <code>content/docs/style.css</code>). It works alone, with the standard layout. Its class names keep their names, as those of <code>src/global.css</code> do.</p><p>The CSS of a page is in layers, in this order, and a later layer wins:</p><x-code class="doc-code" data-file><span class="doc-file">The order</span><pre><code>@layer markdown-default, global, layout, components, pages, markdown;</code></pre></x-code><div class="doc-table" role="region" tabindex="0" aria-label="Layers of a page of Markdown"><table>
 <thead>
 <tr>
@@ -206,7 +206,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 </tr>
 <tr>
 <td data-label="Layer"><code>layout</code>, <code>components</code>, <code>pages</code></td>
-<td data-label="What is in it">the <code>&lt;style&gt;</code> of your templates</td>
+<td data-label="What is in it">the <code>&lt;style&gt;</code> of your templates; the <code>&lt;style&gt;</code> of the folder's <code>layout.html</code> is in <code>layout</code></td>
 </tr>
 <tr>
 <td data-label="Layer"><code>markdown</code></td>
@@ -214,7 +214,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 </tr>
 </tbody>
 </table></div><ul>
-<li>A rule of <code>src/global.css</code> wins over the standard CSS, and a rule of the folder's <code>style.css</code> wins over both, whatever the selectors. This holds for normal declarations: with <code>!important</code>, the order of layers is the other way round, as CSS has it.</li>
+<li>A rule of <code>src/global.css</code> wins over the standard CSS, and a rule of the folder's <code>style.css</code> wins over both and over the <code>&lt;style&gt;</code> of the folder's <code>layout.html</code>, whatever the selectors. This holds for normal declarations: with <code>!important</code>, the order of layers is the other way round, as CSS has it.</li>
 <li><code>style.css</code> cannot have <code>url(…)</code>, <code>@import</code>, <code>@charset</code> or <code>@namespace</code>. Each stops the build, with the file and the line. Name a font or an image in <code>src/global.css</code>, which reads it from <code>static/</code>.</li>
 <li>The CSS reaches the pages the way your site's own CSS does. By default it is a <code>&lt;style&gt;</code> in the pages of the folder, and its hash is added to the policy of those pages. With <code>css = "external"</code> on a site with CSS of its own, it is a file, <code>/assets/markdown.&lt;hash&gt;.css</code>, linked with its <code>integrity</code>.</li>
 <li>The pages of a folder have their own <code>&lt;head&gt;</code> and their own policy. Every other page keeps the site's: the policy of a page outside the folder does not change. <code>style-src</code> gains no <code>'self'</code> through a folder.</li>
@@ -262,17 +262,33 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 &#123;hermet:head}
 &lt;/head&gt;
 &lt;body&gt;
-&lt;header&gt;&#123;nav}&lt;/header&gt;
-&lt;main&gt;&#123;body}&lt;/main&gt;
+&lt;header class="top"&gt;&lt;x-menu&gt;&lt;button type="button"&gt;Pages&lt;/button&gt;&#123;nav}&lt;/x-menu&gt;&lt;/header&gt;
+&lt;main class="article"&gt;&#123;body}&lt;/main&gt;
 &#123;pagination}
 &lt;/body&gt;
-&lt;/html&gt;</code></pre></x-code><ul>
+&lt;/html&gt;
+
+&lt;style&gt;
+  .top &#123; border-bottom: 1px solid; }
+  .article h1 &#123; font-size: 2.25rem; }
+&lt;/style&gt;</code></pre></x-code><ul>
 <li><code>&#123;body}</code> and <code>&#123;hermet:head}</code> are required, once each. The others are optional. A value the list does not have stops the build. There are no loops and no conditions.</li>
 <li>The file is read with the parser of your templates, so the rules are the same. <code>&#123;title}</code> and <code>&#123;description}</code> are escaped where they stand. <code>&#123;body}</code>, <code>&#123;nav}</code> and <code>&#123;pagination}</code> are HTML: they stand in the content of an element, not in an attribute and not in <code>&lt;title&gt;</code>. No value is the URL of an attribute.</li>
-<li><strong>No <code>&lt;style&gt;</code> and no <code>&lt;script&gt;</code>:</strong> either stops the build. Put the CSS in <code>style.css</code>. A page that needs JavaScript needs a page function of your own.</li>
-<li>With a <code>layout.html</code>, the standard CSS is not used: the folder's <code>style.css</code> styles the whole page.</li>
+<li><strong>A value stands before <code>&lt;/body&gt;</code>:</strong> a page ends at its last <code>&lt;/body&gt;</code>, so a value after it would be in no page. The build stops, with the line. <code>&#123;body}</code>, <code>&#123;nav}</code> and <code>&#123;pagination}</code> stand between <code>&lt;body&gt;</code> and <code>&lt;/body&gt;</code>.</li>
+<li><strong>A <code>&lt;style&gt;</code> is the layout's own CSS,</strong> read as the <code>&lt;style&gt;</code> of your templates is. A class it names is the file's own: it is renamed in the CSS and in the file's <code>class</code> attributes, so the layouts of two folders can each have a <code>.top</code>. The CSS is on the pages of the folder alone, in the layer <code>layout</code>.</li>
+<li>A class of the <code>&lt;style&gt;</code> must be in a <code>class</code> attribute of the file. The classes Hermet writes (<code>md-nav</code>, <code>md-pagination</code>, <code>footnotes</code>) are not of the file: a rule for one of them stops the build, and goes in <code>style.css</code>. From the layout, reach the content through an element of the layout: <code>.article h1 &#123; … }</code>.</li>
+<li>Like <code>style.css</code>, the <code>&lt;style&gt;</code> cannot have <code>url(…)</code> or <code>@import</code>.</li>
+<li><strong>JavaScript is a Client Island:</strong> a file under <code>src/components/</code> with its <code>&lt;script&gt;</code>, whose element the layout holds (<code>&lt;x-menu&gt;</code> above). You write no Rust for it. With <code>for="x-menu"</code> on that <code>&lt;script&gt;</code>, the JS is loaded on the pages that have the element, so on the pages of this folder alone. A <code>&lt;script&gt;</code> in <code>layout.html</code> itself stops the build.</li>
+<li>With a <code>layout.html</code>, the standard CSS is not used: the folder's <code>style.css</code> and the layout's <code>&lt;style&gt;</code> style the whole page.</li>
 <li>A problem stops the build with the file and the line, in the same list as the problems of the Markdown files.</li>
-</ul><h3 id="nav-and-pagination">The HTML of <code>&#123;nav}</code> and <code>&#123;pagination}</code></h3><p>The elements and the class names are fixed, so your CSS can rely on them:</p><x-code class="doc-code" data-file><span class="doc-file">&#123;nav}</span><pre><code>&lt;nav class="md-nav" aria-label="Pages"&gt;
+</ul><x-code class="doc-code" data-file><span class="doc-file">src/components/menu.html</span><pre><code>&lt;script type="module" for="x-menu"&gt;
+customElements.define("x-menu", class extends HTMLElement &#123;
+  connectedCallback() &#123;
+    const nav = this.querySelector("nav");
+    this.querySelector("button").addEventListener("click", () =&gt; &#123; nav.hidden = !nav.hidden; });
+  }
+});
+&lt;/script&gt;</code></pre></x-code><h3 id="nav-and-pagination">The HTML of <code>&#123;nav}</code> and <code>&#123;pagination}</code></h3><p>The elements and the class names are fixed, so your CSS can rely on them:</p><x-code class="doc-code" data-file><span class="doc-file">&#123;nav}</span><pre><code>&lt;nav class="md-nav" aria-label="Pages"&gt;
 &lt;ul&gt;
 &lt;li&gt;&lt;a href="/docs/"&gt;Home&lt;/a&gt;&lt;/li&gt;
 &lt;li&gt;&lt;a href="/docs/guide/"&gt;Guide&lt;/a&gt;
@@ -295,7 +311,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 <li>The link to the page being read has <code>aria-current="page"</code>.</li>
 <li><strong>The order:</strong> at each level, the entries with <code>order</code> come first, by it, then those without, each group by URL. <code>&#123;pagination}</code> follows <code>&#123;nav}</code>: the page before is the one above, and the page after is the next one down.</li>
 <li><strong>What stays the same from release to release:</strong> this HTML, the values of <code>layout.html</code>, the class <code>md-content</code> of the standard layout, and the names of the layers. The colors, spacing and sizes of the standard CSS can be improved in a release. If you need a fixed look, write it in <code>style.css</code>.</li>
-</ul><h3 id="a-page-function-of-your-own">A page function of your own</h3><p>When a page needs more than the layout's values, such as a list of posts by date or a Client Island, pass a function of your own in place of <code>hermet::markdown::page</code>. It puts a page in a template of your site.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs and src/pages/doc.rs</span><pre><code>// src/manifest.rs
+</ul><h3 id="a-page-function-of-your-own">A page function of your own</h3><p>When a page needs more than the layout's values, such as a list of posts by date or a part of your own in the page, pass a function of your own in place of <code>hermet::markdown::page</code>. It puts a page in a template of your site.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs and src/pages/doc.rs</span><pre><code>// src/manifest.rs
 .markdown(hermet::markdown!("content").at("/docs/"), pages::doc::page)
 
 // src/pages/doc.rs

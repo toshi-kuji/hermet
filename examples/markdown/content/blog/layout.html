@@ -10,7 +10,7 @@
 <body>
 <header class="masthead">
 <p><a href="/">Hermet Markdown sample</a></p>
-{nav}
+<x-menu><button type="button" aria-expanded="true">Pages</button>{nav}</x-menu>
 </header>
 <article class="post">
 {body}
@@ -19,3 +19,13 @@
 <footer class="colophon">HERMET_MARKDOWN_BLOG_LAYOUT: this page is in content/blog/layout.html.</footer>
 </body>
 </html>
+
+<style>
+  /* The CSS of this layout. A class here is the file's own, as in a template of the site: it is renamed in the CSS and
+     in the class attributes above, so another folder's layout can have a .masthead of its own. The classes Hermet
+     writes ({nav}, {pagination}, the content) are not of this file: their rules are in style.css */
+  .masthead { border-bottom: 2px solid currentColor; margin-bottom: 2rem; }
+  .post h1 { font-size: 2.25rem; line-height: 1.2; }
+  .post code { font-size: .875em; }
+  .colophon { font-size: .875rem; opacity: .7; }
+</style>

@@ -339,6 +339,21 @@ pub fn check_global(css: &str) -> Result<(), String> {
 ///
 /// As in [`check_global`], what a string or a comment holds is not read.
 pub fn check_folder(css: &str) -> Result<(), String> {
+    check_of_folder(css, "style.css")
+}
+
+/// [`check_folder`] for the CSS of a `<style>` of the folder's `layout.html`: the same list, and the message names
+/// where the CSS is written. The line is one of that `<style>`.
+pub fn check_layout_style(css: &str) -> Result<(), String> {
+    check_of_folder(css, "the <style> of layout.html")
+}
+
+/// The `<style>` elements of a file that [`scope_file`] reads as the file's CSS, each with the line its CSS starts at.
+pub fn light_styles(src: &str) -> Result<Vec<(String, usize)>, SyntaxError> {
+    extract_light_styles(src).map(|(_, styles, _)| styles)
+}
+
+fn check_of_folder(css: &str, written_in: &str) -> Result<(), String> {
     check_brackets(css)?;
     let line = |at: usize| css[..at].matches('\n').count() + 1;
     if let Some(at) = css.to_ascii_lowercase().find("</style") {
@@ -352,7 +367,7 @@ pub fn check_folder(css: &str) -> Result<(), String> {
         }
     }
     if let Some(i) = plain.find("url(") {
-        found.push((i, "url(…) is not allowed in style.css. Name a font or an image in src/global.css, which reads it from static/".to_string()));
+        found.push((i, format!("url(…) is not allowed in {written_in}. Name a font or an image in src/global.css, which reads it from static/")));
     }
     found.sort();
     match found.first() {

@@ -532,8 +532,11 @@ jobs:
       # or the templates is in the Worker's Wasm (the same markers are found there when App::markdown keeps the
       # function on wasm32, and the folder's path when hermet::markdown! passes it there: checked 2026-12-14), and what
       # stops the build, each with its file and line: a link to a heading no page has, HTML in a file, a key the block
-      # at the top does not have, <script> and an unknown value in layout.html, url(…) and @import in style.css. Then a
-      # folder of more than 100 pages (the limit of _headers rules), and css = "external" (the CSS of a folder is a file)
+      # at the top does not have, <script>, an unknown value and a value after </body> in layout.html, a rule in its
+      # <style> for a class the file does not have, url(…) and @import in style.css. The <style> of a layout.html is
+      # its own CSS (classes renamed in the CSS and in the page), and the Client Island whose element it holds is loaded
+      # on that folder's pages alone. Then a folder of more than 100 pages (the limit of _headers rules), and
+      # css = "external" (the CSS of a folder is a file)
       - name: Pages from a folder of Markdown (examples/markdown/tests/markdown.cjs)
         working-directory: examples/markdown
         run: node tests/markdown.cjs

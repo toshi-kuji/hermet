@@ -3,7 +3,9 @@
 //!
 //! Three folders, one for each form:
 //! - `content/notes/`: Markdown alone, with the standard page (`hermet::markdown::page`): the standard layout and CSS.
-//! - `content/blog/`: the standard page with a `layout.html` and a `style.css` of the folder.
+//! - `content/blog/`: the standard page with a `layout.html` and a `style.css` of the folder. The layout has a
+//!   `<style>` of its own, and holds the element of a Client Island (`src/components/menu.html`): JavaScript without
+//!   a page function.
 //! - `content/docs/`: a page function of the site's own (`src/pages/doc.rs`), in the site's template, with a `style.css`.
 //!
 //! `/` is a page that is not from Markdown: it has the CSS and the policy of the site, and none of a folder.
