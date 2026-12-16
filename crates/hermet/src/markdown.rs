@@ -189,7 +189,7 @@ pub(crate) use read::read;
 mod read {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
-    use std::path::Path;
+    use std::path::{Component, Path, PathBuf};
 
     use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -213,10 +213,7 @@ mod read {
         if let Err(why) = check_at(folder.at) {
             return Err(format!("{}: .at({:?}): {why}", folder.written, folder.at));
         }
-        let dir = Path::new(folder.dir);
-        if !dir.is_dir() {
-            return Err(format!("{}: the folder of Markdown is not there (the path is from the package's root: {})", folder.written, folder.dir));
-        }
+        let dir = check_root(folder)?;
         let mut files = Vec::new();
         list(dir, dir, folder.written, &mut files, &mut problems);
         files.sort();
@@ -293,33 +290,95 @@ mod read {
         b.is_ascii_alphanumeric() || b"-._~/".contains(&b)
     }
 
+    /// Checks the root Markdown folder and any intermediate directory components written in `folder.written` without
+    /// following symbolic links.
+    fn check_root(folder: &Markdown) -> Result<&Path, String> {
+        let dir_trimmed = folder.dir.trim_end_matches(std::path::is_separator);
+        let dir = Path::new(if dir_trimmed.is_empty() { folder.dir } else { dir_trimmed });
+        let written_trimmed = folder.written.trim_end_matches(std::path::is_separator);
+        if !written_trimmed.is_empty() {
+            if let Some(prefix) = dir_trimmed.strip_suffix(written_trimmed) {
+                if prefix.ends_with(std::path::is_separator) {
+                    let mut cur = PathBuf::from(prefix);
+                    let mut shown = String::new();
+                    for comp in Path::new(written_trimmed).components() {
+                        match comp {
+                            Component::Normal(part) => {
+                                cur.push(part);
+                                if !shown.is_empty() {
+                                    shown.push('/');
+                                }
+                                shown.push_str(&part.to_string_lossy());
+                                check_dir_not_symlink(&cur, &shown, folder)?;
+                            }
+                            Component::CurDir => {}
+                            _ => cur.push(comp.as_os_str()),
+                        }
+                    }
+                }
+            }
+        }
+        check_dir_not_symlink(dir, folder.written, folder)?;
+        Ok(dir)
+    }
+
+    fn check_dir_not_symlink(path: &Path, shown: &str, folder: &Markdown) -> Result<(), String> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(format!("{}: the folder of Markdown is not there (the path is from the package's root: {})", folder.written, folder.dir))
+            }
+            Err(e) => Err(format!("{}: cannot read {}: {e}", folder.written, path.display())),
+            Ok(m) if m.file_type().is_symlink() => {
+                Err(format!("{shown}: symbolic links are not allowed. Put the Markdown files in the folder itself"))
+            }
+            Ok(m) if !m.is_dir() => {
+                Err(format!("{shown}: not a directory (the path is from the package's root: {})", folder.dir))
+            }
+            Ok(_) => Ok(()),
+        }
+    }
+
     /// The Markdown files under `dir`, as paths from `base` with `/`. A file of another kind is a problem: nothing
-    /// serves it from here. Names that start with `.` are passed over.
+    /// serves it from here. Names that start with `.` are passed over. Symbolic links and non-regular files are
+    /// rejected without following links.
     fn list(base: &Path, dir: &Path, written: &str, out: &mut Vec<String>, problems: &mut Vec<String>) {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => return problems.push(format!("{written}: cannot read {}: {e}", dir.display())),
         };
         for entry in entries {
-            let path = match entry {
-                Ok(entry) => entry.path(),
+            let entry = match entry {
+                Ok(entry) => entry,
                 Err(e) => {
                     problems.push(format!("{written}: cannot read {}: {e}", dir.display()));
                     continue;
                 }
             };
+            let path = entry.path();
             if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with('.')) {
                 continue;
             }
             let rel = path.strip_prefix(base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-            if path.is_symlink() && path.is_dir() {
-                problems.push(format!("{written}/{rel}: a linked directory is not read here. Put the Markdown files in the folder itself"));
-            } else if path.is_dir() {
+            // DirEntry::file_type does not follow symbolic links
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(e) => {
+                    problems.push(format!("{written}/{rel}: cannot read: {e}"));
+                    continue;
+                }
+            };
+            if kind.is_symlink() {
+                problems.push(format!("{written}/{rel}: symbolic links are not allowed. Put the Markdown files in the folder itself"));
+            } else if kind.is_dir() {
                 list(base, &path, written, out, problems);
-            } else if rel.ends_with(".md") {
-                out.push(rel);
+            } else if kind.is_file() {
+                if rel.ends_with(".md") {
+                    out.push(rel);
+                } else {
+                    problems.push(format!("{written}/{rel}: only Markdown files (.md) are read in this folder, and nothing else in it is served. Put an image or another file in public/, and link to it with its path (/images/a.png)"));
+                }
             } else {
-                problems.push(format!("{written}/{rel}: only Markdown files (.md) are read in this folder, and nothing else in it is served. Put an image or another file in public/, and link to it with its path (/images/a.png)"));
+                problems.push(format!("{written}/{rel}: not a regular file"));
             }
         }
     }
@@ -344,7 +403,15 @@ mod read {
     type Problems = Vec<(usize, String)>;
 
     fn read_one(dir: &Path, rel: &str, at: &str) -> Result<Source, Problems> {
-        let bytes = fs::read(dir.join(rel)).map_err(|e| vec![(0, format!("cannot read: {e}"))])?;
+        let full = dir.join(rel);
+        let meta = fs::symlink_metadata(&full).map_err(|e| vec![(0, format!("cannot read: {e}"))])?;
+        if meta.file_type().is_symlink() {
+            return Err(vec![(0, "symbolic links are not allowed. Put the Markdown files in the folder itself".to_string())]);
+        }
+        if !meta.file_type().is_file() {
+            return Err(vec![(0, "not a regular file".to_string())]);
+        }
+        let bytes = fs::read(&full).map_err(|e| vec![(0, format!("cannot read: {e}"))])?;
         let hash = hermet_syntax::hex(&hermet_syntax::sha256(&bytes));
         let text = String::from_utf8(bytes).map_err(|_| vec![(0, "the file is not UTF-8".to_string())])?.replace("\r\n", "\n");
         // A UTF-8 signature precedes both front matter and Markdown. Keep hashing the original bytes.
@@ -1160,7 +1227,126 @@ mod tests {
         let folder = crate::Markdown::__folder(Box::leak(dir.to_string_lossy().into_owned().into_boxed_str()), "content");
         let error = super::read(&folder).err().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(error.contains("content/loop: a linked directory"), "{error}");
+        assert!(error.contains("content/loop: symbolic links are not allowed"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_in_markdown_folder_are_rejected() {
+        let base = std::env::temp_dir().join(format!("hermet-md-symlinks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let outside = base.join("outside");
+        let outside_docs = outside.join("linked_docs");
+        let docs = base.join("content/docs");
+        std::fs::create_dir_all(&outside_docs).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(outside.join("canary.txt"), "# Canary File\nHERMET_SYMLINK_FILE_CANARY_MARKER\n").unwrap();
+        std::fs::write(outside_docs.join("root_canary.md"), "# Root Canary\nHERMET_SYMLINK_ROOT_CANARY_MARKER\n").unwrap();
+        std::fs::write(docs.join("real.md"), "# Real\n").unwrap();
+
+        // 1. Symlinked .md file pointing outside the folder
+        std::os::unix::fs::symlink(outside.join("canary.txt"), docs.join("leaked.md")).unwrap();
+        let docs_folder = crate::Markdown::__folder(Box::leak(docs.to_string_lossy().into_owned().into_boxed_str()), "content/docs").at("/docs/");
+        let err = super::read(&docs_folder).unwrap_err();
+        assert!(err.contains("content/docs/leaked.md: symbolic links are not allowed"), "{err}");
+
+        let out_file = base.join("out-file");
+        std::fs::create_dir_all(&out_file).unwrap();
+        let res1 = crate::App::new(&WITH_ORIGIN).markdown(docs_folder, wrapped).write_prerendered(&out_file);
+        assert!(res1.is_err(), "symlinked .md file must be rejected");
+        assert!(!out_file.join("docs/leaked/index.html").exists());
+
+        // 2. Symlinked .md file pointing to a file inside the same folder
+        std::fs::remove_file(docs.join("leaked.md")).unwrap();
+        std::os::unix::fs::symlink("real.md", docs.join("alias.md")).unwrap();
+        let err = super::read(&docs_folder).unwrap_err();
+        assert!(err.contains("content/docs/alias.md: symbolic links are not allowed"), "{err}");
+        std::fs::remove_file(docs.join("alias.md")).unwrap();
+
+        // 3. Dangling .md symlink
+        std::os::unix::fs::symlink(outside.join("does-not-exist.md"), docs.join("dangling.md")).unwrap();
+        let err = super::read(&docs_folder).unwrap_err();
+        assert!(err.contains("content/docs/dangling.md: symbolic links are not allowed"), "{err}");
+        std::fs::remove_file(docs.join("dangling.md")).unwrap();
+
+        // 4. Symlinked subdirectory
+        std::os::unix::fs::symlink(&outside_docs, docs.join("sub")).unwrap();
+        let err = super::read(&docs_folder).unwrap_err();
+        assert!(err.contains("content/docs/sub: symbolic links are not allowed"), "{err}");
+        std::fs::remove_file(docs.join("sub")).unwrap();
+
+        // 5. Symlinked root Markdown folder (with and without trailing slash)
+        let linked_docs = base.join("content/linked_docs");
+        std::os::unix::fs::symlink(&outside_docs, &linked_docs).unwrap();
+        let linked_folder = crate::Markdown::__folder(Box::leak(linked_docs.to_string_lossy().into_owned().into_boxed_str()), "content/linked_docs").at("/linked/");
+        let err = super::read(&linked_folder).unwrap_err();
+        assert!(err.contains("content/linked_docs: symbolic links are not allowed"), "{err}");
+
+        let linked_trailing = format!("{}/", linked_docs.display());
+        let linked_trailing_folder = crate::Markdown::__folder(Box::leak(linked_trailing.into_boxed_str()), "content/linked_docs/").at("/linked/");
+        let err = super::read(&linked_trailing_folder).unwrap_err();
+        assert!(err.contains("content/linked_docs: symbolic links are not allowed"), "{err}");
+
+        let out_root = base.join("out-root");
+        std::fs::create_dir_all(&out_root).unwrap();
+        let res2 = crate::App::new(&WITH_ORIGIN).markdown(linked_folder, wrapped).write_prerendered(&out_root);
+        assert!(res2.is_err(), "symlinked root Markdown folder must be rejected");
+        assert!(!out_root.join("linked/root_canary/index.html").exists());
+
+        // 6. Symlinked intermediate parent directory in relative path ("linked_parent/linked_docs")
+        let linked_parent = base.join("linked_parent");
+        std::os::unix::fs::symlink(&outside, &linked_parent).unwrap();
+        let nested_via_symlink = linked_parent.join("linked_docs");
+        let nested_folder = crate::Markdown::__folder(Box::leak(nested_via_symlink.to_string_lossy().into_owned().into_boxed_str()), "linked_parent/linked_docs").at("/nested/");
+        let err = super::read(&nested_folder).unwrap_err();
+        assert!(err.contains("linked_parent: symbolic links are not allowed"), "{err}");
+
+        // 7. Non-regular file (FIFO) rejected if mkfifo is available
+        let fifo = docs.join("pipe.md");
+        if std::process::Command::new("mkfifo").arg(&fifo).status().is_ok_and(|s| s.success()) {
+            let err = super::read(&docs_folder).unwrap_err();
+            assert!(err.contains("content/docs/pipe.md: not a regular file"), "{err}");
+            std::fs::remove_file(&fifo).unwrap();
+        }
+
+        // 8. Root folder pointing to a regular file (not a directory)
+        let file_as_root = crate::Markdown::__folder(Box::leak(docs.join("real.md").to_string_lossy().into_owned().into_boxed_str()), "content/docs/real.md").at("/docs/");
+        let err = super::read(&file_as_root).unwrap_err();
+        assert!(err.contains("not a directory"), "{err}");
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trailing_backslash_directory_name_is_not_trimmed_on_unix() {
+        let base = std::env::temp_dir().join(format!("hermet-md-backslash-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let posts = base.join("posts");
+        let posts_backslash = base.join(r"posts\");
+        std::fs::create_dir_all(&posts).unwrap();
+        std::fs::create_dir_all(&posts_backslash).unwrap();
+        std::fs::write(posts.join("index.md"), "# From Posts\n").unwrap();
+        std::fs::write(posts_backslash.join("index.md"), "# From Posts Backslash\n").unwrap();
+
+        let posts_folder = crate::Markdown::__folder(Box::leak(posts.to_string_lossy().into_owned().into_boxed_str()), "posts").at("/posts/");
+        let backslash_folder = crate::Markdown::__folder(Box::leak(posts_backslash.to_string_lossy().into_owned().into_boxed_str()), r"posts\").at("/posts/");
+
+        let pages = super::read(&posts_folder).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].title(), "From Posts");
+
+        let backslash_pages = super::read(&backslash_folder).unwrap();
+        assert_eq!(backslash_pages.len(), 1);
+        assert_eq!(backslash_pages[0].title(), "From Posts Backslash");
+
+        let backslash_with_slash = format!("{}/", posts_backslash.display());
+        let backslash_with_slash_folder = crate::Markdown::__folder(Box::leak(backslash_with_slash.into_boxed_str()), r"posts\/").at("/posts/");
+        let backslash_with_slash_pages = super::read(&backslash_with_slash_folder).unwrap();
+        assert_eq!(backslash_with_slash_pages.len(), 1);
+        assert_eq!(backslash_with_slash_pages[0].title(), "From Posts Backslash");
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
