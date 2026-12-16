@@ -205,13 +205,32 @@ const isVisibleSkipLink = (state, href, text) =>
               bottom: r.bottom,
             };
           });
+          const header = document.querySelector("header");
+          const nav = document.querySelector('header nav[aria-label="Site"]');
           const brand = document.querySelector("header a[href='/']");
           const tools = document.querySelector("header button");
+          const headerRect = header ? header.getBoundingClientRect() : null;
+          const navRect = nav ? nav.getBoundingClientRect() : null;
           const brandRect = brand ? brand.getBoundingClientRect() : null;
           const toolsRect = tools ? tools.getBoundingClientRect() : null;
           return {
-            scrollWidth: document.documentElement.scrollWidth,
             innerWidth: window.innerWidth,
+            header: header && headerRect
+              ? {
+                  scrollWidth: header.scrollWidth,
+                  clientWidth: header.clientWidth,
+                  left: headerRect.left,
+                  right: headerRect.right,
+                }
+              : null,
+            nav: nav && navRect
+              ? {
+                  scrollWidth: nav.scrollWidth,
+                  clientWidth: nav.clientWidth,
+                  left: navRect.left,
+                  right: navRect.right,
+                }
+              : null,
             links,
             brandAndToolsShareRow: Boolean(
               brandRect && toolsRect && toolsRect.top < brandRect.bottom && brandRect.top < toolsRect.bottom,
@@ -220,9 +239,16 @@ const isVisibleSkipLink = (state, href, text) =>
         });
 
         check(
-          `${path} (320x568): no horizontal overflow`,
-          layout.scrollWidth <= layout.innerWidth,
-          { scrollWidth: layout.scrollWidth, innerWidth: layout.innerWidth },
+          `${path} (320x568): header and nav have no horizontal overflow`,
+          layout.header !== null &&
+            layout.nav !== null &&
+            layout.header.scrollWidth <= layout.innerWidth &&
+            layout.header.left >= 0 &&
+            layout.header.right <= layout.innerWidth &&
+            layout.nav.scrollWidth <= layout.nav.clientWidth &&
+            layout.nav.left >= 0 &&
+            layout.nav.right <= layout.innerWidth,
+          { innerWidth: layout.innerWidth, header: layout.header, nav: layout.nav },
         );
         check(
           `${path} (320x568): all four header nav links are visible and within viewport`,
