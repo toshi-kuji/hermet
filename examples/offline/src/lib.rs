@@ -5,6 +5,10 @@
 //!   in `srcset`), and the JS of a Client Island that is loaded later (`load="hover"`).
 //! - `/notes/` and `/blog/` are pages of two folders of Markdown (`content/`), in the standard layout, each folder
 //!   with a `style.css` (Issue #347): the CSS of a folder is part of its stored pages.
+//! - `/journal/` and `/log/` are pages of two more folders, each with a `layout.html` that has a `<script>`
+//!   (Issue #350): the JS of a folder is a file its stored pages need. The one of `/journal/` is loaded later and
+//!   loads a module of the site (`src/modules/words.js`), on a page that also holds the site's Client Island; the one
+//!   of `/log/` is loaded with the page.
 //! - `/now` is rendered on request: it registers the Service Worker like the others and is never stored.
 
 pub mod components;
@@ -23,6 +27,9 @@ pub mod manifest {
             // Two folders of Markdown, each with a style.css of its own
             .markdown(hermet::markdown!("content/notes").at("/notes/"), hermet::markdown::page)
             .markdown(hermet::markdown!("content/blog").at("/blog/"), hermet::markdown::page)
+            // Two folders of Markdown, each with a layout.html that has a <script>
+            .markdown(hermet::markdown!("content/journal").at("/journal/"), hermet::markdown::page)
+            .markdown(hermet::markdown!("content/log").at("/log/"), hermet::markdown::page)
             // Rendered on request
             .page(Page::at("/now", pages::now::load).until_deploy())
     }
