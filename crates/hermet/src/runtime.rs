@@ -4898,16 +4898,45 @@ impl App {
     }
 }
 
+static NEXT_INCOMING_HEADERS_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+thread_local! {
+    /// Holds cloned `worker::Headers` handles for in-flight `Incoming` values so `Incoming`
+    /// preserves `Send + Sync` (via `Arc` + `OnceLock`) without storing `!Send`/`!Sync` JS handles
+    /// inside `IncomingInner`. Each entry is removed on first header access or when the last
+    /// `Arc<IncomingInner>` drops.
+    static INCOMING_HEADERS: std::cell::RefCell<Vec<(u64, Headers)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn store_worker_headers(headers: Headers) -> u64 {
+    let id = NEXT_INCOMING_HEADERS_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    INCOMING_HEADERS.with(|slot| slot.borrow_mut().push((id, headers)));
+    id
+}
+
+fn take_worker_headers(id: u64) -> Option<Headers> {
+    INCOMING_HEADERS
+        .try_with(|slot| {
+            let mut entries = slot.borrow_mut();
+            let pos = entries.iter().position(|(entry_id, _)| *entry_id == id)?;
+            Some(entries.swap_remove(pos).1)
+        })
+        .ok()
+        .flatten()
+}
+
 enum HeaderSource {
-    Worker(Headers),
+    Worker(u64),
     #[cfg(test)]
-    Loader(Box<dyn Fn() -> Vec<(String, String)>>),
+    Loader(Box<dyn Fn() -> Vec<(String, String)> + Send + Sync>),
 }
 
 impl HeaderSource {
     fn load(&self) -> Vec<(String, String)> {
         match self {
-            Self::Worker(headers) => headers.entries().collect(),
+            Self::Worker(id) => take_worker_headers(*id)
+                .map(|headers| headers.entries().collect())
+                .unwrap_or_default(),
             #[cfg(test)]
             Self::Loader(loader) => loader(),
         }
@@ -4919,27 +4948,46 @@ struct IncomingInner {
     path: String,
     query: Option<String>,
     header_source: HeaderSource,
-    headers: std::cell::OnceCell<Vec<(String, String)>>,
+    headers: std::sync::OnceLock<Vec<(String, String)>>,
     country: Option<String>,
+}
+
+impl Drop for IncomingInner {
+    fn drop(&mut self) {
+        match self.header_source {
+            HeaderSource::Worker(id) => {
+                if self.headers.get().is_none() {
+                    let _ = take_worker_headers(id);
+                }
+            }
+            #[cfg(test)]
+            HeaderSource::Loader(_) => {}
+        }
+    }
 }
 
 /// The request middleware can read (plan 5.6). Read-only; there is no way to change it.
 /// It does not hold the destination (which page), Member, or User. The App decides those.
 #[derive(Clone)]
 pub struct Incoming {
-    inner: std::rc::Rc<IncomingInner>,
+    inner: std::sync::Arc<IncomingInner>,
 }
+
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Incoming>();
+};
 
 impl Incoming {
     fn from(req: &Request) -> Result<(Self, worker::Url)> {
         let url = req.url()?;
         let incoming = Incoming {
-            inner: std::rc::Rc::new(IncomingInner {
+            inner: std::sync::Arc::new(IncomingInner {
                 method: req.method().to_string(),
                 path: url.path().to_string(),
                 query: url.query().map(str::to_string),
-                header_source: HeaderSource::Worker(req.headers().clone()),
-                headers: std::cell::OnceCell::new(),
+                header_source: HeaderSource::Worker(store_worker_headers(req.headers().clone())),
+                headers: std::sync::OnceLock::new(),
                 country: req.cf().and_then(|cf| cf.country()),
             }),
         };
@@ -4952,15 +5000,15 @@ impl Incoming {
         path: impl Into<String>,
         query: Option<String>,
         country: Option<String>,
-        loader: impl Fn() -> Vec<(String, String)> + 'static,
+        loader: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static,
     ) -> Self {
         Incoming {
-            inner: std::rc::Rc::new(IncomingInner {
+            inner: std::sync::Arc::new(IncomingInner {
                 method: method.into(),
                 path: path.into(),
                 query,
                 header_source: HeaderSource::Loader(Box::new(loader)),
-                headers: std::cell::OnceCell::new(),
+                headers: std::sync::OnceLock::new(),
                 country,
             }),
         }
@@ -8463,7 +8511,25 @@ mod tests {
     }
 
     #[test]
-    fn incoming_clone_shares_rc_allocation() {
+    fn incoming_is_send_and_sync() {
+        fn check<T: Send + Sync>() {}
+        check::<crate::Incoming>();
+
+        let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let loads_for_loader = std::sync::Arc::clone(&loads);
+        let incoming = Incoming::with_header_loader("GET", "/health", None, None, move || {
+            loads_for_loader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            vec![("x-check".to_string(), "ok".to_string())]
+        });
+        let moved = incoming.clone();
+        let handle = std::thread::spawn(move || moved.header("x-check").map(str::to_string));
+        assert_eq!(handle.join().unwrap().as_deref(), Some("ok"));
+        assert_eq!(incoming.header("X-Check"), Some("ok"));
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn incoming_clone_shares_arc_allocation() {
         let incoming = Incoming::with_header_loader(
             "GET",
             "/products/42",
@@ -8474,8 +8540,8 @@ mod tests {
         let cloned_a = incoming.clone();
         let cloned_b = cloned_a.clone();
 
-        assert!(std::rc::Rc::ptr_eq(&incoming.inner, &cloned_a.inner));
-        assert!(std::rc::Rc::ptr_eq(&incoming.inner, &cloned_b.inner));
+        assert!(std::sync::Arc::ptr_eq(&incoming.inner, &cloned_a.inner));
+        assert!(std::sync::Arc::ptr_eq(&incoming.inner, &cloned_b.inner));
         assert_eq!(incoming.path().as_ptr(), cloned_a.path().as_ptr());
         assert_eq!(incoming.path().as_ptr(), cloned_b.path().as_ptr());
         assert_eq!(incoming.method().as_ptr(), cloned_a.method().as_ptr());
@@ -8485,15 +8551,15 @@ mod tests {
 
     #[test]
     fn incoming_headers_load_lazily_and_share_across_clones() {
-        let loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
-        let loads_for_loader = std::rc::Rc::clone(&loads);
+        let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let loads_for_loader = std::sync::Arc::clone(&loads);
         let incoming = Incoming::with_header_loader(
             "GET",
             "/products",
             None,
             None,
             move || {
-                loads_for_loader.set(loads_for_loader.get() + 1);
+                loads_for_loader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 vec![
                     ("cookie".to_string(), "session=abc123; theme=dark".to_string()),
                     ("cf-connecting-ip".to_string(), "203.0.113.10".to_string()),
@@ -8510,32 +8576,40 @@ mod tests {
             assert_eq!(hook_req.query(), None);
             assert_eq!(hook_req.country(), None);
         }
-        assert_eq!(loads.get(), 0, "path/method-only middleware must not load headers");
+        assert_eq!(
+            loads.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "path/method-only middleware must not load headers"
+        );
 
         // Reading header(), cookie(), and ip() across distinct clones must load headers exactly once.
         let hook_1 = incoming.clone();
         let hook_2 = incoming.clone();
         let hook_3 = incoming.clone();
         assert_eq!(hook_1.header("sec-fetch-mode"), Some("navigate"));
-        assert_eq!(loads.get(), 1);
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(hook_2.cookie("session"), Some("abc123"));
         assert_eq!(hook_2.cookie("theme"), Some("dark"));
         assert_eq!(hook_3.ip(), Some("203.0.113.10"));
         assert_eq!(incoming.header("missing"), None);
-        assert_eq!(loads.get(), 1, "headers must be loaded at most once across all clones");
+        assert_eq!(
+            loads.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "headers must be loaded at most once across all clones"
+        );
     }
 
     #[test]
     fn incoming_header_lookup_is_case_insensitive() {
-        let loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
-        let loads_for_loader = std::rc::Rc::clone(&loads);
+        let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let loads_for_loader = std::sync::Arc::clone(&loads);
         let incoming = Incoming::with_header_loader(
             "POST",
             "/checkout",
             None,
             None,
             move || {
-                loads_for_loader.set(loads_for_loader.get() + 1);
+                loads_for_loader.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 vec![
                     ("Sec-Fetch-Mode".to_string(), "navigate".to_string()),
                     ("x-custom-token".to_string(), "tok-99".to_string()),
@@ -8545,14 +8619,14 @@ mod tests {
             },
         );
 
-        assert_eq!(loads.get(), 0);
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(incoming.header("sec-fetch-mode"), Some("navigate"));
         assert_eq!(incoming.header("SEC-FETCH-MODE"), Some("navigate"));
         assert_eq!(incoming.header("X-Custom-Token"), Some("tok-99"));
         assert_eq!(incoming.header("X-CUSTOM-TOKEN"), Some("tok-99"));
         assert_eq!(incoming.ip(), Some("198.51.100.7"));
         assert_eq!(incoming.cookie("sid"), Some("xyz"));
-        assert_eq!(loads.get(), 1);
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -8563,7 +8637,7 @@ mod tests {
         // `HERMET_INCOMING_BENCH_ITERS=100000` with `--release -- --nocapture`
         // for full measurements.
         // Compares the prior eager-headers + deep-clone Incoming behavior against the
-        // gated/Rc/lazy-header implementation for:
+        // gated/Arc/lazy-header implementation for:
         //   1. no middleware,
         //   2. path-only middleware (4 hooks reading path/method),
         //   3. header-reading middleware (4 hooks reading header/cookie/ip).
@@ -8589,7 +8663,7 @@ mod tests {
             }
         }
 
-        let sample_headers = std::rc::Rc::new(
+        let sample_headers = std::sync::Arc::new(
             (0..17)
                 .map(|i| (format!("x-header-{i:02}"), format!("value-payload-{i:02}-abcdefghij")))
                 .chain([
@@ -8601,13 +8675,13 @@ mod tests {
         );
         assert_eq!(sample_headers.len(), 20);
 
-        let make_headers = |counter: &std::rc::Rc<std::cell::Cell<usize>>| -> Vec<(String, String)> {
-            counter.set(counter.get() + 1);
+        let make_headers = |counter: &std::sync::Arc<std::sync::atomic::AtomicUsize>| -> Vec<(String, String)> {
+            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             (*sample_headers).clone()
         };
 
         // 1. No middleware
-        let eager_none_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let eager_none_loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let t_eager_none = std::time::Instant::now();
         for _ in 0..iterations {
             let inc = EagerIncoming {
@@ -8621,7 +8695,7 @@ mod tests {
         }
         let d_eager_none = t_eager_none.elapsed();
 
-        let lazy_none_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let lazy_none_loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let t_lazy_none = std::time::Instant::now();
         for _ in 0..iterations {
             let empty_before = std::hint::black_box(true);
@@ -8631,11 +8705,11 @@ mod tests {
             }
         }
         let d_lazy_none = t_lazy_none.elapsed();
-        assert_eq!(eager_none_loads.get(), iterations);
-        assert_eq!(lazy_none_loads.get(), 0);
+        assert_eq!(eager_none_loads.load(std::sync::atomic::Ordering::Relaxed), iterations);
+        assert_eq!(lazy_none_loads.load(std::sync::atomic::Ordering::Relaxed), 0);
 
         // 2. Path-only middleware (4 hooks matching examples/shop/src/middleware.rs)
-        let eager_path_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let eager_path_loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let t_eager_path = std::time::Instant::now();
         for _ in 0..iterations {
             let inc = EagerIncoming {
@@ -8652,13 +8726,13 @@ mod tests {
         }
         let d_eager_path = t_eager_path.elapsed();
 
-        let lazy_path_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let lazy_path_loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let t_lazy_path = std::time::Instant::now();
         for _ in 0..iterations {
-            let counter = std::rc::Rc::clone(&lazy_path_loads);
-            let headers_src = std::rc::Rc::clone(&sample_headers);
+            let counter = std::sync::Arc::clone(&lazy_path_loads);
+            let headers_src = std::sync::Arc::clone(&sample_headers);
             let inc = Incoming::with_header_loader("GET", "/products", None, Some("JP".to_string()), move || {
-                counter.set(counter.get() + 1);
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 (*headers_src).clone()
             });
             for _ in 0..HOOKS {
@@ -8667,11 +8741,11 @@ mod tests {
             }
         }
         let d_lazy_path = t_lazy_path.elapsed();
-        assert_eq!(eager_path_loads.get(), iterations);
-        assert_eq!(lazy_path_loads.get(), 0);
+        assert_eq!(eager_path_loads.load(std::sync::atomic::Ordering::Relaxed), iterations);
+        assert_eq!(lazy_path_loads.load(std::sync::atomic::Ordering::Relaxed), 0);
 
         // 3. Header-reading middleware (4 hooks reading header/cookie/ip)
-        let eager_hdr_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let eager_hdr_loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let t_eager_hdr = std::time::Instant::now();
         for _ in 0..iterations {
             let inc = EagerIncoming {
@@ -8692,13 +8766,13 @@ mod tests {
         }
         let d_eager_hdr = t_eager_hdr.elapsed();
 
-        let lazy_hdr_loads = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let lazy_hdr_loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let t_lazy_hdr = std::time::Instant::now();
         for _ in 0..iterations {
-            let counter = std::rc::Rc::clone(&lazy_hdr_loads);
-            let headers_src = std::rc::Rc::clone(&sample_headers);
+            let counter = std::sync::Arc::clone(&lazy_hdr_loads);
+            let headers_src = std::sync::Arc::clone(&sample_headers);
             let inc = Incoming::with_header_loader("GET", "/products", None, Some("JP".to_string()), move || {
-                counter.set(counter.get() + 1);
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 (*headers_src).clone()
             });
             for _ in 0..HOOKS {
@@ -8707,20 +8781,20 @@ mod tests {
             }
         }
         let d_lazy_hdr = t_lazy_hdr.elapsed();
-        assert_eq!(eager_hdr_loads.get(), iterations);
-        assert_eq!(lazy_hdr_loads.get(), iterations);
+        assert_eq!(eager_hdr_loads.load(std::sync::atomic::Ordering::Relaxed), iterations);
+        assert_eq!(lazy_hdr_loads.load(std::sync::atomic::Ordering::Relaxed), iterations);
 
         eprintln!(
             "incoming_middleware_microbenchmark ({iterations} iters, 20 headers, {HOOKS} hooks):\n\
              - no middleware:     before={d_eager_none:?} (loads={}), after={d_lazy_none:?} (loads={})\n\
              - path-only hooks:   before={d_eager_path:?} (loads={}), after={d_lazy_path:?} (loads={})\n\
              - header-read hooks: before={d_eager_hdr:?} (loads={}), after={d_lazy_hdr:?} (loads={})",
-            eager_none_loads.get(),
-            lazy_none_loads.get(),
-            eager_path_loads.get(),
-            lazy_path_loads.get(),
-            eager_hdr_loads.get(),
-            lazy_hdr_loads.get(),
+            eager_none_loads.load(std::sync::atomic::Ordering::Relaxed),
+            lazy_none_loads.load(std::sync::atomic::Ordering::Relaxed),
+            eager_path_loads.load(std::sync::atomic::Ordering::Relaxed),
+            lazy_path_loads.load(std::sync::atomic::Ordering::Relaxed),
+            eager_hdr_loads.load(std::sync::atomic::Ordering::Relaxed),
+            lazy_hdr_loads.load(std::sync::atomic::Ordering::Relaxed),
         );
     }
 
