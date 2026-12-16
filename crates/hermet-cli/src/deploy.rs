@@ -38,6 +38,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
 };
 
 use hermet_build::{
@@ -569,12 +573,10 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
     // The Worker is removed from the queues the mode declares as detached (triggers::queue_detached) before the new
     // Worker is sent: the Worker that is live until then still handles their messages, and the new one may not.
     // From then on the messages wait in the queue
-    for gone in &queue_plan.detach {
-        if let Err(why) = step(api.call("DELETE", &format!("/queues/{}/consumers/{}", gone.queue_id, gone.consumer_id), &[], Body::None)) {
-            return fail(&format!("queue consumers: detaching from {} (no new Worker was published)", gone.queue), why, &done);
-        }
-    }
     if !queue_plan.detach.is_empty() {
+        if let Err((queue, why)) = detach_queues(&api, &queue_plan.detach) {
+            return fail(&format!("queue consumers: detaching from {queue} (no new Worker was published)"), why, &done);
+        }
         done.push("queue consumers detached");
     }
 
@@ -642,43 +644,32 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         }
     }
 
-    // Step 2: cron (replaces the previous settings wholesale; empty clears them)
-    if let Err(why) = step(api.call("PUT", &format!("{script}/schedules"), &[], Body::Json(&schedules))) {
-        return fail("cron triggers", why, &done);
+    // Steps 2 & 3 (independent post-upload writes): cron triggers, declared queue consumers, and custom domains run
+    // concurrently before step 4 (workers.dev settings). Each branch's success is recorded in `done`, and failures are
+    // reported in deterministic precedence order: cron triggers -> queue consumers -> custom domains.
+    let domains = me.domains();
+    let domains_json = (!domains.is_empty()).then(|| me.domains_json());
+    let post = apply_post_upload(&api, &script, &name, &schedules, &queue_plan.attach, domains_json.as_deref());
+    if post.cron.is_ok() {
+        done.push("cron triggers");
     }
-    done.push("cron triggers");
-
-    // Queue consumers the mode declares: attached now that the Worker with their handler is there, or set to the
-    // declared settings when the Worker is the queue's consumer already
-    for wanted in &queue_plan.attach {
-        let body = wanted.consumer.api_json_with(&name, &wanted.settings);
-        let sent = match &wanted.consumer_id {
-            Some(id) => api.call("PUT", &format!("/queues/{}/consumers/{id}", wanted.queue_id), &[], Body::Json(&body)),
-            None => api.call("POST", &format!("/queues/{}/consumers", wanted.queue_id), &[], Body::Json(&body)),
-        };
-        if let Err(why) = step(sent) {
-            return fail(&format!("queue consumers: {} on {}", wanted.consumer.consumer, wanted.consumer.queue), why, &done);
-        }
-    }
-    if !queue_plan.attach.is_empty() {
+    if matches!(post.queues, Some(Ok(()))) {
         done.push("queue consumers");
     }
-
-    // Step 3: custom domains (only when the mode lists any, as in Wrangler: a mode without them leaves the Worker's domains as they are).
-    // Before workers.dev: a first domain turns workers.dev off by default, and a domain that cannot be attached must not
-    // leave the site without an address
-    let domains = me.domains();
-    let removed = if domains.is_empty() {
-        Vec::new()
-    } else {
-        match set_domains(&api, &script, &name, &me.domains_json()) {
-            Ok(removed) => removed,
-            Err(why) => return fail("custom domains (workers.dev and the preview URLs were not changed)", why, &done),
-        }
-    };
-    if !domains.is_empty() {
+    if matches!(post.domains, Some(Ok(_))) {
         done.push("custom domains");
     }
+    if let Err(why) = post.cron {
+        return fail("cron triggers", why, &done);
+    }
+    if let Some(Err((consumer, queue, why))) = post.queues {
+        return fail(&format!("queue consumers: {consumer} on {queue}"), why, &done);
+    }
+    let removed = match post.domains {
+        Some(Ok(removed)) => removed,
+        Some(Err(why)) => return fail("custom domains (workers.dev and the preview URLs were not changed)", why, &done),
+        None => Vec::new(),
+    };
 
     // Step 4: workers.dev and preview URLs
     if let Err(why) = step(api.call("POST", &format!("{script}/subdomain"), &["Cloudflare-Workers-Script-Api-Date: 2025-08-01"], Body::Json(&me.subdomain_json()))) {
@@ -687,6 +678,123 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
 
     report(&api, &me, &name, &script, &words, &domains, &removed, &queue_plan);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Maximum number of independent Cloudflare API requests run concurrently in one batch.
+const MAX_API_CONCURRENCY: usize = 4;
+
+fn api_ok(r: Result<Reply, String>) -> Result<Reply, String> {
+    match r {
+        Ok(reply) if reply.ok() => Ok(reply),
+        Ok(reply) => Err(reply.describe()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Runs `f` over `items` with at most [`MAX_API_CONCURRENCY`] scoped worker threads, preserving input order.
+/// Skips thread spawning for 0 or 1 item, stops unstarted items on error, waits for in-flight items to finish,
+/// and returns the lowest-index error deterministically when multiple in-flight items fail.
+fn run_bounded<'a, T, R, E, F>(items: &'a [T], f: F) -> Result<Vec<R>, E>
+where
+    T: Sync,
+    R: Send,
+    E: Send,
+    F: Fn(&'a T) -> Result<R, E> + Sync,
+{
+    match items.len() {
+        0 => return Ok(Vec::new()),
+        1 => return f(&items[0]).map(|r| vec![r]),
+        _ => {}
+    }
+    let workers = items.len().min(MAX_API_CONCURRENCY);
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let first_err: Mutex<Option<(usize, E)>> = Mutex::new(None);
+    let results: Mutex<Vec<Option<R>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    if failed.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(idx) else {
+                        break;
+                    };
+                    match f(item) {
+                        Ok(val) => {
+                            results.lock().unwrap()[idx] = Some(val);
+                        }
+                        Err(err) => {
+                            failed.store(true, Ordering::Release);
+                            let mut slot = first_err.lock().unwrap();
+                            if slot.as_ref().is_none_or(|(best, _)| idx < *best) {
+                                *slot = Some((idx, err));
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some((_, err)) = first_err.into_inner().unwrap() {
+        return Err(err);
+    }
+    Ok(results.into_inner().unwrap().into_iter().map(|r| r.expect("every item completed without error")).collect())
+}
+
+fn detach_queues<'a>(api: &Api, detach: &'a [Detach]) -> Result<(), (&'a str, String)> {
+    run_bounded(detach, |gone| {
+        api_ok(api.call("DELETE", &format!("/queues/{}/consumers/{}", gone.queue_id, gone.consumer_id), &[], Body::None))
+            .map(|_| ())
+            .map_err(|why| (gone.queue.as_str(), why))
+    })
+    .map(|_| ())
+}
+
+fn attach_queues<'a>(api: &Api, name: &str, attach: &'a [Attach]) -> Result<(), (&'a str, &'a str, String)> {
+    run_bounded(attach, |wanted| {
+        let body = wanted.consumer.api_json_with(name, &wanted.settings);
+        let sent = match &wanted.consumer_id {
+            Some(id) => api.call("PUT", &format!("/queues/{}/consumers/{id}", wanted.queue_id), &[], Body::Json(&body)),
+            None => api.call("POST", &format!("/queues/{}/consumers", wanted.queue_id), &[], Body::Json(&body)),
+        };
+        api_ok(sent).map(|_| ()).map_err(|why| (wanted.consumer.consumer.as_str(), wanted.consumer.queue.as_str(), why))
+    })
+    .map(|_| ())
+}
+
+struct PostUploadOutcome {
+    cron: Result<(), String>,
+    queues: Option<Result<(), (String, String, String)>>,
+    domains: Option<Result<Vec<String>, String>>,
+}
+
+/// Runs the independent post-upload steps (cron triggers, queue consumers, custom domains) concurrently when more than
+/// one branch is active, skipping thread spawning when only cron triggers need to run.
+fn apply_post_upload(api: &Api, script: &str, name: &str, schedules: &str, attach: &[Attach], domains_json: Option<&str>) -> PostUploadOutcome {
+    let run_cron = || api_ok(api.call("PUT", &format!("{script}/schedules"), &[], Body::Json(schedules))).map(|_| ());
+    let has_attach = !attach.is_empty();
+    let has_domains = domains_json.is_some();
+
+    if !has_attach && !has_domains {
+        return PostUploadOutcome { cron: run_cron(), queues: None, domains: None };
+    }
+
+    std::thread::scope(|s| {
+        let queues_handle = has_attach.then(|| {
+            s.spawn(|| attach_queues(api, name, attach).map_err(|(consumer, queue, why)| (consumer.to_string(), queue.to_string(), why)))
+        });
+        let domains_handle = domains_json.map(|origins| s.spawn(move || set_domains(api, script, name, origins)));
+        let cron = run_cron();
+        let queues = queues_handle.map(|h| h.join().expect("queue attach thread panicked"));
+        let domains = domains_handle.map(|h| h.join().expect("custom domains thread panicked"));
+        PostUploadOutcome { cron, queues, domains }
+    })
 }
 
 /// The code of the API error for a Worker that does not exist (seen on Cloudflare 2026-12-13, for the list of its secrets).
@@ -1032,14 +1140,17 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
     let mut own_changed: Vec<String> = Vec::new();
     let mut own_unmarked: Vec<String> = Vec::new();
     // Only an entry that says it is unchanged is passed over: one without the mark is looked up like a changed one
-    for d in listed("updated").into_iter().filter(|d| d.get("modified") != Some(&Json::Bool(false))) {
-        let marked_changed = d.get("modified") == Some(&Json::Bool(true));
+    let to_check: Vec<&Json> = listed("updated").into_iter().filter(|d| d.get("modified") != Some(&Json::Bool(false))).collect();
+    let owners = run_bounded(&to_check, |d| {
         // The plan names this Worker, the owner to be. The record names the Worker that has the domain now
         let id = d.get("id").and_then(Json::str).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
-        let owner = match id {
-            Some(id) => sent(api.call("GET", &format!("/workers/domains/records/{id}"), &[], Body::None))?.result().and_then(|r| r.get("service")).and_then(Json::str).map(str::to_string),
-            None => None,
-        };
+        match id {
+            Some(id) => Ok::<_, String>(sent(api.call("GET", &format!("/workers/domains/records/{id}"), &[], Body::None))?.result().and_then(|r| r.get("service")).and_then(Json::str).map(str::to_string)),
+            None => Ok(None),
+        }
+    })?;
+    for (d, owner) in to_check.into_iter().zip(owners) {
+        let marked_changed = d.get("modified") == Some(&Json::Bool(true));
         match owner {
             Some(owner) if owner == name && marked_changed => own_changed.push(host(d)),
             Some(owner) if owner == name => own_unmarked.push(host(d)),
@@ -1087,13 +1198,37 @@ fn set_domains(api: &Api, script: &str, name: &str, origins: &str) -> Result<Vec
     Ok(listed("removed").into_iter().map(host).collect())
 }
 
+/// Fetches the account subdomain (only when `workers_dev` is true) and the Worker's secret names concurrently.
+fn fetch_report_info(api: &Api, script: &str, workers_dev: bool) -> (Option<String>, Option<Vec<String>>) {
+    let fetch_subdomain = || {
+        api.call("GET", "/workers/subdomain", &[], Body::None)
+            .ok()
+            .and_then(|r| r.result().and_then(|j| j.get("subdomain")).and_then(|s| s.str()).map(str::to_string))
+    };
+    let fetch_secrets = || {
+        api.call("GET", &format!("{script}/secrets"), &[], Body::None)
+            .ok()
+            .filter(Reply::ok)
+            .and_then(|r| r.result().and_then(secret_names))
+    };
+    if workers_dev {
+        std::thread::scope(|s| {
+            let secrets = s.spawn(fetch_secrets);
+            let subdomain = fetch_subdomain();
+            (subdomain, secrets.join().expect("secrets lookup thread panicked"))
+        })
+    } else {
+        (None, fetch_secrets())
+    }
+}
+
 /// Output on success. A failure to fetch anything here does not fail the deploy (the steps are already applied).
 fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, domains: &[String], removed: &[String], queues: &QueuePlan) {
     let crons = me.crons().unwrap_or_default();
+    let (subdomain, names) = fetch_report_info(api, script, me.workers_dev());
     println!("Deployed: {name}");
     // Fetch the account's subdomain only when a URL is shown
     let url = if me.workers_dev() {
-        let subdomain = api.call("GET", "/workers/subdomain", &[], Body::None).ok().and_then(|r| r.result().and_then(|j| j.get("subdomain")).and_then(|s| s.str()).map(str::to_string));
         match subdomain {
             Some(s) => format!("https://{name}.{s}.workers.dev"),
             None => format!("enabled (could not fetch the account subdomain; {name}.<subdomain>.workers.dev)"),
@@ -1124,7 +1259,6 @@ fn report(api: &Api, me: &Resolved, name: &str, script: &str, words: &Words, dom
     if let Some(why) = &queues.unread {
         println!("  queues: the account's queues could not be read ({why}). This mode names none, so the deploy went on; whether this Worker is still the consumer of a queue was not looked at");
     }
-    let names = api.call("GET", &format!("{script}/secrets"), &[], Body::None).ok().filter(Reply::ok).and_then(|r| r.result().and_then(secret_names));
     match names {
         Some(names) if names.is_empty() => println!("  secrets: none (set the ones you need with hermet secret put <KEY>{})", words.flag),
         Some(names) => println!("  secrets: {}", names.join(", ")),
@@ -1550,5 +1684,362 @@ mod tests {
         fs::write(dir.join("build/index.js"), "import \"../outside.js\";").unwrap();
         assert!(collect_modules(&dir.join("build/index.js")).unwrap_err().contains("outside"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct MockServer {
+        base: String,
+        addr: std::net::SocketAddr,
+        stop: std::sync::Arc<AtomicBool>,
+        accept_thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl MockServer {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(String, String) -> (u16, String) + Send + Sync + 'static,
+        {
+            use std::io::Write;
+            use std::net::TcpListener;
+            use std::sync::Arc;
+
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock listener");
+            let addr = listener.local_addr().unwrap();
+            let base = format!("http://127.0.0.1:{}", addr.port());
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let handler = Arc::new(handler);
+
+            let accept_thread = std::thread::spawn(move || {
+                let mut workers = Vec::new();
+                while let Ok((mut stream, _)) = listener.accept() {
+                    if stop_srv.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let h = Arc::clone(&handler);
+                    workers.push(std::thread::spawn(move || {
+                        let Some((method, path)) = read_http_request_head(&mut stream) else {
+                            return;
+                        };
+                        let (status, body) = h(method, path);
+                        let resp = format!(
+                            "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }));
+                }
+                for w in workers {
+                    let _ = w.join();
+                }
+            });
+
+            Self { base, addr, stop, accept_thread: Some(accept_thread) }
+        }
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            let _ = std::net::TcpStream::connect(self.addr);
+            if let Some(t) = self.accept_thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    fn read_http_request_head(stream: &mut std::net::TcpStream) -> Option<(String, String)> {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let head_end = loop {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break p;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        let mut first = head.split("\r\n").next()?.split(' ');
+        let (method, path) = (first.next()?.to_string(), first.next()?.to_string());
+        let len = head
+            .split("\r\n")
+            .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.trim().parse::<usize>().ok()))
+            .unwrap_or(0);
+        let mut body_len = buf.len() - (head_end + 4);
+        while body_len < len {
+            let n = stream.read(&mut chunk).ok()?;
+            if n == 0 {
+                break;
+            }
+            body_len += n;
+        }
+        Some((method, path))
+    }
+
+    #[test]
+    fn run_bounded_caps_concurrency_preserves_order_and_fails_fast() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        // 0 and 1 items run inline on the current thread.
+        let main_id = std::thread::current().id();
+        assert_eq!(run_bounded::<usize, usize, String, _>(&[], |x| Ok(*x)).unwrap(), Vec::<usize>::new());
+        let one = run_bounded(&[42usize], |x| {
+            assert_eq!(std::thread::current().id(), main_id, "single item must not spawn a worker thread");
+            Ok::<usize, String>(*x + 1)
+        })
+        .unwrap();
+        assert_eq!(one, vec![43]);
+
+        // 8 items with 60ms delay each: bounded to MAX_API_CONCURRENCY=4, preserves input order, faster than serial.
+        const ITEMS: usize = 8;
+        const DELAY_MS: u64 = 60;
+        let items: Vec<usize> = (0..ITEMS).collect();
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let start = Instant::now();
+        let out = run_bounded(&items, |&i| {
+            let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(cur, Ordering::SeqCst);
+            // Reverse sleep slightly so higher indices finish earlier, verifying output order is still input order.
+            std::thread::sleep(Duration::from_millis(DELAY_MS + (ITEMS - i) as u64 * 2));
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            Ok::<usize, String>(i * 10)
+        })
+        .unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(out, vec![0, 10, 20, 30, 40, 50, 60, 70]);
+        let observed_peak = peak.load(Ordering::SeqCst);
+        assert!(observed_peak >= 2 && observed_peak <= MAX_API_CONCURRENCY, "expected peak in 2..={MAX_API_CONCURRENCY}, got {observed_peak}");
+        assert!(elapsed < Duration::from_millis(DELAY_MS * (ITEMS as u64 - 2)), "expected parallel speedup, elapsed={elapsed:?}");
+
+        // Fail-fast: 12 items, item 0 fails immediately while others sleep -> stops unstarted work.
+        let started = Arc::new(AtomicUsize::new(0));
+        let many: Vec<usize> = (0..12).collect();
+        let err = run_bounded(&many, |&i| {
+            started.fetch_add(1, Ordering::SeqCst);
+            if i == 0 {
+                return Err("err-0");
+            }
+            std::thread::sleep(Duration::from_millis(80));
+            Ok(i)
+        })
+        .unwrap_err();
+        assert_eq!(err, "err-0");
+        assert!(started.load(Ordering::SeqCst) < 12, "expected fail-fast to stop unstarted items, started={}", started.load(Ordering::SeqCst));
+
+        // Deterministic error precedence: item 1 fails immediately, item 0 fails after a short delay while in-flight -> item 0 wins.
+        let err = run_bounded(&[0usize, 1usize], |&i| {
+            if i == 0 {
+                std::thread::sleep(Duration::from_millis(40));
+                Err::<usize, _>("err-0")
+            } else {
+                Err("err-1")
+            }
+        })
+        .unwrap_err();
+        assert_eq!(err, "err-0");
+    }
+
+    #[test]
+    fn set_domains_parallelizes_record_lookups_and_keeps_input_order() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        const DELAY_MS: u64 = 70;
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let in_flight_srv = Arc::clone(&in_flight);
+        let peak_srv = Arc::clone(&peak);
+
+        let server = MockServer::start(move |method, path| {
+            if method == "POST" && path.contains("/domains/changeset") {
+                return (
+                    200,
+                    r#"{"success":true,"errors":[],"result":{"added":[],"updated":[
+                        {"id":"rec-0","hostname":"d0.example.com","modified":true},
+                        {"id":"rec-1","hostname":"d1.example.com","modified":true},
+                        {"id":"rec-2","hostname":"d2.example.com","modified":true},
+                        {"id":"rec-3","hostname":"d3.example.com","modified":true},
+                        {"id":"rec-4","hostname":"d4.example.com","modified":true},
+                        {"id":"rec-5","hostname":"d5.example.com","modified":true}
+                    ],"removed":[],"conflicting":[]}}"#
+                        .to_string(),
+                );
+            }
+            assert_eq!(method, "GET");
+            let id = path.rsplit('/').next().unwrap();
+            let idx: u64 = id.strip_prefix("rec-").unwrap().parse().unwrap();
+            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_srv.fetch_max(cur, Ordering::SeqCst);
+            // Reverse sleep so later indices finish first, verifying output order still matches input order.
+            std::thread::sleep(Duration::from_millis(DELAY_MS + (6 - idx) * 5));
+            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+            (200, format!(r#"{{"success":true,"errors":[],"result":{{"id":"{id}","service":"other-{idx}"}}}}"#))
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let start = Instant::now();
+        let err = set_domains(&api, "/workers/scripts/app", "app", "[]").unwrap_err();
+        let elapsed = start.elapsed();
+
+        let observed_peak = peak.load(Ordering::SeqCst);
+        assert!(observed_peak >= 2 && observed_peak <= MAX_API_CONCURRENCY, "expected peak in 2..={MAX_API_CONCURRENCY}, got {observed_peak}");
+        // Serial 6 x ~85ms >= 510ms; bounded 4 workers should complete in ~170ms.
+        assert!(elapsed < Duration::from_millis(DELAY_MS * 4), "expected parallel speedup for domain lookups, elapsed={elapsed:?}");
+        assert!(
+            err.starts_with(
+                "d0.example.com is a custom domain of the Worker other-0; d1.example.com is a custom domain of the Worker other-1; d2.example.com is a custom domain of the Worker other-2; d3.example.com is a custom domain of the Worker other-3; d4.example.com is a custom domain of the Worker other-4; d5.example.com is a custom domain of the Worker other-5."
+            ),
+            "expected exact input order in taken list: {err}"
+        );
+    }
+
+    #[test]
+    fn post_upload_runs_branches_in_parallel_and_preserves_error_precedence() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        const DELAY_MS: u64 = 90;
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let in_flight_srv = Arc::clone(&in_flight);
+        let peak_srv = Arc::clone(&peak);
+
+        let server = MockServer::start(move |method, path| {
+            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_srv.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(DELAY_MS));
+            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+            if method == "POST" && path.contains("/domains/changeset") {
+                (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"hostname":"old.example.com"}],"conflicting":[]}}"#.to_string())
+            } else {
+                (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+            }
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let attach = vec![
+            Attach {
+                consumer: QueueConsumer { consumer: "C1".to_string(), queue: "q1".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None },
+                settings: QueueConsumerSettings::default(),
+                queue_id: "qid-1".to_string(),
+                consumer_id: None,
+            },
+            Attach {
+                consumer: QueueConsumer { consumer: "C2".to_string(), queue: "q2".to_string(), max_batch_size: None, max_batch_timeout: None, max_retries: None, dead_letter_queue: None },
+                settings: QueueConsumerSettings::default(),
+                queue_id: "qid-2".to_string(),
+                consumer_id: Some("cid-2".to_string()),
+            },
+        ];
+
+        let start = Instant::now();
+        let outcome = apply_post_upload(&api, "/workers/scripts/app", "app", "[]", &attach, Some(r#"[{"hostname":"a.example.com"}]"#));
+        let elapsed = start.elapsed();
+
+        assert!(outcome.cron.is_ok());
+        assert!(matches!(outcome.queues, Some(Ok(()))));
+        assert_eq!(outcome.domains.unwrap().unwrap(), vec!["old.example.com".to_string()]);
+        // All 3 branches (schedules, 2 queue attaches, domains changeset) overlap concurrently.
+        assert!(peak.load(Ordering::SeqCst) >= 3, "expected >= 3 concurrent post-upload requests, got {}", peak.load(Ordering::SeqCst));
+        // Serial would be 5 calls x 90ms = 450ms; parallel should complete in ~2 x 90ms (domains has changeset + records).
+        assert!(elapsed < Duration::from_millis(DELAY_MS * 4), "expected parallel post-upload speedup, elapsed={elapsed:?}");
+
+        // Partial failure: domains succeeds while cron fails -> outcome records domains=Ok, cron=Err.
+        let server = MockServer::start(|method, path| {
+            if method == "PUT" && path.ends_with("/schedules") {
+                std::thread::sleep(Duration::from_millis(40));
+                (500, r#"{"success":false,"errors":[{"code":10000,"message":"cron boom"}],"result":null}"#.to_string())
+            } else if method == "POST" && path.contains("/domains/changeset") {
+                (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[],"conflicting":[]}}"#.to_string())
+            } else {
+                (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+            }
+        });
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let outcome = apply_post_upload(&api, "/workers/scripts/app", "app", "[]", &[], Some(r#"[{"hostname":"a.example.com"}]"#));
+        assert!(outcome.cron.is_err());
+        assert!(matches!(outcome.domains, Some(Ok(_))));
+    }
+
+    #[test]
+    fn detach_queues_runs_with_bounded_concurrency_and_fails_fast() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        const DELAY_MS: u64 = 70;
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let in_flight_srv = Arc::clone(&in_flight);
+        let peak_srv = Arc::clone(&peak);
+
+        let server = MockServer::start(move |method, _| {
+            assert_eq!(method, "DELETE");
+            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_srv.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(DELAY_MS));
+            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+            (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+        });
+
+        let detaches: Vec<Detach> = (0..6)
+            .map(|i| Detach { queue: format!("q-{i}"), queue_id: format!("qid-{i}"), consumer_id: format!("cid-{i}") })
+            .collect();
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let start = Instant::now();
+        detach_queues(&api, &detaches).expect("all detaches succeed");
+        let elapsed = start.elapsed();
+
+        let observed_peak = peak.load(Ordering::SeqCst);
+        assert!(observed_peak >= 2 && observed_peak <= MAX_API_CONCURRENCY, "expected peak in 2..={MAX_API_CONCURRENCY}, got {observed_peak}");
+        assert!(elapsed < Duration::from_millis(DELAY_MS * 4), "expected parallel detach speedup, elapsed={elapsed:?}");
+    }
+
+    #[test]
+    fn fetch_report_info_parallelizes_when_workers_dev_enabled_and_skips_subdomain_when_disabled() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        const DELAY_MS: u64 = 90;
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let subdomain_calls = Arc::new(AtomicUsize::new(0));
+        let in_flight_srv = Arc::clone(&in_flight);
+        let peak_srv = Arc::clone(&peak);
+        let subdomain_srv = Arc::clone(&subdomain_calls);
+
+        let server = MockServer::start(move |method, path| {
+            assert_eq!(method, "GET");
+            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
+            peak_srv.fetch_max(cur, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(DELAY_MS));
+            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+            if path.ends_with("/workers/subdomain") {
+                subdomain_srv.fetch_add(1, Ordering::SeqCst);
+                (200, r#"{"success":true,"errors":[],"result":{"subdomain":"my-sub"}}"#.to_string())
+            } else {
+                (200, r#"{"success":true,"errors":[],"result":[{"name":"API_KEY","type":"secret_text"}]}"#.to_string())
+            }
+        });
+
+        let api = Api::for_test(server.base.clone(), "acc", "tok");
+        let start = Instant::now();
+        let (sub, secrets) = fetch_report_info(&api, "/workers/scripts/app", true);
+        let elapsed = start.elapsed();
+        assert_eq!(sub.as_deref(), Some("my-sub"));
+        assert_eq!(secrets, Some(vec!["API_KEY".to_string()]));
+        assert_eq!(peak.load(Ordering::SeqCst), 2, "expected /workers/subdomain and /secrets to run concurrently");
+        assert!(elapsed < Duration::from_millis(DELAY_MS * 2 - 20), "expected parallel report speedup, elapsed={elapsed:?}");
+
+        // When workers_dev is false, /workers/subdomain is not called.
+        subdomain_calls.store(0, Ordering::SeqCst);
+        let (sub, secrets) = fetch_report_info(&api, "/workers/scripts/app", false);
+        assert_eq!(sub, None);
+        assert_eq!(secrets, Some(vec!["API_KEY".to_string()]));
+        assert_eq!(subdomain_calls.load(Ordering::SeqCst), 0, "expected /workers/subdomain not to be called when workers_dev is false");
     }
 }
