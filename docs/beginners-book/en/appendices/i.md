@@ -133,7 +133,7 @@ When you estimate costs, take “How many people visit in a day?” one step fur
 
 #### How many keys do you read in one visit?
 
-When you work through usage as in Section 40-7, counting only the rows on the screen misses work that happens before we build the page. Suppose we’re using the pinned version of Hermet with sessions configured. A request arrives with a cookie in the expected format, and we reach the point of loading the session once. That involves three KV keys.
+When estimating usage as in Section 40-7, include work that happens before rendering. On a site using v0.12.0 sessions, a cookie issued by this version must pass the MAC and expiry checks before Hermet consults the session store. A lookup reads these three KV keys.
 
 | What we check | Keys read |
 | --- | --- |
@@ -141,7 +141,7 @@ When you work through usage as in Section 40-7, counting only the rows on the sc
 | Has someone signed out of this session? | 1 |
 | Is there a marker invalidating earlier sessions for this user? | 1 |
 
-Even if we read all three in parallel, we still look up three keys. If we load a session under those conditions 100 times a day, allow for 100 × 3, or 300 key reads, just for this part. Without sessions or without a cookie in the expected format, we never get to those three reads. Multiplying every page view by three would throw off the estimate.
+Even in parallel, these are three key reads. If 100 requests reach session lookup in a day, budget 300 reads for this step. A request without a session cookie or with a v0.12.0 cookie that fails verification or has expired adds no session lookup reads.
 
 Next, add what visitors actually opened. In Figure I-1, the numbers depend on whether fetching the images also reads D1, how many pictures we retrieve from R2, and whether the browser can reuse images it already has. Count work that starts even when nobody visits, such as scheduled tasks, separately from the lines you multiply by visitor numbers.
 
@@ -149,6 +149,6 @@ We’ve estimated these counts by looking at where the program reads data. Check
 
 ### Where to read more
 
-We chose the options in this appendix from the features we used in Hermet `4fbc67a`. Look up the names to use in your settings in Appendix H. We tested the store locally in the exercises. We didn’t sign up for a plan on a real account, deploy, send anything externally, incur charges, or measure performance around the world.
+We chose the options in this appendix from the features we used in Hermet `b3ac635`. Look up the names to use in your settings in Appendix H. We tested the store locally in the exercises. We didn’t sign up for a plan on a real account, deploy, send anything externally, incur charges, or measure performance around the world.
 
 We checked each service against the official Cloudflare documentation linked from the first table on December 13, 2026. If you’re deciding where to store something, the [official guide to storage options](https://developers.cloudflare.com/workers/platform/storage-options/) is a good place to explore more choices. Prices and allowances change. Start at [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) and follow the links to the current terms for the service you want.
