@@ -293,12 +293,12 @@ mod read {
     /// Checks the root Markdown folder and any intermediate directory components written in `folder.written` without
     /// following symbolic links.
     fn check_root(folder: &Markdown) -> Result<&Path, String> {
-        let dir_trimmed = folder.dir.trim_end_matches(['/', '\\']);
+        let dir_trimmed = folder.dir.trim_end_matches(std::path::is_separator);
         let dir = Path::new(if dir_trimmed.is_empty() { folder.dir } else { dir_trimmed });
-        let written_trimmed = folder.written.trim_end_matches(['/', '\\']);
+        let written_trimmed = folder.written.trim_end_matches(std::path::is_separator);
         if !written_trimmed.is_empty() {
             if let Some(prefix) = dir_trimmed.strip_suffix(written_trimmed) {
-                if prefix.ends_with('/') || prefix.ends_with('\\') {
+                if prefix.ends_with(std::path::is_separator) {
                     let mut cur = PathBuf::from(prefix);
                     let mut shown = String::new();
                     for comp in Path::new(written_trimmed).components() {
@@ -1313,6 +1313,38 @@ mod tests {
         let file_as_root = crate::Markdown::__folder(Box::leak(docs.join("real.md").to_string_lossy().into_owned().into_boxed_str()), "content/docs/real.md").at("/docs/");
         let err = super::read(&file_as_root).unwrap_err();
         assert!(err.contains("not a directory"), "{err}");
+
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trailing_backslash_directory_name_is_not_trimmed_on_unix() {
+        let base = std::env::temp_dir().join(format!("hermet-md-backslash-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let posts = base.join("posts");
+        let posts_backslash = base.join(r"posts\");
+        std::fs::create_dir_all(&posts).unwrap();
+        std::fs::create_dir_all(&posts_backslash).unwrap();
+        std::fs::write(posts.join("index.md"), "# From Posts\n").unwrap();
+        std::fs::write(posts_backslash.join("index.md"), "# From Posts Backslash\n").unwrap();
+
+        let posts_folder = crate::Markdown::__folder(Box::leak(posts.to_string_lossy().into_owned().into_boxed_str()), "posts").at("/posts/");
+        let backslash_folder = crate::Markdown::__folder(Box::leak(posts_backslash.to_string_lossy().into_owned().into_boxed_str()), r"posts\").at("/posts/");
+
+        let pages = super::read(&posts_folder).unwrap();
+        assert_eq!(pages.len(), 1);
+        assert_eq!(pages[0].title(), "From Posts");
+
+        let backslash_pages = super::read(&backslash_folder).unwrap();
+        assert_eq!(backslash_pages.len(), 1);
+        assert_eq!(backslash_pages[0].title(), "From Posts Backslash");
+
+        let backslash_with_slash = format!("{}/", posts_backslash.display());
+        let backslash_with_slash_folder = crate::Markdown::__folder(Box::leak(backslash_with_slash.into_boxed_str()), r"posts\/").at("/posts/");
+        let backslash_with_slash_pages = super::read(&backslash_with_slash_folder).unwrap();
+        assert_eq!(backslash_with_slash_pages.len(), 1);
+        assert_eq!(backslash_with_slash_pages[0].title(), "From Posts Backslash");
 
         std::fs::remove_dir_all(&base).unwrap();
     }
