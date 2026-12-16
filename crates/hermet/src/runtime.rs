@@ -363,6 +363,27 @@ fn newest_cookie_key(env: &Env) -> std::result::Result<(u32, String), String> {
     }
 }
 
+#[cfg_attr(test, derive(Debug))]
+struct SessionKvValues {
+    text: Option<String>,
+    ended: Option<String>,
+    revoked: Option<String>,
+}
+
+/// Extracts the session, logout marker, and revocation marker from a `kv.get_bulk` response map.
+/// Fails closed if any requested key is absent from the map, and preserves `Some("")` distinct from `None`.
+fn extract_session_kv_values(
+    mut values: std::collections::HashMap<String, Option<String>>,
+    session_key: &str,
+    ended_key: &str,
+    revoked_key: &str,
+) -> std::result::Result<SessionKvValues, String> {
+    let text = values.remove(session_key).ok_or_else(|| format!("session KV bulk read omitted key {session_key}"))?;
+    let ended = values.remove(ended_key).ok_or_else(|| format!("session KV bulk read omitted key {ended_key}"))?;
+    let revoked = values.remove(revoked_key).ok_or_else(|| format!("session KV bulk read omitted key {revoked_key}"))?;
+    Ok(SessionKvValues { text, ended, revoked })
+}
+
 /// Reads the session from the request cookie. The session is `None` if there is no cookie, the form is wrong, the cookie's MAC is not one this site's
 /// session keys make, the expiry the cookie carries has come, it is not in KV, or the member type is unknown. Nothing is read for a cookie whose MAC
 /// is not the site's, or whose expiry has come: such a value reaches neither KV nor the record of a user's WebSocket connections, and the request
@@ -389,27 +410,24 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
         return Ok((None, None));
     }
     let (tag, id) = (parsed.tag, parsed.id);
-    // Read the session, the logout marker, and the user's revocation marker all at once in parallel (the cookie holds the user tag,
+    // Read the session, the logout marker, and the user's revocation marker in a single bulk KV request (the cookie holds the user tag,
     // so the third key is known before the session contents are read. Plan 7.3)
     let kv = env.kv(cfg.kv)?;
-    let (text, ended, revoked) = futures_util::future::join3(
-        kv.get(&crate::session_key(id)).text(),
-        kv.get(&crate::ended_key(id)).text(),
-        kv.get(&crate::revoked_key(tag)).text(),
-    )
-    .await;
+    let keys = [crate::session_key(id), crate::ended_key(id), crate::revoked_key(tag)];
+    let values = kv.get_bulk(&keys).text().await.map_err(|e| Error::RustError(e.to_string()))?;
+    let SessionKvValues { text, ended, revoked } = extract_session_kv_values(values, &keys[0], &keys[1], &keys[2]).map_err(Error::RustError)?;
     // The cookie's ID, made once (nothing below waits): what is learned of its session is written into it, and it
     // is handed on behind one pointer, from one place
     let mut cookie = CookieId { id: id.to_string(), stored: false, logged_out: false, tag: tag.to_string(), times: None, signed_expires_ms: parsed.expires.map(|secs| secs.saturating_mul(1000)) };
     // A logged-out ID is not accepted even if the session was written back (plan 7.3). Its ID is kept all the same:
     // a logout sent again asks the record of the user's WebSocket connections for the state of the closing, which
     // the earlier logout may not have told (Issue #308). The tag is the cookie's, which the MAC covers
-    if ended.map_err(|e| Error::RustError(e.to_string()))?.is_some() {
+    if ended.is_some() {
         cookie.logged_out = true;
         return Ok((Some(std::rc::Rc::new(cookie)), None));
     }
     let session = 'session: {
-        let Some(text) = text.map_err(|e| Error::RustError(e.to_string()))? else {
+        let Some(text) = text else {
             break 'session None;
         };
         cookie.stored = true;
@@ -434,7 +452,7 @@ pub(crate) async fn load_session(sessions: Option<&Sessions>, env: &Env, cookie_
         }
         // The marker that revoked the user's sessions (revoke_user). Sessions created before the marker are invalid (plan 7.3, D37).
         // Also invalid if the marker value cannot be read as a time (a broken marker must not let a revoked user through)
-        if let Some(revoked) = revoked.map_err(|e| Error::RustError(e.to_string()))? {
+        if let Some(revoked) = revoked {
             match crate::revoked_by(&revoked, stored.created) {
                 Ok(false) => {}
                 Ok(true) => break 'session None,
@@ -7503,6 +7521,76 @@ mod tests {
         assert!(late_404_errors.is_empty());
         assert_eq!(early_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
         assert_eq!(late_404_body, format!("<!doctype html><html><body>not found{TAIL}"));
+    }
+
+    #[test]
+    fn extract_session_kv_values_preserves_present_empty_and_absent_markers() {
+        use std::collections::HashMap;
+
+        let s_key = crate::session_key("sid1");
+        let e_key = crate::ended_key("sid1");
+        let r_key = crate::revoked_key("utag1");
+
+        // All three keys present with non-empty values.
+        let map = HashMap::from([
+            (s_key.clone(), Some("{\"user\":\"u1\"}".to_string())),
+            (e_key.clone(), Some("1".to_string())),
+            (r_key.clone(), Some("1700000000000".to_string())),
+        ]);
+        let SessionKvValues { text, ended, revoked } = extract_session_kv_values(map, &s_key, &e_key, &r_key).expect("all keys present");
+        assert_eq!(text.as_deref(), Some("{\"user\":\"u1\"}"));
+        assert_eq!(ended.as_deref(), Some("1"));
+        assert_eq!(revoked.as_deref(), Some("1700000000000"));
+
+        // Empty string values must stay Some("") so ended rejects, revoked fails closed, and session marks cookie.stored.
+        let empty_map = HashMap::from([
+            (s_key.clone(), Some(String::new())),
+            (e_key.clone(), Some(String::new())),
+            (r_key.clone(), Some(String::new())),
+        ]);
+        let SessionKvValues { text, ended, revoked } = extract_session_kv_values(empty_map, &s_key, &e_key, &r_key).expect("empty strings preserved");
+        assert_eq!(text.as_deref(), Some(""));
+        assert_eq!(ended.as_deref(), Some(""));
+        assert_eq!(revoked.as_deref(), Some(""));
+
+        // Absent KV keys (Some(None) in map) return None.
+        let absent_map = HashMap::from([
+            (s_key.clone(), Some("{\"user\":\"u1\"}".to_string())),
+            (e_key.clone(), None),
+            (r_key.clone(), None),
+        ]);
+        let SessionKvValues { text, ended, revoked } = extract_session_kv_values(absent_map, &s_key, &e_key, &r_key).expect("absent markers allowed");
+        assert_eq!(text.as_deref(), Some("{\"user\":\"u1\"}"));
+        assert_eq!(ended, None);
+        assert_eq!(revoked, None);
+    }
+
+    #[test]
+    fn extract_session_kv_values_fails_closed_when_any_key_is_omitted() {
+        use std::collections::HashMap;
+
+        let s_key = crate::session_key("sid2");
+        let e_key = crate::ended_key("sid2");
+        let r_key = crate::revoked_key("utag2");
+
+        // Missing session key.
+        let missing_session = HashMap::from([(e_key.clone(), None), (r_key.clone(), None)]);
+        let err = extract_session_kv_values(missing_session, &s_key, &e_key, &r_key).unwrap_err();
+        assert!(err.contains(&s_key), "expected error to mention {s_key}, got: {err}");
+
+        // Missing ended key must error rather than treating logout marker as absent.
+        let missing_ended = HashMap::from([(s_key.clone(), Some("{\"user\":\"u2\"}".to_string())), (r_key.clone(), None)]);
+        let err = extract_session_kv_values(missing_ended, &s_key, &e_key, &r_key).unwrap_err();
+        assert!(err.contains(&e_key), "expected error to mention {e_key}, got: {err}");
+
+        // Missing revoked key must error rather than treating revocation marker as absent.
+        let missing_revoked = HashMap::from([(s_key.clone(), Some("{\"user\":\"u2\"}".to_string())), (e_key.clone(), None)]);
+        let err = extract_session_kv_values(missing_revoked, &s_key, &e_key, &r_key).unwrap_err();
+        assert!(err.contains(&r_key), "expected error to mention {r_key}, got: {err}");
+
+        // Empty bulk response map.
+        let empty = HashMap::new();
+        assert!(extract_session_kv_values(empty, &s_key, &e_key, &r_key).is_err());
     }
 
 }
