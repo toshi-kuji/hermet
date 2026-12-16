@@ -555,7 +555,8 @@ pub mod triggers {
         /// Of a queue trigger: the most batches of the queue the Worker handles at the same moment (1 to 250). Without
         /// it, Cloudflare runs more of them as the backlog grows, up to its own maximum (250 at the time of writing).
         /// `1` handles one batch at a time: for work that must not run in parallel, or an outside service with a limit
-        /// on calls at once.
+        /// on calls at once. (This limits concurrent batches at Cloudflare; within a single batch, `App::consumer`
+        /// handles messages one at a time in order unless `App::consumer_concurrent` is used.)
         pub fn max_concurrency(self, batches: u32) -> Self {
             self.queue_setting("max_concurrency", |q| q.max_concurrency = Some(batches))
         }
