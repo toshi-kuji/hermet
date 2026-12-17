@@ -809,7 +809,7 @@ fn deploy_with_and_without_assets_against_a_mock_api() {
     // 7. public/ created with no change to the sources (2026-11-30): the build script watches only the folders that were there, so
     //    cargo alone would skip it, as in 3. The CLI passes the folders that are there to the build, and cargo runs the build script
     //    when that value changes: the file is built and sent. Removed again, the file is gone from the public directory and from what is sent.
-    //    Between the two, a build of another profile (hermet check --full: cargo check, dev profile, wasm32) sees the new folder first.
+    //    Between the two, a build of another profile (hermet check --full: cargo build, dev profile, wasm32) sees the new folder first.
     //    Cargo keeps the value per profile, so the release build of the deploy still runs its build script (added in review: with one
     //    record for the site, the check's build wrote the folder down and the deploy left the file out)
     fs::create_dir_all(shop.join("public")).unwrap();

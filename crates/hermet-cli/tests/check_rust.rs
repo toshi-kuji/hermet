@@ -2,7 +2,7 @@
 //!
 //! The site is the smallest that has everything the checks look at: `cloudflare.rs`, a build script that takes it in and
 //! calls `hermet_build::run_site`, and one page template. Its package has no runtime dependencies, so `--full`
-//! (`cargo check` for wasm32) only has to build the build script.
+//! (a debug `cargo build` for wasm32) only has to build the build script and an empty library.
 
 // The tests put a stand-in worker-build (a shell script) on PATH, so they do not depend on one being installed
 #![cfg(unix)]
@@ -230,10 +230,10 @@ fn problems_in_the_configuration_name_cloudflare_rs_and_stop_the_deploy_checks()
 }
 
 /// `--full --mode dev`: the config runner and the site's build script both evaluate dev. `default` cannot be evaluated in
-/// this site, so if the mode did not reach the build script (HERMET_MODE), its build script would stop and cargo check fail.
+/// this site, so if the mode did not reach the build script (HERMET_MODE), its build script would stop and cargo build fail.
 #[test]
 fn full_passes_the_mode_to_the_build_script() {
-    // --full runs cargo check for the Worker target. Without it every assertion below fails on cargo's own error, which
+    // --full runs cargo build for the Worker target. Without it every assertion below fails on cargo's own error, which
     // does not say that the machine is missing a prerequisite rather than that Hermet is wrong. The test is not skipped
     let installed = Command::new("rustup").args(["target", "list", "--installed"]).output().map(|o| String::from_utf8_lossy(&o.stdout).to_string());
     if let Ok(list) = &installed {
@@ -252,7 +252,7 @@ fn full_passes_the_mode_to_the_build_script() {
     assert!(!site.0.join(".hermet/wrangler/default.json").exists());
 
     // The other way round, to see the test can fail: a site whose default works and whose dev does not. --full without a
-    // mode checks default; cargo check must evaluate default too, not a HERMET_MODE left in the caller's environment
+    // mode checks default; cargo build must evaluate default too, not a HERMET_MODE left in the caller's environment
     let swapped = CLOUDFLARE_RS.replace("Site::new(default).mode(\"dev\", dev)", "Site::new(dev).mode(\"dev\", default)");
     let site = Site::new("full-default", &swapped);
     let out = Command::new(env!("CARGO_BIN_EXE_hermet"))
@@ -1213,6 +1213,45 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
     let all = format!("{json}\n{stderr}");
     assert!(!json.contains("\"ok\":true") && all.contains("`PageMarkup` is the page's HTML") && all.contains(&format!("src/pages/wired.rs:{}:", next + 1)), "the page in a fragment: {all}");
     fs::remove_file(dir.join("src/components/frame.html")).unwrap();
+    // A page and its layout with a placeholder of the same name (Issue #386). Each template is right on its own; the pair
+    // is stopped where the page is put in its layout, by a `const` assertion inside a generic function. Such an assertion
+    // is evaluated only when code is generated, which `cargo check` does not do: `--full` builds the site's code, so the
+    // mistake stops here and not at hermet build. Both ways to put a page in its layout: PageBody::layout (wired.rs) and
+    // Page::at(…).layout (the manifest)
+    let same_name = "the page's template and its layout have a Server Island placeholder (data-island) with the same name";
+    let layout_rs = |rs: String| {
+        assert!(rs.contains(r#"islands { "header": part }"#));
+        rs.replace(r#"islands { "header": part }"#, r#"islands { "cart": part }"#)
+    };
+    fs::write(dir.join("src/components/layout.html"), LAYOUT.replace("data-island=\"header\"", "data-island=\"cart\"")).unwrap();
+    let rs = layout_rs(page_rs(wired, ""));
+    let at = rs.lines().position(|l| l.starts_with("pub fn page()")).unwrap() + 1;
+    write(PAGE, &rs);
+    let (json, stderr) = check();
+    let all = format!("{json}\n{stderr}");
+    assert!(json.contains("\"cargo_check\":false") && all.contains(same_name) && all.contains(&format!("src/pages/wired.rs:{at}:")), "a page and its layout with one name, PageBody::layout: {all}");
+    assert!(!all.contains("is not satisfied"), "a follow-on error\n{all}");
+    // The page itself put in the layout in the manifest. /w is taken out so that this is the only mistake
+    let manifest = fs::read_to_string(dir.join("src/manifest.rs")).unwrap();
+    let w = ".page(Page::at(\"/w\", wired::page()).until_deploy())";
+    assert!(manifest.contains(w));
+    let in_manifest = manifest.replace(w, ".page(Page::at(\"/w\", wired::load).layout(wired::in_layout).until_deploy())");
+    let at = in_manifest.lines().position(|l| l.contains("wired::in_layout")).unwrap() + 1;
+    fs::write(dir.join("src/manifest.rs"), &in_manifest).unwrap();
+    // wired.rs without its page(): the PageBody::layout above would be the first error
+    let in_layout = "pub fn in_layout(m: hermet::PageMain<WiredView>) -> Layout { Layout::of(m.into_markup()) }\n";
+    let without_page = |rs: String| rs.lines().filter(|l| !l.starts_with("pub fn page()")).map(|l| format!("{l}\n")).collect::<String>();
+    write(PAGE, &format!("{}{in_layout}", without_page(layout_rs(page_rs(wired, "")))));
+    let (json, stderr) = check();
+    let all = format!("{json}\n{stderr}");
+    assert!(json.contains("\"cargo_check\":false") && all.contains(same_name) && all.contains(&format!("src/manifest.rs:{at}:")), "a page and its layout with one name, Page::at(…).layout: {all}");
+    assert!(!all.contains("is not satisfied"), "a follow-on error\n{all}");
+    // With the layout's placeholder renamed, the same site compiles: the assertion is about the pair only
+    fs::write(dir.join("src/components/layout.html"), LAYOUT).unwrap();
+    write(PAGE, &format!("{}{in_layout}", without_page(page_rs(wired, ""))));
+    let (json, stderr) = check();
+    assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true"), "the page in its layout in the manifest: {json}\n{stderr}");
+    fs::write(dir.join("src/manifest.rs"), &manifest).unwrap();
     // ... and with the mistakes gone the site compiles again
     write(PAGE, &page_rs(wired, ""));
     let (json, stderr) = check();

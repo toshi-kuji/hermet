@@ -240,7 +240,7 @@ pub fn build_site(root: &Path, out: &Path, resolved: &hermet_config::Resolved, t
     Ok(target)
 }
 
-/// The environment variable `hermet check --full` sets to `1` for its `cargo check` when the site's own checks found
+/// The environment variable `hermet check --full` sets to `1` for its `cargo build` when the site's own checks found
 /// problems. The build script then stops for nothing the command has already listed, and writes only what the site's code
 /// needs to be compiled, to `OUT_DIR`: no public file and no configuration for Wrangler, so the pages and files of the
 /// last build stay as they are. Only a check reads it: nothing made this way is a Worker. Cargo runs the build script
