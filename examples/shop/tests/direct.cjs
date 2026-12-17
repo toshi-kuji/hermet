@@ -50,8 +50,14 @@ const ctxRegular = curl([base + "/checks/context-member", "-H", `cookie: ${regul
 const ctxVip = curl([base + "/checks/context-bundled-member", "-H", `cookie: ${vip}`]);
 const islandsGuest = curl([base + "/checks/context-islands/3", "-H", "accept-encoding: identity"]);
 const islandsVip = curl([base + "/checks/context-islands/3?sort=oldest&utm_source=x", "-H", "accept-encoding: identity", "-H", `cookie: ${vip}; check=on`]);
-// The text of an Island's fragment, as it arrives in its <hermet-patch>
-const fragment = (r, name) => ((r.body.split(`<hermet-patch for="${name}"`)[1] || "").match(/<p data-check="[^"]*">([^<]*)<\/p>/) || [])[1];
+// The text of an Island's fragment, as it arrives in its <hermet-patch>: read inside that patch only (up to its
+// </hermet-patch>), from the <p> whose data-check is the Island's own name, and only when the patch arrives exactly once
+const fragment = (r, name) => {
+  const parts = r.body.split(`<hermet-patch for="${name}"`);
+  if (parts.length !== 2) return undefined;
+  const patch = parts[1].split("</hermet-patch>")[0];
+  return (patch.match(new RegExp(`<p data-check="${name}">([^<]*)</p>`)) || [])[1];
+};
 
 const checks = [
   ["load returning Some: 200, the view's whole document (its own <head> and <body>, not the shop's layout)", some.status === 200 && text(some) === "by-id: direct page 1" && /^<!doctype html>/i.test(some.body) && some.body.includes("<title>Direct registration check</title>") && !some.body.includes('data-island="header"')],
@@ -67,7 +73,7 @@ const checks = [
   ["load(context::MemberPage) behind only_for: a guest is sent to the login page, a member gets the page of its type", ctxGuest.status === 302 && (ctxGuest.location || "").startsWith("/login") && ctxRegular.status === 200 && text(ctxRegular) === "context-member: member type: regular"],
   ["load(context::BundledMemberPage): the page of the member's type", ctxVip.status === 200 && text(ctxVip) === "context-bundled-member: member type: vip"],
   ["Islands of both forms in one template, for a guest: the same session and params; the Island with a query keeps the default view", islandsGuest.status === 200 && fragment(islandsGuest, "arguments") === "guest on 3" && fragment(islandsGuest, "context") === "guest on 3, cookie none" && patches(islandsGuest, "context-query") === 0 && islandsGuest.body.includes('<p data-check="context-query">default view</p>')],
-  ["the same for a member, with a cookie and a query: ctx.session(), ctx.cookie() and ctx.query() (the declared name only)", islandsVip.status === 200 && fragment(islandsVip, "arguments") === "vip on 3" && fragment(islandsVip, "context") === "vip on 3, cookie on" && fragment(islandsVip, "context-query") === "sort: oldest"],
+  ["the same for a member, with a cookie and a query: ctx.session(), ctx.cookie() and ctx.query() (the declared name only: utm_source, sent too, does not arrive)", islandsVip.status === 200 && fragment(islandsVip, "arguments") === "vip on 3" && fragment(islandsVip, "context") === "vip on 3, cookie on" && fragment(islandsVip, "context-query") === "sort: oldest, utm_source: none"],
   ["load(Shared, Member): rendered per member type too", sharedRegular.status === 200 && text(sharedRegular) === "member-shared: member type: regular" && sharedVip.status === 200 && text(sharedVip) === "member-shared: member type: vip"],
 ];
 let ng = 0;

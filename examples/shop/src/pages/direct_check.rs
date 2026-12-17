@@ -126,5 +126,7 @@ async fn island_with_context(ctx: context::ServerIsland) -> Result<ContextCheck>
 }
 
 async fn island_with_query(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<ContextCheck>> {
-    Ok(ctx.query().get("sort").map(|sort| ContextCheck { check: "context-query", text: format!("sort: {sort}") }))
+    // Only the declared name (`sort`) is in the query: tests/direct.cjs also sends `utm_source`, which must not arrive
+    let undeclared = ctx.query().get("utm_source").unwrap_or("none");
+    Ok(ctx.query().get("sort").map(|sort| ContextCheck { check: "context-query", text: format!("sort: {sort}, utm_source: {undeclared}") }))
 }
