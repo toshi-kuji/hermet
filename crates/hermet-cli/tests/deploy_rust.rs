@@ -1078,7 +1078,7 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     assert!(listed.is_some() && compiled.is_some() && listed < compiled, "{output}");
     // The mistake in the template's <style> is named by the macro as well, with the same file and line
     assert!(output.contains("error: components/footer.html:"), "{output}");
-    assert!(output.contains("Problems so far: 1.") && output.contains("and cargo check failed"), "{output}");
+    assert!(output.contains("Problems so far: 1.") && output.contains("and cargo build failed"), "{output}");
 
     // As JSON: the diagnostics of the checks, and cargo_check false (the compiler's output is on standard error)
     let (status, output) = run("hermet check --full --format json 2>/dev/null", "json.log");
@@ -1093,7 +1093,7 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     fs::write(site.join("static/tool.exe"), "x").unwrap();
     let (status, output) = run("hermet check --full", "one.log");
     assert_eq!(status.code(), Some(1), "{output}");
-    assert!(output.contains("error [static.invalid]") && output.contains("cargo check found nothing more"), "{output}");
+    assert!(output.contains("error [static.invalid]") && output.contains("cargo build found nothing more"), "{output}");
 
     // A configuration that cannot be read: said once, and the compiler is not run (it would stop for the same reason)
     let config = site.join("cloudflare.rs");
@@ -1101,7 +1101,7 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     fs::write(&config, format!("{config_text}\nnot rust\n")).unwrap();
     let (status, output) = run("hermet check --full", "config.log");
     assert_eq!(status.code(), Some(1), "{output}");
-    assert!(output.contains("config.unevaluated") && output.contains("cargo check was not run") && !output.contains("Checking the site's code"), "{output}");
+    assert!(output.contains("config.unevaluated") && output.contains("cargo build was not run") && !output.contains("Building the site's code"), "{output}");
     fs::write(&config, &config_text).unwrap();
 
     // All taken back: the build after the check is a build of the site
@@ -1121,7 +1121,7 @@ fn check_full_lists_what_the_checks_and_the_compiler_find_in_one_run() {
     fs::write(&config, format!("{}{dev}", config_text.replace("Site::new(default)\n", "Site::new(default).mode(\"dev\", dev)\n"))).unwrap();
     let (status, output) = run("hermet check --full", "mode.log");
     assert_eq!(status.code(), Some(1), "{output}");
-    assert!(output.contains("error [deploy.name_invalid]") && output.contains("mode dev") && output.contains("cargo check found nothing more"), "{output}");
+    assert!(output.contains("error [deploy.name_invalid]") && output.contains("mode dev") && output.contains("cargo build found nothing more"), "{output}");
     assert_eq!(fs::read_to_string(&about).ok().as_deref(), Some(about_text.as_str()), "{output}");
     let _ = fs::remove_dir_all(&base);
 }

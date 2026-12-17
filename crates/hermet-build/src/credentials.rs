@@ -20,7 +20,7 @@ pub fn is_cloudflare_credential(name: &OsStr) -> bool {
 
 /// Keeps only the entries of `vars` (this process's environment) that may be passed to a child process.
 ///
-/// [`crate::CHECK_ONLY_ENV`] is withheld too: it makes a site's build script write no build, and only the `cargo check`
+/// [`crate::CHECK_ONLY_ENV`] is withheld too: it makes a site's build script write no build, and only the `cargo build`
 /// of `hermet check --full` sets it, on its own command. Taken from the environment a command was started in, it would
 /// reach a build.
 pub fn child_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {

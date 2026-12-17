@@ -66,8 +66,8 @@ const USAGE: &str = "Usage:
   hermet check [--deploy] [--mode <name>] [--format text|json] [--full] [--dir <site folder>]
       Check the site (its own code is not compiled). --mode <name> checks that mode and, as --deploy does, also checks
       that hermet deploy can deploy it; without --mode every mode of cloudflare.rs is evaluated and the site-wide checks
-      run on default. --full also runs cargo check afterwards, also when the checks found problems. (--env is another
-      name for --mode)
+      run on default. --full also builds the site's code afterwards (cargo build, a debug build for wasm32), also when
+      the checks found problems. (--env is another name for --mode)
   hermet check-public [<public folder>]
       Check the finished HTML and _headers of the public folder (default .hermet/public) as static generation does
       before it publishes them: the CSP and its hashes, the files a page refers to, the limits of _headers
@@ -316,17 +316,19 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
     let errors = found.iter().filter(|d| d.severity == Severity::Error).count();
     let warnings = found.len() - errors;
 
-    // --full: the site's code is compiled too (cargo check), for what only the compiler finds (a field a template does not
-    // have). Also when the checks above found problems, so that one run lists both. Not when the configuration could not
-    // be read: cargo check would stop at the build script and say that again
+    // --full: the site's code is built too (cargo build, Issue #386), for what only the compiler finds (a field a template
+    // does not have) and what only code generation finds (a page and its layout with a Server Island placeholder of the
+    // same name: a `const` assertion of a generic function, which `cargo check` does not evaluate). Also when the checks
+    // above found problems, so that one run lists both. Not when the configuration could not be read: the build would
+    // stop at the build script and say that again
     let mut cargo_ok = None;
     if full && (errors == 0 || evaluated) {
         if !json && errors > 0 {
             print_text(&found);
-            println!("Problems so far: {errors}. Checking the site's code as well (cargo check)");
+            println!("Problems so far: {errors}. Building the site's code as well (cargo build)");
         }
         // A site configured in Rust evaluates its mode in build.rs too: it must be the mode checked here
-        cargo_ok = Some(cargo_check(&dir, json, env.as_deref().unwrap_or("default"), errors > 0)?);
+        cargo_ok = Some(cargo_build(&dir, json, env.as_deref().unwrap_or("default"), errors > 0)?);
     }
     let ok = errors == 0 && cargo_ok != Some(false);
 
@@ -337,19 +339,20 @@ fn check(args: &[String]) -> Result<ExitCode, String> {
             None => "null".to_string(),
         };
         let env = env.as_deref().map(json_string).unwrap_or_else(|| "null".to_string());
+        // `cargo_check` keeps its name, for what reads it: it is the result of the build of the site's code (Issue #386)
         println!("{{\"ok\":{ok},\"deploy\":{deploy},\"env\":{env},\"errors\":{errors},\"warnings\":{warnings},\"cargo_check\":{cargo},\"diagnostics\":[{}]}}", list.join(","));
     } else {
-        // With problems and --full, the list was printed before cargo check ran, so that it stands above the compiler's output
+        // With problems and --full, the list was printed before cargo build ran, so that it stands above the compiler's output
         if cargo_ok.is_none() || errors == 0 {
             print_text(&found);
         }
         let target = if deploy { format!(" (including the hermet deploy checks for mode {})", env.as_deref().unwrap_or("default")) } else { String::new() };
         match (errors, cargo_ok) {
-            (0, Some(false)) => println!("No problems in the configuration or templates, but cargo check failed{target}"),
+            (0, Some(false)) => println!("No problems in the configuration or templates, but cargo build failed{target}"),
             (0, _) => println!("No problems{target}. Warnings: {warnings}"),
-            (_, Some(true)) => println!("Problems: {errors}, warnings: {warnings}{target}. cargo check found nothing more"),
-            (_, Some(false)) => println!("Problems: {errors}, warnings: {warnings}{target}, and cargo check failed (its output is above)"),
-            (_, None) if full => println!("Problems: {errors}, warnings: {warnings}{target}. cargo check was not run: the configuration could not be read, and it would stop for the same reason"),
+            (_, Some(true)) => println!("Problems: {errors}, warnings: {warnings}{target}. cargo build found nothing more"),
+            (_, Some(false)) => println!("Problems: {errors}, warnings: {warnings}{target}, and cargo build failed (its output is above)"),
+            (_, None) if full => println!("Problems: {errors}, warnings: {warnings}{target}. cargo build was not run: the configuration could not be read, and it would stop for the same reason"),
             _ => println!("Problems: {errors}, warnings: {warnings}{target}"),
         }
     }
@@ -517,28 +520,33 @@ pub(crate) fn worker_build_tool_of(dir: &Path, me: &target::Resolved, install: b
     }
 }
 
-/// Macro checks (typos in template fields and the like). Output is shown as is (to stderr in JSON mode).
+/// The site's code built for the Worker's target (a debug build): macro checks (typos in template fields and the like), and
+/// what only code generation finds. Output is shown as is (to stderr in JSON mode).
+///
+/// A build and not `cargo check` (Issue #386): a `const` assertion inside a generic function (the placeholder names of a
+/// page and its layout) is evaluated only when the function is instantiated, which `cargo check` does not do. The same
+/// targets as `cargo check` (the library and the site's programs), for every site alike.
 ///
 /// `with_problems`: the checks before it found problems in the site. The build script is told to stop for none of them
 /// ([`hermet_build::CHECK_ONLY_ENV`]): they are listed already, and the site's code is compiled all the same.
-fn cargo_check(dir: &Path, json: bool, mode: &str, with_problems: bool) -> Result<bool, String> {
+fn cargo_build(dir: &Path, json: bool, mode: &str, with_problems: bool) -> Result<bool, String> {
     hermet_build::rebuild_if_public_is_stale(dir).map_err(|e| format!("cannot write {}: {e}", hermet_build::REBUILD_STAMP))?;
-    let mut command = cargo_check_command(dir, json, mode);
+    let mut command = cargo_build_command(dir, json, mode);
     if with_problems {
         command.env(hermet_build::CHECK_ONLY_ENV, "1");
     }
-    command.status().map(|s| s.success()).map_err(|e| hermet_build::cargo_start_problem("check the site's code (cargo check)", &e))
+    command.status().map(|s| s.success()).map_err(|e| hermet_build::cargo_start_problem("build the site's code (cargo build)", &e))
 }
 
-/// The `cargo check` command. The site's build.rs runs, so Cloudflare credentials are removed (fixed on 2026-11-22 in the PR #1 review.
+/// The `cargo build` command (it was `cargo check` before Issue #386). The site's build.rs runs, so Cloudflare credentials are removed (fixed on 2026-11-22 in the PR #1 review.
 /// Before, it inherited the parent environment as is, and running `hermet check --full` with a token exported let build.rs read it).
 ///
 /// `mode`: passed to the build script as `HERMET_MODE`, always, so that it evaluates the mode this command checked and not
 /// `default` or whatever the caller's environment happens to hold.
-fn cargo_check_command(dir: &Path, json: bool, mode: &str) -> Command {
+fn cargo_build_command(dir: &Path, json: bool, mode: &str) -> Command {
     let mut command = credentials::command("cargo");
     // The folders of public files that are there, as for a build (the build script runs again when one was created or removed)
-    command.args(["check", "--target", "wasm32-unknown-unknown"]).current_dir(dir).env(hermet_build::MODE_ENV, mode).env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
+    command.args(["build", "--target", "wasm32-unknown-unknown"]).current_dir(dir).env(hermet_build::MODE_ENV, mode).env(hermet_build::FOLDERS_ENV, hermet_build::public_folders(dir));
     if json {
         // Keep stdout JSON only
         command.stdout(std::process::Stdio::null());
@@ -565,7 +573,7 @@ mod tests {
     const CREDENTIALS_SET: [&str; 3] = ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_HERMET_TEST_TOKEN", "CF_API_TOKEN"];
     const CREDENTIALS_CHILD: &str = "HERMET_TEST_CHECK_COMMANDS_CHILD";
 
-    /// Neither the cargo check of `check --full` nor the worker-build version check passes Cloudflare credentials.
+    /// Neither the cargo build of `check --full` nor the worker-build version check passes Cloudflare credentials.
     /// The test process's environment is left alone; this test alone runs in a separate process that has dummy values.
     /// Only the names of the environment variables set explicitly on the command (the environment rebuilt without credentials) are checked; values are never printed
     #[test]
@@ -574,7 +582,7 @@ mod tests {
             for k in CREDENTIALS_SET {
                 assert!(std::env::var_os(k).is_some(), "precondition: this process has {k}");
             }
-            for (what, c) in [("cargo check", cargo_check_command(Path::new("."), false, "default")), ("worker-build --version (built the same way as hermet_build::verify_worker_build)", credentials::command("worker-build"))] {
+            for (what, c) in [("cargo build", cargo_build_command(Path::new("."), false, "default")), ("worker-build --version (built the same way as hermet_build::verify_worker_build)", credentials::command("worker-build"))] {
                 let names: Vec<String> = c.get_envs().map(|(k, _)| k.to_string_lossy().to_string()).collect();
                 let leaked = names.iter().filter(|k| CREDENTIALS_SET.contains(&k.as_str())).count();
                 assert_eq!(leaked, 0, "{what}: the planted names are passed through");
