@@ -1996,7 +1996,7 @@ impl WebSocketRoomObject {
         let (members, sessions, route) = self.route.get_or_init(|| {
             let app = (self.app)();
             let route = routes_of(app.websockets).into_iter().find(|e| e.id == route_id).map(|entry| (entry.id, entry.room.clone()));
-            (app.declared_members().into(), app.sessions, route)
+            (app.declared_members().into(), app.sessions.clone(), route)
         });
         match (routes_on(&self.env), route) {
             (true, Some((id, route))) => Some((

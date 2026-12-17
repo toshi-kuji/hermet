@@ -4187,38 +4187,70 @@ enum GetRoute<'a> {
 }
 
 /// The site's manifest (plan 5.4).
+///
+/// What it holds is in [`AppCore`], a type of its own inside the crate: `App` is that and nothing else, so that what
+/// is said of a manifest beside its contents has a place that is not one more field.
 pub struct App {
-    generated: &'static Generated,
-    pages: Vec<Page>,
-    forms: Vec<Form>,
-    apis: Vec<Api>,
-    downloads: Vec<Download>,
-    files: Vec<PrivateDownload>,
-    public_files: Vec<PublicFile>,
-    webhooks: Vec<Webhook>,
-    pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
-    /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
-    /// (Where this field stands moves the Wasm of a site without queues by a few bytes either way: here it is 4
-    /// bytes under what it was before the field, at the end 4 over. Measured 2026-12-09.)
-    consumers: u32,
-    login: Option<Url>,
-    shared: std::rc::Rc<SharedNames>,
-    shared_r2: Vec<(&'static str, &'static str)>,
-    purge_queue: Option<&'static str>,
-    cron: Option<CronFn>,
-    island_timeout: std::time::Duration,
-    own_sitemap: bool,
-    /// The secrets of the login flows (`App::email_login`): `Bindings` refuses them to the site's code
-    login_secrets: Vec<&'static str>,
-    /// The databases of the login flows, each once: the scheduled run removes their requests that are over
-    login_dbs: Vec<crate::D1>,
-    /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
-    pub(crate) websockets: u64,
-    /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
-    pub(crate) websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
-    /// The folders of Markdown (`App::markdown`), read by the render program. The Worker keeps none
-    #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
-    markdown: Vec<crate::markdown::MarkdownFolder>,
+    core: AppCore,
+}
+
+impl std::ops::Deref for App {
+    type Target = AppCore;
+    #[inline(always)]
+    fn deref(&self) -> &AppCore {
+        &self.core
+    }
+}
+
+impl std::ops::DerefMut for App {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut AppCore {
+        &mut self.core
+    }
+}
+
+use app_core::AppCore;
+
+/// In a module of its own so that the type has no name outside the crate (`pub use runtime::*` does not reach it):
+/// it is public only because it is what `App` dereferences to.
+mod app_core {
+    use super::*;
+
+    /// What a manifest holds. Every method is on [`App`]; this type has none.
+    #[doc(hidden)]
+    pub struct AppCore {
+        pub(super) generated: &'static Generated,
+        pub(super) pages: Vec<Page>,
+        pub(super) forms: Vec<Form>,
+        pub(super) apis: Vec<Api>,
+        pub(super) downloads: Vec<Download>,
+        pub(super) files: Vec<PrivateDownload>,
+        pub(super) public_files: Vec<PublicFile>,
+        pub(super) webhooks: Vec<Webhook>,
+        pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
+        /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
+        /// (Where this field stands moves the Wasm of a site without queues by a few bytes either way: here it is 4
+        /// bytes under what it was before the field, at the end 4 over. Measured 2026-12-09.)
+        pub(super) consumers: u32,
+        pub(super) login: Option<Url>,
+        pub(super) shared: std::rc::Rc<SharedNames>,
+        pub(super) shared_r2: Vec<(&'static str, &'static str)>,
+        pub(super) purge_queue: Option<&'static str>,
+        pub(super) cron: Option<CronFn>,
+        pub(super) island_timeout: std::time::Duration,
+        pub(super) own_sitemap: bool,
+        /// The secrets of the login flows (`App::email_login`): `Bindings` refuses them to the site's code
+        pub(super) login_secrets: Vec<&'static str>,
+        /// The databases of the login flows, each once: the scheduled run removes their requests that are over
+        pub(super) login_dbs: Vec<crate::D1>,
+        /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
+        pub(crate) websockets: u64,
+        /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
+        pub(crate) websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
+        /// The folders of Markdown (`App::markdown`), read by the render program. The Worker keeps none
+        #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
+        pub(super) markdown: Vec<crate::markdown::MarkdownFolder>,
+    }
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -4229,7 +4261,7 @@ const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() }
+        App { core: AppCore { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// A folder of Markdown files whose pages are generated at build time (static generation), with the function that
