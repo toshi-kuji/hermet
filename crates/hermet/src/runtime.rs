@@ -2911,7 +2911,7 @@ where
     fn into_island_fn(self) -> IslandFn {
         // The query an Island registered without `with query(…)` is given holds nothing: `query_keys` is empty
         std::rc::Rc::new(move |deps, session, params, query| {
-            let fut = self(context::ServerIsland { deps, session, params, query, _kind: std::marker::PhantomData });
+            let fut = self(context::ServerIsland { deps, session, params, query, shared: std::cell::OnceCell::new(), _kind: std::marker::PhantomData });
             Box::pin(async move { Ok(Some(fut.await?.to_html())) })
         })
     }
@@ -2951,7 +2951,7 @@ where
 {
     type View = T;
     fn into_island_fn(self) -> IslandFn {
-        island_fn_with_query(move |deps, session, params, query| self(context::ServerIsland { deps, session, params, query, _kind: std::marker::PhantomData }))
+        island_fn_with_query(move |deps, session, params, query| self(context::ServerIsland { deps, session, params, query, shared: std::cell::OnceCell::new(), _kind: std::marker::PhantomData }))
     }
 }
 

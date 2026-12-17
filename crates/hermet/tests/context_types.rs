@@ -94,7 +94,8 @@ async fn island_with_arguments(_deps: GetDeps, session: Option<Session>, _params
 }
 
 async fn island_with_context(ctx: context::ServerIsland) -> Result<Fragment> {
-    let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("cart"), ctx.login_url(), ctx.params());
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.bindings(), ctx.cookie("cart"), ctx.login_url(), ctx.params());
     let who = match ctx.session() {
         Some(session) => session.member.name().to_string(),
         None => "guest".to_string(),
@@ -107,7 +108,8 @@ async fn island_with_arguments_and_query(_deps: GetDeps, _session: Option<Sessio
 }
 
 async fn island_with_context_and_query(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<Fragment>> {
-    let _ = (ctx.session(), ctx.params(), ctx.bindings(), ctx.shared(), ctx.cookie("cart"), ctx.login_url());
+    let _: &Shared = ctx.shared();
+    let _ = (ctx.session(), ctx.params(), ctx.bindings(), ctx.cookie("cart"), ctx.login_url());
     Ok(ctx.query().get("page").map(|page| Fragment { text: page.to_string() }))
 }
 

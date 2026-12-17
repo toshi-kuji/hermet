@@ -32,6 +32,9 @@
 //! The functions of today (`load(shared, params)`, an Island with `deps, session, params`) are accepted beside these,
 //! and the two forms can be mixed in one site, one manifest and one template.
 //!
+//! A method of the same name means the same thing on every context that has it, and has the same signature there:
+//! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`.
+//!
 //! What a context does not have does not compile:
 //!
 //! ```compile_fail,E0599
@@ -92,11 +95,19 @@
 //! }
 //! fn island(ctx: context::ServerIsland) {
 //!     let _ = ctx.bindings();
-//!     let _: (Option<&Session>, &RouteParams, Shared, Option<String>, Option<&Url>) =
+//!     let _: (Option<&Session>, &RouteParams, &Shared, Option<String>, Option<&Url>) =
 //!         (ctx.session(), ctx.params(), ctx.shared(), ctx.cookie("cart"), ctx.login_url());
 //! }
 //! fn island_with_query(ctx: context::ServerIsland<context::WithQuery>) {
 //!     let _: (&Query, Option<&Session>) = (ctx.query(), ctx.session());
+//! }
+//!
+//! // A method of the same name is written the same way on every context
+//! fn find(_shared: &Shared, _id: &str) {}
+//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland) {
+//!     find(page.shared(), "1");
+//!     find(member.shared(), "1");
+//!     find(island.shared(), "1");
 //! }
 //! ```
 
@@ -217,6 +228,9 @@ pub struct ServerIsland<K: IslandKind = NoQuery> {
     pub(crate) session: Option<Session>,
     pub(crate) params: RouteParams,
     pub(crate) query: Query,
+    /// Made on the first call of `shared()`, and kept for the rest of this Island's call: one per call of a render
+    /// function, never shared between requests. An Island that does not read it does not make it.
+    pub(crate) shared: std::cell::OnceCell<Shared>,
     pub(crate) _kind: PhantomData<K>,
 }
 
@@ -237,9 +251,10 @@ impl<K: IslandKind> ServerIsland<K> {
         self.deps.bindings()
     }
 
-    /// The data shared outside the deploy, read only.
-    pub fn shared(&self) -> Shared {
-        self.deps.shared()
+    /// The data shared outside the deploy, read only. The same `&Shared` as a page's `ctx.shared()`: made on the first
+    /// call, and the same value on every later call in this Island.
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
     }
 
     /// A cookie of the request (a cart, and the like). Who the visitor is comes from [`ServerIsland::session`].

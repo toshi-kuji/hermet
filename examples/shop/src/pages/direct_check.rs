@@ -122,7 +122,9 @@ async fn island_with_context(ctx: context::ServerIsland) -> Result<ContextCheck>
     let who = ctx.session().map_or("guest".to_string(), |s| s.member.name().to_string());
     // A cookie of the request, read through the context as through GetDeps (tests/direct.cjs sends `check=on`)
     let cookie = ctx.cookie("check").unwrap_or_else(|| "none".to_string());
-    Ok(ContextCheck { check: "context", text: format!("{who} on {}, cookie {cookie}", ctx.params().require("id")?) })
+    // `ctx.shared()` is made once, on the first call, and every later call in this Island gives the same value
+    let shared = if std::ptr::eq(ctx.shared(), ctx.shared()) { "one" } else { "two" };
+    Ok(ContextCheck { check: "context", text: format!("{who} on {}, cookie {cookie}, shared {shared}", ctx.params().require("id")?) })
 }
 
 async fn island_with_query(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<ContextCheck>> {

@@ -80,5 +80,5 @@ pub async fn render(ctx: context::ServerIsland<context::WithQuery>) -> Result<Op
     if view == View::DEFAULT || !valid_tag(tag) {
         return Ok(None);
     }
-    listing(&ctx.shared(), tag, view).await
+    listing(ctx.shared(), tag, view).await
 }

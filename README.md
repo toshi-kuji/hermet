@@ -1652,7 +1652,7 @@ pub async fn render(ctx: context::ServerIsland) -> Result<CartView> {
 | `ctx.session()` | `Option<&Session>`: the signed-in user, or `None` for a guest |
 | `ctx.params()` | the values of the page's route (`{id}` and so on) |
 | `ctx.bindings()` | the site's D1, KV, R2, secrets and variables |
-| `ctx.shared()` | the shared data, read only |
+| `ctx.shared()` | the shared data, read only (`&Shared`, as on a page) |
 | `ctx.cookie(name)` | a cookie of the request |
 | `ctx.login_url()` | the login page, with this page in `?next=` |
 | `ctx.query()` | only on `context::ServerIsland<context::WithQuery>`, for an Island registered `with query(…)` (below) |
@@ -1695,7 +1695,7 @@ pub async fn render(ctx: context::ServerIsland<context::WithQuery>) -> Result<Op
     if view == View::DEFAULT {
         return Ok(None);   // the default view is already in the page: cached, and there without JS
     }
-    listing(&ctx.shared(), ctx.params().require("tag")?, view).await
+    listing(ctx.shared(), ctx.params().require("tag")?, view).await
 }
 // Written with arguments, the query is a fourth one: render(deps: GetDeps, session: Option<Session>, params: RouteParams, query: Query)
 ```
