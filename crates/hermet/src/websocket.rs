@@ -1308,7 +1308,7 @@ fn routes_of(own: u64) -> Vec<Rc<WebSocketEntry>> {
 /// The WebSocket route for `path`, with the path's values. Among the routes the one whose fixed segment comes first
 /// wins, and a GET API, a page or a file that would win over it by the same rule keeps the path.
 fn find(app: &App, path: &str) -> Option<(Rc<WebSocketEntry>, RouteParams)> {
-    let routes = routes_of(app.websockets);
+    let routes = routes_of(app.core.websockets);
     let (entry, params) = crate::best_match(routes.iter().map(|e| (&e.pattern, e)), path)?;
     if app.get_pattern_for(path).is_some_and(|other| other.beats(&entry.pattern)) {
         return None;
@@ -1367,7 +1367,7 @@ async fn connect(app: &App, entry: Rc<WebSocketEntry>, params: RouteParams, req:
     };
     let cookie_header = headers.get("cookie")?;
     let read_at = runtime::now_ms();
-    let (cookie, session) = runtime::load_session(app.sessions.as_deref(), env, cookie_header.as_deref()).await?;
+    let (cookie, session) = runtime::load_session(app.core.sessions.as_deref(), env, cookie_header.as_deref()).await?;
     // Who may connect, then the route's limits: as on a GET API
     if let Some(refused) = runtime::refuse_by_member(app, path, entry.only_for.as_deref(), session.as_ref(), None)? {
         return Ok(refused);
@@ -1995,8 +1995,8 @@ impl WebSocketRoomObject {
         let (route_id, room) = websocket_object_name_parts(&name)?;
         let (members, sessions, route) = self.route.get_or_init(|| {
             let app = (self.app)();
-            let route = routes_of(app.websockets).into_iter().find(|e| e.id == route_id).map(|entry| (entry.id, entry.room.clone()));
-            (app.declared_members().into(), app.sessions, route)
+            let route = routes_of(app.core.websockets).into_iter().find(|e| e.id == route_id).map(|entry| (entry.id, entry.room.clone()));
+            (app.declared_members().into(), app.core.sessions, route)
         });
         match (routes_on(&self.env), route) {
             (true, Some((id, route))) => Some((
@@ -2551,17 +2551,17 @@ mod tests {
         let operation = OperationId::parse("01940000-0000-7000-8000-000000000000").unwrap();
         let user = crate::User { id: "u1".into() };
 
-        for own in [b.websockets, none.websockets] {
+        for own in [b.core.websockets, none.core.websockets] {
             let call = room_call_with(env(), own, ONLY_IN_A, "lobby");
             assert!(matches!(call.send(&"hello".to_string()).now_or_never(), Some(Err(WebSocketSendError::NotRegistered))));
             assert!(matches!(call.disconnect_member(&user, &operation).now_or_never(), Some(Err(DisconnectError::NotRegistered))));
         }
         // Each manifest's own route is registered for it, and A's is not B's
-        assert!(room_call_with(env(), a.websockets, ONLY_IN_A, "lobby").registered);
-        assert!(room_call_with(env(), b.websockets, ONLY_IN_B, "lobby").registered);
-        assert!(!room_call_with(env(), a.websockets, ONLY_IN_B, "lobby").registered);
+        assert!(room_call_with(env(), a.core.websockets, ONLY_IN_A, "lobby").registered);
+        assert!(room_call_with(env(), b.core.websockets, ONLY_IN_B, "lobby").registered);
+        assert!(!room_call_with(env(), a.core.websockets, ONLY_IN_B, "lobby").registered);
         // A constant with the route's ID and other types is not the route
-        let call = room_call_with(env(), a.websockets, OTHER_TYPES, "lobby");
+        let call = room_call_with(env(), a.core.websockets, OTHER_TYPES, "lobby");
         assert!(matches!(call.send(&1).now_or_never(), Some(Err(WebSocketSendError::NotRegistered))));
     }
 
