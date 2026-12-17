@@ -29,6 +29,10 @@
 //! every context (for a page per member type, before or after `.only_for(…)`). `PageBody::new`, `PageBody::bundled`,
 //! `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments, not a context.
 //!
+//! Each context type has a type argument for the site's languages (Issue #302), with a default for a site that declares
+//! none ([`NoLocale`]): `context::Page` is `context::Page<NoLocale>`, and `context::WithQuery` is
+//! `context::WithQuery<NoLocale>`. A site without languages writes the types without it, as above.
+//!
 //! The functions of today (`load(shared, params)`, an Island with `deps, session, params`) are accepted beside these,
 //! and the two forms can be mixed in one site, one manifest and one template.
 //!
@@ -111,7 +115,7 @@
 //! }
 //! ```
 
-use crate::{Bindings, GetDeps, Member, Query, RouteParams, Session, Shared, Url};
+use crate::{Bindings, GetDeps, Member, NoLocale, Query, RouteParams, Session, Shared, Url};
 use std::marker::PhantomData;
 
 /// What a page's `load` receives, on a page that is the same for everyone and reads the data shared outside the deploy
@@ -119,12 +123,13 @@ use std::marker::PhantomData;
 ///
 /// It has no session, no cookie and no query: the page's HTML is shared by every visitor. What is per visitor is
 /// rendered in a Server Island.
-pub struct Page {
+pub struct Page<L = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) shared: Shared,
+    pub(crate) _locale: PhantomData<L>,
 }
 
-impl Page {
+impl<L> Page<L> {
     /// The values of the route's `{name}` parts (`params.require("id")?` for `/articles/{id}`).
     pub fn params(&self) -> &RouteParams {
         &self.params
@@ -139,11 +144,12 @@ impl Page {
 /// What a page's `load` receives, on a page that is the same for everyone and uses only what is in the Worker (its
 /// code, its templates, its bundled files). It reads no store at a request, so it can be cached until the next deploy
 /// (`.until_deploy()`) or generated at build time (`.prerender()`).
-pub struct BundledPage {
+pub struct BundledPage<L = NoLocale> {
     pub(crate) params: RouteParams,
+    pub(crate) _locale: PhantomData<L>,
 }
 
-impl BundledPage {
+impl<L> BundledPage<L> {
     /// The values of the route's `{name}` parts (`params.require("slug")?` for `/docs/{slug}`).
     pub fn params(&self) -> &RouteParams {
         &self.params
@@ -152,13 +158,14 @@ impl BundledPage {
 
 /// What a page's `load` receives, on a page rendered once per member type (`.only_for(…)` in the manifest) that reads
 /// the data shared outside the deploy.
-pub struct MemberPage {
+pub struct MemberPage<L = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) shared: Shared,
     pub(crate) member: Member,
+    pub(crate) _locale: PhantomData<L>,
 }
 
-impl MemberPage {
+impl<L> MemberPage<L> {
     /// The values of the route's `{name}` parts.
     pub fn params(&self) -> &RouteParams {
         &self.params
@@ -177,12 +184,13 @@ impl MemberPage {
 
 /// What a page's `load` receives, on a page rendered once per member type (`.only_for(…)`) that uses only what is in
 /// the Worker.
-pub struct BundledMemberPage {
+pub struct BundledMemberPage<L = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) member: Member,
+    pub(crate) _locale: PhantomData<L>,
 }
 
-impl BundledMemberPage {
+impl<L> BundledMemberPage<L> {
     /// The values of the route's `{name}` parts.
     pub fn params(&self) -> &RouteParams {
         &self.params
@@ -196,8 +204,8 @@ impl BundledMemberPage {
 
 /// `context::ServerIsland<context::WithQuery>`: the Island is registered `with query(…)` in its template, and receives
 /// the names of the page's query it declared ([`ServerIsland::query`]).
-pub struct WithQuery {
-    _no_value: (),
+pub struct WithQuery<L = NoLocale> {
+    _no_value: PhantomData<L>,
 }
 
 /// The type argument of [`ServerIsland`] when none is written: an Island without the page's query.

@@ -446,7 +446,7 @@ fn query_encode(text: &str, out: &mut String) {
 
 /// A validated URL. Only this type can be inserted into attributes that take URLs (href, src, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Url(String);
+pub struct Url(pub(crate) String);
 
 impl Url {
     /// A same-site path (starting with `/`). `//host` and `\` are refused.

@@ -10,13 +10,26 @@
 use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_islands, parse_template_with_offsets, scope_file, placeholder_nesting, Part};
 use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
+mod cldr_direction;
 mod form;
+mod locale;
 
 /// `#[derive(hermet::FormInput)]`: a form's input as a struct, with rules on its fields (`#[field(required, max = 100)]`).
 /// What can be written is on `hermet::FormInput`.
 #[proc_macro_derive(FormInput, attributes(field, form))]
 pub fn form_input(input: TokenStream) -> TokenStream {
     match form::expand(input) {
+        Ok(code) => code.parse().expect("the generated impl is Rust"),
+        Err(problem) => error_at(&problem.msg, problem.at),
+    }
+}
+
+/// `#[derive(hermet::Locale)]`: the languages of a site, one variant per language (Issue #302). The tag, the prefix and the
+/// direction of each are decided here, at compile time, and the impl holds only the result. What can be written is on
+/// `hermet::Locale`.
+#[proc_macro_derive(Locale, attributes(locale))]
+pub fn locale(input: TokenStream) -> TokenStream {
+    match locale::expand(input) {
         Ok(code) => code.parse().expect("the generated impl is Rust"),
         Err(problem) => error_at(&problem.msg, problem.at),
     }
