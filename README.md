@@ -790,7 +790,7 @@ hermet::template!(Badge, "components/badge.html");
 
 ```rust
 // src/pages/home.rs (the whole file: what the new site has, with the badge)
-use hermet::{Markup, Result, RouteParams};
+use hermet::{context, Markup, Result};
 
 use crate::components::{visit, Badge, Counter};
 
@@ -807,7 +807,7 @@ struct Step {
 }
 hermet::template!(Step, "pages/home/step.html");
 
-pub async fn load(_params: RouteParams) -> Result<Option<HomeView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>> {
     let steps = [
         "Change this page: src/pages/home.rs and src/pages/home.html.",
         "Add a page: src/manifest.rs.",
