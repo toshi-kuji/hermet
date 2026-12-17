@@ -667,7 +667,7 @@ A page that is the same for everyone can take its layout in the manifest, after 
 - `layout` is the same function (`fn layout<V: PageView>(main: PageMain<V>) -> Layout`), and the Islands of the page's view and of the layout are wired as with `PageBody::layout`.
 - The cache is chosen after it, as for any page: `.cache(…)`, `.until_deploy()`, `.prerender()` or `.prerender_each(paths)`.
 - For a page generated at build time, this is the form that leaves the page out of the Worker (see [Rendering and serving HTML](#rendering-and-serving-html)). The same page written `Page::at(pattern, PageBody::bundled(load).layout(layout))` is generated the same, and stays in the Worker's Wasm as code nothing calls; `hermet build` warns and names the page.
-- A page per member type (a `load` that takes `Member`) is put in the layout as a `PageBody`.
+- A page per member type (a `load` that takes `Member`, or `context::MemberPage` / `context::BundledMemberPage`) is put in the layout the same way. `.layout(f)` comes before or after `.only_for(…)`, and the page and its layout are rendered once per member type: `Page::at("/account", pages::account::load).layout(layout).only_for([MEMBER]).cache(Cache::None)`.
 
 ```rust
 // src/manifest.rs: the route, who may open it, and how long it is cached. The Islands stay with the pages and the layout
@@ -703,7 +703,39 @@ pub async fn load() -> Result<HomeView> {
 .page(Page::at("/", home::load).until_deploy())
 ```
 
-- **Arguments**: `Shared`, `RouteParams` and `Member`, in this order, each optional (eight shapes, from `load()` to `load(Shared, RouteParams, Member)`). They mean what they mean on a `PageBody`: a `load` that takes `Shared` cannot be `.until_deploy()`, and one that takes `Member` is rendered once per member type and needs `.only_for(…)` before the cache is chosen. The request, the session and `Deps` cannot be taken.
+- **Arguments**: one context value, or the arguments it holds. The context names the kind of page, and `ctx.` completes to what that page may read:
+
+  | Context | The page | `ctx.` has |
+  |---|---|---|
+  | `context::Page` | the same for everyone | `params()`, `shared()` |
+  | `context::BundledPage` | the same for everyone, from what is in the Worker alone | `params()` |
+  | `context::MemberPage` | once per member type | `params()`, `shared()`, `member()` |
+  | `context::BundledMemberPage` | once per member type, from what is in the Worker alone | `params()`, `member()` |
+
+  ```rust
+  use hermet::context;
+
+  pub async fn load(ctx: context::Page) -> Result<Option<ProductView>> {
+      let id = ctx.params().require("id")?;
+      let product = catalog::find(ctx.shared(), id).await?;
+      …
+  }
+  ```
+
+  "Bundled" is what is built into the Worker and reads no store at a request. A page that reads `Shared` cannot be kept until the next deploy, and a page per member type needs `.only_for(…)` before the cache is chosen and cannot be generated at build time (the Gate has to see the member type of each request). So the context decides which caches a page can choose:
+
+  | Context | `.cache(…)` | `.until_deploy()` | `.prerender()` |
+  |---|---|---|---|
+  | `context::Page` | yes | no | no |
+  | `context::BundledPage` | yes | yes | yes |
+  | `context::MemberPage` | yes | no | no |
+  | `context::BundledMemberPage` | yes | yes | no (refused at startup) |
+
+  No context has the session, a cookie or the query: the page's HTML is shared, and what is per visitor is a Server Island.
+
+  A page in the site's layout takes a context the same way: `Page::at(pattern, load).layout(layout)`, for every context. `PageBody::new`, `PageBody::bundled`, `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments (`Shared`, `RouteParams`, `Member`), not a context.
+
+  The arguments themselves are accepted too: `Shared`, `RouteParams` and `Member`, in this order, each optional (eight shapes, from `load()` to `load(Shared, RouteParams, Member)`), with the same meaning. The two forms can be mixed in one site. The request, the session and `Deps` cannot be taken in either.
 - **Return value**: `Result<View>`, or `Result<Option<View>>` where `None` is a 404.
 - **The view must be a whole document.** `hermet::template!` marks a template that has `<head>…</head>` and then `<body>` (outside comments, `<template>`, `<style>`, `<script>` and attribute values) as a `DocumentTemplate`, and choosing the cache (`.cache()`, `.until_deploy()`, `.prerender()`) asks for one. A fragment meant for a shared layout, or a `load` that returns `Markup`, does not compile: put that page in the layout, with `.layout(layout)` after `Page::at(pattern, load)` or with a `PageBody` (`framed(PageBody::new(load))` in the samples, which uses `.layout`). This is decided by the template alone, so it holds on a site with no JS or CSS too.
 - **Server Islands** come with the view: its template's `islands { … }` (the product page above), never the manifest. A template with placeholders must have the block (there is no other way to register a Server Island, since 2026-11-27).
@@ -1600,17 +1632,38 @@ Components and parts that are not registered as Islands (`badge.html`, `pages/pr
 ### Server Islands
 
 ```rust
+use hermet::context;
+
 // What it returns is a fragment without placeholders of its own (nothing would wire them)
-pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<CartView> {
-    // session.user (who) and session.member (which member type), cookies, and so on may be used here
+pub async fn render(ctx: context::ServerIsland) -> Result<CartView> {
+    let greeting = match ctx.session() {
+        Some(s) => format!("{}'s cart", s.user.id),   // session.user (who) and session.member (which member type)
+        None => "Guest cart".to_string(),              // not signed in
+    };
+    let count = cart::items(ctx.bindings(), ctx.session()).await?.len();
+    Ok(CartView { greeting, count })
 }
 ```
 
+`ctx` has what an Island may use, and nothing else:
+
+| Method | What it gives |
+|---|---|
+| `ctx.session()` | `Option<&Session>`: the signed-in user, or `None` for a guest |
+| `ctx.params()` | the values of the page's route (`{id}` and so on) |
+| `ctx.bindings()` | the site's D1, KV, R2, secrets and variables |
+| `ctx.shared()` | the shared data, read only (`&Shared`, as on a page) |
+| `ctx.cookie(name)` | a cookie of the request |
+| `ctx.login_url()` | the login page, with this page in `?next=` |
+| `ctx.query()` | only on `context::ServerIsland<context::WithQuery>`, for an Island registered `with query(…)` (below) |
+
+The three arguments the context holds are accepted too, as before: `render(deps: GetDeps, session: Option<Session>, params: RouteParams)`. The two forms can be mixed, even in one template's `islands { … }`.
+
 Wire it in the declaration of the template that holds its placeholder (`data-island="cart"`), on the page or in the layout: `hermet::template!(ProductView, "pages/product.html", islands { "cart": cart::render });`. The manifest does not mention it.
 
-**GET entry points (Server Islands, `Api::get`, `Download::private`) receive `GetDeps`.** It is the type Hermet passes to GET entry points and offers only `bindings()`, `shared()`, `cookie()`, and `login_url()`. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms and `Api::post` get through `Deps`, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
+**GET entry points (Server Islands, `Api::get`, `Download::private`) cannot change sessions or purge.** A Server Island's context and `GetDeps` (what `Api::get` and `Download::private` receive, and the first argument of an Island written with arguments) offer only `bindings()`, `shared()`, `cookie()`, and `login_url()` of what forms get. Session operations (`sessions()`) and shared-cache purge (`purge()`), which forms and `Api::post` get through `Deps`, are absent. A GET can arrive merely because a signed-in user followed a link on another site (the session cookie is `SameSite=Lax`, so it is sent on navigation). Making those calls impossible at the type level ensures that following a link can never sign someone out, revoke a session, or purge the cache.
 
-- Read the signed-in user from the argument (`Option<Session>` for Server Islands and `Api::get`, `Session` for `Download::private`).
+- Read the signed-in user from `ctx.session()` in a Server Island, and from the argument elsewhere (`Option<Session>` for `Api::get`, `Session` for `Download::private`).
 - Writes to D1 and KV are not blocked by types. **Recording that a page was opened (view history and the like) is fine in a GET. Operations that require the user's intent, such as purchases, contract changes, or granting permissions, belong in a form or `Api::post`.**
 - A helper called from both POST and GET handlers should take the part it uses (for example `&Bindings` from `deps.bindings()`), not `&Deps`.
 
@@ -1636,21 +1689,22 @@ hermet::template!(TagView, "pages/tag.html", islands {
     "articles": crate::components::tag_listing::render with query("sort", "page"),
 });
 
-// A fourth argument, and an Option: None leaves the placeholder as the Renderer rendered it
-pub async fn render(deps: GetDeps, _session: Option<Session>, params: RouteParams, query: Query) -> Result<Option<TagListing>> {
-    let view = View::from_query(query.get("sort"), query.get("page"));   // anything not understood is the default
+// The context with WithQuery has query(), and the result is an Option: None leaves the placeholder as the Renderer rendered it
+pub async fn render(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<TagListing>> {
+    let view = View::from_query(ctx.query().get("sort"), ctx.query().get("page"));   // anything not understood is the default
     if view == View::DEFAULT {
         return Ok(None);   // the default view is already in the page: cached, and there without JS
     }
-    listing(&deps.shared(), params.require("tag")?, view).await
+    listing(ctx.shared(), ctx.params().require("tag")?, view).await
 }
+// Written with arguments, the query is a fourth one: render(deps: GetDeps, session: Option<Session>, params: RouteParams, query: Query)
 ```
 
 - **Render the default view in the page, and let the Island replace it only when the query asks for something else.** Put the default content (first page, default order) inside the placeholder, from the page's Load: it is cached, costs no read on the most common visit, and is what a browser without JS (or a crawler that runs none) sees. A listing rendered only by the Island would be read from the database on every visit and be invisible without JS (an Island's HTML arrives hidden and Hermet's script moves it into place).
-- **The `Query` argument holds only the declared names.** `utm_source` and the like are not in it. (This is about that argument: `deps.login_url()`, which any Island of the page can call, carries the page's whole path and query in `?next=`, so that signing in returns to the same URL.) The query is read pair by pair: the value of an undeclared pair is never decoded, and a declared pair that is broken (bad `%xx`, not UTF-8) or whose value is over 2,048 bytes has no value (it is dropped, not cut). A query over 8,192 bytes is not read. Nothing here answers 400: an Island is part of a page, and the page still opens. The first pair of a repeated name decides, as `URLSearchParams.get` reads it: if that one is broken or too long, the name has no value.
+- **`ctx.query()` holds only the declared names** (so does the `Query` argument). `utm_source` and the like are not in it. (This is about the query: `ctx.login_url()`, which any Island of the page can call, carries the page's whole path and query in `?next=`, so that signing in returns to the same URL.) The query is read pair by pair: the value of an undeclared pair is never decoded, and a declared pair that is broken (bad `%xx`, not UTF-8) or whose value is over 2,048 bytes has no value (it is dropped, not cut). A query over 8,192 bytes is not read. Nothing here answers 400: an Island is part of a page, and the page still opens. The first pair of a repeated name decides, as `URLSearchParams.get` reads it: if that one is broken or too long, the name has no value.
 - **The query is available only inside that Island.** The rest of the page is the same whatever the query, so anything that shows the query (a heading with the search words, a form that keeps its value: `<input name="q" value="{q}">`) belongs in the HTML the Island returns. Values go through the template's escaping like any other.
 - **Build links with `Url::with_query`**: `Url::local("/tags/d1")?.with_query(&[("sort", "oldest"), ("page", "2")])` percent-encodes each name and value, so a value holding `&`, `=` or `#` stays one value. Leave default values out so the default view links to the plain path (the cached page, with no Island work).
-- Mistakes stop the build at the entry: `with query()` without names, a name twice, an empty name; a function with three arguments under `with query(…)`, or four without it.
+- Mistakes stop the build at the entry: `with query()` without names, a name twice, an empty name; a function that takes `context::ServerIsland` (or three arguments) under `with query(…)`, or one that takes `context::ServerIsland<context::WithQuery>` (or four arguments) without it.
 - **Which to use**: a path segment (`/tags/{tag}`) for what should be cached and shared; the query with a Server Island for results, orders, pages and filters that a URL names and a page load may show; an `Api::get` called from a Client Island to change what is shown without loading a page (search as you type, a panel read when opened). `examples/knowledge-base` has all three.
 
 ### Client Islands
@@ -1949,10 +2003,10 @@ hermet::websocket_classes!(manifest::app());
 - **Adding WebSocket routes to a site that has the record alone**: after that deploy a user's record can still run the version without the rooms for a while ("During a deploy" above; it concerns a user whose record was active at the deploy, one revoked in the seconds before it). That version has no room to tell when a session ends, so it takes no registration of a connection: the member's WebSocket handshake answers 503 until the record runs the new version, and the browser connects again. No connection opens that a revocation could then miss.
 - **On `hermet dev`** the record runs in the local Worker, and its data is kept with the other local storage. The local KV has no limit on writes to a key, so the 429 is seen on Cloudflare only.
 
-A login link can be built in a Server Island with `deps.login_url()` (`GetDeps`). It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::guest_redirect`, in `Api::get` and `Download::private`, and on the login page itself; `Deps` for forms and `Api::post` does not have this method). On the page a form shows again for input it did not accept (422), the link comes back to where the visitor is: the form's own address when a page answers there, or else the page the form was sent from (the Referer, when it is this site's). There is none when that is the login page, or when neither says where the visitor is (a form at a path with no page, sent with no Referer or from the page shown for an earlier refusal). The login page is the page at the path given to `App::guest_redirect`, whichever way it is written there: `App::guest_redirect("/login/")` is the page at `/login`, and the links and redirects go to `/login`. Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
+A login link can be built in a Server Island with `ctx.login_url()` (an Island written with arguments calls `deps.login_url()` on its `GetDeps`). It points to the login page with the current page's path and query in `?next=`, the same form as the redirect a guest gets on an `only_for` page (for `/products?sort=price`, it is `/login?next=/products%3Fsort%3Dprice`). It has a value only inside a page's Server Island (it is `None` when there is no `App::guest_redirect`, in `Api::get` and `Download::private`, and on the login page itself; `Deps` for forms and `Api::post` does not have this method). On the page a form shows again for input it did not accept (422), the link comes back to where the visitor is: the form's own address when a page answers there, or else the page the form was sent from (the Referer, when it is this site's). There is none when that is the login page, or when neither says where the visitor is (a form at a path with no page, sent with no Referer or from the page shown for an earlier refusal). The login page is the page at the path given to `App::guest_redirect`, whichever way it is written there: `App::guest_redirect("/login/")` is the page at `/login`, and the links and redirects go to `/login`. Because it comes from a Server Island, displaying it requires JS. The login handler must always validate the received `next` with `LocalUrl::new`.
 
 ```rust
-let login = deps.login_url().cloned().unwrap_or_else(|| Url::local("/login").unwrap());
+let login = ctx.login_url().cloned().unwrap_or_else(|| Url::local("/login").unwrap());
 ```
 
 A KV delete usually reaches the whole network in about 60 seconds, but there is no guaranteed upper bound. Until then, a deleted session may still be accepted in other data centers.
@@ -3294,12 +3348,12 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 | Feature | Code | Checked by | Where it is checked |
 |---|---|---|---|
 | Builds; the search words and SQL, the CSV, the tag pages' rules (tags, query, links), the checks of a post, and the editor's label and name check as plain Rust | the whole site, `src/search.rs`, `src/csv.rs`, `src/tags.rs`, `src/post.rs`, `src/session.rs` | `cargo test -p hermet-knowledge-base` (23 tests), `hermet build`, `hermet-check-public` | CI, manual and PR; deploy workflow (`deploy-knowledge-base.yml`) |
-| Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/http.py` | Production, by hand (2026-11-28) |
-| Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/http.py` | Production, by hand (2026-11-28) |
+| Published articles from the `articles` table of the site's one database, cached (a second request is a HIT) and tagged; 404 for an unknown article | `src/articles.rs`, `src/pages/home.rs`, `src/pages/article.rs`, `src/manifest.rs` | `tests/reading.py` | Production, by hand (2026-11-28) |
+| Keyword search: a GET API that receives `?q=` (`Api::get`), never cached, same origin only | `src/api/search.rs`, `src/search.rs` | `tests/reading.py` | Production, by hand (2026-11-28) |
 | The search Island: results, `?q=` kept across a reload, typed markup as text, a failed search leaving no earlier results, hidden without JS | `src/components/search.html` | `tests/browser.cjs` (Chromium) | Production, by hand (2026-11-28; Firefox and Safari not checked) |
-| Each user's posts as CSV (`Download::private`, `File::bytes(FileKind::Csv, …)`): 401 for a guest, only one's own rows, the formula guard, 403 from another site | `src/api/posts.rs`, `src/csv.rs` | `tests/http.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
-| A tag's pages (`/tags/{tag}`): the default view cached by the Renderer; a Server Island `with query("sort", "page")` renders other orders and pages; undeclared and broken query values change nothing | `src/pages/tag.rs`, `src/components/tag_listing.rs`, `src/tags.rs` | `tests/http.py`, `tests/browser.cjs` (Chromium); `crates/hermet-cli/tests/check_rust.rs` for the macro and type errors | Production, by hand (2026-11-28); CI, every push (the framework's tests) |
-| Demo login and the header Server Island (name, CSV link) | `src/api/auth.rs`, `src/components/header.rs` | `tests/http.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
+| Each user's posts as CSV (`Download::private`, `File::bytes(FileKind::Csv, …)`): 401 for a guest, only one's own rows, the formula guard, 403 from another site | `src/api/posts.rs`, `src/csv.rs` | `tests/reading.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
+| A tag's pages (`/tags/{tag}`): the default view cached by the Renderer; a Server Island `with query("sort", "page")` renders other orders and pages; undeclared and broken query values change nothing | `src/pages/tag.rs`, `src/components/tag_listing.rs`, `src/tags.rs` | `tests/reading.py`, `tests/browser.cjs` (Chromium); `crates/hermet-cli/tests/check_rust.rs` for the macro and type errors | Production, by hand (2026-11-28); CI, every push (the framework's tests) |
+| Demo login and the header Server Island (name, CSV link) | `src/api/auth.rs`, `src/components/header.rs` | `tests/reading.py`, `tests/browser.cjs` | Production, by hand (2026-11-28) |
 | Posting, review and publishing: a writer's form (an input that fails comes back with its text and reasons), the editor's approval that writes the article and purges the cached pages, `only_for` on the pages and the forms | `src/api/posting.rs`, `src/api/review.rs`, `src/components/post_form.rs`, `src/components/review.rs`, `src/manifest.rs` | `tests/posting.py`, `tests/publishing.py`, `tests/posting-browser.cjs` (Chromium), through `tests/local.sh` | `hermet dev` with local storage (2026-11-29; the cached page and the purge on its stand-in): CI (the first two), local. Cloudflare's own cache HIT and purge: a deployed Worker, by hand (2026-11-28) |
 | `.only_for` on a POST API and a GET API: 401 for a guest, 403 for another member type, the handler not called, decided before the body and the query are looked at | `src/api/only_for_check.rs` (checks build only), `crates/hermet/src/runtime.rs` | `tests/only-for.py` (build `--mode local-checks`), through `tests/local.sh` | `hermet dev` with local storage: CI, local (2026-11-29) |
 | Its tables and sample data, with `hermet d1 migrate` | `db/migrations/DB/` | `--plan` before and after applying | Production, by hand (2026-11-28) |

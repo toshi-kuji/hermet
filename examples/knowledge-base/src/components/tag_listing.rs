@@ -4,7 +4,7 @@
 //! page's placeholder: cached, and there without JS. The Server Island below receives the page's `sort` and `page` (the
 //! names it declared with `with query(…)`): for the default view it returns `None` and the placeholder stays as it is; for
 //! any other view it returns that view, which replaces the placeholder's content.
-use hermet::{GetDeps, Markup, Query, Result, RouteParams, Session, Shared, Url};
+use hermet::{context, Markup, Result, Shared, Url};
 
 use crate::{
     articles,
@@ -72,13 +72,13 @@ pub async fn listing(shared: &Shared, tag: &str, view: View) -> Result<Option<Ta
     }))
 }
 
-/// Server Island "articles" of a tag's page, registered `with query("sort", "page")`.
-pub async fn render(deps: GetDeps, _session: Option<Session>, params: RouteParams, query: Query) -> Result<Option<TagListing>> {
-    let view = View::from_query(query.get("sort"), query.get("page"));
-    let tag = params.require("tag")?;
+/// Server Island "articles" of a tag's page, registered `with query("sort", "page")`: its context has `query()`.
+pub async fn render(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<TagListing>> {
+    let view = View::from_query(ctx.query().get("sort"), ctx.query().get("page"));
+    let tag = ctx.params().require("tag")?;
     // The default view is already in the page (rendered by the Renderer, cached): leave it, and read nothing
     if view == View::DEFAULT || !valid_tag(tag) {
         return Ok(None);
     }
-    listing(&deps.shared(), tag, view).await
+    listing(ctx.shared(), tag, view).await
 }

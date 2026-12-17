@@ -5,6 +5,7 @@
 use std::sync::OnceLock;
 
 mod access;
+pub mod context;
 mod binding;
 mod cache;
 mod data;

@@ -4,11 +4,11 @@ Hermet is a Rust web framework for Cloudflare Workers.
 
 ## Where data and behavior belong
 
-- Shared HTML can be cached. A page's `load` can take `Shared`, `RouteParams`
-  and `Member` (the member type). It cannot read cookies, the session or the
-  query string. Keep personal data out of the page and its placeholders.
-- Server Islands render and stream request-specific HTML, such as a visitor's
-  cart or search results. Register them in the template's `islands { … }`.
+- Shared HTML can be cached. A page's `load` takes one `hermet::context` type
+  (`Page`, `BundledPage`, `MemberPage`…) or its values as arguments, never
+  cookies, the session or the query. Keep personal data out of the page.
+- Server Islands stream request-specific HTML, such as a visitor's cart. Wire
+  them in `islands { … }`. Their `render` takes one `context::ServerIsland`.
 - Client Islands add browser behavior with custom elements. For a cart, the
   server owns the items and prices. The browser can track whether the cart
   is open with `data-open`. Never trust a price or permission from the DOM.

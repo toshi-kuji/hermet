@@ -1,0 +1,278 @@
+//! What a handler receives, as one value: `ctx: context::ServerIsland`, `ctx: context::Page` (#316, #317).
+//!
+//! The type names the entry point, and the completion of `ctx.` is the list of what that entry point may do. What it
+//! may not do is not there: a page has no session, since its HTML is shared; a Server Island cannot end a session or
+//! purge, since a GET arrives when someone merely follows a link.
+//!
+//! | Context | Received by | Has |
+//! |---|---|---|
+//! | [`Page`] | a page's `load`, the same for everyone | `params()`, `shared()` |
+//! | [`BundledPage`] | a page's `load`, the same for everyone, from what is in the Worker alone | `params()` |
+//! | [`MemberPage`] | a page's `load`, per member type (`only_for`) | `params()`, `shared()`, `member()` |
+//! | [`BundledMemberPage`] | a page's `load`, per member type, from what is in the Worker alone | `params()`, `member()` |
+//! | [`ServerIsland`] | a Server Island's render function | `session()`, `params()`, `bindings()`, `shared()`, `cookie()`, `login_url()` |
+//! | `ServerIsland<WithQuery>` | the same, registered `with query(…)` | the same, and `query()` |
+//!
+//! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
+//! (`PageBody::bundled`, `Download::bundled`). A page whose `load` takes a bundled context can be cached until the next
+//! deploy (`.until_deploy()`); a [`BundledPage`] can also be generated at build time (`.prerender()`). A page per member
+//! type cannot: the Gate has to see the member type of each request (the manifest refuses `.only_for(…)` on a generated page).
+//!
+//! | Context | `.cache(…)` | `.until_deploy()` | `.prerender()` |
+//! |---|---|---|---|
+//! | [`Page`] | yes | no | no |
+//! | [`BundledPage`] | yes | yes | yes |
+//! | [`MemberPage`] | yes | no | no |
+//! | [`BundledMemberPage`] | yes | yes | no (refused at startup) |
+//!
+//! A page given as a `load` that takes a context goes in the site's layout with `Page::at(pattern, load).layout(f)`, for
+//! every context (for a page per member type, before or after `.only_for(…)`). `PageBody::new`, `PageBody::bundled`,
+//! `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments, not a context.
+//!
+//! The functions of today (`load(shared, params)`, an Island with `deps, session, params`) are accepted beside these,
+//! and the two forms can be mixed in one site, one manifest and one template.
+//!
+//! A method of the same name means the same thing on every context that has it, and has the same signature there:
+//! `ctx.shared()` is a `&Shared` on a page and in a Server Island alike, and `ctx.params()` a `&RouteParams`.
+//!
+//! What a context does not have does not compile:
+//!
+//! ```compile_fail,E0599
+//! // A page has no session: its HTML is shared. What is per visitor goes in a Server Island
+//! fn session(ctx: hermet::context::Page) { let _ = ctx.session(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // A bundled page reads no store at a request
+//! fn shared(ctx: hermet::context::BundledPage) { let _ = ctx.shared(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // A page for everyone has no member type
+//! fn member(ctx: hermet::context::Page) { let _ = ctx.member(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! fn member(ctx: hermet::context::BundledPage) { let _ = ctx.member(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // A bundled page per member type reads no store either
+//! fn shared(ctx: hermet::context::BundledMemberPage) { let _ = ctx.shared(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // An Island receives the page's query only when it is registered `with query(…)`
+//! fn query(ctx: hermet::context::ServerIsland) { let _ = ctx.query(); }
+//! ```
+//!
+//! ```compile_fail,E0599
+//! // An Island cannot end a session or purge
+//! fn sessions(ctx: hermet::context::ServerIsland) { let _ = ctx.sessions(); }
+//! ```
+//!
+//! ```compile_fail,E0451
+//! // A context is made by Hermet, not by the site
+//! fn make(params: hermet::RouteParams) -> hermet::context::BundledPage { hermet::context::BundledPage { params } }
+//! ```
+//!
+//! What each has:
+//!
+//! ```
+//! use hermet::{context, Member, Query, RouteParams, Session, Shared, Url};
+//!
+//! fn page(ctx: context::Page) {
+//!     let _: (&RouteParams, &Shared) = (ctx.params(), ctx.shared());
+//! }
+//! fn bundled(ctx: context::BundledPage) {
+//!     let _: &RouteParams = ctx.params();
+//! }
+//! fn member_page(ctx: context::MemberPage) {
+//!     let _: (&RouteParams, &Shared, Member) = (ctx.params(), ctx.shared(), ctx.member());
+//! }
+//! fn bundled_member(ctx: context::BundledMemberPage) {
+//!     let _: (&RouteParams, Member) = (ctx.params(), ctx.member());
+//! }
+//! fn island(ctx: context::ServerIsland) {
+//!     let _ = ctx.bindings();
+//!     let _: (Option<&Session>, &RouteParams, &Shared, Option<String>, Option<&Url>) =
+//!         (ctx.session(), ctx.params(), ctx.shared(), ctx.cookie("cart"), ctx.login_url());
+//! }
+//! fn island_with_query(ctx: context::ServerIsland<context::WithQuery>) {
+//!     let _: (&Query, Option<&Session>) = (ctx.query(), ctx.session());
+//! }
+//!
+//! // A method of the same name is written the same way on every context
+//! fn find(_shared: &Shared, _id: &str) {}
+//! fn everywhere(page: context::Page, member: context::MemberPage, island: context::ServerIsland) {
+//!     find(page.shared(), "1");
+//!     find(member.shared(), "1");
+//!     find(island.shared(), "1");
+//! }
+//! ```
+
+use crate::{Bindings, GetDeps, Member, Query, RouteParams, Session, Shared, Url};
+use std::marker::PhantomData;
+
+/// What a page's `load` receives, on a page that is the same for everyone and reads the data shared outside the deploy
+/// (`Shared`: D1, KV, R2, read only). Such a page cannot be `.until_deploy()`: what it reads changes without a deploy.
+///
+/// It has no session, no cookie and no query: the page's HTML is shared by every visitor. What is per visitor is
+/// rendered in a Server Island.
+pub struct Page {
+    pub(crate) params: RouteParams,
+    pub(crate) shared: Shared,
+}
+
+impl Page {
+    /// The values of the route's `{name}` parts (`params.require("id")?` for `/articles/{id}`).
+    pub fn params(&self) -> &RouteParams {
+        &self.params
+    }
+
+    /// The data shared outside the deploy (D1, KV, R2), read only.
+    pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+}
+
+/// What a page's `load` receives, on a page that is the same for everyone and uses only what is in the Worker (its
+/// code, its templates, its bundled files). It reads no store at a request, so it can be cached until the next deploy
+/// (`.until_deploy()`) or generated at build time (`.prerender()`).
+pub struct BundledPage {
+    pub(crate) params: RouteParams,
+}
+
+impl BundledPage {
+    /// The values of the route's `{name}` parts (`params.require("slug")?` for `/docs/{slug}`).
+    pub fn params(&self) -> &RouteParams {
+        &self.params
+    }
+}
+
+/// What a page's `load` receives, on a page rendered once per member type (`.only_for(…)` in the manifest) that reads
+/// the data shared outside the deploy.
+pub struct MemberPage {
+    pub(crate) params: RouteParams,
+    pub(crate) shared: Shared,
+    pub(crate) member: Member,
+}
+
+impl MemberPage {
+    /// The values of the route's `{name}` parts.
+    pub fn params(&self) -> &RouteParams {
+        &self.params
+    }
+
+    /// The data shared outside the deploy (D1, KV, R2), read only.
+    pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
+    /// The member type this copy of the page is rendered for. Every visitor of that type gets the same HTML.
+    pub fn member(&self) -> Member {
+        self.member
+    }
+}
+
+/// What a page's `load` receives, on a page rendered once per member type (`.only_for(…)`) that uses only what is in
+/// the Worker.
+pub struct BundledMemberPage {
+    pub(crate) params: RouteParams,
+    pub(crate) member: Member,
+}
+
+impl BundledMemberPage {
+    /// The values of the route's `{name}` parts.
+    pub fn params(&self) -> &RouteParams {
+        &self.params
+    }
+
+    /// The member type this copy of the page is rendered for. Every visitor of that type gets the same HTML.
+    pub fn member(&self) -> Member {
+        self.member
+    }
+}
+
+/// `context::ServerIsland<context::WithQuery>`: the Island is registered `with query(…)` in its template, and receives
+/// the names of the page's query it declared ([`ServerIsland::query`]).
+pub struct WithQuery {
+    _no_value: (),
+}
+
+/// The type argument of [`ServerIsland`] when none is written: an Island without the page's query.
+#[doc(hidden)]
+pub struct NoQuery {
+    _no_value: (),
+}
+
+mod sealed {
+    pub trait Sealed {}
+    impl Sealed for super::NoQuery {}
+    impl Sealed for super::WithQuery {}
+}
+
+/// What the type argument of [`ServerIsland`] can be: nothing, or [`WithQuery`].
+#[doc(hidden)]
+pub trait IslandKind: sealed::Sealed + 'static {}
+impl IslandKind for NoQuery {}
+impl IslandKind for WithQuery {}
+
+/// What a Server Island's render function receives: `pub async fn cart(ctx: context::ServerIsland) -> Result<CartView>`.
+///
+/// An Island runs in the Gate for each request, so it has the visitor's session and cookies. It is a GET: it can read
+/// and write the site's data, and it cannot end a session or purge the shared cache, since a GET arrives when someone
+/// merely follows a link (the session cookie is `SameSite=Lax`).
+pub struct ServerIsland<K: IslandKind = NoQuery> {
+    pub(crate) deps: GetDeps,
+    pub(crate) session: Option<Session>,
+    pub(crate) params: RouteParams,
+    pub(crate) query: Query,
+    /// Made on the first call of `shared()`, and kept for the rest of this Island's call: one per call of a render
+    /// function, never shared between requests. An Island that does not read it does not make it.
+    pub(crate) shared: std::cell::OnceCell<Shared>,
+    pub(crate) _kind: PhantomData<K>,
+}
+
+impl<K: IslandKind> ServerIsland<K> {
+    /// The visitor's session, or `None` for a guest: who they are (`session.user`) and their member type
+    /// (`session.member`).
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    /// The values of the `{name}` parts of the page's route.
+    pub fn params(&self) -> &RouteParams {
+        &self.params
+    }
+
+    /// The site's D1, KV, R2, secrets and variables.
+    pub fn bindings(&self) -> &Bindings {
+        self.deps.bindings()
+    }
+
+    /// The data shared outside the deploy, read only. The same `&Shared` as a page's `ctx.shared()`: made on the first
+    /// call, and the same value on every later call in this Island.
+    pub fn shared(&self) -> &Shared {
+        self.shared.get_or_init(|| self.deps.shared())
+    }
+
+    /// A cookie of the request (a cart, and the like). Who the visitor is comes from [`ServerIsland::session`].
+    pub fn cookie(&self, name: &str) -> Option<String> {
+        self.deps.cookie(name)
+    }
+
+    /// Where to send the visitor to sign in, with this page's path and query in `?next=`. `None` without
+    /// `App::guest_redirect`, and on the login page itself.
+    pub fn login_url(&self) -> Option<&Url> {
+        self.deps.login_url()
+    }
+}
+
+impl ServerIsland<WithQuery> {
+    /// The names of the page's query this Island declared (`with query("sort", "page")`), and no others. A pair that is
+    /// broken or too long is not there.
+    pub fn query(&self) -> &Query {
+        &self.query
+    }
+}

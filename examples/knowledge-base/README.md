@@ -149,7 +149,7 @@ hermet-check-public                            # its public files (the Client Is
 The checks that only read run on the deployed demo (they log in, and write nothing else):
 
 ```sh
-python3 tests/http.py [base URL]      # curl: pages, search API, CSV (logs in as the demo users)
+python3 tests/reading.py [base URL]      # curl: pages, search API, CSV (logs in as the demo users)
 node tests/browser.cjs [base URL]     # Chromium (Playwright): the search Island, the CSV download, JS off
 ```
 
@@ -183,7 +183,7 @@ hermet build                                                       # back to the
 CI runs the first two of the writing checks and `tests/only-for.py` in its manual runs and on pull requests (`.github/workflows/ci.yml`, the job `samples`).
 
 Checked on [hermet-knowledge-base.zushi323.workers.dev](https://hermet-knowledge-base.zushi323.workers.dev) (2026-11-28, after d3b4d57 was deployed, the build with one
-database; `tests/http.py` 42 checks, `tests/browser.cjs` 13, all passed; first after 36f8bd3). The
+database; `tests/reading.py` 42 checks, `tests/browser.cjs` 13, all passed; first after 36f8bd3). The
 posting pages were not in that build (`/posts/new` was 404, for GET and for POST); they are in the demo's build now
 (see stage 2 above), and these two read-only scripts do not open them. The pages do carry the posting form's
 13 lines of `global.css` (854 bytes a page; the build takes `global.css` whatever the mode): they came in with the
@@ -206,9 +206,9 @@ What the checks saw:
 
   | Case | Result | Where it was checked |
   |---|---|---|
-  | The right name, an article that exists | 200 | Production (`tests/http.py`) |
-  | The right name, an article that does not exist | 404 | Production (`tests/http.py`) |
-  | A page's `load` asking for a name its route does not have | 500, `private, no-store`, nothing of the reason in the body | Production, once, on 030c4be, when the check route was in the production build. It is now only in the `local-checks` build, and production answers 404 there (`tests/http.py`; `KB_CHECKS=1` checks the 500 against a Worker of that build) |
+  | The right name, an article that exists | 200 | Production (`tests/reading.py`) |
+  | The right name, an article that does not exist | 404 | Production (`tests/reading.py`) |
+  | A page's `load` asking for a name its route does not have | 500, `private, no-store`, nothing of the reason in the body | Production, once, on 030c4be, when the check route was in the production build. It is now only in the `local-checks` build, and production answers 404 there (`tests/reading.py`; `KB_CHECKS=1` checks the 500 against a Worker of that build) |
   | The log says which name was asked for and which the route has | The text (`no route parameter "slag" (the route has: slug, num)`) is unit-tested; **the line in the production log was not read** | `cargo test -p hermet` |
 - The search: "cache purge" finds the two articles that hold both words, newest first; "CSV" matches "csv" (case is
   ignored); "%" finds only the article that has a "%"; spaces alone give no words and no results; no `q` is 400; a request
