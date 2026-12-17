@@ -826,40 +826,69 @@ pub fn page_scripts_list(scripts: &[ElementScript]) -> String {
     scripts.iter().map(|s| format!("{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
 }
 
-/// `list` (what [`page_scripts_list`] wrote, or nothing yet) with `scripts` joined to it: a file that is not listed is
-/// added at the end, and a file that is listed gets the element names it did not have. The render program writes the
-/// list with every page, and the pages of a folder of Markdown can have a script the rest of the site does not
-/// (Issue #350): the list is then of every page written so far, and not of the last one.
+/// The first field of a line of the scripts list that is for one page alone ([`page_scripts_lines`]). The lines for
+/// every page start with the URL of a file (`/assets/…`), so the two cannot be taken for one another; a `hermet` from
+/// before these lines reads one as a file that no page has, and leaves it.
+const PAGE_LINE: &str = "page";
+
+/// The lines of the scripts list for the [`ElementScript`]s that one page has beside the site's: the JS of a folder of
+/// Markdown's `layout.html` with `for` (Issue #350). One a line: the word `page`, the page's file (relative to the
+/// output folder, as `prerender::output_file` names it), the URL, the integrity and the element names, separated by
+/// tabs. Read back by [`ScriptsList`].
 ///
-/// One line for a file, whoever names it: two folders with the same JS share the file, and a page keeps its script
-/// when it has an element either of them names.
-pub fn join_page_scripts_list(list: &str, scripts: &[ElementScript]) -> String {
-    let mut lines: Vec<(String, String, Vec<String>)> = list
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\t');
-            let (src, integrity, elements) = (fields.next()?, fields.next()?, fields.next()?);
-            Some((src.to_string(), integrity.to_string(), elements.split(' ').filter(|name| !name.is_empty()).map(str::to_string).collect()))
-        })
-        .collect();
-    for script in scripts {
-        let at = lines.iter().position(|(src, integrity, _)| src == script.src && integrity == script.integrity).unwrap_or_else(|| {
-            lines.push((script.src.to_string(), script.integrity.to_string(), Vec::new()));
-            lines.len() - 1
-        });
-        for name in script.elements {
-            if !lines[at].2.iter().any(|had| had == name) {
-                lines[at].2.push(name.to_string());
+/// The lines are for a page and not for a file, because two folders with the same JS share the file and each says for
+/// itself when its pages load it. With `for="x-menu"` in one folder and no `for` in the other, the pages of the first
+/// have a line and lose the `<script>` without the element; the pages of the second have no line and keep it.
+pub fn page_scripts_lines(file: &str, scripts: &[ElementScript]) -> String {
+    scripts.iter().map(|s| format!("{PAGE_LINE}\t{file}\t{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
+}
+
+/// A scripts list read back: what [`page_scripts_list`] wrote for every page, and what [`page_scripts_lines`] wrote
+/// for single pages.
+pub struct ScriptsList {
+    /// The lines for every page
+    every: String,
+    /// The lines for one page, by its file, in the form of the lines for every page
+    pages: std::collections::HashMap<String, String>,
+}
+
+impl ScriptsList {
+    /// Reads `list`. A line for a page that does not have its five fields is skipped.
+    pub fn read(list: &str) -> ScriptsList {
+        let mut read = ScriptsList { every: String::new(), pages: std::collections::HashMap::new() };
+        for line in list.lines() {
+            match line.strip_prefix(PAGE_LINE).and_then(|rest| rest.strip_prefix('\t')) {
+                Some(rest) => {
+                    let Some((file, script)) = rest.split_once('\t') else { continue };
+                    let lines = read.pages.entry(file.to_string()).or_default();
+                    lines.push_str(script);
+                    lines.push('\n');
+                }
+                None => {
+                    read.every.push_str(line);
+                    read.every.push('\n');
+                }
             }
         }
+        read
     }
-    lines.iter().map(|(src, integrity, elements)| format!("{src}\t{integrity}\t{}\n", elements.join(" "))).collect()
+
+    /// [`drop_listed_scripts`] for the finished page at `file` (relative to the output folder, with `/` between its
+    /// parts): with the lines for every page, and the lines for this page. `None` when nothing is taken out. A page
+    /// that is not at the file it was written to has no line of its own, and keeps the scripts of its folder.
+    pub fn drop_unused(&self, file: &str, html: &str) -> Option<String> {
+        match self.pages.get(file) {
+            Some(own) => drop_listed_scripts(html, &format!("{}{own}", self.every)),
+            None => drop_listed_scripts(html, &self.every),
+        }
+    }
 }
 
 /// [`drop_unused_scripts`] for a finished page and a list written by [`page_scripts_list`]: takes out the `<script>` of
 /// each listed file whose elements the page does not have. The tag is the one the build wrote into `{hermet:head}`
 /// ([`module_script`]), found by its text: it names a hashed URL and the file's integrity. `None` when nothing is taken
-/// out. A line that does not have the three fields is skipped.
+/// out. A line that does not have the three fields is skipped. A line for one page alone ([`page_scripts_lines`]) is
+/// not read here: [`ScriptsList`] reads the two kinds.
 pub fn drop_listed_scripts(html: &str, list: &str) -> Option<String> {
     let mut lower = None;
     let mut page = None::<String>;
@@ -2606,25 +2635,38 @@ mod tests {
         assert_eq!(drop_listed_scripts(&trimmed_once, &list), None);
         assert_eq!(drop_listed_scripts(&both, "broken line\n"), None);
 
-        // The list of every page written so far (Issue #350): the pages of a folder of Markdown can have a script of
-        // their own. A file is listed once; a file two folders share has the elements of both
-        use super::join_page_scripts_list;
-        assert_eq!(join_page_scripts_list("", &scripts), list);
-        assert_eq!(join_page_scripts_list(&list, &scripts), list);
-        let fold = ElementScript { elements: &["x-fold"], src: "/assets/hermet/markdown.3.js", integrity: "CCC=" };
-        let with_fold = join_page_scripts_list(&list, &[chart, fold]);
-        assert_eq!(with_fold, format!("{list}/assets/hermet/markdown.3.js\tCCC=\tx-fold\n"));
-        // The next page is one of the site's own (without the folder's script): the folder's line stays
-        assert_eq!(join_page_scripts_list(&with_fold, &scripts), with_fold);
-        let other = ElementScript { elements: &["x-fold", "x-other"], src: "/assets/hermet/markdown.3.js", integrity: "CCC=" };
-        assert_eq!(join_page_scripts_list(&with_fold, &[other]), format!("{list}/assets/hermet/markdown.3.js\tCCC=\tx-fold x-other\n"));
-        assert_eq!(join_page_scripts_list("broken line\n", &[fold]), "/assets/hermet/markdown.3.js\tCCC=\tx-fold\n");
-        // A page of the folder keeps the folder's script with its element, and loses it without
+        // A page of a folder of Markdown can have a script beside the site's (Issue #350): its line is for that page
+        use super::{page_scripts_lines, ScriptsList};
+        let fold = ElementScript { elements: &["x-fold", "x-more"], src: "/assets/hermet/markdown.3.js", integrity: "CCC=" };
+        assert_eq!(page_scripts_lines("blog/a/index.html", &[fold]), "page\tblog/a/index.html\t/assets/hermet/markdown.3.js\tCCC=\tx-fold x-more\n");
+        assert_eq!(page_scripts_lines("blog/a/index.html", &[]), "");
         let folder_head = format!("{head}{}", fold.head_tag());
         let folder_page = |body: &str| format!("<!doctype html><html><head>{folder_head}</head><body>{body}</body></html>");
-        let kept = drop_listed_scripts(&folder_page("<x-fold></x-fold>"), &with_fold).unwrap();
-        assert!(kept.contains(&fold.head_tag()) && !kept.contains("/assets/chart.1.js"), "{kept}");
-        assert!(!drop_listed_scripts(&folder_page("<p>plain</p>"), &with_fold).unwrap().contains("/assets/hermet/"));
+        // Two folders with the same JS share the file. The pages of blog/ load it for an element (for="x-fold"); the
+        // pages of docs/ load it always (no for), and have no line. The lines are in the order the pages were written:
+        // either order gives the same pages
+        let blog = page_scripts_lines("blog/a/index.html", &[fold]);
+        for listed in [format!("{list}{blog}"), format!("{blog}{list}")] {
+            let read = ScriptsList::read(&listed);
+            // With its element, a page of blog/ keeps the folder's script (and loses the site's, whose elements it does not have)
+            let kept = read.drop_unused("blog/a/index.html", &folder_page("<x-more></x-more>")).unwrap();
+            assert!(kept.contains(&fold.head_tag()) && !kept.contains("/assets/chart.1.js"), "{kept}");
+            // Without it, the page of blog/ loses the script, and the page of docs/ keeps it
+            let plain = folder_page("<p>plain</p>");
+            assert!(!read.drop_unused("blog/a/index.html", &plain).unwrap().contains("/assets/hermet/"));
+            let docs = read.drop_unused("docs/index.html", &plain).unwrap();
+            assert!(docs.contains(&fold.head_tag()) && !docs.contains("/assets/chart.1.js") && !docs.contains("/assets/menu.2.js"), "{docs}");
+            // A page of the site is read as before these lines
+            assert_eq!(read.drop_unused("index.html", &page("<p>plain</p>")), drop_listed_scripts(&page("<p>plain</p>"), &list));
+            assert_eq!(read.drop_unused("index.html", &both), None);
+        }
+        // A list without lines for the site: the folder's page alone has something to lose
+        let read = ScriptsList::read(&blog);
+        assert_eq!(read.drop_unused("docs/index.html", &folder_page("<p>plain</p>")), None);
+        assert!(read.drop_unused("blog/a/index.html", &folder_page("<p>plain</p>")).unwrap().contains("/assets/chart.1.js"));
+        // A line for a page is not a line for every page, and one without its fields is skipped
+        assert_eq!(drop_listed_scripts(&folder_page("<p>plain</p>"), &blog), None);
+        assert_eq!(ScriptsList::read("page\tblog/a/index.html\n").drop_unused("blog/a/index.html", &folder_page("<p>plain</p>")), None);
 
         // A Server Island's fragment brings the scripts of its elements, async
         assert_eq!(fragment_scripts("<p>3 items</p>", &scripts), "");

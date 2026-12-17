@@ -70,7 +70,7 @@ pub fn write_prerendered(out: &std::path::Path, generated: &crate::Generated, pa
         return Err(format!("{path}: this page is written with another Generated than the first page. Call hermet::built_modules once, before the first page, and write every page with what it returns"));
     }
     let canonical = public_origin(generated).map(|origin| format!("{origin}{path}"));
-    write_html(out, generated, path, &page.to_html(), canonical.as_deref())
+    write_html(out, generated, &[], path, &page.to_html(), canonical.as_deref())
 }
 
 /// HTML the render program made at build time (Markdown it converted, for example), checked against the allowlist of
@@ -144,12 +144,16 @@ pub fn built_modules(generated: &crate::Generated, modules: &[(&str, &str)]) -> 
 /// - The CSS reaches the pages as the site's own CSS does (`hermet_syntax::add_folder_css`): a `<style>` allowed by
 ///   its hash, or, on a site whose CSS is a file (`css = "external"`), a file of its own written with the pages.
 /// - The JS reaches them as a Client Island's does (`hermet_syntax::add_folder_script`; Issue #350): a file written
-///   with the pages, named by its contents (`/assets/hermet/markdown.<hash>.js`), allowed by its hash. With `for`, the
-///   pages that do not have the element lose its `<script>`, as for a Client Island of the site
-///   ([`crate::Generated::page_scripts`]). With `load`, the file is in the import map by its integrity, and a loader
-///   with this file alone (`hermet_syntax::client::loader`) loads it.
+///   with the pages, named by its contents (`/assets/hermet/markdown.<hash>.js`), allowed by its hash. With `load`,
+///   the file is in the import map by its integrity, and a loader with this file alone
+///   (`hermet_syntax::client::loader`) loads it.
+///
+/// The second value is the folder's script when it is for elements (`for` without `load`): the pages of the folder
+/// that do not have the element lose its `<script>`, as for a Client Island of the site. It is given to [`write_html`]
+/// with each page of the folder, and is not among the `page_scripts` of the returned value, which are the site's: two
+/// folders with the same JS share the file, and one of them can load it for an element while the other loads it always.
 #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
-pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str>, script: Option<&crate::markdown::FolderScript>) -> Result<&'static crate::Generated, String> {
+pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str>, script: Option<&crate::markdown::FolderScript>) -> Result<(&'static crate::Generated, Option<crate::ElementScript<'static>>), String> {
     use hermet_syntax::client::{loader, Later};
     let mut files = generated.files.to_vec();
     // The site's head as the templates write it (crate::head), not generated.head: the two are one in a render program
@@ -161,7 +165,7 @@ pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str
             files.push((path.leak(), css.to_string().leak()));
         }
     }
-    let mut page_scripts = generated.page_scripts.to_vec();
+    let mut own = None;
     if let Some(script) = script {
         let (path, integrity) = hermet_syntax::folder_script_asset(&script.body);
         let (path, integrity): (&'static str, &'static str) = (path.leak(), integrity.leak());
@@ -172,7 +176,7 @@ pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str
         // for="x-…" without load: on the pages of the folder that have the element
         if later.is_none() && !script.loading.elements.is_empty() {
             let elements: Vec<&'static str> = script.loading.elements.iter().map(|name| &*name.clone().leak()).collect();
-            page_scripts.push(crate::ElementScript { elements: elements.leak(), src: path, integrity });
+            own = Some(crate::ElementScript { elements: elements.leak(), src: path, integrity });
         }
         files.push((path, script.body.clone().leak()));
     }
@@ -180,17 +184,18 @@ pub(crate) fn with_folder(generated: &'static crate::Generated, css: Option<&str
         return Err(format!("the CSP header is {} bytes with them, over the limit of {} bytes", csp.len(), hermet_syntax::CSP_LIMIT));
     }
     // A render program runs once and ends: the values live as long as it does
-    Ok(Box::leak(Box::new(crate::Generated {
+    let generated: &'static crate::Generated = Box::leak(Box::new(crate::Generated {
         head: head.leak(),
         csp: csp.leak(),
         form_redirects: generated.form_redirects,
         fixed_files: generated.fixed_files,
         public_origin: generated.public_origin,
-        page_scripts: page_scripts.leak(),
+        page_scripts: generated.page_scripts,
         files: files.leak(),
         html_key: generated.html_key,
         websocket_classes: generated.websocket_classes,
-    })))
+    }));
+    Ok((generated, own))
 }
 
 /// Writes the files of `generated` ([`crate::Generated::files`]) to `out`, each once: a file that is there with the same body is left.
@@ -277,32 +282,38 @@ pub(crate) fn write_sitemap_file(out: &std::path::Path, urls: &[(String, Option<
 }
 
 /// [`write_prerendered`] for HTML that is already rendered (a page's `load`, called by `App::write_prerendered`).
+/// `own`: the scripts for elements that this page has beside the site's (`generated.page_scripts`): the JS of its
+/// folder of Markdown's `layout.html` ([`with_folder`]).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, path: &str, html: &str, canonical: Option<&str>) -> Result<(), String> {
+pub(crate) fn write_html(out: &std::path::Path, generated: &crate::Generated, own: &[crate::ElementScript], path: &str, html: &str, canonical: Option<&str>) -> Result<(), String> {
     let list = std::env::var_os(hermet_syntax::PAGE_SCRIPTS_ENV).filter(|file| !file.is_empty()).map(std::path::PathBuf::from);
-    write_html_with(out, generated, path, html, canonical, list.as_deref())
+    write_html_with(out, generated, own, path, html, canonical, list.as_deref())
 }
 
 /// [`write_html`], with the file static generation asked the scripts list to be written to (`scripts_list`), if it did.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_html_with(out: &std::path::Path, generated: &crate::Generated, path: &str, html: &str, canonical: Option<&str>, scripts_list: Option<&std::path::Path>) -> Result<(), String> {
+fn write_html_with(out: &std::path::Path, generated: &crate::Generated, own: &[crate::ElementScript], path: &str, html: &str, canonical: Option<&str>, scripts_list: Option<&std::path::Path>) -> Result<(), String> {
     use hermet_syntax::prerender::{format_rule, output_file};
-    let file = out.join(output_file(path).map_err(|why| format!("generated URL {why}"))?);
+    let named = output_file(path).map_err(|why| format!("generated URL {why}"))?;
+    let file = out.join(&named);
     if file.exists() {
         return Err(format!("generated URL {path:?} is duplicated (URLs that differ only by a trailing / can map to the same file)"));
     }
     // Same shape as rendering in the Worker: run the Renderer checks (no Server Island placeholders, placement of {hermet:head}),
     // cut everything after the last </body>, prune unused ElementScript tags (unless static generation will do so after assemble),
     // insert the canonical URL, and append the closing tags the Gate streams
-    let page_scripts = if scripts_list.is_some() { &[][..] } else { generated.page_scripts };
-    let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), page_scripts, canonical)
+    let page_scripts = if scripts_list.is_some() { Vec::new() } else { [generated.page_scripts, own].concat() };
+    let body = hermet_syntax::postprocess_rendered_html(html, &[], crate::head(), &page_scripts, canonical)
         .map_err(|why| format!("{path}: {why}"))?;
-    // The list is of every page written so far: the pages of a folder of Markdown can have a script the pages written
-    // before them, or after them, do not (Issue #350)
-    if let Some(file) = scripts_list {
-        let listed = std::fs::read_to_string(file).unwrap_or_default();
-        std::fs::write(file, hermet_syntax::join_page_scripts_list(&listed, generated.page_scripts))
-            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    // The list: the site's scripts once, at its start (static generation gives a file that is not there yet, and the
+    // site's scripts are the same for every page), then a line for each script this page has of its own (Issue #350)
+    if let Some(list) = scripts_list {
+        use std::io::Write;
+        let io = |e: std::io::Error| format!("cannot write {}: {e}", list.display());
+        let mut listed = std::fs::OpenOptions::new().create(true).append(true).open(list).map_err(io)?;
+        let mut lines = if listed.metadata().map_err(io)?.len() == 0 { hermet_syntax::page_scripts_list(generated.page_scripts) } else { String::new() };
+        lines.push_str(&hermet_syntax::page_scripts_lines(&named, own));
+        listed.write_all(lines.as_bytes()).map_err(io)?;
     }
     write_files(out, generated)?;
     let html = format!("{body}{TAIL}");
@@ -506,17 +517,79 @@ mod tests {
         static SCRIPTS: [crate::ElementScript<'static>; 1] = [crate::ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" }];
         let with_scripts = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &SCRIPTS, files: &[], html_key: "", websocket_classes: None };
         let list = out.join("page-scripts");
-        write_html_with(&out, &with_scripts, "/listed", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
+        write_html_with(&out, &with_scripts, &[], "/listed", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n");
         assert_eq!(std::fs::read_to_string(out.join("listed.html")).unwrap(), "<!doctype html><html><head></head><body>c</body></html>\n");
-        // The list is of every page written so far (Issue #350): the pages of a folder of Markdown can have a script
-        // of their own, and a page of the site written after them does not take it off the list
-        static FOLDER: [crate::ElementScript<'static>; 2] = [SCRIPTS[0], crate::ElementScript { elements: &["x-toc"], src: "/assets/hermet/markdown.2.js", integrity: "BBB=" }];
-        let with_folder = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &FOLDER, files: &[], html_key: "", websocket_classes: None };
-        write_html_with(&out, &with_folder, "/folder/", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
-        write_html_with(&out, &with_scripts, "/after", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
-        assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\n/assets/hermet/markdown.2.js\tBBB=\tx-toc\n");
+        // A page that has a script beside the site's (the JS of its folder of Markdown's layout.html, Issue #350) adds a
+        // line of its own, with its file. The site's lines are written once, whichever page comes first or last
+        let toc = crate::ElementScript { elements: &["x-toc"], src: "/assets/hermet/markdown.2.js", integrity: "BBB=" };
+        write_html_with(&out, &with_scripts, &[toc], "/folder/", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
+        write_html_with(&out, &with_scripts, &[], "/after", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&list)).unwrap();
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\npage\tfolder/index.html\t/assets/hermet/markdown.2.js\tBBB=\tx-toc\n");
+        let first = out.join("page-scripts-folder-first");
+        write_html_with(&out, &with_scripts, &[toc], "/first/", "<!doctype html><html><head></head><body>c</body></html>", None, Some(&first)).unwrap();
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "/assets/chart.1.js\tAAA=\tx-chart\npage\tfirst/index.html\t/assets/hermet/markdown.2.js\tBBB=\tx-toc\n");
+        // Run by hand (no list), the render program takes the unused scripts out itself: the site's and the page's own
+        let head: &'static str = format!("{}{}", SCRIPTS[0].head_tag(), toc.head_tag()).leak();
+        let by_hand = |url: &str, body: &str| {
+            crate::with_head(Some(head), || write_html_with(&out, &with_scripts, &[toc], url, &format!("<!doctype html><html><head>{head}</head><body>{body}</body></html>"), None, None)).unwrap();
+            std::fs::read_to_string(out.join(hermet_syntax::prerender::output_file(url).unwrap())).unwrap()
+        };
+        assert_eq!(by_hand("/hand/toc", "<x-toc></x-toc>"), format!("<!doctype html><html><head>{}</head><body><x-toc></x-toc></body></html>\n", toc.head_tag()));
+        assert_eq!(by_hand("/hand/plain", "c"), "<!doctype html><html><head></head><body>c</body></html>\n");
         let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// Two folders of Markdown with the same JS in their `layout.html` share the file, and each keeps its own word on
+    /// when its pages load it (Issue #350): one loads it for an element (`for`), the other always. Whichever folder is
+    /// written first, static generation takes the `<script>` out of the pages of the first folder that do not have the
+    /// element, and leaves it in the pages of the second
+    #[cfg(feature = "markdown")]
+    #[test]
+    fn two_folders_with_the_same_js_each_keep_their_own_loading() {
+        use hermet_syntax::client::Loading;
+        static SITE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+        let body = "customElements.define(\"x-menu\", class extends HTMLElement {});";
+        let script = |elements: &[&str]| crate::markdown::FolderScript { body: body.to_string(), loading: Loading { elements: elements.iter().map(|name| name.to_string()).collect(), when: None } };
+        let (path, integrity) = hermet_syntax::folder_script_asset(body);
+        let tag = hermet_syntax::module_script(&path, &integrity);
+        for blog_first in [true, false] {
+            let out = std::env::temp_dir().join(format!("hermet-folders-same-js-{}-{blog_first}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir_all(&out).unwrap();
+            let list = out.join("page-scripts");
+            // What App::write_prerendered does for each folder: the folder's head and policy, then its pages
+            let write = |url: &str, script: &crate::markdown::FolderScript, page_body: &str| {
+                let (generated, own) = crate::with_head(Some(""), || with_folder(&SITE, None, Some(script))).unwrap();
+                assert_eq!(generated.head, tag, "the same file for the two folders");
+                assert!(generated.page_scripts.is_empty(), "the site's scripts, and not the folder's");
+                let html = format!("<!doctype html><html><head>{}</head><body>{page_body}</body></html>", generated.head);
+                crate::with_head(Some(generated.head), || write_html_with(&out, generated, own.as_slice(), url, &html, None, Some(&list))).unwrap();
+            };
+            let blog = |url: &str, page_body: &str| write(url, &script(&["x-menu"]), page_body);
+            let docs = |url: &str| write(url, &script(&[]), "<p>docs</p>");
+            if blog_first {
+                blog("/blog/", "<p>blog</p>");
+                blog("/blog/with/", "<x-menu></x-menu>");
+                docs("/docs/");
+            } else {
+                docs("/docs/");
+                blog("/blog/with/", "<x-menu></x-menu>");
+                blog("/blog/", "<p>blog</p>");
+            }
+            assert_eq!(std::fs::read_to_string(out.join(path.trim_start_matches('/'))).unwrap(), body);
+            // The step of static generation after the assembly, on the three pages as written
+            let listed = hermet_syntax::ScriptsList::read(&std::fs::read_to_string(&list).unwrap());
+            let finished = |file: &str| {
+                let html = std::fs::read_to_string(out.join(file)).unwrap();
+                assert!(html.contains(&tag), "the render program leaves every script in the page: {html}");
+                listed.drop_unused(file, &html).unwrap_or(html)
+            };
+            assert!(!finished("blog/index.html").contains("<script"), "blog first: {blog_first}");
+            assert!(finished("blog/with/index.html").contains(&tag), "blog first: {blog_first}");
+            assert!(finished("docs/index.html").contains(&tag), "blog first: {blog_first}");
+            let _ = std::fs::remove_dir_all(&out);
+        }
     }
 
     /// A render package's Client Island JS and modules are written with its pages, and a module the render program
@@ -538,14 +611,14 @@ mod tests {
         assert_eq!(with.files, [("/assets/search.0123456789abcdef.js", "search()"), (path.as_str(), index)]);
         // Every page writes the files once, and its rule carries the new policy
         for url in ["/a/", "/b/"] {
-            write_html_with(&out, with, url, "<!doctype html><html><head></head><body>c</body></html>", None, None).unwrap();
+            write_html_with(&out, with, &[], url, "<!doctype html><html><head></head><body>c</body></html>", None, None).unwrap();
         }
         assert_eq!(std::fs::read_to_string(out.join("assets/search.0123456789abcdef.js")).unwrap(), "search()");
         assert_eq!(std::fs::read_to_string(out.join(path.trim_start_matches('/'))).unwrap(), index);
         assert_eq!(std::fs::read_to_string(out.join("_headers")).unwrap().matches(&format!("content-security-policy: {}", with.csp)).count(), 2);
         // A file of that name with another body is not overwritten
         std::fs::write(out.join("assets/search.0123456789abcdef.js"), "other").unwrap();
-        assert!(write_html_with(&out, with, "/c/", "<!doctype html><html><head></head><body>c</body></html>", None, None).unwrap_err().contains("another body"));
+        assert!(write_html_with(&out, with, &[], "/c/", "<!doctype html><html><head></head><body>c</body></html>", None, None).unwrap_err().contains("another body"));
         // The checks of a module: its name, a name that is taken (a Client Island's JS, a module, one given twice), a static import
         let err = |modules: &[(&str, &str)]| built_modules(with, modules).err().unwrap();
         assert!(err(&[("Search Index", "x")]).contains("lowercase letters"));
