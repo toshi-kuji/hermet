@@ -1,0 +1,7 @@
+error[E0121]: the placeholder `_` is not allowed within types on item signatures for associated types
+  --> a2.rs:10:19
+   |
+10 |     type Locale = _;
+   |                   ^ not allowed in type signatures
+error: aborting due to 1 previous error
+For more information about this error, try `rustc --explain E0121`.

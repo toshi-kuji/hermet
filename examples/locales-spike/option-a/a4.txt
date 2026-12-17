@@ -1,0 +1,14 @@
+error[E0658]: return type notation is experimental
+  --> a4.rs:20:56
+   |
+20 | fn page<V: Islands, L>() where <<V as Islands>::witness(..) as Witness>::Locale: SameAs<L> {}
+   |                                                        ^^^^
+   |
+   = note: see issue #109417 <https://github.com/rust-lang/rust/issues/109417> for more information
+error: return type notation not allowed in this position yet
+  --> a4.rs:20:33
+   |
+20 | fn page<V: Islands, L>() where <<V as Islands>::witness(..) as Witness>::Locale: SameAs<L> {}
+   |                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+error: aborting due to 2 previous errors
+For more information about this error, try `rustc --explain E0658`.

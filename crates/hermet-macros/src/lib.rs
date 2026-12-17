@@ -11,6 +11,16 @@ use hermet_syntax::{check_comments, extract_scripts_mapped, is_document, data_is
 use proc_macro::{Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 
 mod form;
+mod locale;
+
+/// EXPERIMENT (#302): `#[derive(hermet::Locale)]`: the languages of a site, as an enum with one variant per language.
+#[proc_macro_derive(Locale, attributes(locale))]
+pub fn locale(input: TokenStream) -> TokenStream {
+    match locale::expand(input) {
+        Ok(code) => code.parse().expect("the generated impl is Rust"),
+        Err(problem) => error_at(&problem.msg, problem.at),
+    }
+}
 
 /// `#[derive(hermet::FormInput)]`: a form's input as a struct, with rules on its fields (`#[field(required, max = 100)]`).
 /// What can be written is on `hermet::FormInput`.
@@ -554,7 +564,7 @@ fn islands_impl(ty: &str, found: &[&str], fragment: bool, wired: Option<&[Wired]
                 TokenTree::Punct(Punct::new(';', Spacing::Alone)),
             ]);
         }
-        let head: TokenStream = "fn wire(islands: &mut ::hermet::IslandRegistry)".parse().unwrap();
+        let head: TokenStream = "fn wire<__HermetLocale: ::hermet::SiteLocale>(islands: &mut ::hermet::IslandRegistry<__HermetLocale>)".parse().unwrap();
         items.extend(head);
         items.extend([TokenTree::Group(Group::new(Delimiter::Brace, adds))]);
     }

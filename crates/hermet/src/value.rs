@@ -64,7 +64,7 @@ pub trait Islands {
     /// The placeholders (`data-island`) in this template, outside `<template>`, in order.
     const PLACEHOLDER_NAMES: &'static [&'static str] = &[];
     /// Registers the Islands of the `islands { … }` block.
-    fn wire(_islands: &mut crate::IslandRegistry) {}
+    fn wire<Loc: crate::SiteLocale>(_islands: &mut crate::IslandRegistry<Loc>) {}
 }
 // Rendered Markup is not a template the macro made: it wires nothing (a page that returns it is refused at `Page::at`)
 impl Islands for Markup {}
@@ -95,7 +95,7 @@ impl EmbeddableTemplate for Markup {}
 // naming the template's type (#314; before, `&Row` was refused with a message about placeholders that `Row` did not have)
 impl<T: Islands + ?Sized> Islands for &T {
     const PLACEHOLDER_NAMES: &'static [&'static str] = T::PLACEHOLDER_NAMES;
-    fn wire(islands: &mut crate::IslandRegistry) {
+    fn wire<Loc: crate::SiteLocale>(islands: &mut crate::IslandRegistry<Loc>) {
         T::wire(islands)
     }
 }

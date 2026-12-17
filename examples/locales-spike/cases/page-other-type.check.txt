@@ -1,0 +1,57 @@
+error[E0277]: this page's `load` takes a language type that is not the site's
+    --> examples/locales-spike/src/bin/../cases.rs:28:59
+     |
+  28 |     App::new(hermet::generated!()).locales::<Lang>().page(Page::at("/x", load_other).until_deploy())
+     |                                                      ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a page for another language type than the manifest's
+     |                                                      |
+     |                                                      required by a bound introduced by this call
+     |
+     = help: the trait `PageOf<Lang>` is not implemented for `hermet::Page<site::cases::Other>`
+     = note: the manifest names the site's languages once (`App::new(…).locales::<Lang>()`), and a `load` that reads the language takes `context::Page<Lang>` with that same type
+     = note: on a site that declares no language, `load` takes `context::Page` without a type argument
+help: the following other types implement trait `PageOf<Site>`
+    --> crates/hermet/src/runtime.rs:3735:1
+     |
+3735 | impl<Site: SiteLocale> PageOf<Site> for Page<NoLocale> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `hermet::Page` implements `PageOf<Site>`
+...
+3742 | impl<Loc: Locale> PageOf<Loc> for Page<Loc> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `hermet::Page<Loc>` implements `PageOf<Loc>`
+note: required by a bound in `App::<Site>::page`
+    --> crates/hermet/src/runtime.rs:4873:20
+     |
+4487 | impl<Site: SiteLocale> App<Site> {
+...
+4873 |     pub fn page<P: PageOf<Site>>(self, page: P) -> Self {
+     |                    ^^^^^^^^^^^^ required by this bound in `App::<Site>::page`
+
+error[E0277]: this page's `load` takes a language type that is not the site's
+    --> examples/locales-spike/src/cases.rs:28:59
+     |
+  28 |     App::new(hermet::generated!()).locales::<Lang>().page(Page::at("/x", load_other).until_deploy())
+     |                                                      ---- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ a page for another language type than the manifest's
+     |                                                      |
+     |                                                      required by a bound introduced by this call
+     |
+     = help: the trait `PageOf<Lang>` is not implemented for `hermet::Page<cases::Other>`
+     = note: the manifest names the site's languages once (`App::new(…).locales::<Lang>()`), and a `load` that reads the language takes `context::Page<Lang>` with that same type
+     = note: on a site that declares no language, `load` takes `context::Page` without a type argument
+help: the following other types implement trait `PageOf<Site>`
+    --> crates/hermet/src/runtime.rs:3735:1
+     |
+3735 | impl<Site: SiteLocale> PageOf<Site> for Page<NoLocale> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `hermet::Page` implements `PageOf<Site>`
+...
+3742 | impl<Loc: Locale> PageOf<Loc> for Page<Loc> {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `hermet::Page<Loc>` implements `PageOf<Loc>`
+note: required by a bound in `App::<Site>::page`
+    --> crates/hermet/src/runtime.rs:4873:20
+     |
+4487 | impl<Site: SiteLocale> App<Site> {
+...
+4873 |     pub fn page<P: PageOf<Site>>(self, page: P) -> Self {
+     |                    ^^^^^^^^^^^^ required by this bound in `App::<Site>::page`
+
+For more information about this error, try `rustc --explain E0277`.
+error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error

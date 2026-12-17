@@ -1,0 +1,23 @@
+error[E0308]: `?` operator has incompatible types
+   --> examples/locales-spike/src/cases.rs:111:22
+    |
+111 |     Ok(Lang::Ja.url(&Other::path("/articles/1")?))
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `PagePath<Lang>`, found `PagePath<Other>`
+    |
+    = note: `?` operator cannot convert from `PagePath<cases::Other>` to `PagePath<Lang>`
+    = note: expected struct `PagePath<Lang>`
+               found struct `PagePath<cases::Other>`
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
+error[E0308]: `?` operator has incompatible types
+   --> examples/locales-spike/src/bin/../cases.rs:111:22
+    |
+111 |     Ok(Lang::Ja.url(&Other::path("/articles/1")?))
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `PagePath<Lang>`, found `PagePath<Other>`
+    |
+    = note: `?` operator cannot convert from `PagePath<site::cases::Other>` to `PagePath<Lang>`
+    = note: expected struct `PagePath<Lang>`
+               found struct `PagePath<site::cases::Other>`
+
+error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error

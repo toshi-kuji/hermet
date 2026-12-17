@@ -327,6 +327,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermet-locales-spike"
+version = "0.0.0"
+dependencies = [
+ "hermet",
+ "hermet-build",
+ "hermet-config",
+ "worker",
+]
+
+[[package]]
 name = "hermet-login"
 version = "0.0.0"
 dependencies = [

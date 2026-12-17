@@ -1,0 +1,37 @@
+[package]
+name = "hermet-locales-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "EXPERIMENT (#302, #316, #317): what a site with languages writes, to try the public API. Not a sample"
+
+[lib]
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+test = false
+
+[package.metadata.hermet.prerender]
+native = "hermet-locales-spike"
+
+[dependencies]
+hermet = { path = "../../crates/hermet" }
+worker = { workspace = true }
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+hermet-config = { path = "../../crates/hermet-config" }
+
+# Each feature turns on one case of src/cases.rs that must not compile (cases/run.sh records the compiler's words)
+[features]
+page-other-type = []
+page-lang-without-locales = []
+locale-on-plain = []
+island-other-type = []
+island-lang-on-plain-page = []
+island-lang-without-locales = []
+island-query-undeclared = []
+closure-untyped = []
+path-other-type = []

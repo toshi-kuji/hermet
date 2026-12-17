@@ -1,0 +1,25 @@
+error[E0282]: type annotations needed
+   --> examples/locales-spike/src/bin/../cases.rs:105:75
+    |
+105 | ...g>().page(Page::at("/x", |ctx| async move { Ok(StatusView { text: ctx.locale().hello() }) }).until_deploy())
+    |                              ^^^                                     --- type must be known at this point
+    |
+help: consider giving this closure parameter an explicit type
+    |
+105 |     App::new(hermet::generated!()).locales::<Lang>().page(Page::at("/x", |ctx: /* Type */| async move { Ok(StatusView { text: ctx.locale().hello() }) }).until_deploy())
+    |                                                                              ++++++++++++
+
+error[E0282]: type annotations needed
+   --> examples/locales-spike/src/cases.rs:105:75
+    |
+105 | ...g>().page(Page::at("/x", |ctx| async move { Ok(StatusView { text: ctx.locale().hello() }) }).until_deploy())
+    |                              ^^^                                     --- type must be known at this point
+    |
+help: consider giving this closure parameter an explicit type
+    |
+105 |     App::new(hermet::generated!()).locales::<Lang>().page(Page::at("/x", |ctx: /* Type */| async move { Ok(StatusView { text: ctx.locale().hello() }) }).until_deploy())
+    |                                                                              ++++++++++++
+
+For more information about this error, try `rustc --explain E0282`.
+error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error

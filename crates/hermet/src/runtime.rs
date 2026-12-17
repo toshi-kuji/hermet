@@ -9,7 +9,7 @@ use futures_util::{
 use worker::{wasm_bindgen::JsCast, *};
 
 use crate::{
-    CachePolicy, Closed, DocumentTemplate, Islands, Markup, cache_tag_header, cookie_value, decide, login_location, origin_allowed, purge_body, same_origin_request, Access, Cache, Cookie, ExtraHeaders, Flow,
+    context, Locale, NoLocale, SiteLocale, CachePolicy, Closed, DocumentTemplate, Islands, Markup, cache_tag_header, cookie_value, decide, login_location, origin_allowed, purge_body, same_origin_request, Access, Cache, Cookie, ExtraHeaders, Flow,
     FormData, Generated, Go, Member, Resolved, Pattern, Purge, RouteParams, Session, Template, Text, TextKind, Url, BODY_LIMIT, PURGE_PATH, TEXT_CSP, ByteRange, FileKind,
 };
 use wasm_bindgen::prelude::*;
@@ -2059,7 +2059,7 @@ impl std::fmt::Debug for InvalidPage {
 impl InvalidPage {
     /// A view that is a whole document (`<head>` and `<body>`). Its Server Islands (`islands { … }`) are wired.
     pub fn of<U: Template + DocumentTemplate>(document: &U) -> Self {
-        let mut registry = IslandRegistry { islands: Vec::new() };
+        let mut registry = IslandRegistry::<NoLocale> { islands: Vec::new(), _locale: std::marker::PhantomData };
         U::wire(&mut registry);
         InvalidPage { html: Markup::wired(document).into_html(), islands: registry.islands }
     }
@@ -2078,7 +2078,7 @@ impl InvalidPage {
                 "the view and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
             )
         };
-        let mut registry = IslandRegistry { islands: Vec::new() };
+        let mut registry = IslandRegistry::<NoLocale> { islands: Vec::new(), _locale: std::marker::PhantomData };
         V::wire(&mut registry);
         U::wire(&mut registry);
         InvalidPage { html: Markup::wired(&layout(PageMain(view))).into_html(), islands: registry.islands }
@@ -2857,8 +2857,14 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
     }
 
     /// Adds the Islands that template `W` wires in its `islands { … }` block (prototype, 2026-11-26).
-    fn wire_from<W: Islands>(mut self) -> Self {
-        let mut registry = IslandRegistry { islands: self.islands };
+    fn wire_from<W: Islands>(self) -> Self {
+        self.wire_from_in::<W, NoLocale>()
+    }
+
+    /// As `wire_from`, on a page whose `load` takes the language type `Loc` (EXPERIMENT, #302): an Island of `W` that
+    /// takes another language type stops the build, in `IslandRegistry::add`.
+    fn wire_from_in<W: Islands, Loc: SiteLocale>(mut self) -> Self {
+        let mut registry = IslandRegistry::<Loc> { islands: self.islands, _locale: std::marker::PhantomData };
         W::wire(&mut registry);
         self.islands = registry.islands;
         self
@@ -2868,20 +2874,109 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
 /// The Server Islands of a page, as a template's `islands { … }` block registers them (`hermet::template!`; prototype,
 /// 2026-11-26). The block is in the page's file, so the Islands stay on the page side.
 #[doc(hidden)]
-pub struct IslandRegistry {
+pub struct IslandRegistry<Loc: SiteLocale = NoLocale> {
     islands: Vec<Island>,
+    _locale: std::marker::PhantomData<Loc>,
 }
 
-impl IslandRegistry {
+/// EXPERIMENT (#302, #316): what `islands { "name": render }` accepts as `render`. `Locale` is the language type the
+/// function names in `context::ServerIsland<…>`, or `NoLocale`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this is not a Server Island's render function",
+    label = "takes `context::ServerIsland` (or `GetDeps, Option<Session>, RouteParams`) and returns `Result<View>`",
+    note = "an Island that reads the page's query is declared with it: `\"name\": render with query(\"sort\")`, and takes `context::ServerIsland<context::WithQuery>`"
+)]
+pub trait IslandRender<Form>: Sized + 'static {
+    type Locale: SiteLocale;
+    fn into_island_fn(self) -> IslandFn;
+}
+
+impl<F, Fut, T> IslandRender<(GetDeps, Option<Session>, RouteParams)> for F
+where
+    F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
+    Fut: Future<Output = Result<T>> + 'static,
+    T: crate::EmbeddableTemplate,
+{
+    type Locale = NoLocale;
+    fn into_island_fn(self) -> IslandFn {
+        island_fn(self)
+    }
+}
+
+impl<Loc, F, Fut, T> IslandRender<(context::ServerIsland<Loc>,)> for F
+where
+    Loc: SiteLocale,
+    F: Fn(context::ServerIsland<Loc>) -> Fut + 'static,
+    Fut: Future<Output = Result<T>> + 'static,
+    T: crate::EmbeddableTemplate,
+{
+    type Locale = Loc;
+    fn into_island_fn(self) -> IslandFn {
+        std::rc::Rc::new(move |deps, session, params, query| {
+            let fut = self(context::ServerIsland { deps, session, params, query, _kind: std::marker::PhantomData });
+            Box::pin(async move { Ok(Some(fut.await?.to_html())) })
+        })
+    }
+}
+
+/// As [`IslandRender`], for an entry with `with query(…)`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this is not the render function of a Server Island declared `with query(…)`",
+    label = "takes `context::ServerIsland<context::WithQuery>` (or `GetDeps, Option<Session>, RouteParams, Query`) and returns `Result<Option<View>>`"
+)]
+pub trait IslandRenderWithQuery<Form>: Sized + 'static {
+    type Locale: SiteLocale;
+    fn into_island_fn(self) -> IslandFn;
+}
+
+impl<F, Fut, T> IslandRenderWithQuery<(GetDeps, Option<Session>, RouteParams, Query)> for F
+where
+    F: Fn(GetDeps, Option<Session>, RouteParams, Query) -> Fut + 'static,
+    Fut: Future<Output = Result<Option<T>>> + 'static,
+    T: crate::EmbeddableTemplate,
+{
+    type Locale = NoLocale;
+    fn into_island_fn(self) -> IslandFn {
+        std::rc::Rc::new(move |deps, session, params, query| {
+            let fut = self(deps, session, params, query);
+            Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
+        })
+    }
+}
+
+impl<Loc, F, Fut, T> IslandRenderWithQuery<(context::ServerIsland<context::WithQuery<Loc>>,)> for F
+where
+    Loc: SiteLocale,
+    F: Fn(context::ServerIsland<context::WithQuery<Loc>>) -> Fut + 'static,
+    Fut: Future<Output = Result<Option<T>>> + 'static,
+    T: crate::EmbeddableTemplate,
+{
+    type Locale = Loc;
+    fn into_island_fn(self) -> IslandFn {
+        std::rc::Rc::new(move |deps, session, params, query| {
+            let fut = self(context::ServerIsland { deps, session, params, query, _kind: std::marker::PhantomData });
+            Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
+        })
+    }
+}
+
+impl<Loc: SiteLocale> IslandRegistry<Loc> {
+    /// EXPERIMENT (#302): an Island has the language of the page it is on, so its language type is the page's (or it
+    /// names none). Checked when the page's code is generated: `cargo build` and `hermet build` stop, `cargo check` does not.
+    const fn same_locale<Other: SiteLocale>() {
+        assert!(
+            crate::locale::same_id(Other::__ID, "") || crate::locale::same_id(Other::__ID, Loc::__ID),
+            "a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on: the page's `load` takes `context::Page<Lang>` with the site's language type, and the Island names the same type (or none)"
+        );
+    }
+
     /// Registers `render` for the placeholder `data-island="{name}"`. The macro checked that the template has it. What
     /// `render` returns has no placeholders of its own ([`crate::EmbeddableTemplate`]): nothing would wire them (2026-11-27).
-    pub fn add<F, Fut, T>(&mut self, name: &'static str, render: F)
-    where
-        F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
-        Fut: Future<Output = Result<T>> + 'static,
-        T: crate::EmbeddableTemplate,
-    {
-        self.islands.push(Island { name, query_keys: &[], render: island_fn(render) });
+    pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F) {
+        const { Self::same_locale::<F::Locale>() };
+        self.islands.push(Island { name, query_keys: &[], render: render.into_island_fn() });
     }
 
     /// Registers an Island that receives part of the page's query: `"articles": render with query("sort", "page")` in a
@@ -2892,20 +2987,9 @@ impl IslandRegistry {
     ///
     /// The Renderer still receives the path alone: the shared HTML is the same whatever the query, and only what this
     /// function returns depends on it.
-    pub fn add_with_query<F, Fut, T>(&mut self, name: &'static str, query: &'static [&'static str], render: F)
-    where
-        F: Fn(GetDeps, Option<Session>, RouteParams, Query) -> Fut + 'static,
-        Fut: Future<Output = Result<Option<T>>> + 'static,
-        T: crate::EmbeddableTemplate,
-    {
-        self.islands.push(Island {
-            name,
-            query_keys: query,
-            render: std::rc::Rc::new(move |deps, session, params, query| {
-                let fut = render(deps, session, params, query);
-                Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
-            }),
-        });
+    pub fn add_with_query<Form, F: IslandRenderWithQuery<Form>>(&mut self, name: &'static str, query: &'static [&'static str], render: F) {
+        const { Self::same_locale::<F::Locale>() };
+        self.islands.push(Island { name, query_keys: query, render: render.into_island_fn() });
     }
 }
 
@@ -3051,7 +3135,8 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
 
 /// A page placed in the manifest: path, cache, allowed member types, and the page contents (PageBody).
 /// After `Page::at(...)`, it cannot be passed to the manifest until `.cache(...)` or `.until_deploy()` is written (there is no default cache duration).
-pub struct Page {
+pub struct Page<Loc = NoLocale> {
+    _locale: std::marker::PhantomData<Loc>,
     pattern: Pattern,
     body: PageBody<Closed, Placed, Placed>,
     cache: CachePolicy,
@@ -3114,11 +3199,11 @@ pub type RedirectFn = fn(Option<&Session>, &RouteParams) -> Go;
 /// `L` is what the page is made of, as it was given to `Page::at`: a `PageBody`, or a `load` function that is still the
 /// function itself ([`DirectLoad`]). The function is put behind a pointer only when the cache is chosen, because one
 /// choice, `.prerender()`, does not keep it in the Worker (see [`PageContents`]).
-pub struct PageAt<D = Live, V = Closed, L = PageBody<Closed, Placed, Placed>> {
+pub struct PageAt<D = Live, V = Closed, L = PageBody<Closed, Placed, Placed>, Loc = NoLocale> {
     pattern: Pattern,
     body: L,
     only_for: Option<Vec<Member>>,
-    _data: std::marker::PhantomData<(D, V)>,
+    _data: std::marker::PhantomData<(D, V, Loc)>,
 }
 
 /// What a [`PageAt`] holds until its cache is chosen: the third type parameter of `PageAt`.
@@ -3238,6 +3323,8 @@ pub struct DirectLoad<F, M> {
 )]
 pub trait ViewLoad: Sized {
     type View: Template + 'static;
+    /// The language type the `load` names in its context, or `NoLocale` (EXPERIMENT, #302)
+    type Locale: SiteLocale;
     /// As [`PageContents::BUILD_TIME`], kept when the page is put in a layout.
     const BUILD_TIME: bool = false;
     fn into_view_load(self) -> LoadFn<Self::View>;
@@ -3267,7 +3354,7 @@ where
             Box::pin(async move { Ok(fut.await?.map(|view| Closed(Markup::wired(&f(PageMain(view)))))) })
         });
         // The view's own Islands and the layout's, as PageBody::layout wires them
-        PageBody::from_load(load, false).wire_from::<L::View>().wire_from::<U>()
+        PageBody::from_load(load, false).wire_from_in::<L::View, L::Locale>().wire_from_in::<U, L::Locale>()
     }
     fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
         // Neither `load` nor the layout's function is touched: both, and the templates only they use, stay out of the
@@ -3275,22 +3362,22 @@ where
         let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
             Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
         });
-        PageBody::from_load(load, false).wire_from::<L::View>().wire_from::<U>()
+        PageBody::from_load(load, false).wire_from_in::<L::View, L::Locale>().wire_from_in::<U, L::Locale>()
     }
     const BUILD_TIME: bool = L::BUILD_TIME;
 }
 
 /// A page with a Renderer per member type, at the stage where `only_for` has not been written. It has only `.only_for()`.
 /// Calling `.cache()` is a compile error (plan 7.3).
-pub struct MemberPageAt<D = Live, V = Closed> {
+pub struct MemberPageAt<D = Live, V = Closed, Loc = NoLocale> {
     pattern: Pattern,
     body: PageBody<Closed, Placed, Placed>,
-    _data: std::marker::PhantomData<(D, V)>,
+    _data: std::marker::PhantomData<(D, V, Loc)>,
 }
 
-impl<D, V> MemberPageAt<D, V> {
+impl<D, V, Loc> MemberPageAt<D, V, Loc> {
     /// The member types allowed into this page. A Renderer per member type is cached once per member type.
-    pub fn only_for(self, members: impl IntoIterator<Item = Member>) -> PageAt<D, V> {
+    pub fn only_for(self, members: impl IntoIterator<Item = Member>) -> PageAt<D, V, PageBody<Closed, Placed, Placed>, Loc> {
         PageAt { pattern: self.pattern, body: self.body, only_for: Some(members.into_iter().collect()), _data: std::marker::PhantomData }
     }
 }
@@ -3477,6 +3564,7 @@ macro_rules! direct_load {
             O: LoadOutput<R>,
         {
             type View = <O as LoadOutput<R>>::View;
+            type Locale = NoLocale;
             const BUILD_TIME: bool = Fut::BUILD_TIME;
             fn into_view_load(self) -> LoadFn<Self::View> {
                 let $load = self.load;
@@ -3516,7 +3604,7 @@ direct_load!(per_member, Bundled, (RouteParams, Member), |load, _shared, params,
 direct_load!(per_member, Live, (Shared, Member), |load, shared, _params, member| load(shared, member));
 direct_load!(per_member, Live, (Shared, RouteParams, Member), |load, shared, params, member| load(shared, params, member));
 
-impl<D, V, L> PageAt<D, V, L>
+impl<D, V, L, Loc> PageAt<D, V, L, Loc>
 where
     V: Template + 'static,
     L: ViewLoad<View = V>,
@@ -3535,7 +3623,7 @@ where
     ///
     /// For a page given as a `load` function that is the same for everyone. A page per member type (a `load` that
     /// takes `Member`) is put in the layout as a `PageBody`.
-    pub fn layout<U, M>(self, f: M) -> PageAt<D, U, LaidOut<L, M, U>>
+    pub fn layout<U, M>(self, f: M) -> PageAt<D, U, LaidOut<L, M, U>, Loc>
     where
         U: Template + DocumentTemplate,
         M: Fn(PageMain<V>) -> U + 'static,
@@ -3550,16 +3638,177 @@ where
     }
 }
 
-impl<D, V, L: PageContents> PageAt<D, V, L> {
-    fn with(self, cache: CachePolicy) -> Page {
-        Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
+/// EXPERIMENT (#302, #317): a `load` that takes one context value. `Loc` is the language type the context names, or
+/// `NoLocale`; it goes on to `PageAt`, to the wiring of the view's Server Islands, and to `App::page`.
+macro_rules! context_load {
+    (everyone, $data:ty, $ctx:ident, |$shared:ident, $params:ident| $make:expr) => {
+        impl<Loc, F, Fut, O, R> IntoPageAt<((context::$ctx<Loc>,), R)> for F
+        where
+            Loc: SiteLocale,
+            F: Fn(context::$ctx<Loc>) -> Fut + 'static,
+            Fut: LoadFuture<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            type At = PageAt<$data, <O as LoadOutput<R>>::View, DirectLoad<F, ((context::$ctx<Loc>,), R)>, Loc>;
+            fn into_page_at(self, pattern: Pattern) -> Self::At {
+                PageAt { pattern, body: DirectLoad { load: self, _shape: std::marker::PhantomData }, only_for: None, _data: std::marker::PhantomData }
+            }
+        }
+        impl<Loc, F, Fut, O, R> PageContents for DirectLoad<F, ((context::$ctx<Loc>,), R)>
+        where
+            Loc: SiteLocale,
+            F: Fn(context::$ctx<Loc>) -> Fut + 'static,
+            Fut: LoadFuture<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            fn into_body(self) -> PageBody<Closed, Placed, Placed> {
+                let f = self.load;
+                let load: LoadFn<Closed> = Box::new(move |$shared, $params, _member| rendered(f($make).into_load_future()));
+                PageBody::from_load(load, false).wire_from_in::<<O as LoadOutput<R>>::View, Loc>()
+            }
+            fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
+                let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
+                    Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
+                });
+                PageBody::from_load(load, false).wire_from_in::<<O as LoadOutput<R>>::View, Loc>()
+            }
+            const BUILD_TIME: bool = Fut::BUILD_TIME;
+        }
+        impl<Loc, F, Fut, O, R> ViewLoad for DirectLoad<F, ((context::$ctx<Loc>,), R)>
+        where
+            Loc: SiteLocale,
+            F: Fn(context::$ctx<Loc>) -> Fut + 'static,
+            Fut: LoadFuture<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            type View = <O as LoadOutput<R>>::View;
+            type Locale = Loc;
+            const BUILD_TIME: bool = Fut::BUILD_TIME;
+            fn into_view_load(self) -> LoadFn<Self::View> {
+                let f = self.load;
+                Box::new(move |$shared, $params, _member| {
+                    let fut = f($make).into_load_future();
+                    Box::pin(async move { Ok(fut.await?.into_view()) })
+                })
+            }
+        }
+    };
+    (per_member, $data:ty, $ctx:ident, |$shared:ident, $params:ident, $member:ident| $make:expr) => {
+        impl<Loc, F, Fut, O, R> IntoPageAt<((context::$ctx<Loc>,), R)> for F
+        where
+            Loc: SiteLocale,
+            F: Fn(context::$ctx<Loc>) -> Fut + 'static,
+            Fut: Future<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            type At = MemberPageAt<$data, <O as LoadOutput<R>>::View, Loc>;
+            fn into_page_at(self, pattern: Pattern) -> Self::At {
+                let load: LoadFn<Closed> = Box::new(move |$shared, $params, member| match member {
+                    Some($member) => rendered(self($make)),
+                    None => member_missing(),
+                });
+                let body = PageBody::from_load(load, true).wire_from_in::<<O as LoadOutput<R>>::View, Loc>();
+                MemberPageAt { pattern, body, _data: std::marker::PhantomData }
+            }
+        }
+    };
+}
+context_load!(everyone, Live, Page, |shared, params| context::Page { params, shared, _locale: std::marker::PhantomData });
+context_load!(everyone, Bundled, BundledPage, |_shared, params| context::BundledPage { params, _locale: std::marker::PhantomData });
+context_load!(per_member, Live, MemberPage, |shared, params, member| context::MemberPage { params, shared, member, _locale: std::marker::PhantomData });
+context_load!(per_member, Bundled, BundledMemberPage, |_shared, params, member| context::BundledMemberPage { params, member, _locale: std::marker::PhantomData });
+
+/// EXPERIMENT (#302): what `App::page` takes on a site whose language type is `Site`. A page without a language type is
+/// accepted by every site, and is one page at its path as written. A page with a language type is accepted by the site
+/// of that type, and is one page per language.
+#[diagnostic::on_unimplemented(
+    message = "this page's `load` takes a language type that is not the site's",
+    label = "a page for another language type than the manifest's",
+    note = "the manifest names the site's languages once (`App::new(…).locales::<Lang>()`), and a `load` that reads the language takes `context::Page<Lang>` with that same type",
+    note = "on a site that declares no language, `load` takes `context::Page` without a type argument"
+)]
+pub trait PageOf<Site: SiteLocale> {
+    #[doc(hidden)]
+    fn add_to(self, app: App<Site>) -> App<Site>;
+}
+
+// A site without languages: the page is added as it always was, with nothing of the language type in the code
+impl PageOf<NoLocale> for Page<NoLocale> {
+    #[inline(always)]
+    fn add_to(self, app: App) -> App {
+        app.add_page(self)
+    }
+}
+
+// A page without a language on a site with languages: one page, at its path as written
+impl<Lang: Locale> PageOf<Lang> for Page<NoLocale> {
+    fn add_to(self, app: App<Lang>) -> App<Lang> {
+        app.erased().add_page(self).retyped()
+    }
+}
+
+impl<Loc: Locale> PageOf<Loc> for Page<Loc> {
+    fn add_to(self, app: App<Loc>) -> App<Loc> {
+        let mut app = app.erased();
+        // The smallest routing that lets the types be tried: one copy of the page per language, at the language's
+        // prefix, whose load and Islands receive the language with the route's values
+        let source = self.pattern.source();
+        let load: std::rc::Rc<LoadFn<Closed>> = std::rc::Rc::new(self.body.load);
+        for (index, locale) in Loc::ALL.iter().enumerate() {
+            let index = index as u8;
+            let pattern = match locale.prefix() {
+                Some(prefix) if source == "/" => format!("/{prefix}"),
+                Some(prefix) => format!("/{prefix}{source}"),
+                None => source.clone(),
+            };
+            let (inner, at) = (load.clone(), source.clone());
+            let islands = self
+                .body
+                .islands
+                .iter()
+                .map(|island| {
+                    let (render, at) = (island.render.clone(), source.clone());
+                    let render: IslandFn = std::rc::Rc::new(move |deps, session, params, query| render(deps, session, params.in_locale(index, &at), query));
+                    Island { name: island.name, query_keys: island.query_keys, render }
+                })
+                .collect();
+            let body = PageBody {
+                load: Box::new(move |shared, params, member| inner(shared, params.in_locale(index, &at), member)),
+                per_member: self.body.per_member,
+                islands,
+                _kind: std::marker::PhantomData,
+            };
+            app = app.add_page(Page {
+                _locale: std::marker::PhantomData,
+                pattern: Pattern::parse(&pattern),
+                body,
+                cache: self.cache,
+                not_found_ttl: self.not_found_ttl,
+                tags: self.tags,
+                only_for: self.only_for.clone(),
+                redirect: self.redirect,
+                prerender: self.prerender,
+                canonical: self.canonical,
+                kept: self.kept,
+                build_time: self.build_time,
+                #[cfg(not(target_arch = "wasm32"))]
+                generated_kept: self.generated_kept,
+            });
+        }
+        app.retyped()
+    }
+}
+
+impl<D, V, L: PageContents, Loc> PageAt<D, V, L, Loc> {
+    fn with(self, cache: CachePolicy) -> Page<Loc> {
+        Page { _locale: std::marker::PhantomData, pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: false,
         }
     }
 
     /// Chooses how long to keep the page in Workers Cache (Q4 of the tree in plan chapter 4).
-    pub fn cache(self, cache: Cache) -> Page
+    pub fn cache(self, cache: Cache) -> Page<Loc>
     where
         V: DocumentTemplate,
     {
@@ -3567,7 +3816,7 @@ impl<D, V, L: PageContents> PageAt<D, V, L> {
     }
 }
 
-impl<V, L: PageContents> PageAt<Bundled, V, L> {
+impl<V, L: PageContents, Loc> PageAt<Bundled, V, L, Loc> {
     /// Declares that the page is turned into HTML at build time and served from Static Assets (plan 5.8, 6.1): one page,
     /// at the path given to `Page::at`. For a path with a `{param}`, which is many pages, see [`Self::prerender_each`].
     ///
@@ -3597,7 +3846,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     ///
     /// Until 0.8.0 this method took the list (`.prerender(paths)`); that is `.prerender_each(paths)` now.
     #[inline(always)]
-    pub fn prerender(self) -> Page
+    pub fn prerender(self) -> Page<Loc>
     where
         V: DocumentTemplate,
     {
@@ -3612,7 +3861,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     /// path can use this method too, to name its URL itself (`/about/`).
     // Inlined, so that in the Worker the caller's `paths` is an unused value there and not an argument of a call
     #[inline(always)]
-    pub fn prerender_each(self, paths: PrerenderFn) -> Page
+    pub fn prerender_each(self, paths: PrerenderFn) -> Page<Loc>
     where
         V: DocumentTemplate,
     {
@@ -3639,7 +3888,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     /// For a page without a `{param}` that has a date, use this method with its one URL.
     // Inlined for the same reason as prerender_each: in the Worker the caller's `paths` is an unused value
     #[inline(always)]
-    pub fn prerender_each_dated(self, paths: PrerenderDatedFn) -> Page
+    pub fn prerender_each_dated(self, paths: PrerenderDatedFn) -> Page<Loc>
     where
         V: DocumentTemplate,
     {
@@ -3656,12 +3905,12 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     /// The page as one generated at build time. In the Worker (wasm32) its `load` is not kept
     /// ([`PageContents::into_unused_body`]).
     #[inline(always)]
-    fn generated(self, prerender: Prerender) -> Page {
+    fn generated(self, prerender: Prerender) -> Page<Loc> {
         #[cfg(not(target_arch = "wasm32"))]
         let body = self.body.into_body();
         #[cfg(target_arch = "wasm32")]
         let body = self.body.into_unused_body();
-        Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
+        Page { _locale: std::marker::PhantomData, pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: L::KEPT_WHEN_GENERATED,
         }
@@ -3672,7 +3921,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
     /// The cache is per data center, so Load runs at different times in each data center.
     /// If it could read data outside the deploy (D1, KV, etc.), each data center would keep different contents until the next deploy.
     /// So `Shared` is not passed (D18). Reading the time or random numbers cannot be stopped by types; that is left to convention.
-    pub fn until_deploy(self) -> Page
+    pub fn until_deploy(self) -> Page<Loc>
     where
         V: DocumentTemplate,
     {
@@ -3689,6 +3938,9 @@ impl Page {
     pub fn at<M, B: IntoPageAt<M>>(pattern: &str, body: B) -> B::At {
         body.into_page_at(Pattern::parse(pattern))
     }
+}
+
+impl<Loc> Page<Loc> {
 
     /// The member types allowed into this page (plan 7.3). The Gate checks before calling the Renderer.
     /// If not signed in, 302 to the login page (401 if there is no `App::guest_redirect`). If the member type is not allowed, 403.
@@ -4187,7 +4439,8 @@ enum GetRoute<'a> {
 }
 
 /// The site's manifest (plan 5.4).
-pub struct App {
+pub struct App<Site: SiteLocale = NoLocale> {
+    _locale: std::marker::PhantomData<Site>,
     generated: &'static Generated,
     pages: Vec<Page>,
     forms: Vec<Form>,
@@ -4221,16 +4474,143 @@ pub struct App {
     markdown: Vec<crate::markdown::MarkdownFolder>,
 }
 
+impl<Site: SiteLocale> App<Site> {
+    /// The same manifest under another language type. The type is a marker only: every field is moved as it is.
+    fn retyped<Other: SiteLocale>(self) -> App<Other> {
+        App {
+            _locale: std::marker::PhantomData,
+            generated: self.generated,
+            pages: self.pages,
+            forms: self.forms,
+            apis: self.apis,
+            downloads: self.downloads,
+            files: self.files,
+            public_files: self.public_files,
+            webhooks: self.webhooks,
+            sessions: self.sessions,
+            consumers: self.consumers,
+            login: self.login,
+            shared: self.shared,
+            shared_r2: self.shared_r2,
+            purge_queue: self.purge_queue,
+            cron: self.cron,
+            island_timeout: self.island_timeout,
+            own_sitemap: self.own_sitemap,
+            login_secrets: self.login_secrets,
+            login_dbs: self.login_dbs,
+            websockets: self.websockets,
+            websocket_hooks: self.websocket_hooks,
+            #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
+            markdown: self.markdown,
+        }
+    }
+
+    /// The manifest as the Gate and the Renderer hold it, without the language type.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn erased(self) -> App {
+        self.retyped()
+    }
+}
+
+/// EXPERIMENT (#302): what a site's manifest function returns: `App`, or `App<Lang>` on a site with languages. The
+/// entry points (`cached_app!`, `render_main!`) take either.
+pub trait Manifest: 'static {
+    #[doc(hidden)]
+    fn into_app(self) -> App;
+}
+
+impl Manifest for App {
+    #[inline(always)]
+    fn into_app(self) -> App {
+        self
+    }
+}
+
+impl<Lang: Locale> Manifest for App<Lang> {
+    fn into_app(self) -> App {
+        self.erased()
+    }
+}
+
+/// EXPERIMENT (#302): the manifest of a site with languages. Every method of the manifest is here too and is the plain
+/// manifest's own: only `page` reads the language type. (Written out so that the code of a site without languages is
+/// the code it was: its methods are not generic.)
+impl<Lang: Locale> App<Lang> {
+    #[inline(always)]
+    fn on_plain(self, f: impl FnOnce(App) -> App) -> Self {
+        f(self.erased()).retyped()
+    }
+
+    /// As [`App::page`]. A page whose `load` takes `context::Page<Lang>` is one page per language of the site.
+    pub fn page<P: PageOf<Lang>>(self, page: P) -> Self {
+        page.add_to(self)
+    }
+    #[cfg(feature = "markdown")]
+    pub fn markdown<F, V>(self, folder: crate::Markdown, page: F) -> Self
+    where
+        F: Fn(&crate::MarkdownPage) -> V + 'static,
+        V: Template + DocumentTemplate,
+    {
+        self.on_plain(|app| app.markdown(folder, page))
+    }
+    pub fn own_sitemap(self) -> Self {
+        self.on_plain(|app| app.own_sitemap())
+    }
+    pub fn shared_d1(self, binding: impl Into<crate::D1>) -> Self {
+        self.on_plain(|app| app.shared_d1(binding))
+    }
+    pub fn shared_kv(self, binding: impl Into<crate::Kv>) -> Self {
+        self.on_plain(|app| app.shared_kv(binding))
+    }
+    pub fn shared_r2(self, binding: impl Into<crate::R2>, prefix: &'static str) -> Self {
+        self.on_plain(|app| app.shared_r2(binding, prefix))
+    }
+    pub fn island_timeout(self, timeout: std::time::Duration) -> Self {
+        self.on_plain(|app| app.island_timeout(timeout))
+    }
+    pub fn purge_queue(self, d1: impl Into<crate::D1>) -> Self {
+        self.on_plain(|app| app.purge_queue(d1))
+    }
+    pub fn form(self, form: Form) -> Self {
+        self.on_plain(|app| app.form(form))
+    }
+    pub fn api(self, api: Api) -> Self {
+        self.on_plain(|app| app.api(api))
+    }
+    pub fn sessions(self, sessions: Sessions) -> Self {
+        self.on_plain(|app| app.sessions(sessions))
+    }
+    pub fn guest_redirect(self, path: &str) -> Self {
+        self.on_plain(|app| app.guest_redirect(path))
+    }
+    pub fn download(self, download: impl IntoDownload) -> Self {
+        self.on_plain(|app| app.download(download))
+    }
+    pub fn webhook(self, webhook: Webhook) -> Self {
+        self.on_plain(|app| app.webhook(webhook))
+    }
+    // Not written out in the experiment: cron, consumer, consumer_concurrent, websocket, login, email_login (the same
+    // one line each, with the bounds of the plain manifest's method)
+}
+
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
 pub const ISLAND_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::from_secs(5);
 /// What is shown in place of a failed or timed-out Island (plan 8.1).
 const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
 
 impl App {
+    /// EXPERIMENT (#302): the languages of the site, named once. After it, a page whose `load` takes
+    /// `context::Page<Lang>` is one page per language; a page whose `load` names another language type does not compile.
+    pub fn locales<Lang: Locale>(self) -> App<Lang> {
+        self.retyped()
+    }
+
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() }
+        App { _locale: std::marker::PhantomData, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() }
     }
+
 
     /// A folder of Markdown files whose pages are generated at build time (static generation), with the function that
     /// puts a page in its template: `.markdown(hermet::markdown!("content/docs").at("/docs/"), pages::doc::page)`.
@@ -4580,7 +4960,11 @@ impl App {
     /// (`/assets/`, `/static/`, `/__hermet/`) (plan chapter 14). So does a page that chose something it cannot have:
     /// `.prerender()` or `.keep_across_deploys(…)` with what runs per request (see each), or a `load` marked
     /// `#[hermet::build_time]` on a page that is not generated at build time.
-    pub fn page(mut self, page: Page) -> Self {
+    pub fn page<P: PageOf<NoLocale>>(self, page: P) -> Self {
+        page.add_to(self)
+    }
+
+    fn add_page(mut self, page: Page) -> Self {
         self.check_get("page", &page.pattern);
         if let Some(prerender) = page.prerender {
             if matches!(prerender, Prerender::ThisPath) && page.pattern.has_params() {
@@ -5156,7 +5540,7 @@ thread_local! {
 /// Keyed by `build` so that `gate`, `gate_with`, `renderer`, `scheduled`, and `queue` all calling
 /// `hermet::cached_app!(manifest::app)` (or `hermet::cached_app(manifest::app)`) share the same `Rc<App>`
 /// within a single isolate. Route validation panics in `build` run on the first cold-start call.
-pub fn cached_app(build: fn() -> App) -> std::rc::Rc<App> {
+pub fn cached_app<M: Manifest>(build: fn() -> M) -> std::rc::Rc<App> {
     let key = build as usize;
     APP_CACHE.with(|cell| {
         if let Some((cached_key, app)) = cell.get() {
@@ -5164,7 +5548,7 @@ pub fn cached_app(build: fn() -> App) -> std::rc::Rc<App> {
                 return std::rc::Rc::clone(app);
             }
         } else {
-            let app = std::rc::Rc::new(build());
+            let app = std::rc::Rc::new(build().into_app());
             let _ = cell.set((key, std::rc::Rc::clone(&app)));
             return app;
         }
@@ -5172,7 +5556,7 @@ pub fn cached_app(build: fn() -> App) -> std::rc::Rc<App> {
             if let Some((_, app)) = extra.borrow().iter().find(|(k, _)| *k == key) {
                 return std::rc::Rc::clone(app);
             }
-            let app = std::rc::Rc::new(build());
+            let app = std::rc::Rc::new(build().into_app());
             extra.borrow_mut().push((key, std::rc::Rc::clone(&app)));
             app
         })
@@ -7298,7 +7682,7 @@ mod tests {
         struct WithIslands;
         impl crate::Islands for WithIslands {
             const PLACEHOLDER_NAMES: &'static [&'static str] = &["header", "favorite"];
-            fn wire(islands: &mut IslandRegistry) {
+            fn wire<Loc: SiteLocale>(islands: &mut IslandRegistry<Loc>) {
                 islands.add("header", |_deps, _session, _params| async { Ok(Part) });
                 islands.add("favorite", |_deps, _session, _params| async { Ok(Part) });
             }
@@ -7609,7 +7993,7 @@ mod tests {
         }
         impl crate::DocumentTemplate for DocWithIsland {}
         impl crate::Islands for DocWithIsland {
-            fn wire(islands: &mut IslandRegistry) {
+            fn wire<Loc: SiteLocale>(islands: &mut IslandRegistry<Loc>) {
                 islands.add("cart", island_handler);
             }
         }
@@ -7669,7 +8053,7 @@ mod tests {
             Ok(Frag)
         }
 
-        let mut registry = IslandRegistry { islands: Vec::new() };
+        let mut registry = IslandRegistry::<NoLocale> { islands: Vec::new(), _locale: std::marker::PhantomData };
         registry.add("cart", handler);
         registry.add("recent", handler);
 
@@ -7774,7 +8158,7 @@ mod tests {
             Ok(Frag)
         }
 
-        let mut registry = IslandRegistry { islands: Vec::new() };
+        let mut registry = IslandRegistry::<NoLocale> { islands: Vec::new(), _locale: std::marker::PhantomData };
         registry.add("cart", handler);
         registry.add("recent", handler);
         let islands = registry.islands;

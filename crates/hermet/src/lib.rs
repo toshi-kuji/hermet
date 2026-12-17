@@ -32,7 +32,7 @@ mod value;
 mod webhook;
 mod websocket;
 
-pub use hermet_macros::{build_time, html, static_url, template, FormInput};
+pub use hermet_macros::{build_time, html, static_url, template, FormInput, Locale};
 pub use form::{FormInput, FormNumber, FormReader, FormState, ListRules, NumberRules, Reason, TextRules};
 pub use access::{decide, form_login_next, form_sent_from, login_location, only_for_mistake, Access, Member, Session, User};
 pub use cache::{cache_tag_header, page_path, path_tag, purge_batches, purge_body, purge_rate_limited, PurgeBatch, PURGE_BODY_MAX, PURGE_ITEMS_PER_CALL, tag_key, valid_tag, Cache, CachePolicy, Purge, PURGE_PATH, PURGE_QUEUE_SCHEMA, PURGE_QUEUE_TABLE, RENDERER_TAG, UNTIL_DEPLOY_TTL};
@@ -64,6 +64,9 @@ pub use limit::{combined_limits, limit_key, limit_key_hash, Brake, Counted, Exac
 
 mod login;
 pub use login::{login_address, login_code_from, login_code_typed, login_id_ok, login_mac, login_request_key, CodeRefused, LoginCode, LoginMessage, LOGIN_ADDRESS_MAX, LOGIN_ANSWER_SQL, LOGIN_ASK_SQL, LOGIN_CODES_PER_HOUR, LOGIN_CODE_DIGITS, LOGIN_CODE_TRIES, LOGIN_COOKIE, LOGIN_DROP_ANSWERS_SQL, LOGIN_KIND_CODE, LOGIN_MINUTES, LOGIN_READ_ANSWER_SQL, LOGIN_SWEEP_ANSWERS_SQL, LOGIN_SWEEP_SQL, LOGIN_TABLES_SQL, LOGIN_TRY_SQL, LOGIN_USE_SQL, LOGIN_WRONG_PER_HOUR};
+
+mod locale;
+pub use locale::{context, Dir, Locale, NoLocale, PagePath, PagePathRefused, SiteLocale};
 
 mod runtime;
 pub use runtime::*;

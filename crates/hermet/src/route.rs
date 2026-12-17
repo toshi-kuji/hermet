@@ -4,7 +4,33 @@
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RouteParams(Vec<(String, String)>);
 
+// EXPERIMENT (#302): which language's copy of a page these values were matched for, and that page's path without a
+// language. Kept as two more values under names no `{name}` of a route can have, so that the type is what it was for a
+// site without languages. Set by the copy `App::page` makes for each language.
+const LOCALE_INDEX: &str = "#locale";
+const LOCALE_PATH: &str = "#path";
+
 impl RouteParams {
+    /// The index of the page's language in the site's languages, and the page's path without a language.
+    pub(crate) fn page_locale(&self) -> (u8, &str) {
+        (self.get(LOCALE_INDEX).and_then(|index| index.parse().ok()).unwrap_or(0), self.get(LOCALE_PATH).unwrap_or("/"))
+    }
+
+    pub(crate) fn in_locale(mut self, index: u8, pattern: &str) -> Self {
+        // The path without a language: the pattern as written, with each {name} replaced by its value
+        let path: String = pattern
+            .split('/')
+            .skip(1)
+            .map(|segment| match segment.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                Some(name) => format!("/{}", self.get(name).unwrap_or_default()),
+                None => format!("/{segment}"),
+            })
+            .collect();
+        self.0.push((LOCALE_INDEX.to_string(), index.to_string()));
+        self.0.push((LOCALE_PATH.to_string(), path));
+        self
+    }
+
     /// Every value, as (name, value), in the order of the route's pattern.
     pub(crate) fn pairs(&self) -> &[(String, String)] {
         &self.0
