@@ -223,14 +223,17 @@ jobs:
       # production) and the law sample, with local test data (nothing reaches Cloudflare); tests/islands.cjs counts each
       # Island's fragment per page. The shop runs on hermet dev (workerd alone; 2026-11-29): scripts/with-hermet-dev.sh starts
       # it with empty local storage (the migrations are applied by hermet dev), stops it and returns the test's exit status,
-      # so a failing check fails this job. The test reads the local D1 with `hermet dev d1`
-      - name: Shop - Server Islands in a running Worker (tests/islands.cjs; each Island once, the check route 404 in the default build)
+      # so a failing check fails this job. The test reads the local D1 with `hermet dev d1`.
+      # tests/direct.cjs runs after it on the same Worker: a page's load registered as it is with Page::at, in each form of
+      # arguments and of context (hermet::context), members and guests, and Islands of both forms in one template with the
+      # session, a cookie and the declared query names only
+      - name: Shop - Server Islands and the forms of a page's load in a running Worker (tests/islands.cjs, then tests/direct.cjs)
         working-directory: examples/shop
         env:
           BUILD: ${{ inputs.shop_islands_build || 'default' }}
           # hermet dev below serves the default build: count rows in its local D1 whatever BUILD expects
           HERMET_DEV_MODE: default
-        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default node tests/islands.cjs http://127.0.0.1:8788
+        run: sh ../../scripts/with-hermet-dev.sh 8788 /products default sh -c 'node tests/islands.cjs http://127.0.0.1:8788 && node tests/direct.cjs http://127.0.0.1:8788'
       # The law sample needs its serif font in static/fonts/ to build (tools/fonts.sh; the tarball is cached as in deploy-law.yml)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
