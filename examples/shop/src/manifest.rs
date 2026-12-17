@@ -39,6 +39,12 @@ pub fn app() -> App {
         // name in its template (prototype). A name belongs to a page, so both are fine
         // A check page: a Load that returns plain data (not a template), turned into a whole document with .map
         .page(Page::at("/checks/plain-data", pages::direct_check::plain_data_page()).until_deploy())
+        // The same with one context value (hermet::context), beside the functions above
+        .page(Page::at("/checks/context/{id}", pages::direct_check::context_page).cache(Cache::Ttl(60)))
+        .page(Page::at("/checks/context-bundled/{id}", pages::direct_check::context_bundled).until_deploy())
+        .page(Page::at("/checks/context-member", pages::direct_check::context_member).only_for([REGULAR, VIP]).cache(Cache::Ttl(60)))
+        .page(Page::at("/checks/context-bundled-member", pages::direct_check::context_bundled_member).only_for([REGULAR, VIP]).until_deploy())
+        .page(Page::at("/checks/context-islands/{id}", pages::direct_check::context_islands).until_deploy())
         // Cart page: the frame is shared until the next deploy; a Server Island streams the per-user contents
         .page(Page::at("/cart", pages::cart::page()).until_deploy())
         // Declares which member types may enter (plan 7.3). There is one Renderer, shared by everyone allowed in

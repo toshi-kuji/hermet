@@ -1,0 +1,122 @@
+//! The context types (`hermet::context`) as a site writes them, beside the functions of before. This file is a
+//! promise to the sites that write them: a later change to Hermet (the languages of a site among them) keeps it
+//! compiling as it is. A change that needs to edit this file changes what sites have written.
+//!
+//! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
+
+use hermet::{context, App, Cache, GetDeps, Generated, Member, Page, Query, Result, RouteParams, Session, Shared};
+
+static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+
+const REGULAR: Member = Member::new("regular");
+
+pub struct PageView {
+    text: String,
+}
+hermet::template!(PageView, "testdata/context/Page.html", islands {
+    "arguments": island_with_arguments,
+    "context": island_with_context,
+    "arguments-query": island_with_arguments_and_query with query("sort"),
+    "context-query": island_with_context_and_query with query("sort", "page"),
+});
+
+pub struct Fragment {
+    text: String,
+}
+hermet::template!(Fragment, "testdata/context/Fragment.html");
+
+// The four contexts of a page's load
+
+async fn page(ctx: context::Page) -> Result<Option<PageView>> {
+    let _: &Shared = ctx.shared();
+    Ok(Some(PageView { text: format!("page {}", ctx.params().require("id")?) }))
+}
+
+async fn bundled(ctx: context::BundledPage) -> Result<PageView> {
+    Ok(PageView { text: format!("bundled {}", ctx.params().get("slug").unwrap_or("index")) })
+}
+
+async fn member_page(ctx: context::MemberPage) -> Result<PageView> {
+    let _: &Shared = ctx.shared();
+    let _: &RouteParams = ctx.params();
+    Ok(PageView { text: format!("member {}", ctx.member().name()) })
+}
+
+async fn bundled_member(ctx: context::BundledMemberPage) -> Result<Option<PageView>> {
+    let _: &RouteParams = ctx.params();
+    Ok(Some(PageView { text: format!("bundled member {}", ctx.member().name()) }))
+}
+
+// The loads of before, in the same manifest
+
+async fn before(shared: Shared, params: RouteParams) -> Result<Option<PageView>> {
+    let _ = shared;
+    Ok(Some(PageView { text: format!("before {}", params.require("id")?) }))
+}
+
+async fn before_member(member: Member) -> Result<PageView> {
+    Ok(PageView { text: format!("before member {}", member.name()) })
+}
+
+// Server Islands of both forms, in one template
+
+async fn island_with_arguments(_deps: GetDeps, session: Option<Session>, _params: RouteParams) -> Result<Fragment> {
+    Ok(Fragment { text: format!("{}", session.is_some()) })
+}
+
+async fn island_with_context(ctx: context::ServerIsland) -> Result<Fragment> {
+    let _ = (ctx.bindings(), ctx.shared(), ctx.cookie("cart"), ctx.login_url(), ctx.params());
+    let who = match ctx.session() {
+        Some(session) => session.member.name().to_string(),
+        None => "guest".to_string(),
+    };
+    Ok(Fragment { text: who })
+}
+
+async fn island_with_arguments_and_query(_deps: GetDeps, _session: Option<Session>, _params: RouteParams, query: Query) -> Result<Option<Fragment>> {
+    Ok(query.get("sort").map(|sort| Fragment { text: sort.to_string() }))
+}
+
+async fn island_with_context_and_query(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<Fragment>> {
+    let _ = (ctx.session(), ctx.params(), ctx.bindings(), ctx.shared(), ctx.cookie("cart"), ctx.login_url());
+    Ok(ctx.query().get("page").map(|page| Fragment { text: page.to_string() }))
+}
+
+/// Every form in one manifest, as a site writes it.
+fn manifest() -> App {
+    App::new(&GENERATED)
+        .page(Page::at("/pages/{id}", page).cache(Cache::Ttl(60)))
+        .page(Page::at("/bundled/{slug}", bundled).until_deploy())
+        .page(Page::at("/members", member_page).only_for([REGULAR]).cache(Cache::Ttl(60)))
+        .page(Page::at("/bundled-members", bundled_member).only_for([REGULAR]).until_deploy())
+        .page(Page::at("/before/{id}", before).cache(Cache::Ttl(60)))
+        .page(Page::at("/before-members", before_member).only_for([REGULAR]).cache(Cache::None))
+        // A closure names its context's type, as it names its arguments' types
+        .page(Page::at("/closure", |ctx: context::BundledPage| async move { Ok(PageView { text: format!("closure {}", ctx.params().get("x").is_none()) }) }).until_deploy())
+}
+
+#[test]
+fn every_form_goes_in_one_manifest() {
+    let _ = manifest();
+}
+
+/// A view without Server Islands: a page generated at build time has none.
+pub struct PlainView {
+    text: String,
+}
+hermet::template!(PlainView, "testdata/context/Plain.html");
+
+async fn generated(ctx: context::BundledPage) -> Result<PlainView> {
+    Ok(PlainView { text: format!("generated {}", ctx.params().require("slug")?) })
+}
+
+#[test]
+fn a_bundled_context_page_is_generated_with_its_route_values() {
+    let dir = std::env::temp_dir().join(format!("hermet-context-types-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = App::new(&GENERATED).page(Page::at("/generated/{slug}", generated).prerender_each(|| vec!["/generated/first".to_string()]));
+    assert_eq!(app.write_prerendered(&dir), Ok(1));
+    let html = std::fs::read_to_string(dir.join("generated/first.html")).expect("the page is written");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(html.contains("<p>generated first</p>"), "{html}");
+}

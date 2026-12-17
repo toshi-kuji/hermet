@@ -4,8 +4,10 @@
 //! rendered once per member type behind `only_for`.
 //! `with_island` has a Server Island wired in its template (`islands { … }`; prototype, 2026-11-26): the manifest still
 //! gets only the `load`, and the Island comes with the view.
+//! The `context_*` functions take one context value (`hermet::context`, #316 and #317) in place of the arguments, beside
+//! the functions above: the two forms in one manifest, and in one template's `islands { … }`.
 
-use hermet::{BundledPageBody, GetDeps, Member, PageBody, Result, RouteParams, Session, Shared};
+use hermet::{context, BundledPageBody, GetDeps, Member, PageBody, Result, RouteParams, Session, Shared};
 
 pub struct DirectView {
     check: &'static str,
@@ -61,4 +63,68 @@ async fn island(_deps: GetDeps, _session: Option<Session>, _params: RouteParams)
 /// `load(Shared, Member) -> Result<View>`: the same, for a load that also takes the shared data.
 pub async fn for_member_with_shared(_shared: Shared, member: Member) -> Result<DirectView> {
     Ok(DirectView { check: "member-shared", text: format!("member type: {}", member.name()) })
+}
+
+/// `load(context::Page)`: the route's values from `ctx.params()`, and `ctx.shared()` is there.
+pub async fn context_page(ctx: context::Page) -> Result<Option<DirectView>> {
+    let _shared: &Shared = ctx.shared();
+    Ok(match ctx.params().require("id")? {
+        "1" => Some(DirectView { check: "context-page", text: "context page 1".to_string() }),
+        _ => None,
+    })
+}
+
+/// `load(context::BundledPage)`: no `shared()`, so the page can be cached until the next deploy.
+pub async fn context_bundled(ctx: context::BundledPage) -> Result<DirectView> {
+    Ok(DirectView { check: "context-bundled", text: format!("bundled page {}", ctx.params().require("id")?) })
+}
+
+/// `load(context::MemberPage)` behind `only_for`: one Renderer per member type.
+pub async fn context_member(ctx: context::MemberPage) -> Result<DirectView> {
+    let _shared: &Shared = ctx.shared();
+    Ok(DirectView { check: "context-member", text: format!("member type: {}", ctx.member().name()) })
+}
+
+/// `load(context::BundledMemberPage)` behind `only_for`.
+pub async fn context_bundled_member(ctx: context::BundledMemberPage) -> Result<DirectView> {
+    Ok(DirectView { check: "context-bundled-member", text: format!("member type: {}", ctx.member().name()) })
+}
+
+/// Three Islands in one template: one written with the arguments, one with `context::ServerIsland`, and one with
+/// `context::ServerIsland<context::WithQuery>`.
+pub struct ContextIslandView {
+    text: String,
+}
+hermet::template!(ContextIslandView, "pages/context_island.html", islands {
+    "arguments": island_with_arguments,
+    "context": island_with_context,
+    "context-query": island_with_query with query("sort"),
+});
+
+/// What each Island returns.
+pub struct ContextCheck {
+    check: &'static str,
+    text: String,
+}
+hermet::template!(ContextCheck, "components/context_check.html");
+
+/// `load(context::BundledPage)` with the three Islands.
+pub async fn context_islands(ctx: context::BundledPage) -> Result<ContextIslandView> {
+    Ok(ContextIslandView { text: format!("context islands {}", ctx.params().require("id")?) })
+}
+
+async fn island_with_arguments(_deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<ContextCheck> {
+    let who = session.map_or("guest".to_string(), |s| s.member.name().to_string());
+    Ok(ContextCheck { check: "arguments", text: format!("{who} on {}", params.require("id")?) })
+}
+
+async fn island_with_context(ctx: context::ServerIsland) -> Result<ContextCheck> {
+    let who = ctx.session().map_or("guest".to_string(), |s| s.member.name().to_string());
+    // A cookie of the request, read through the context as through GetDeps (tests/direct.cjs sends `check=on`)
+    let cookie = ctx.cookie("check").unwrap_or_else(|| "none".to_string());
+    Ok(ContextCheck { check: "context", text: format!("{who} on {}, cookie {cookie}", ctx.params().require("id")?) })
+}
+
+async fn island_with_query(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<ContextCheck>> {
+    Ok(ctx.query().get("sort").map(|sort| ContextCheck { check: "context-query", text: format!("sort: {sort}") }))
 }

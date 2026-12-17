@@ -13,6 +13,7 @@ use crate::{
     FormData, Generated, Go, Member, Resolved, Pattern, Purge, RouteParams, Session, Template, Text, TextKind, Url, BODY_LIMIT, PURGE_PATH, TEXT_CSP, ByteRange, FileKind,
 };
 use wasm_bindgen::prelude::*;
+use crate::context;
 
 #[wasm_bindgen(module = "cloudflare:workers")]
 extern "C" {
@@ -2872,40 +2873,111 @@ pub struct IslandRegistry {
     islands: Vec<Island>,
 }
 
+/// What `islands { "name": render }` accepts as `render`: a function that takes `context::ServerIsland`, or the three
+/// arguments of before (`GetDeps, Option<Session>, RouteParams`), and returns `Result<View>`. `Form` tells the two
+/// apart; the site never writes it.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this is not a Server Island's render function",
+    label = "an Island takes `ctx: context::ServerIsland` (or `GetDeps, Option<Session>, RouteParams`) and returns `Result<View>`",
+    note = "an Island that reads the page's query is registered `\"name\": render with query(\"sort\")` and takes `context::ServerIsland<context::WithQuery>`"
+)]
+pub trait IslandRender<Form>: Sized + 'static {
+    /// What the function returns. It is asked to be embeddable where the Island is registered, so that a view with
+    /// placeholders of its own is reported as that, and not as a function of the wrong form.
+    type View: Template;
+    fn into_island_fn(self) -> IslandFn;
+}
+
+impl<F, Fut, T> IslandRender<(GetDeps, Option<Session>, RouteParams)> for F
+where
+    F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
+    Fut: Future<Output = Result<T>> + 'static,
+    T: Template,
+{
+    type View = T;
+    fn into_island_fn(self) -> IslandFn {
+        island_fn(self)
+    }
+}
+
+impl<F, Fut, T> IslandRender<(context::ServerIsland,)> for F
+where
+    F: Fn(context::ServerIsland) -> Fut + 'static,
+    Fut: Future<Output = Result<T>> + 'static,
+    T: Template,
+{
+    type View = T;
+    fn into_island_fn(self) -> IslandFn {
+        // The query an Island registered without `with query(…)` is given holds nothing: `query_keys` is empty
+        std::rc::Rc::new(move |deps, session, params, query| {
+            let fut = self(context::ServerIsland { deps, session, params, query, _kind: std::marker::PhantomData });
+            Box::pin(async move { Ok(Some(fut.await?.to_html())) })
+        })
+    }
+}
+
+/// As [`IslandRender`], for an entry registered `with query(…)`: a function that takes
+/// `context::ServerIsland<context::WithQuery>`, or the four arguments of before, and returns `Result<Option<View>>`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this is not the render function of a Server Island registered `with query(…)`",
+    label = "an Island registered `with query(…)` takes `ctx: context::ServerIsland<context::WithQuery>` (or `GetDeps, Option<Session>, RouteParams, Query`) and returns `Result<Option<View>>`",
+    note = "`None` leaves the placeholder as the Renderer rendered it. An Island that does not read the query is registered without `with query(…)`"
+)]
+pub trait IslandRenderWithQuery<Form>: Sized + 'static {
+    /// As [`IslandRender::View`].
+    type View: Template;
+    fn into_island_fn(self) -> IslandFn;
+}
+
+impl<F, Fut, T> IslandRenderWithQuery<(GetDeps, Option<Session>, RouteParams, Query)> for F
+where
+    F: Fn(GetDeps, Option<Session>, RouteParams, Query) -> Fut + 'static,
+    Fut: Future<Output = Result<Option<T>>> + 'static,
+    T: Template,
+{
+    type View = T;
+    fn into_island_fn(self) -> IslandFn {
+        island_fn_with_query(self)
+    }
+}
+
+impl<F, Fut, T> IslandRenderWithQuery<(context::ServerIsland<context::WithQuery>,)> for F
+where
+    F: Fn(context::ServerIsland<context::WithQuery>) -> Fut + 'static,
+    Fut: Future<Output = Result<Option<T>>> + 'static,
+    T: Template,
+{
+    type View = T;
+    fn into_island_fn(self) -> IslandFn {
+        island_fn_with_query(move |deps, session, params, query| self(context::ServerIsland { deps, session, params, query, _kind: std::marker::PhantomData }))
+    }
+}
+
 impl IslandRegistry {
     /// Registers `render` for the placeholder `data-island="{name}"`. The macro checked that the template has it. What
     /// `render` returns has no placeholders of its own ([`crate::EmbeddableTemplate`]): nothing would wire them (2026-11-27).
-    pub fn add<F, Fut, T>(&mut self, name: &'static str, render: F)
+    pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F)
     where
-        F: Fn(GetDeps, Option<Session>, RouteParams) -> Fut + 'static,
-        Fut: Future<Output = Result<T>> + 'static,
-        T: crate::EmbeddableTemplate,
+        F::View: crate::EmbeddableTemplate,
     {
-        self.islands.push(Island { name, query_keys: &[], render: island_fn(render) });
+        self.islands.push(Island { name, query_keys: &[], render: render.into_island_fn() });
     }
 
     /// Registers an Island that receives part of the page's query: `"articles": render with query("sort", "page")` in a
-    /// template's `islands { … }` (plan 7.2; 2026-11-28). `render` takes a fourth argument, the [`Query`] holding only the
-    /// declared names (read pair by pair: a broken or over-long value is simply not there, never a 400), and returns
-    /// `Ok(None)` to leave the placeholder as the Renderer rendered it: the page's default content stays cached and is
-    /// there without JS, and the Island replaces it only when the query asks for something else.
+    /// template's `islands { … }` (plan 7.2; 2026-11-28). `render` receives the [`Query`] holding only the declared names
+    /// (read pair by pair: a broken or over-long value is simply not there, never a 400), and returns `Ok(None)` to leave
+    /// the placeholder as the Renderer rendered it: the page's default content stays cached and is there without JS, and
+    /// the Island replaces it only when the query asks for something else.
     ///
     /// The Renderer still receives the path alone: the shared HTML is the same whatever the query, and only what this
     /// function returns depends on it.
-    pub fn add_with_query<F, Fut, T>(&mut self, name: &'static str, query: &'static [&'static str], render: F)
+    pub fn add_with_query<Form, F: IslandRenderWithQuery<Form>>(&mut self, name: &'static str, query: &'static [&'static str], render: F)
     where
-        F: Fn(GetDeps, Option<Session>, RouteParams, Query) -> Fut + 'static,
-        Fut: Future<Output = Result<Option<T>>> + 'static,
-        T: crate::EmbeddableTemplate,
+        F::View: crate::EmbeddableTemplate,
     {
-        self.islands.push(Island {
-            name,
-            query_keys: query,
-            render: std::rc::Rc::new(move |deps, session, params, query| {
-                let fut = render(deps, session, params, query);
-                Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
-            }),
-        });
+        self.islands.push(Island { name, query_keys: query, render: render.into_island_fn() });
     }
 }
 
@@ -2929,6 +3001,18 @@ where
     std::rc::Rc::new(move |deps, session, params, _query| {
         let fut = render(deps, session, params);
         Box::pin(async move { Ok(Some(fut.await?.to_html())) })
+    })
+}
+
+fn island_fn_with_query<F, Fut, T>(render: F) -> IslandFn
+where
+    F: Fn(GetDeps, Option<Session>, RouteParams, Query) -> Fut + 'static,
+    Fut: Future<Output = Result<Option<T>>> + 'static,
+    T: Template,
+{
+    std::rc::Rc::new(move |deps, session, params, query| {
+        let fut = render(deps, session, params, query);
+        Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
     })
 }
 
@@ -3312,7 +3396,7 @@ impl<D, V> MemberPageAt<D, V> {
     label = "not a page Hermet can register as it is",
     note = "a `PageBody` goes to `Page::at` as it is only when its view is a whole HTML document (`hermet::template!` made it from a template with `<head>…</head>` and then `<body>`); a fragment is put in the site's layout first, on the page side: `.map(layout)` (`framed(…)` in the samples), where `layout` returns a whole document",
     note = "a `PageBody` whose `load` returns rendered `Markup` is not a page: return the view, and let `.map(layout)` or the view's own whole-document template make the page",
-    note = "a `load` function is an `async fn` taking, in this order and each optional, `Shared`, `RouteParams`, `Member`, and returning `Result<View>` or `Result<Option<View>>`",
+    note = "a `load` function is an `async fn` taking one context value (`context::Page`, `context::BundledPage`, `context::MemberPage`, `context::BundledMemberPage`), or, in this order and each optional, `Shared`, `RouteParams`, `Member`; it returns `Result<View>` or `Result<Option<View>>`",
     note = "a page's `load` cannot take the request, the session or `Deps`: its HTML is shared. Render what is per user in a Server Island"
 )]
 pub trait IntoPageAt<M = ()> {
@@ -3515,6 +3599,11 @@ direct_load!(per_member, Bundled, (Member), |load, _shared, _params, member| loa
 direct_load!(per_member, Bundled, (RouteParams, Member), |load, _shared, params, member| load(params, member));
 direct_load!(per_member, Live, (Shared, Member), |load, shared, _params, member| load(shared, member));
 direct_load!(per_member, Live, (Shared, RouteParams, Member), |load, shared, params, member| load(shared, params, member));
+// One context value (#317): the same four kinds of page, each with what it may read
+direct_load!(everyone, Bundled, (context::BundledPage), |load, _shared, params| load(context::BundledPage { params }));
+direct_load!(everyone, Live, (context::Page), |load, shared, params| load(context::Page { params, shared }));
+direct_load!(per_member, Bundled, (context::BundledMemberPage), |load, _shared, params, member| load(context::BundledMemberPage { params, member }));
+direct_load!(per_member, Live, (context::MemberPage), |load, shared, params, member| load(context::MemberPage { params, shared, member }));
 
 impl<D, V, L> PageAt<D, V, L>
 where

@@ -2,7 +2,7 @@
 //! editor only (the page is `only_for([EDITOR])`; this checks the member type again, so the Island renders nothing for
 //! anyone else). A page's load could read the posts table too, but its HTML is cached for everyone who may open the
 //! page, and this list changes with every approval: an Island renders it per request.
-use hermet::{GetDeps, Markup, Result, RouteParams, Session};
+use hermet::{context, Markup, Result};
 use serde::Deserialize;
 
 use crate::{api::posts::DB, members::EDITOR};
@@ -37,11 +37,11 @@ struct Row {
     updated_at: String,
 }
 
-pub async fn render(deps: GetDeps, session: Option<Session>, _params: RouteParams) -> Result<Markup> {
-    if session.map(|s| s.member) != Some(EDITOR) {
+pub async fn render(ctx: context::ServerIsland) -> Result<Markup> {
+    if ctx.session().map(|s| s.member) != Some(EDITOR) {
         return Ok(Markup::each(None::<Note>));
     }
-    let rows: Vec<Row> = deps
+    let rows: Vec<Row> = ctx
         .bindings()
         .d1(DB)?
         .prepare("SELECT id, title, summary, author_name, tags, updated_at FROM posts WHERE status = 'submitted' ORDER BY updated_at, id LIMIT 100")

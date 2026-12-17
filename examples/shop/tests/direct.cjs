@@ -5,6 +5,9 @@
 //  3. load(Shared, Member): the same
 //  4. load() whose view has a Server Island wired in its template (islands { … }; prototype): the Island arrives once
 //  5. a Load returning plain data (not a template), turned into that document with .map: the same, once
+//  6. the same with one context value (hermet::context): context::Page, context::BundledPage, context::MemberPage and
+//     context::BundledMemberPage; and three Islands in one template, written with the arguments, with
+//     context::ServerIsland and with context::ServerIsland<context::WithQuery>
 //
 // Usage: with hermet dev --port 8788 running in the site folder,
 //   node tests/direct.cjs [http://127.0.0.1:8788]
@@ -39,6 +42,16 @@ const sharedVip = curl([base + "/checks/direct-member-shared", "-H", `cookie: ${
 const withIsland = curl([base + "/checks/direct-island", "-H", "accept-encoding: identity"]);
 const plainData = curl([base + "/checks/plain-data", "-H", "accept-encoding: identity"]);
 const patches = (r, name) => r.body.split(`<hermet-patch for="${name}"`).length - 1;
+const ctxSome = curl([base + "/checks/context/1"]);
+const ctxNone = curl([base + "/checks/context/2"]);
+const ctxBundled = curl([base + "/checks/context-bundled/7"]);
+const ctxGuest = curl([base + "/checks/context-member"]);
+const ctxRegular = curl([base + "/checks/context-member", "-H", `cookie: ${regular}`]);
+const ctxVip = curl([base + "/checks/context-bundled-member", "-H", `cookie: ${vip}`]);
+const islandsGuest = curl([base + "/checks/context-islands/3", "-H", "accept-encoding: identity"]);
+const islandsVip = curl([base + "/checks/context-islands/3?sort=oldest&utm_source=x", "-H", "accept-encoding: identity", "-H", `cookie: ${vip}; check=on`]);
+// The text of an Island's fragment, as it arrives in its <hermet-patch>
+const fragment = (r, name) => ((r.body.split(`<hermet-patch for="${name}"`)[1] || "").match(/<p data-check="[^"]*">([^<]*)<\/p>/) || [])[1];
 
 const checks = [
   ["load returning Some: 200, the view's whole document (its own <head> and <body>, not the shop's layout)", some.status === 200 && text(some) === "by-id: direct page 1" && /^<!doctype html>/i.test(some.body) && some.body.includes("<title>Direct registration check</title>") && !some.body.includes('data-island="header"')],
@@ -49,6 +62,12 @@ const checks = [
   ["load(Member): a vip member gets the page rendered for vip", asVip.status === 200 && text(asVip) === "member: member type: vip"],
   ["load() with an Island wired in its template: 200, its own document, and the Island's fragment exactly once (and no other)", withIsland.status === 200 && withIsland.body.includes('<p data-check="direct-island-page">direct page with an Island</p>') && patches(withIsland, "direct-island") === 1 && withIsland.body.includes("The Island wired in the page's template arrived.") && (withIsland.body.match(/<hermet-patch for=/g) || []).length === 1],
   ["plain data turned into the document with .map: 200, and the document's Island exactly once (and no other)", plainData.status === 200 && plainData.body.includes('<p data-check="direct-island-page">plain data mapped to a document</p>') && patches(plainData, "direct-island") === 1 && (plainData.body.match(/<hermet-patch for=/g) || []).length === 1],
+  ["load(context::Page): Some is a 200 with its document and the manifest's cache, None is a 404", ctxSome.status === 200 && text(ctxSome) === "context-page: context page 1" && ctxSome.renderer === "public, max-age=60" && ctxNone.status === 404],
+  ["load(context::BundledPage): the route's value from ctx.params()", ctxBundled.status === 200 && text(ctxBundled) === "context-bundled: bundled page 7"],
+  ["load(context::MemberPage) behind only_for: a guest is sent to the login page, a member gets the page of its type", ctxGuest.status === 302 && (ctxGuest.location || "").startsWith("/login") && ctxRegular.status === 200 && text(ctxRegular) === "context-member: member type: regular"],
+  ["load(context::BundledMemberPage): the page of the member's type", ctxVip.status === 200 && text(ctxVip) === "context-bundled-member: member type: vip"],
+  ["Islands of both forms in one template, for a guest: the same session and params; the Island with a query keeps the default view", islandsGuest.status === 200 && fragment(islandsGuest, "arguments") === "guest on 3" && fragment(islandsGuest, "context") === "guest on 3, cookie none" && patches(islandsGuest, "context-query") === 0 && islandsGuest.body.includes('<p data-check="context-query">default view</p>')],
+  ["the same for a member, with a cookie and a query: ctx.session(), ctx.cookie() and ctx.query() (the declared name only)", islandsVip.status === 200 && fragment(islandsVip, "arguments") === "vip on 3" && fragment(islandsVip, "context") === "vip on 3, cookie on" && fragment(islandsVip, "context-query") === "sort: oldest"],
   ["load(Shared, Member): rendered per member type too", sharedRegular.status === 200 && text(sharedRegular) === "member-shared: member type: regular" && sharedVip.status === 200 && text(sharedVip) === "member-shared: member type: vip"],
 ];
 let ng = 0;
@@ -56,5 +75,5 @@ for (const [name, ok] of checks) {
   if (!ok) ng++;
   console.log(`${ok ? "OK  " : "NG  "} ${name}`);
 }
-console.log(JSON.stringify({ some: [some.status, text(some), some.renderer], none: none.status, guest: [guest.status, guest.location], regular: [asRegular.status, text(asRegular)], vip: [asVip.status, text(asVip)], shared: [text(sharedRegular), text(sharedVip)], withIsland: [withIsland.status, patches(withIsland, "direct-island")], plainData: [plainData.status, patches(plainData, "direct-island")] }));
+console.log(JSON.stringify({ some: [some.status, text(some), some.renderer], none: none.status, guest: [guest.status, guest.location], regular: [asRegular.status, text(asRegular)], vip: [asVip.status, text(asVip)], shared: [text(sharedRegular), text(sharedVip)], withIsland: [withIsland.status, patches(withIsland, "direct-island")], plainData: [plainData.status, patches(plainData, "direct-island")], context: [ctxSome.status, text(ctxSome), ctxNone.status, text(ctxBundled), ctxGuest.status, text(ctxRegular), text(ctxVip)], islands: [fragment(islandsGuest, "arguments"), fragment(islandsGuest, "context"), fragment(islandsVip, "arguments"), fragment(islandsVip, "context"), fragment(islandsVip, "context-query")] }));
 process.exit(ng ? 1 : 0);

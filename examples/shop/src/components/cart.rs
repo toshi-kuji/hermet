@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use hermet::{GetDeps, Result, RouteParams, Session};
+use hermet::{context, Result};
 
 pub struct CartView {
     greeting: String,
@@ -12,18 +12,18 @@ pub struct CartView {
 }
 hermet::template!(CartView, "components/cart.html");
 
-pub async fn render(deps: GetDeps, session: Option<Session>, params: RouteParams) -> Result<CartView> {
+pub async fn render(ctx: context::ServerIsland) -> Result<CartView> {
     // Sample: waits on purpose so you can see the Island arrive later
     // Only product 1, which the tests use, waits. Products 7 to 106, used for measurement (V12), do not
     // Wired only on the product page, whose routes all have {id}
-    let id = params.require("id")?;
+    let id = ctx.params().require("id")?;
     if id == "1" {
         worker::Delay::from(Duration::from_millis(400)).await;
     }
-    let greeting = match &session {
+    let greeting = match ctx.session() {
         Some(s) => format!("{}'s cart", s.user.id),
         None => "Guest cart".to_string(),
     };
-    let count = crate::api::cart::items(deps.bindings(), session.as_ref()).await?.len();
+    let count = crate::api::cart::items(ctx.bindings(), ctx.session()).await?.len();
     Ok(CartView { greeting, count, product_id: id.to_string() })
 }
