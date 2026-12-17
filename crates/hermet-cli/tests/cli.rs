@@ -398,7 +398,7 @@ fn the_notes_for_agents_come_with_a_new_site_and_follow_an_update() {
     // hermet agents: the notes on standard output, between their two lines; no argument is taken
     let (code, notes, err) = hermet(&["agents"], &dir);
     assert_eq!(code, Some(0), "{err}");
-    assert!(notes.starts_with(&format!("<!-- hermet agents, {own} -->\n# Notes for AI coding agents\n")) && notes.lines().last().unwrap().starts_with("<!-- end of hermet agents, sha256 "), "{notes}");
+    assert!(notes.starts_with(&format!("<!-- hermet agents, {own} -->\n# Working on a Hermet site\n")) && notes.lines().last().unwrap().starts_with("<!-- end of hermet agents, sha256 "), "{notes}");
     assert!(fs::read_dir(&dir).unwrap().next().is_none());
     let (code, _, err) = hermet(&["agents", "--write"], &dir);
     assert!(code == Some(2) && err.contains("agents: unexpected argument: --write"), "{err}");

@@ -1,47 +1,47 @@
-# Notes for AI coding agents
+# Working on a Hermet site
 
-This site is built with Hermet, a Rust web framework for Cloudflare Workers.
-Hermet is new: do not assume that it works like another framework. These are
-the points that differ.
+Hermet is a Rust web framework for Cloudflare Workers.
 
-## How a site is written
+## Where data and behavior belong
 
-- A page with values has an HTML template (`src/pages/home.html`), a type
-  bound with `hermet::template!`, and a `load` (`src/pages/home.rs`). For a
-  page with no values and no Server Island placeholder, you can use
-  `hermet::html!("pages/terms.html")` in the manifest.
+- Shared HTML can be cached. A page's `load` can take `Shared`, `RouteParams`
+  and `Member` (the member type). It cannot read cookies, the session or the
+  query string. Keep personal data out of the page and its placeholders.
+- Server Islands render and stream request-specific HTML, such as a visitor's
+  cart or search results. Register them in the template's `islands { … }`.
+- Client Islands add browser behavior with custom elements. For a cart, the
+  server owns the items and prices. The browser can track whether the cart
+  is open with `data-open`. Never trust a price or permission from the DOM.
+
+## Writing a site
+
+- Bind an HTML template (`src/pages/home.html`) to a Rust type with
+  `hermet::template!`. Put its `load` in `src/pages/home.rs`. A page without
+  values or Server Islands can use `hermet::html!("pages/terms.html")`.
 - Register routes in `src/manifest.rs`. Use `.until_deploy()` or `.cache(…)`
-  for request-time rendering, or `.prerender()` to render at build time.
-- Pages can also come from a folder of Markdown files, at build time:
-  `.markdown(…)` in the manifest. The folder's `style.css` and `layout.html`
-  (its `<style>`, its `<script>`) change them. HTML in Markdown stops the build.
-- A page's `load` takes only `Shared` (data that everyone shares), `RouteParams`
-  (the parts of the path) and `Member` (the member type). It does not receive
-  the query string, cookies or the session: its HTML is cached and served to
-  everyone.
-- Content that differs per user or per request (who is signed in, a cart, a
-  value of the query string) is a Server Island: a component wired in a
-  template's `islands { … }`.
-- Behavior in the browser is a Client Island: an HTML file in `src/components/`
-  with one `<script type="module">`. Do not make the browser parse a string as
-  HTML there (`innerHTML`).
-- Forms and APIs are registered in the manifest (`.form(…)`, `.api(…)`). The
-  path of a form or of a POST API is fixed: send an ID in the body.
-- The Cloudflare configuration is `cloudflare.rs`. Do not add `wrangler.toml`:
-  every `hermet` command stops when that file is there.
+  for request-time rendering and `.prerender()` for static generation.
+- `.markdown(…)` builds pages from Markdown. Raw HTML stops the build.
+  Use the folder's `style.css` for CSS and `layout.html` for the page layout.
+  The layout can have its own `<style>` and Client Island `<script>`.
+- Put reusable Client Islands in `src/components/`, one `<script type="module">`
+  per HTML file. Use `textContent` for text. Do not use `innerHTML`.
+- Use `<style>` for scoped CSS and `src/global.css` for site-wide rules.
+  Hermet renames scoped classes. Toggle `data-*` attributes from JS instead.
+- Register forms and APIs with `.form(…)` and `.api(…)`. Form and POST API
+  paths are fixed. Send IDs in the body.
+- Configure Cloudflare in `cloudflare.rs`. Adding `wrangler.toml` stops the CLI.
+  Let Hermet manage session keys. Do not set `HERMET_SESSION_KEY_*` yourself.
 
-## Commands
+## Commands and references
 
-- `hermet check`: checks the site without compiling its code. Run it first.
-- `hermet check --full`: compiles the code too. Run it before you finish.
-- `hermet build`: runs the checks and builds the Worker.
-- `hermet dev`: builds the site and serves it on this machine.
-- `hermet update`: moves the site to the version of the installed `hermet`.
-  Do not edit the Hermet lines of `Cargo.toml` by hand.
+- Run `hermet check` first. It checks the site without compiling it.
+- Run `hermet check --full` before finishing. It also compiles the code.
+- `hermet build` checks the site and builds the Worker.
+- `hermet dev` builds and serves the site locally.
+- Use `hermet update` to update Hermet dependencies in `Cargo.toml`.
+  Do not edit Hermet dependency versions by hand.
 
-## Before you write something these notes do not cover
-
-Read [the whole guide](https://hermet.build/llms-full.txt) first, for example
-before a form, a login, a Server Island or a deploy. The
-[README of Hermet](https://github.com/toshi-kuji/hermet) has the full rules of
-each feature. When `hermet check` or the build stops, it says what to change.
+Read [the guide](https://hermet.build/llms-full.txt) before adding features
+such as login, cache purging, Queues, Durable Objects or WebSockets, or
+deploying. If `hermet check` fails, follow its diagnostics. See the
+[Hermet README](https://github.com/toshi-kuji/hermet) for the full rules.

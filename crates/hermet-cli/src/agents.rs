@@ -308,7 +308,7 @@ mod tests {
         assert!(kept(&old.replace("A rule.", "My rule.")).contains("was changed since hermet wrote it"));
         assert!(kept(&old.replace("A rule.\n", "A rule.\nAnd mine.\n")).contains("was changed"));
         // The notes of this version, edited
-        assert!(kept(&notes().replace("Hermet is new", "Hermet is old")).contains("was changed"));
+        assert!(kept(&notes().replacen(BODY, &format!("My rule.\n{BODY}"), 1)).contains("was changed"));
         // No last line; a last line without a hash (cut short by hand)
         assert!(kept(old.rsplit_once("<!-- end").unwrap().0).contains("no last line"));
         assert!(kept(&format!("{}<!-- end of hermet agents -->\n", old.rsplit_once("<!-- end").unwrap().0)).contains("does not carry the hash"));
