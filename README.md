@@ -667,7 +667,7 @@ A page that is the same for everyone can take its layout in the manifest, after 
 - `layout` is the same function (`fn layout<V: PageView>(main: PageMain<V>) -> Layout`), and the Islands of the page's view and of the layout are wired as with `PageBody::layout`.
 - The cache is chosen after it, as for any page: `.cache(…)`, `.until_deploy()`, `.prerender()` or `.prerender_each(paths)`.
 - For a page generated at build time, this is the form that leaves the page out of the Worker (see [Rendering and serving HTML](#rendering-and-serving-html)). The same page written `Page::at(pattern, PageBody::bundled(load).layout(layout))` is generated the same, and stays in the Worker's Wasm as code nothing calls; `hermet build` warns and names the page.
-- A page per member type (a `load` that takes `Member`) is put in the layout as a `PageBody`.
+- A page per member type (a `load` that takes `Member`, or `context::MemberPage` / `context::BundledMemberPage`) is put in the layout the same way. `.layout(f)` comes before or after `.only_for(…)`, and the page and its layout are rendered once per member type: `Page::at("/account", pages::account::load).layout(layout).only_for([MEMBER]).cache(Cache::None)`.
 
 ```rust
 // src/manifest.rs: the route, who may open it, and how long it is cached. The Islands stay with the pages and the layout
@@ -722,7 +722,18 @@ pub async fn load() -> Result<HomeView> {
   }
   ```
 
-  "Bundled" is what is built into the Worker and reads no store at a request: such a page can be `.until_deploy()` or `.prerender()`. A page that reads `Shared` cannot be `.until_deploy()`, and a page per member type needs `.only_for(…)` before the cache is chosen. No context has the session, a cookie or the query: the page's HTML is shared, and what is per visitor is a Server Island.
+  "Bundled" is what is built into the Worker and reads no store at a request. A page that reads `Shared` cannot be kept until the next deploy, and a page per member type needs `.only_for(…)` before the cache is chosen and cannot be generated at build time (the Gate has to see the member type of each request). So the context decides which caches a page can choose:
+
+  | Context | `.cache(…)` | `.until_deploy()` | `.prerender()` |
+  |---|---|---|---|
+  | `context::Page` | yes | no | no |
+  | `context::BundledPage` | yes | yes | yes |
+  | `context::MemberPage` | yes | no | no |
+  | `context::BundledMemberPage` | yes | yes | no (refused at startup) |
+
+  No context has the session, a cookie or the query: the page's HTML is shared, and what is per visitor is a Server Island.
+
+  A page in the site's layout takes a context the same way: `Page::at(pattern, load).layout(layout)`, for every context. `PageBody::new`, `PageBody::bundled`, `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments (`Shared`, `RouteParams`, `Member`), not a context.
 
   The arguments themselves are accepted too: `Shared`, `RouteParams` and `Member`, in this order, each optional (eight shapes, from `load()` to `load(Shared, RouteParams, Member)`), with the same meaning. The two forms can be mixed in one site. The request, the session and `Deps` cannot be taken in either.
 - **Return value**: `Result<View>`, or `Result<Option<View>>` where `None` is a 404.

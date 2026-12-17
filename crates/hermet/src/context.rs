@@ -15,7 +15,19 @@
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
 //! (`PageBody::bundled`, `Download::bundled`). A page whose `load` takes a bundled context can be cached until the next
-//! deploy (`.until_deploy()`) or generated at build time (`.prerender()`); it is not only for the second.
+//! deploy (`.until_deploy()`); a [`BundledPage`] can also be generated at build time (`.prerender()`). A page per member
+//! type cannot: the Gate has to see the member type of each request (the manifest refuses `.only_for(…)` on a generated page).
+//!
+//! | Context | `.cache(…)` | `.until_deploy()` | `.prerender()` |
+//! |---|---|---|---|
+//! | [`Page`] | yes | no | no |
+//! | [`BundledPage`] | yes | yes | yes |
+//! | [`MemberPage`] | yes | no | no |
+//! | [`BundledMemberPage`] | yes | yes | no (refused at startup) |
+//!
+//! A page given as a `load` that takes a context goes in the site's layout with `Page::at(pattern, load).layout(f)`, for
+//! every context (for a page per member type, before or after `.only_for(…)`). `PageBody::new`, `PageBody::bundled`,
+//! `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments, not a context.
 //!
 //! The functions of today (`load(shared, params)`, an Island with `deps, session, params`) are accepted beside these,
 //! and the two forms can be mixed in one site, one manifest and one template.

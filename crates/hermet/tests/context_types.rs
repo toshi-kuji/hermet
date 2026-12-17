@@ -4,7 +4,7 @@
 //!
 //! What does not compile is in the documentation of `hermet::context` (`compile_fail`).
 
-use hermet::{context, App, Cache, GetDeps, Generated, Member, Page, Query, Result, RouteParams, Session, Shared};
+use hermet::{context, App, Cache, GetDeps, Generated, Member, Page, PageMain, PageMarkup, Query, Result, RouteParams, Session, Shared, Template};
 
 static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
 
@@ -45,6 +45,35 @@ async fn member_page(ctx: context::MemberPage) -> Result<PageView> {
 async fn bundled_member(ctx: context::BundledMemberPage) -> Result<Option<PageView>> {
     let _: &RouteParams = ctx.params();
     Ok(Some(PageView { text: format!("bundled member {}", ctx.member().name()) }))
+}
+
+// The four contexts again, for pages put in the site's layout with `.layout(f)`: their view is a fragment
+
+pub struct Frame {
+    main: PageMarkup,
+}
+hermet::template!(Frame, "testdata/context/Frame.html");
+
+fn frame<V: Template>(main: PageMain<V>) -> Frame {
+    Frame { main: main.into_markup() }
+}
+
+async fn page_in_layout(ctx: context::Page) -> Result<Option<Fragment>> {
+    let _: &Shared = ctx.shared();
+    Ok(Some(Fragment { text: format!("page {}", ctx.params().require("id")?) }))
+}
+
+async fn bundled_in_layout(ctx: context::BundledPage) -> Result<Fragment> {
+    Ok(Fragment { text: format!("bundled {}", ctx.params().get("slug").unwrap_or("index")) })
+}
+
+async fn member_page_in_layout(ctx: context::MemberPage) -> Result<Fragment> {
+    let _: &Shared = ctx.shared();
+    Ok(Fragment { text: format!("member {}", ctx.member().name()) })
+}
+
+async fn bundled_member_in_layout(ctx: context::BundledMemberPage) -> Result<Option<Fragment>> {
+    Ok(Some(Fragment { text: format!("bundled member {}", ctx.member().name()) }))
 }
 
 // The loads of before, in the same manifest
@@ -91,6 +120,12 @@ fn manifest() -> App {
         .page(Page::at("/bundled-members", bundled_member).only_for([REGULAR]).until_deploy())
         .page(Page::at("/before/{id}", before).cache(Cache::Ttl(60)))
         .page(Page::at("/before-members", before_member).only_for([REGULAR]).cache(Cache::None))
+        // In the site's layout: `.layout(f)` before the cache, and for a page per member type before or after `.only_for(…)`
+        .page(Page::at("/laid-out/pages/{id}", page_in_layout).layout(frame).cache(Cache::Ttl(60)))
+        .page(Page::at("/laid-out/bundled/{slug}", bundled_in_layout).layout(frame).until_deploy())
+        .page(Page::at("/laid-out/members", member_page_in_layout).layout(frame).only_for([REGULAR]).cache(Cache::None))
+        .page(Page::at("/laid-out/bundled-members", bundled_member_in_layout).layout(frame).only_for([REGULAR]).until_deploy())
+        .page(Page::at("/laid-out/members-after", member_page_in_layout).only_for([REGULAR]).layout(frame).cache(Cache::Ttl(60)))
         // A closure names its context's type, as it names its arguments' types
         .page(Page::at("/closure", |ctx: context::BundledPage| async move { Ok(PageView { text: format!("closure {}", ctx.params().get("x").is_none()) }) }).until_deploy())
 }

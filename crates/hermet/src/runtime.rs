@@ -3317,13 +3317,14 @@ pub struct DirectLoad<F, M> {
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "`.layout(f)` after `Page::at(…)` is for a page given as a `load` function or as `hermet::html!(…)`",
-    note = "a `PageBody` is put in the layout before `Page::at`: `PageBody::new(load).layout(f)`. A page for everyone can be written `Page::at(pattern, load).layout(f)` instead",
-    note = "a `load` that takes `Member` (a page per member type) is put in the layout as a `PageBody`: `PageBody::per_member(load).layout(f)`"
+    note = "a `PageBody` is put in the layout before `Page::at`: `PageBody::new(load).layout(f)`. A page given as a `load` function can be written `Page::at(pattern, load).layout(f)` instead, for everyone or per member type"
 )]
 pub trait ViewLoad: Sized {
     type View: Template + 'static;
     /// As [`PageContents::BUILD_TIME`], kept when the page is put in a layout.
     const BUILD_TIME: bool = false;
+    /// Whether the `load` takes the member type: the page is then rendered once per member type, in the layout too.
+    const PER_MEMBER: bool = false;
     fn into_view_load(self) -> LoadFn<Self::View>;
 }
 
@@ -3351,7 +3352,7 @@ where
             Box::pin(async move { Ok(fut.await?.map(|view| Closed(Markup::wired(&f(PageMain(view)))))) })
         });
         // The view's own Islands and the layout's, as PageBody::layout wires them
-        PageBody::from_load(load, false).wire_from::<L::View>().wire_from::<U>()
+        PageBody::from_load(load, L::PER_MEMBER).wire_from::<L::View>().wire_from::<U>()
     }
     fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
         // Neither `load` nor the layout's function is touched: both, and the templates only they use, stay out of the
@@ -3359,23 +3360,49 @@ where
         let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
             Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
         });
-        PageBody::from_load(load, false).wire_from::<L::View>().wire_from::<U>()
+        PageBody::from_load(load, L::PER_MEMBER).wire_from::<L::View>().wire_from::<U>()
     }
     const BUILD_TIME: bool = L::BUILD_TIME;
 }
 
-/// A page with a Renderer per member type, at the stage where `only_for` has not been written. It has only `.only_for()`.
-/// Calling `.cache()` is a compile error (plan 7.3).
-pub struct MemberPageAt<D = Live, V = Closed> {
+/// A page with a Renderer per member type, at the stage where `only_for` has not been written. It has `.only_for()`,
+/// and `.layout(f)` when it was given as a `load` function. Calling `.cache()` is a compile error (plan 7.3).
+///
+/// `L` is what the page is made of, as for [`PageAt`]: a `PageBody`, or a `load` function that is still the function
+/// itself.
+pub struct MemberPageAt<D = Live, V = Closed, L = PageBody<Closed, Placed, Placed>> {
     pattern: Pattern,
-    body: PageBody<Closed, Placed, Placed>,
+    body: L,
     _data: std::marker::PhantomData<(D, V)>,
 }
 
-impl<D, V> MemberPageAt<D, V> {
+impl<D, V, L> MemberPageAt<D, V, L> {
     /// The member types allowed into this page. A Renderer per member type is cached once per member type.
-    pub fn only_for(self, members: impl IntoIterator<Item = Member>) -> PageAt<D, V> {
+    pub fn only_for(self, members: impl IntoIterator<Item = Member>) -> PageAt<D, V, L> {
         PageAt { pattern: self.pattern, body: self.body, only_for: Some(members.into_iter().collect()), _data: std::marker::PhantomData }
+    }
+}
+
+impl<D, V, L> MemberPageAt<D, V, L>
+where
+    V: Template + 'static,
+    L: ViewLoad<View = V>,
+{
+    /// Puts the page per member type in the site's layout `f`, as [`PageAt::layout`] does for a page for everyone:
+    /// `Page::at("/account", account::load).layout(layout).only_for([MEMBER]).cache(Cache::None)`. The page and its
+    /// layout are rendered once per member type.
+    pub fn layout<U, M>(self, f: M) -> MemberPageAt<D, U, LaidOut<L, M, U>>
+    where
+        U: Template + DocumentTemplate,
+        M: Fn(PageMain<V>) -> U + 'static,
+    {
+        const {
+            assert!(
+                crate::shared_placeholder_name(V::PLACEHOLDER_NAMES, U::PLACEHOLDER_NAMES).is_none(),
+                "the page's template and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
+            )
+        };
+        MemberPageAt { pattern: self.pattern, body: LaidOut { inner: self.body, layout: f, _document: std::marker::PhantomData }, _data: std::marker::PhantomData }
     }
 }
 
@@ -3578,15 +3605,43 @@ macro_rules! direct_load {
             Fut: Future<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
-            type At = MemberPageAt<$data, <O as LoadOutput<R>>::View>;
+            type At = MemberPageAt<$data, <O as LoadOutput<R>>::View, DirectLoad<F, (($($arg,)*), R)>>;
             fn into_page_at(self, pattern: Pattern) -> Self::At {
-                let $load = self;
+                MemberPageAt { pattern, body: DirectLoad { load: self, _shape: std::marker::PhantomData }, _data: std::marker::PhantomData }
+            }
+        }
+        impl<F, Fut, O, R> PageContents for DirectLoad<F, (($($arg,)*), R)>
+        where
+            F: Fn($($arg),*) -> Fut + 'static,
+            Fut: Future<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            fn into_body(self) -> PageBody<Closed, Placed, Placed> {
+                let $load = self.load;
                 let load: LoadFn<Closed> = Box::new(move |$shared, $params, member| match member {
                     Some($member) => rendered($call),
                     None => member_missing(),
                 });
-                let body = PageBody::from_load(load, true).wire_from::<<O as LoadOutput<R>>::View>();
-                MemberPageAt { pattern, body, _data: std::marker::PhantomData }
+                PageBody::from_load(load, true).wire_from::<<O as LoadOutput<R>>::View>()
+            }
+        }
+        impl<F, Fut, O, R> ViewLoad for DirectLoad<F, (($($arg,)*), R)>
+        where
+            F: Fn($($arg),*) -> Fut + 'static,
+            Fut: Future<Output = Result<O>> + 'static,
+            O: LoadOutput<R>,
+        {
+            type View = <O as LoadOutput<R>>::View;
+            const PER_MEMBER: bool = true;
+            fn into_view_load(self) -> LoadFn<Self::View> {
+                let $load = self.load;
+                Box::new(move |$shared, $params, member| match member {
+                    Some($member) => {
+                        let fut = $call;
+                        Box::pin(async move { Ok(fut.await?.into_view()) })
+                    }
+                    None => member_missing(),
+                })
             }
         }
     };
@@ -3622,8 +3677,8 @@ where
     /// `PageBody` (`PageBody::bundled(load).layout(f)`) and generated at build time is kept in the Worker, and the
     /// render program says so.
     ///
-    /// For a page given as a `load` function that is the same for everyone. A page per member type (a `load` that
-    /// takes `Member`) is put in the layout as a `PageBody`.
+    /// For a page given as a `load` function, the same for everyone or per member type (`.layout(f)` comes before or
+    /// after `.only_for(…)`; see [`MemberPageAt::layout`]).
     pub fn layout<U, M>(self, f: M) -> PageAt<D, U, LaidOut<L, M, U>>
     where
         U: Template + DocumentTemplate,
@@ -7157,6 +7212,60 @@ mod tests {
     use super::*;
 
     static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+
+    /// A page per member type given as a `load` function, put in the site's layout with `.layout(f)` before or after
+    /// `.only_for(…)`: the page and the layout are rendered with the member type of the request, and the page is still
+    /// one per member type. Without a member type the load is not called (the Gate always gives one to such a page).
+    #[test]
+    fn a_page_per_member_type_in_a_layout_is_rendered_for_the_member_type() {
+        const REGULAR: Member = Member::new("regular");
+        struct Main(String);
+        impl crate::Islands for Main {}
+        impl crate::Template for Main {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<p>");
+                out.push_str(&self.0);
+                out.push_str("</p>");
+            }
+        }
+        struct Frame(crate::PageMarkup);
+        impl crate::Islands for Frame {}
+        impl crate::DocumentTemplate for Frame {}
+        impl crate::Template for Frame {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<!doctype html><html><head></head><body><main>");
+                crate::TextValue::write_text(&self.0, out);
+                out.push_str("</main></body></html>");
+            }
+        }
+        fn frame(main: PageMain<Main>) -> Frame {
+            Frame(main.into_markup())
+        }
+        async fn member_page(ctx: context::MemberPage) -> crate::Result<Main> {
+            Ok(Main(format!("member {}", ctx.member().name())))
+        }
+        async fn bundled_member(ctx: context::BundledMemberPage) -> crate::Result<Option<Main>> {
+            Ok(Some(Main(format!("bundled member {}", ctx.member().name()))))
+        }
+        async fn before_member(member: Member) -> crate::Result<Main> {
+            Ok(Main(format!("before member {}", member.name())))
+        }
+        let pages = [
+            ("member", Page::at("/a", member_page).layout(frame).only_for([REGULAR]).cache(Cache::None)),
+            ("bundled member", Page::at("/b", bundled_member).layout(frame).only_for([REGULAR]).until_deploy()),
+            ("before member", Page::at("/c", before_member).only_for([REGULAR]).layout(frame).cache(Cache::Ttl(60))),
+        ];
+        for (text, page) in pages {
+            assert!(page.body.per_member, "{text}");
+            assert!(page.only_for.is_some(), "{text}");
+            let shared = Shared { env: None, names: Default::default() };
+            let html = crate::prerender::finished((page.body.load)(shared.clone(), RouteParams::default(), Some(REGULAR))).unwrap().unwrap().unwrap();
+            let mut out = String::new();
+            crate::TextValue::write_text(&html.0, &mut out);
+            assert_eq!(out, format!("<!doctype html><html><head></head><body><main><p>{text} regular</p></main></body></html>"));
+            assert!(crate::prerender::finished((page.body.load)(shared, RouteParams::default(), None)).unwrap().is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn closing_uses_the_stored_owner_even_when_the_cookie_is_refused() {
