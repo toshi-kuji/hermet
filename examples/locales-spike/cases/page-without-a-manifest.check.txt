@@ -1,0 +1,79 @@
+error[E0283]: type annotations needed for `hermet::Page<_>`
+    --> examples/locales-spike/src/cases.rs:189:9
+     |
+ 189 |     let _page = Page::at("/x", crate::pages::status::load).until_deploy();
+     |         ^^^^^   --------       -------------------------- type must be known at this point
+     |                 |
+     |                 required by a bound introduced by this call
+     |
+     = note: the type must implement `SiteLocale`
+help: the following types implement trait `SiteLocale`
+    --> examples/locales-spike/src/lang.rs:3:45
+     |
+   3 | #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+     |                                             ^^^^^^^^^^^^^^ `Lang`
+     |
+    ::: crates/hermet/src/locale.rs:22:1
+     |
+  22 | impl SiteLocale for NoLocale {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NoLocale`
+     |
+    ::: examples/locales-spike/src/cases.rs:10:45
+     |
+  10 | #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+     |                                             ^^^^^^^^^^^^^^ `cases::Other`
+     = note: required for `fn() -> impl Future<Output = std::result::Result<StatusView, worker::Error>> {status::load}` to implement `IntoPageAt<((), hermet::ReturnsView, _)>`
+note: required by a bound in `hermet::Page::at`
+    --> crates/hermet/src/runtime.rs:3957:21
+     |
+3951 | impl Page {
+...
+3957 |     pub fn at<M, B: IntoPageAt<M>>(pattern: &str, body: B) -> B::At {
+     |                     ^^^^^^^^^^^^^ required by this bound in `Page::at`
+     = note: this error originates in the derive macro `hermet::Locale` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider giving `_page` an explicit type, where the type for type parameter `Loc` is specified
+     |
+ 189 |     let _page: hermet::Page<Loc> = Page::at("/x", crate::pages::status::load).until_deploy();
+     |              +++++++++++++++++++
+
+error[E0283]: type annotations needed for `hermet::Page<_>`
+    --> examples/locales-spike/src/bin/../cases.rs:189:9
+     |
+ 189 |     let _page = Page::at("/x", crate::pages::status::load).until_deploy();
+     |         ^^^^^   --------       -------------------------- type must be known at this point
+     |                 |
+     |                 required by a bound introduced by this call
+     |
+     = note: the type must implement `SiteLocale`
+help: the following types implement trait `SiteLocale`
+    --> examples/locales-spike/src/bin/../lang.rs:3:45
+     |
+   3 | #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+     |                                             ^^^^^^^^^^^^^^ `Lang`
+     |
+    ::: crates/hermet/src/locale.rs:22:1
+     |
+  22 | impl SiteLocale for NoLocale {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `NoLocale`
+     |
+    ::: examples/locales-spike/src/bin/../cases.rs:10:45
+     |
+  10 | #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+     |                                             ^^^^^^^^^^^^^^ `site::cases::Other`
+     = note: required for `fn() -> impl Future<Output = std::result::Result<StatusView, worker::Error>> {status::load}` to implement `IntoPageAt<((), hermet::ReturnsView, _)>`
+note: required by a bound in `hermet::Page::at`
+    --> crates/hermet/src/runtime.rs:3957:21
+     |
+3951 | impl Page {
+...
+3957 |     pub fn at<M, B: IntoPageAt<M>>(pattern: &str, body: B) -> B::At {
+     |                     ^^^^^^^^^^^^^ required by this bound in `Page::at`
+     = note: this error originates in the derive macro `hermet::Locale` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider giving `_page` an explicit type, where the type for type parameter `Loc` is specified
+     |
+ 189 |     let _page: hermet::Page<Loc> = Page::at("/x", crate::pages::status::load).until_deploy();
+     |              +++++++++++++++++++
+
+For more information about this error, try `rustc --explain E0283`.
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
+error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error

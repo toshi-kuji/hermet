@@ -1,4 +1,4 @@
-error[E0080]: evaluation panicked: a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on: the page's `load` takes `context::Page<Lang>` with the site's language type, and the Island names the same type (or none)
+error[E0080]: evaluation panicked: a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on. A page has the language type of its site (the manifest's `App<Lang>`), and an Island on it names that type or none. A page of a site without languages, and a page the manifest marks `.unlocalized()`, have no language: an Island on them names none
     --> crates/hermet/src/runtime.rs:2978:17
      |
 2978 |         const { Self::same_locale::<F::Locale>() };
@@ -25,16 +25,16 @@ note: erroneous constant encountered
      |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 note: the above error was encountered while instantiating `fn IslandRegistry::add::<(ServerIsland<Lang>,), fn(_) -> _ {part_lang}>`
-  --> examples/locales-spike/src/bin/../cases.rs:71:5
-   |
-71 |     hermet::template!(View, "components/case_island.html", islands { "part": super::part_lang });
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/0444a6316a49d705/out/render.long-type-5434699206845096873.txt'
-   = note: consider using `--verbose` to print the full type name to the console
-   = note: this note originates in the macro `hermet::template` (in Nightly builds, run with -Z macro-backtrace for more info)
+   --> examples/locales-spike/src/bin/../cases.rs:120:5
+    |
+120 |     hermet::template!(View, "components/case_island.html", islands { "part": super::part_lang });
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/24369140c704b089/out/render.long-type-11147923349362520975.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+    = note: this note originates in the macro `hermet::template` (in Nightly builds, run with -Z macro-backtrace for more info)
 
-error[E0080]: evaluation panicked: a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on: the page's `load` takes `context::Page<Lang>` with the site's language type, and the Island names the same type (or none)
+error[E0080]: evaluation panicked: a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on. A page has the language type of its site (the manifest's `App<Lang>`), and an Island on it names that type or none. A page of a site without languages, and a page the manifest marks `.unlocalized()`, have no language: an Island on them names none
     --> crates/hermet/src/runtime.rs:2978:17
      |
 2978 |         const { Self::same_locale::<F::Locale>() };
@@ -55,14 +55,14 @@ note: inside `hermet::IslandRegistry::same_locale::<lang::Lang>`
      | |_______- in this macro invocation
 
 note: the above error was encountered while instantiating `fn IslandRegistry::add::<(ServerIsland<Lang>,), fn(_) -> _ {part_lang}>`
-  --> examples/locales-spike/src/cases.rs:71:5
-   |
-71 |     hermet::template!(View, "components/case_island.html", islands { "part": super::part_lang });
-   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   |
-   = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/84e8e84778199024/out/hermet_locales_spike.long-type-491048508628671818.txt'
-   = note: consider using `--verbose` to print the full type name to the console
-   = note: this note originates in the macro `hermet::template` (in Nightly builds, run with -Z macro-backtrace for more info)
+   --> examples/locales-spike/src/cases.rs:120:5
+    |
+120 |     hermet::template!(View, "components/case_island.html", islands { "part": super::part_lang });
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/62b4fd8cad9ddaed/out/hermet_locales_spike.long-type-7070652522427871997.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+    = note: this note originates in the macro `hermet::template` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 For more information about this error, try `rustc --explain E0080`.
 error: could not compile `hermet-locales-spike` (lib) due to 1 previous error

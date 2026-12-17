@@ -1,7 +1,7 @@
 error[E0308]: `?` operator has incompatible types
-   --> examples/locales-spike/src/bin/../cases.rs:111:22
+   --> examples/locales-spike/src/bin/../cases.rs:112:22
     |
-111 |     Ok(Lang::Ja.url(&Other::path("/articles/1")?))
+112 |     Ok(Lang::Ja.url(&Other::path("/articles/1")?))
     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `PagePath<Lang>`, found `PagePath<Other>`
     |
     = note: `?` operator cannot convert from `PagePath<site::cases::Other>` to `PagePath<Lang>`
@@ -9,9 +9,9 @@ error[E0308]: `?` operator has incompatible types
                found struct `PagePath<site::cases::Other>`
 
 error[E0308]: `?` operator has incompatible types
-   --> examples/locales-spike/src/cases.rs:111:22
+   --> examples/locales-spike/src/cases.rs:112:22
     |
-111 |     Ok(Lang::Ja.url(&Other::path("/articles/1")?))
+112 |     Ok(Lang::Ja.url(&Other::path("/articles/1")?))
     |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `PagePath<Lang>`, found `PagePath<Other>`
     |
     = note: `?` operator cannot convert from `PagePath<cases::Other>` to `PagePath<Lang>`

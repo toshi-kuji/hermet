@@ -1,7 +1,7 @@
 error[E0277]: this is not a Server Island's render function
-    --> examples/locales-spike/src/cases.rs:99:78
+    --> examples/locales-spike/src/bin/../cases.rs:100:78
      |
-  99 |     hermet::template!(View, "components/case_island.html", islands { "part": crate::pages::home::sorted });
+ 100 |     hermet::template!(View, "components/case_island.html", islands { "part": crate::pages::home::sorted });
      |                                                                      ------  ^^^^^^^^^^^^^^^^^^^^^^^^^^ takes `context::ServerIsland` (or `GetDeps, Option<Session>, RouteParams`) and returns `Result<View>`
      |                                                                      |
      |                                                                      required by a bound introduced by this call
@@ -15,13 +15,13 @@ note: required by a bound in `hermet::IslandRegistry::<Loc>::add`
 ...
 2977 |     pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F) {
      |                         ^^^^^^^^^^^^^^^^^^ required by this bound in `IslandRegistry::<Loc>::add`
-     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/994b5a2c6747a825/out/hermet_locales_spike.long-type-1584075606988740088.txt'
+     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/6372ff6f42dbab6e/out/render.long-type-1967624686966906640.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0277]: this is not a Server Island's render function
-    --> examples/locales-spike/src/bin/../cases.rs:99:78
+    --> examples/locales-spike/src/cases.rs:100:78
      |
-  99 |     hermet::template!(View, "components/case_island.html", islands { "part": crate::pages::home::sorted });
+ 100 |     hermet::template!(View, "components/case_island.html", islands { "part": crate::pages::home::sorted });
      |                                                                      ------  ^^^^^^^^^^^^^^^^^^^^^^^^^^ takes `context::ServerIsland` (or `GetDeps, Option<Session>, RouteParams`) and returns `Result<View>`
      |                                                                      |
      |                                                                      required by a bound introduced by this call
@@ -35,7 +35,7 @@ note: required by a bound in `hermet::IslandRegistry::<Loc>::add`
 ...
 2977 |     pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F) {
      |                         ^^^^^^^^^^^^^^^^^^ required by this bound in `IslandRegistry::<Loc>::add`
-     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/6372ff6f42dbab6e/out/render.long-type-15870547933943582723.txt'
+     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/994b5a2c6747a825/out/hermet_locales_spike.long-type-17769793637053468422.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 For more information about this error, try `rustc --explain E0277`.

@@ -1,0 +1,69 @@
+error[E0080]: evaluation panicked: a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on. A page has the language type of its site (the manifest's `App<Lang>`), and an Island on it names that type or none. A page of a site without languages, and a page the manifest marks `.unlocalized()`, have no language: an Island on them names none
+    --> crates/hermet/src/runtime.rs:2978:17
+     |
+2978 |         const { Self::same_locale::<F::Locale>() };
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `hermet::IslandRegistry::add::<(hermet::context::ServerIsland<site::lang::Lang>,), fn(hermet::context::ServerIsland<site::lang::Lang>) -> impl std::future::Future<Output = std::result::Result<hermet::Markup, worker::Error>> {site::pages::home::greeting}>::{constant#0}` failed inside this call
+     |
+note: inside `hermet::IslandRegistry::same_locale::<site::lang::Lang>`
+    --> /root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panic.rs:61:9
+     |
+  61 |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+     |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+     |
+    ::: crates/hermet/src/runtime.rs:2969:9
+     |
+2969 | / ...   assert!(
+2970 | | ...       crate::locale::same_id(Other::__ID, "") || crate::locale::same_id(Other::__ID, Loc::__ID),
+2971 | | ...       "a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of ...
+2972 | | ...   );
+     | |_______- in this macro invocation
+
+note: erroneous constant encountered
+    --> crates/hermet/src/runtime.rs:2978:9
+     |
+2978 |         const { Self::same_locale::<F::Locale>() };
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: the above error was encountered while instantiating `fn IslandRegistry::add::<(ServerIsland<Lang>,), fn(_) -> _ {greeting}>`
+  --> examples/locales-spike/src/bin/../pages/status.rs:45:1
+   |
+45 | hermet::template!(Frame, "components/frame.html", islands { "frame_greeting": crate::pages::home::greeting });
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/9d4cd02b7dbdbe2b/out/render.long-type-2443883171010378133.txt'
+   = note: consider using `--verbose` to print the full type name to the console
+   = note: this note originates in the macro `hermet::template` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0080]: evaluation panicked: a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on. A page has the language type of its site (the manifest's `App<Lang>`), and an Island on it names that type or none. A page of a site without languages, and a page the manifest marks `.unlocalized()`, have no language: an Island on them names none
+    --> crates/hermet/src/runtime.rs:2978:17
+     |
+2978 |         const { Self::same_locale::<F::Locale>() };
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `hermet::IslandRegistry::add::<(hermet::context::ServerIsland<lang::Lang>,), fn(hermet::context::ServerIsland<lang::Lang>) -> impl std::future::Future<Output = std::result::Result<hermet::Markup, worker::Error>> {pages::home::greeting}>::{constant#0}` failed inside this call
+     |
+note: inside `hermet::IslandRegistry::same_locale::<lang::Lang>`
+    --> /root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panic.rs:61:9
+     |
+  61 |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+     |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+     |
+    ::: crates/hermet/src/runtime.rs:2969:9
+     |
+2969 | / ...   assert!(
+2970 | | ...       crate::locale::same_id(Other::__ID, "") || crate::locale::same_id(Other::__ID, Loc::__ID),
+2971 | | ...       "a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of ...
+2972 | | ...   );
+     | |_______- in this macro invocation
+
+note: the above error was encountered while instantiating `fn IslandRegistry::add::<(ServerIsland<Lang>,), fn(_) -> _ {greeting}>`
+  --> examples/locales-spike/src/pages/status.rs:45:1
+   |
+45 | hermet::template!(Frame, "components/frame.html", islands { "frame_greeting": crate::pages::home::greeting });
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/179053447e52ab6a/out/hermet_locales_spike.long-type-14216746433738487242.txt'
+   = note: consider using `--verbose` to print the full type name to the console
+   = note: this note originates in the macro `hermet::template` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+For more information about this error, try `rustc --explain E0080`.
+error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error

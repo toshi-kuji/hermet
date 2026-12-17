@@ -9,18 +9,19 @@ error[E0277]: this page's `load` takes a language type that is not the site's
      = help: the trait `PageOf<NoLocale>` is not implemented for `hermet::Page<Lang>`
      = note: the manifest names the site's languages once (`App::new(…).locales::<Lang>()`), and a `load` that reads the language takes `context::Page<Lang>` with that same type
      = note: on a site that declares no language, `load` takes `context::Page` without a type argument
+     = note: a page whose type is written `Page` in the site's code is a page of a site without languages: on a site with languages the type is `Page<Lang>`
 help: the trait `PageOf<NoLocale>` is implemented for `hermet::Page`
-    --> crates/hermet/src/runtime.rs:3736:1
+    --> crates/hermet/src/runtime.rs:3745:1
      |
-3736 | impl PageOf<NoLocale> for Page<NoLocale> {
+3745 | impl PageOf<NoLocale> for Page<NoLocale> {
      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `App::page`
-    --> crates/hermet/src/runtime.rs:4963:20
+note: required by a bound in `App::<Site>::page`
+    --> crates/hermet/src/runtime.rs:4919:20
      |
-4602 | impl App {
+4570 | impl<Site: SiteLocale> App<Site> {
 ...
-4963 |     pub fn page<P: PageOf<NoLocale>>(self, page: P) -> Self {
-     |                    ^^^^^^^^^^^^^^^^ required by this bound in `App::page`
+4919 |     pub fn page<P: PageOf<Site>>(self, page: P) -> Self {
+     |                    ^^^^^^^^^^^^ required by this bound in `App::<Site>::page`
 
 error[E0277]: this page's `load` takes a language type that is not the site's
     --> examples/locales-spike/src/bin/../cases.rs:34:41
@@ -33,19 +34,20 @@ error[E0277]: this page's `load` takes a language type that is not the site's
      = help: the trait `PageOf<NoLocale>` is not implemented for `hermet::Page<Lang>`
      = note: the manifest names the site's languages once (`App::new(…).locales::<Lang>()`), and a `load` that reads the language takes `context::Page<Lang>` with that same type
      = note: on a site that declares no language, `load` takes `context::Page` without a type argument
+     = note: a page whose type is written `Page` in the site's code is a page of a site without languages: on a site with languages the type is `Page<Lang>`
 help: the trait `PageOf<NoLocale>` is implemented for `hermet::Page`
-    --> crates/hermet/src/runtime.rs:3736:1
+    --> crates/hermet/src/runtime.rs:3745:1
      |
-3736 | impl PageOf<NoLocale> for Page<NoLocale> {
+3745 | impl PageOf<NoLocale> for Page<NoLocale> {
      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `App::page`
-    --> crates/hermet/src/runtime.rs:4963:20
+note: required by a bound in `App::<Site>::page`
+    --> crates/hermet/src/runtime.rs:4919:20
      |
-4602 | impl App {
+4570 | impl<Site: SiteLocale> App<Site> {
 ...
-4963 |     pub fn page<P: PageOf<NoLocale>>(self, page: P) -> Self {
-     |                    ^^^^^^^^^^^^^^^^ required by this bound in `App::page`
+4919 |     pub fn page<P: PageOf<Site>>(self, page: P) -> Self {
+     |                    ^^^^^^^^^^^^ required by this bound in `App::<Site>::page`
 
 For more information about this error, try `rustc --explain E0277`.
-error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
 error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error

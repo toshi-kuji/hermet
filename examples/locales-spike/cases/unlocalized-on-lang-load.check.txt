@@ -1,0 +1,19 @@
+error[E0599]: no method named `unlocalized` found for struct `hermet::Page<Lang>` in the current scope
+   --> examples/locales-spike/src/bin/../cases.rs:132:92
+    |
+132 |     App::new(hermet::generated!()).locales().page(Page::at("/x", load_lang).until_deploy().unlocalized())
+    |                                                                                            ^^^^^^^^^^^ method not found in `hermet::Page<Lang>`
+    |
+    = note: the method was found for `hermet::Page`
+
+error[E0599]: no method named `unlocalized` found for struct `hermet::Page<Lang>` in the current scope
+   --> examples/locales-spike/src/cases.rs:132:92
+    |
+132 |     App::new(hermet::generated!()).locales().page(Page::at("/x", load_lang).until_deploy().unlocalized())
+    |                                                                                            ^^^^^^^^^^^ method not found in `hermet::Page<Lang>`
+    |
+    = note: the method was found for `hermet::Page`
+
+For more information about this error, try `rustc --explain E0599`.
+error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error

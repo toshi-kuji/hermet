@@ -2964,11 +2964,11 @@ where
 
 impl<Loc: SiteLocale> IslandRegistry<Loc> {
     /// EXPERIMENT (#302): an Island has the language of the page it is on, so its language type is the page's (or it
-    /// names none). Checked when the page's code is generated: `cargo build` and `hermet build` stop, `cargo check` does not.
+    /// names none). The page's language type is its site's, whether or not its `load` takes the language. Checked when the page's code is generated: `cargo build` and `hermet build` stop, `cargo check` does not.
     const fn same_locale<Other: SiteLocale>() {
         assert!(
             crate::locale::same_id(Other::__ID, "") || crate::locale::same_id(Other::__ID, Loc::__ID),
-            "a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on: the page's `load` takes `context::Page<Lang>` with the site's language type, and the Island names the same type (or none)"
+            "a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on. A page has the language type of its site (the manifest's `App<Lang>`), and an Island on it names that type or none. A page of a site without languages, and a page the manifest marks `.unlocalized()`, have no language: an Island on them names none"
         );
     }
 
@@ -3472,16 +3472,16 @@ impl<V: PageDocument, K, D> PageBody<V, K, D> {
     }
 }
 
-impl<V: PageDocument, D> IntoPageAt for PageBody<V, Everyone, D> {
-    type At = PageAt<D>;
-    fn into_page_at(self, pattern: Pattern) -> PageAt<D> {
+impl<Loc, V: PageDocument, D> IntoPageAt<(Loc,)> for PageBody<V, Everyone, D> {
+    type At = PageAt<D, Closed, PageBody<Closed, Placed, Placed>, Loc>;
+    fn into_page_at(self, pattern: Pattern) -> Self::At {
         PageAt { pattern, body: self.placed(), only_for: None, _data: std::marker::PhantomData }
     }
 }
 
-impl<V: PageDocument, D> IntoPageAt for PageBody<V, PerMember, D> {
-    type At = MemberPageAt<D>;
-    fn into_page_at(self, pattern: Pattern) -> MemberPageAt<D> {
+impl<Loc, V: PageDocument, D> IntoPageAt<(Loc,)> for PageBody<V, PerMember, D> {
+    type At = MemberPageAt<D, Closed, Loc>;
+    fn into_page_at(self, pattern: Pattern) -> Self::At {
         MemberPageAt { pattern, body: self.placed(), _data: std::marker::PhantomData }
     }
 }
@@ -3525,19 +3525,21 @@ where
 /// shape takes.
 macro_rules! direct_load {
     (everyone, $data:ty, ($($arg:ty),*), |$load:ident, $shared:ident, $params:ident| $call:expr) => {
-        impl<F, Fut, O, R> IntoPageAt<(($($arg,)*), R)> for F
+        impl<Loc, F, Fut, O, R> IntoPageAt<(($($arg,)*), R, Loc)> for F
         where
+            Loc: SiteLocale,
             F: Fn($($arg),*) -> Fut + 'static,
             Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
-            type At = PageAt<$data, <O as LoadOutput<R>>::View, DirectLoad<F, (($($arg,)*), R)>>;
+            type At = PageAt<$data, <O as LoadOutput<R>>::View, DirectLoad<F, (($($arg,)*), R, Loc)>, Loc>;
             fn into_page_at(self, pattern: Pattern) -> Self::At {
                 PageAt { pattern, body: DirectLoad { load: self, _shape: std::marker::PhantomData }, only_for: None, _data: std::marker::PhantomData }
             }
         }
-        impl<F, Fut, O, R> PageContents for DirectLoad<F, (($($arg,)*), R)>
+        impl<Loc, F, Fut, O, R> PageContents for DirectLoad<F, (($($arg,)*), R, Loc)>
         where
+            Loc: SiteLocale,
             F: Fn($($arg),*) -> Fut + 'static,
             Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
@@ -3545,7 +3547,7 @@ macro_rules! direct_load {
             fn into_body(self) -> PageBody<Closed, Placed, Placed> {
                 let $load = self.load;
                 let load: LoadFn<Closed> = Box::new(move |$shared, $params, _member| rendered($call.into_load_future()));
-                PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
+                PageBody::from_load(load, false).wire_from_in::<<O as LoadOutput<R>>::View, Loc>()
             }
             fn into_unused_body(self) -> PageBody<Closed, Placed, Placed> {
                 // Never called: the Gate answers 404 for such a page before the Renderer. An error, not a 404 of its
@@ -3553,18 +3555,19 @@ macro_rules! direct_load {
                 let load: LoadFn<Closed> = Box::new(|_shared, _params, _member| {
                     Box::pin(async { Err(Error::RustError("this page is generated at build time: its load is not in the Worker".into())) })
                 });
-                PageBody::from_load(load, false).wire_from::<<O as LoadOutput<R>>::View>()
+                PageBody::from_load(load, false).wire_from_in::<<O as LoadOutput<R>>::View, Loc>()
             }
             const BUILD_TIME: bool = Fut::BUILD_TIME;
         }
-        impl<F, Fut, O, R> ViewLoad for DirectLoad<F, (($($arg,)*), R)>
+        impl<Loc, F, Fut, O, R> ViewLoad for DirectLoad<F, (($($arg,)*), R, Loc)>
         where
+            Loc: SiteLocale,
             F: Fn($($arg),*) -> Fut + 'static,
             Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
             type View = <O as LoadOutput<R>>::View;
-            type Locale = NoLocale;
+            type Locale = Loc;
             const BUILD_TIME: bool = Fut::BUILD_TIME;
             fn into_view_load(self) -> LoadFn<Self::View> {
                 let $load = self.load;
@@ -3576,20 +3579,21 @@ macro_rules! direct_load {
         }
     };
     (per_member, $data:ty, ($($arg:ty),*), |$load:ident, $shared:ident, $params:ident, $member:ident| $call:expr) => {
-        impl<F, Fut, O, R> IntoPageAt<(($($arg,)*), R)> for F
+        impl<Loc, F, Fut, O, R> IntoPageAt<(($($arg,)*), R, Loc)> for F
         where
+            Loc: SiteLocale,
             F: Fn($($arg),*) -> Fut + 'static,
             Fut: Future<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
-            type At = MemberPageAt<$data, <O as LoadOutput<R>>::View>;
+            type At = MemberPageAt<$data, <O as LoadOutput<R>>::View, Loc>;
             fn into_page_at(self, pattern: Pattern) -> Self::At {
                 let $load = self;
                 let load: LoadFn<Closed> = Box::new(move |$shared, $params, member| match member {
                     Some($member) => rendered($call),
                     None => member_missing(),
                 });
-                let body = PageBody::from_load(load, true).wire_from::<<O as LoadOutput<R>>::View>();
+                let body = PageBody::from_load(load, true).wire_from_in::<<O as LoadOutput<R>>::View, Loc>();
                 MemberPageAt { pattern, body, _data: std::marker::PhantomData }
             }
         }
@@ -3642,22 +3646,24 @@ where
 /// `NoLocale`; it goes on to `PageAt`, to the wiring of the view's Server Islands, and to `App::page`.
 macro_rules! context_load {
     (everyone, $data:ty, $ctx:ident, |$shared:ident, $params:ident| $make:expr) => {
-        impl<Loc, F, Fut, O, R> IntoPageAt<((context::$ctx<Loc>,), R)> for F
+        context_load!(@everyone [Loc: Locale], context::$ctx<Loc>, ((context::$ctx<Loc>,), R), $data, |$shared, $params| $make);
+        context_load!(@everyone [Loc: SiteLocale], context::$ctx<NoLocale>, ((context::$ctx<NoLocale>,), R, Loc), $data, |$shared, $params| $make);
+    };
+    (@everyone [$($bound:tt)*], $arg:ty, $shape:ty, $data:ty, |$shared:ident, $params:ident| $make:expr) => {
+        impl<$($bound)*, F, Fut, O, R> IntoPageAt<$shape> for F
         where
-            Loc: SiteLocale,
-            F: Fn(context::$ctx<Loc>) -> Fut + 'static,
+            F: Fn($arg) -> Fut + 'static,
             Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
-            type At = PageAt<$data, <O as LoadOutput<R>>::View, DirectLoad<F, ((context::$ctx<Loc>,), R)>, Loc>;
+            type At = PageAt<$data, <O as LoadOutput<R>>::View, DirectLoad<F, $shape>, Loc>;
             fn into_page_at(self, pattern: Pattern) -> Self::At {
                 PageAt { pattern, body: DirectLoad { load: self, _shape: std::marker::PhantomData }, only_for: None, _data: std::marker::PhantomData }
             }
         }
-        impl<Loc, F, Fut, O, R> PageContents for DirectLoad<F, ((context::$ctx<Loc>,), R)>
+        impl<$($bound)*, F, Fut, O, R> PageContents for DirectLoad<F, $shape>
         where
-            Loc: SiteLocale,
-            F: Fn(context::$ctx<Loc>) -> Fut + 'static,
+            F: Fn($arg) -> Fut + 'static,
             Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
@@ -3674,10 +3680,9 @@ macro_rules! context_load {
             }
             const BUILD_TIME: bool = Fut::BUILD_TIME;
         }
-        impl<Loc, F, Fut, O, R> ViewLoad for DirectLoad<F, ((context::$ctx<Loc>,), R)>
+        impl<$($bound)*, F, Fut, O, R> ViewLoad for DirectLoad<F, $shape>
         where
-            Loc: SiteLocale,
-            F: Fn(context::$ctx<Loc>) -> Fut + 'static,
+            F: Fn($arg) -> Fut + 'static,
             Fut: LoadFuture<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
@@ -3694,10 +3699,13 @@ macro_rules! context_load {
         }
     };
     (per_member, $data:ty, $ctx:ident, |$shared:ident, $params:ident, $member:ident| $make:expr) => {
-        impl<Loc, F, Fut, O, R> IntoPageAt<((context::$ctx<Loc>,), R)> for F
+        context_load!(@per_member [Loc: Locale], context::$ctx<Loc>, ((context::$ctx<Loc>,), R), $data, |$shared, $params, $member| $make);
+        context_load!(@per_member [Loc: SiteLocale], context::$ctx<NoLocale>, ((context::$ctx<NoLocale>,), R, Loc), $data, |$shared, $params, $member| $make);
+    };
+    (@per_member [$($bound:tt)*], $arg:ty, $shape:ty, $data:ty, |$shared:ident, $params:ident, $member:ident| $make:expr) => {
+        impl<$($bound)*, F, Fut, O, R> IntoPageAt<$shape> for F
         where
-            Loc: SiteLocale,
-            F: Fn(context::$ctx<Loc>) -> Fut + 'static,
+            F: Fn($arg) -> Fut + 'static,
             Fut: Future<Output = Result<O>> + 'static,
             O: LoadOutput<R>,
         {
@@ -3725,7 +3733,8 @@ context_load!(per_member, Bundled, BundledMemberPage, |_shared, params, member| 
     message = "this page's `load` takes a language type that is not the site's",
     label = "a page for another language type than the manifest's",
     note = "the manifest names the site's languages once (`App::new(…).locales::<Lang>()`), and a `load` that reads the language takes `context::Page<Lang>` with that same type",
-    note = "on a site that declares no language, `load` takes `context::Page` without a type argument"
+    note = "on a site that declares no language, `load` takes `context::Page` without a type argument",
+    note = "a page whose type is written `Page` in the site's code is a page of a site without languages: on a site with languages the type is `Page<Lang>`"
 )]
 pub trait PageOf<Site: SiteLocale> {
     #[doc(hidden)]
@@ -3740,16 +3749,26 @@ impl PageOf<NoLocale> for Page<NoLocale> {
     }
 }
 
-// A page without a language on a site with languages: one page, at its path as written
-impl<Lang: Locale> PageOf<Lang> for Page<NoLocale> {
-    fn add_to(self, app: App<Lang>) -> App<Lang> {
-        app.erased().add_page(self).retyped()
+/// EXPERIMENT (#302): a page that is one page, at its path as written, on a site with languages:
+/// `Page::at("/status", load).until_deploy().unlocalized()`.
+pub struct UnlocalizedPage(Page);
+
+impl Page {
+    /// On a site with languages, this page is not one page per language: it is one page, at its path as written
+    /// (a status page, a page a machine reads). Its `load` and its Server Islands take no language.
+    pub fn unlocalized(self) -> UnlocalizedPage {
+        UnlocalizedPage(self)
+    }
+}
+
+impl<Site: SiteLocale> PageOf<Site> for UnlocalizedPage {
+    fn add_to(self, app: App<Site>) -> App<Site> {
+        app.add_page(self.0)
     }
 }
 
 impl<Loc: Locale> PageOf<Loc> for Page<Loc> {
-    fn add_to(self, app: App<Loc>) -> App<Loc> {
-        let mut app = app.erased();
+    fn add_to(self, mut app: App<Loc>) -> App<Loc> {
         // The smallest routing that lets the types be tried: one copy of the page per language, at the language's
         // prefix, whose load and Islands receive the language with the route's values
         let source = self.pattern.source();
@@ -3795,7 +3814,7 @@ impl<Loc: Locale> PageOf<Loc> for Page<Loc> {
                 generated_kept: self.generated_kept,
             });
         }
-        app.retyped()
+        app
     }
 }
 
@@ -4267,7 +4286,7 @@ impl PublicFile {
 }
 
 impl IntoDownload for PublicFile {
-    fn add_to(self, app: App) -> App {
+    fn add_to<Site: SiteLocale>(self, app: App<Site>) -> App<Site> {
         app.add_public_file(self)
     }
 }
@@ -4275,17 +4294,17 @@ impl IntoDownload for PublicFile {
 /// What can be passed to `App::download` (public text and per-user files).
 pub trait IntoDownload {
     #[doc(hidden)]
-    fn add_to(self, app: App) -> App;
+    fn add_to<Site: SiteLocale>(self, app: App<Site>) -> App<Site>;
 }
 
 impl IntoDownload for Download {
-    fn add_to(self, app: App) -> App {
+    fn add_to<Site: SiteLocale>(self, app: App<Site>) -> App<Site> {
         app.add_public_download(self)
     }
 }
 
 impl IntoDownload for PrivateDownload {
-    fn add_to(self, app: App) -> App {
+    fn add_to<Site: SiteLocale>(self, app: App<Site>) -> App<Site> {
         app.add_private_download(self)
     }
 }
@@ -4440,7 +4459,28 @@ enum GetRoute<'a> {
 
 /// The site's manifest (plan 5.4).
 pub struct App<Site: SiteLocale = NoLocale> {
+    core: AppCore,
     _locale: std::marker::PhantomData<Site>,
+}
+
+impl<Site: SiteLocale> std::ops::Deref for App<Site> {
+    type Target = AppCore;
+    #[inline(always)]
+    fn deref(&self) -> &AppCore {
+        &self.core
+    }
+}
+
+impl<Site: SiteLocale> std::ops::DerefMut for App<Site> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut AppCore {
+        &mut self.core
+    }
+}
+
+/// What a manifest holds, whatever the site's language type (EXPERIMENT, #302): `App<Site>` is this and the type.
+#[doc(hidden)]
+pub struct AppCore {
     generated: &'static Generated,
     pages: Vec<Page>,
     forms: Vec<Form>,
@@ -4475,34 +4515,10 @@ pub struct App<Site: SiteLocale = NoLocale> {
 }
 
 impl<Site: SiteLocale> App<Site> {
-    /// The same manifest under another language type. The type is a marker only: every field is moved as it is.
+    /// The same manifest under another language type.
+    #[inline(always)]
     fn retyped<Other: SiteLocale>(self) -> App<Other> {
-        App {
-            _locale: std::marker::PhantomData,
-            generated: self.generated,
-            pages: self.pages,
-            forms: self.forms,
-            apis: self.apis,
-            downloads: self.downloads,
-            files: self.files,
-            public_files: self.public_files,
-            webhooks: self.webhooks,
-            sessions: self.sessions,
-            consumers: self.consumers,
-            login: self.login,
-            shared: self.shared,
-            shared_r2: self.shared_r2,
-            purge_queue: self.purge_queue,
-            cron: self.cron,
-            island_timeout: self.island_timeout,
-            own_sitemap: self.own_sitemap,
-            login_secrets: self.login_secrets,
-            login_dbs: self.login_dbs,
-            websockets: self.websockets,
-            websocket_hooks: self.websocket_hooks,
-            #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
-            markdown: self.markdown,
-        }
+        App { core: self.core, _locale: std::marker::PhantomData }
     }
 
     /// The manifest as the Gate and the Renderer hold it, without the language type.
@@ -4533,67 +4549,6 @@ impl<Lang: Locale> Manifest for App<Lang> {
     }
 }
 
-/// EXPERIMENT (#302): the manifest of a site with languages. Every method of the manifest is here too and is the plain
-/// manifest's own: only `page` reads the language type. (Written out so that the code of a site without languages is
-/// the code it was: its methods are not generic.)
-impl<Lang: Locale> App<Lang> {
-    #[inline(always)]
-    fn on_plain(self, f: impl FnOnce(App) -> App) -> Self {
-        f(self.erased()).retyped()
-    }
-
-    /// As [`App::page`]. A page whose `load` takes `context::Page<Lang>` is one page per language of the site.
-    pub fn page<P: PageOf<Lang>>(self, page: P) -> Self {
-        page.add_to(self)
-    }
-    #[cfg(feature = "markdown")]
-    pub fn markdown<F, V>(self, folder: crate::Markdown, page: F) -> Self
-    where
-        F: Fn(&crate::MarkdownPage) -> V + 'static,
-        V: Template + DocumentTemplate,
-    {
-        self.on_plain(|app| app.markdown(folder, page))
-    }
-    pub fn own_sitemap(self) -> Self {
-        self.on_plain(|app| app.own_sitemap())
-    }
-    pub fn shared_d1(self, binding: impl Into<crate::D1>) -> Self {
-        self.on_plain(|app| app.shared_d1(binding))
-    }
-    pub fn shared_kv(self, binding: impl Into<crate::Kv>) -> Self {
-        self.on_plain(|app| app.shared_kv(binding))
-    }
-    pub fn shared_r2(self, binding: impl Into<crate::R2>, prefix: &'static str) -> Self {
-        self.on_plain(|app| app.shared_r2(binding, prefix))
-    }
-    pub fn island_timeout(self, timeout: std::time::Duration) -> Self {
-        self.on_plain(|app| app.island_timeout(timeout))
-    }
-    pub fn purge_queue(self, d1: impl Into<crate::D1>) -> Self {
-        self.on_plain(|app| app.purge_queue(d1))
-    }
-    pub fn form(self, form: Form) -> Self {
-        self.on_plain(|app| app.form(form))
-    }
-    pub fn api(self, api: Api) -> Self {
-        self.on_plain(|app| app.api(api))
-    }
-    pub fn sessions(self, sessions: Sessions) -> Self {
-        self.on_plain(|app| app.sessions(sessions))
-    }
-    pub fn guest_redirect(self, path: &str) -> Self {
-        self.on_plain(|app| app.guest_redirect(path))
-    }
-    pub fn download(self, download: impl IntoDownload) -> Self {
-        self.on_plain(|app| app.download(download))
-    }
-    pub fn webhook(self, webhook: Webhook) -> Self {
-        self.on_plain(|app| app.webhook(webhook))
-    }
-    // Not written out in the experiment: cron, consumer, consumer_concurrent, websocket, login, email_login (the same
-    // one line each, with the bounds of the plain manifest's method)
-}
-
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
 pub const ISLAND_TIMEOUT_DEFAULT: std::time::Duration = std::time::Duration::from_secs(5);
 /// What is shown in place of a failed or timed-out Island (plan 8.1).
@@ -4608,10 +4563,11 @@ impl App {
 
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() }
+        App { core: AppCore { generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() }, _locale: std::marker::PhantomData }
     }
+}
 
-
+impl<Site: SiteLocale> App<Site> {
     /// A folder of Markdown files whose pages are generated at build time (static generation), with the function that
     /// puts a page in its template: `.markdown(hermet::markdown!("content/docs").at("/docs/"), pages::doc::page)`.
     ///
@@ -4960,7 +4916,7 @@ impl App {
     /// (`/assets/`, `/static/`, `/__hermet/`) (plan chapter 14). So does a page that chose something it cannot have:
     /// `.prerender()` or `.keep_across_deploys(…)` with what runs per request (see each), or a `load` marked
     /// `#[hermet::build_time]` on a page that is not generated at build time.
-    pub fn page<P: PageOf<NoLocale>>(self, page: P) -> Self {
+    pub fn page<P: PageOf<Site>>(self, page: P) -> Self {
         page.add_to(self)
     }
 
@@ -5161,7 +5117,9 @@ impl App {
             ask = ask.limit(limit);
             check = check.limit(limit);
         }
-        self.page(ask_page).form(ask).page(code_page).form(check)
+        // EXPERIMENT (#302): the two pages of the email login are one page each, at their paths as written, on every
+        // site. Whether a site with languages gets them per language is not decided here.
+        self.add_page(ask_page).form(ask).add_page(code_page).form(check)
     }
 
     /// The login link an Island may show on the page at `path` (`GetDeps::login_url`): the login page, with `next`
@@ -7702,7 +7660,8 @@ mod tests {
         // Sorted, after the build's value, the page's version and the seconds
         assert_eq!(app.pages[0].kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.1.60.60.favorite,header"));
         // The same page without the choice ends at the deploy, as before
-        assert_eq!(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).kept_key(KEY), None);
+        let plain: Page = Page::at("/articles/{id}", load).cache(Cache::Ttl(60));
+        assert_eq!(plain.kept_key(KEY), None);
     }
 
     /// A page's canonical URL: the public origin and the path, unless the page is members-only or names its own.
@@ -7722,18 +7681,18 @@ mod tests {
         const MEMBER: Member = Member::new("member");
         let params = RouteParams::default();
         let origin = Some("https://example.com");
-        let page = Page::at("/products/{id}", load).cache(Cache::Ttl(60));
+        let page: Page = Page::at("/products/{id}", load).cache(Cache::Ttl(60));
         assert_eq!(page.canonical_url(origin, "/products/7", &params).as_deref(), Some("https://example.com/products/7"));
         // No origin declared: nothing, as before
         assert_eq!(page.canonical_url(None, "/products/7", &params), None);
         // A members-only page has none; a page that names its own has that one, even with only_for
-        let members = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]);
+        let members: Page = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]);
         assert_eq!(members.canonical_url(origin, "/account", &params), None);
-        let named = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]).canonical(|_| Url::local("/members"));
+        let named: Page = Page::at("/account", load).cache(Cache::Ttl(60)).only_for([MEMBER]).canonical(|_| Url::local("/members"));
         assert_eq!(named.canonical_url(origin, "/account", &params).as_deref(), Some("https://example.com/members"));
-        let fragment = Page::at("/account", load).cache(Cache::Ttl(60)).canonical(|_| Url::fragment("top"));
+        let fragment: Page = Page::at("/account", load).cache(Cache::Ttl(60)).canonical(|_| Url::fragment("top"));
         assert_eq!(fragment.canonical_url(origin, "/account", &params), None);
-        let none = Page::at("/draft", load).cache(Cache::Ttl(60)).canonical(|_| None);
+        let none: Page = Page::at("/draft", load).cache(Cache::Ttl(60)).canonical(|_| None);
         assert_eq!(none.canonical_url(origin, "/draft", &params), None);
     }
 

@@ -1,0 +1,5 @@
+   Compiling hermet-build v0.12.0 (/home/user/hermet/crates/hermet-build)
+    Checking hermet v0.12.0 (/home/user/hermet/crates/hermet)
+   Compiling hermet-locales-spike v0.0.0 (/home/user/hermet/examples/locales-spike)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.59s
+No problems. Warnings: 0

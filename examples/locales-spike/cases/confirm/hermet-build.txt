@@ -1,0 +1,52 @@
+Static generation
+  static generation: 1. worker-build --release
+[INFO]: Checking for the Wasm target...
+[INFO]: Compiling to Wasm...
+   Compiling hermet-locales-spike v0.0.0 (/home/user/hermet/examples/locales-spike)
+   Compiling hermet v0.12.0 (/home/user/hermet/crates/hermet)
+error[E0080]: evaluation panicked: a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of the page it is on. A page has the language type of its site (the manifest's `App<Lang>`), and an Island on it names that type or none. A page of a site without languages, and a page the manifest marks `.unlocalized()`, have no language: an Island on them names none
+    --> crates/hermet/src/runtime.rs:2978:17
+     |
+2978 |         const { Self::same_locale::<F::Locale>() };
+     |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ evaluation of `hermet::IslandRegistry::<lang::Lang>::add::<(hermet::context::ServerIsland<cases::Other>,), fn(hermet::context::ServerIsland<cases::Other>) -> impl std::future::Future<Output = std::result::Result<hermet::Markup, worker::Error>> {cases::part_other}>::{constant#0}` failed inside this call
+     |
+note: inside `hermet::IslandRegistry::<lang::Lang>::same_locale::<cases::Other>`
+    --> /root/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/lib/rustlib/src/rust/library/core/src/panic.rs:61:9
+     |
+  61 |           $crate::panicking::panic_fmt($crate::const_format_args!($($t)+));
+     |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the failure occurred here
+     |
+    ::: crates/hermet/src/runtime.rs:2969:9
+     |
+2969 | / ...   assert!(
+2970 | | ...       crate::locale::same_id(Other::__ID, "") || crate::locale::same_id(Other::__ID, Loc::__ID),
+2971 | | ...       "a Server Island of this template takes a language type (`context::ServerIsland<…>`) that is not the language type of ...
+2972 | | ...   );
+     | |_______- in this macro invocation
+
+note: erroneous constant encountered
+    --> crates/hermet/src/runtime.rs:2978:9
+     |
+2978 |         const { Self::same_locale::<F::Locale>() };
+     |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+note: the above error was encountered while instantiating `fn IslandRegistry::<Lang>::add::<(ServerIsland<Other>,), _>`
+   --> examples/locales-spike/src/cases.rs:151:5
+    |
+151 |     hermet::template!(Frame, "components/frame.html", islands { "frame_greeting": super::part_other });
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: the full name for the type has been written to '/home/user/hermet/target/wasm32-unknown-unknown/release/build/hermet-locales-spike/b81600b979c29c8e/out/hermet_locales_spike.long-type-6221791020106531332.txt'
+    = note: consider using `--verbose` to print the full type name to the console
+    = note: this note originates in the macro `hermet::template` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+For more information about this error, try `rustc --explain E0080`.
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
+Error: Compiling your crate to WebAssembly failed
+
+Caused by:
+    failed to execute `cargo build`: exited with exit status: 101
+      full command: cd "/home/user/hermet/examples/locales-spike" && WASM_BINDGEN_USE_JS_SYS="1" "cargo" "build" "--lib" "--release" "--target" "wasm32-unknown-unknown"
+  static generation: failed; restored .hermet/public (the previous HTML and _headers) and the manifest to their state before this run (the next build rewrites the public files)
+Failed: static generation. The new HTML and _headers were not applied. No build record was written
+  - /root/.cargo/bin/worker-build --release failed (exit status: 1)

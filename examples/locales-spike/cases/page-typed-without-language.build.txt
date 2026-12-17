@@ -1,0 +1,80 @@
+error[E0277]: `NoLocale` is not the language type of a site
+    --> examples/locales-spike/src/bin/../cases.rs:140:36
+     |
+ 140 |     App::new(hermet::generated!()).locales().page(page)
+     |                                    ^^^^^^^ the trait `hermet::Locale` is not implemented for `NoLocale`
+     |
+     = note: the languages of a site are an enum with `#[derive(hermet::Locale)]`, given to the manifest once: `App::new(…).locales::<Lang>()`
+help: the following other types implement trait `hermet::Locale`
+    --> examples/locales-spike/src/bin/../lang.rs:3:45
+     |
+   3 | #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+     |                                             ^^^^^^^^^^^^^^ `Lang`
+     |
+    ::: examples/locales-spike/src/bin/../cases.rs:10:45
+     |
+  10 | #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+     |                                             ^^^^^^^^^^^^^^ `site::cases::Other`
+note: required by a bound in `App::locales`
+    --> crates/hermet/src/runtime.rs:4560:26
+     |
+4557 | impl App {
+...
+4560 |     pub fn locales<Lang: Locale>(self) -> App<Lang> {
+     |                          ^^^^^^ required by this bound in `App::locales`
+     = note: this error originates in the derive macro `hermet::Locale` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `NoLocale` is not the language type of a site
+    --> examples/locales-spike/src/cases.rs:140:36
+     |
+ 140 |     App::new(hermet::generated!()).locales().page(page)
+     |                                    ^^^^^^^ the trait `hermet::Locale` is not implemented for `NoLocale`
+     |
+     = note: the languages of a site are an enum with `#[derive(hermet::Locale)]`, given to the manifest once: `App::new(…).locales::<Lang>()`
+help: the following other types implement trait `hermet::Locale`
+    --> examples/locales-spike/src/lang.rs:3:45
+     |
+   3 | #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+     |                                             ^^^^^^^^^^^^^^ `Lang`
+     |
+    ::: examples/locales-spike/src/cases.rs:10:45
+     |
+  10 | #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+     |                                             ^^^^^^^^^^^^^^ `cases::Other`
+note: required by a bound in `App::locales`
+    --> crates/hermet/src/runtime.rs:4560:26
+     |
+4557 | impl App {
+...
+4560 |     pub fn locales<Lang: Locale>(self) -> App<Lang> {
+     |                          ^^^^^^ required by this bound in `App::locales`
+     = note: this error originates in the derive macro `hermet::Locale` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0308]: mismatched types
+   --> examples/locales-spike/src/bin/../cases.rs:140:5
+    |
+138 | pub fn page_typed_without_language() -> App<Lang> {
+    |                                         --------- expected `App<Lang>` because of return type
+139 |     let page: Page = Page::at("/x", crate::pages::status::load).until_deploy();
+140 |     App::new(hermet::generated!()).locales().page(page)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `App<Lang>`, found `App`
+    |
+    = note: expected struct `App<Lang>`
+               found struct `App<NoLocale>`
+
+error[E0308]: mismatched types
+   --> examples/locales-spike/src/cases.rs:140:5
+    |
+138 | pub fn page_typed_without_language() -> App<Lang> {
+    |                                         --------- expected `App<Lang>` because of return type
+139 |     let page: Page = Page::at("/x", crate::pages::status::load).until_deploy();
+140 |     App::new(hermet::generated!()).locales().page(page)
+    |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ expected `App<Lang>`, found `App`
+    |
+    = note: expected struct `App<Lang>`
+               found struct `App<NoLocale>`
+
+Some errors have detailed explanations: E0277, E0308.
+For more information about an error, try `rustc --explain E0277`.
+error: could not compile `hermet-locales-spike` (bin "render") due to 2 previous errors
+error: could not compile `hermet-locales-spike` (lib) due to 2 previous errors
