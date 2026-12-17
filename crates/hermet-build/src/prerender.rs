@@ -346,14 +346,16 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
 pub(crate) const ASSETS_RULE: &str = "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n  X-Content-Type-Options: nosniff\n";
 
 /// Adds [`ASSETS_RULE`] to `out/_headers` when the output has a file under `assets/` named by the hash of its contents
-/// (the Client Island JS and the modules a render package writes with its pages) and no rule for `/assets/*` is there
-/// yet: the site's own build writes the rule only when the site's package has JS of its own.
+/// (the Client Island JS and the modules a render package writes with its pages, and the JS of a folder of Markdown's
+/// `layout.html`, which is in a folder of its own: `assets/hermet/`) and no rule for `/assets/*` is there yet: the
+/// site's own build writes the rule only when the site's package has JS of its own.
 fn assets_rule(out: &Path, public: &Path) -> Result<(), String> {
-    let Ok(entries) = fs::read_dir(out.join("assets")) else { return Ok(()) };
-    let named = entries.flatten().any(|e| {
-        let rel = format!("assets/{}", e.file_name().to_string_lossy());
-        fs::read(e.path()).is_ok_and(|bytes| crate::service_worker::names_its_contents(&rel, &hermet_syntax::hex(&hermet_syntax::sha256(&bytes))))
-    });
+    // What walk refuses (a symbolic link) is reported by the checks that follow, with their step
+    let mut files = Vec::new();
+    if !out.join("assets").is_dir() || walk(out, &out.join("assets"), &mut files).is_err() {
+        return Ok(());
+    }
+    let named = files.iter().any(|rel| fs::read(out.join(rel)).is_ok_and(|bytes| crate::service_worker::names_its_contents(rel, &hermet_syntax::hex(&hermet_syntax::sha256(&bytes)))));
     let staged = fs::read_to_string(out.join("_headers")).unwrap_or_default();
     let has_rule = |text: &str| parse_headers(text).iter().any(|(url, _)| url == "/assets/*");
     if !named || has_rule(&staged) || has_rule(&fs::read_to_string(public.join("_headers")).unwrap_or_default()) {
@@ -363,12 +365,15 @@ fn assets_rule(out: &Path, public: &Path) -> Result<(), String> {
     fs::write(out.join("_headers"), format!("{staged}{sep}{ASSETS_RULE}")).map_err(|e| format!("cannot write _headers: {e}"))
 }
 
-/// Takes out of every HTML file under `out` the scripts of `list` ([`hermet_syntax::page_scripts_list`]) whose elements
-/// the page does not have. A file that is not UTF-8 is left for the checks to report.
+/// Takes out of every HTML file under `out` the scripts of `list` whose elements the page does not have: the scripts
+/// of the site ([`hermet_syntax::page_scripts_list`]), and the scripts a page has beside them, listed with its file
+/// ([`hermet_syntax::page_scripts_lines`]: the JS of a folder of Markdown's `layout.html`). A file that is not UTF-8 is
+/// left for the checks to report.
 fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
     if list.is_empty() {
         return Ok(());
     }
+    let listed = hermet_syntax::ScriptsList::read(list);
     // What walk refuses (a symbolic link) is reported by the checks that follow, with their step
     let mut files = Vec::new();
     if walk(out, out, &mut files).is_err() {
@@ -377,7 +382,7 @@ fn drop_unused_scripts(out: &Path, list: &str) -> Result<(), String> {
     for rel in files.iter().filter(|rel| rel.ends_with(".html")) {
         let file = out.join(rel);
         let Ok(html) = fs::read_to_string(&file) else { continue };
-        if let Some(page) = hermet_syntax::drop_listed_scripts(&html, list) {
+        if let Some(page) = listed.drop_unused(rel, &html) {
             fs::write(&file, page).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
     }
@@ -1813,6 +1818,38 @@ mod tests {
         assert_eq!(said, ["The 120 page rules under /q/ were not folded into /q/:p/. /q/7/ differs from the other pages in content-security-policy."], "{problems:?}");
     }
 
+    /// After the assembly, a page loses the scripts whose elements it does not have: the site's, listed for every page,
+    /// and the one of its folder of Markdown, listed for the page's file. Two folders with the same JS share the file:
+    /// a page of the folder that loads it for an element loses it, and a page of the folder that loads it always
+    /// keeps it (Issue #350)
+    #[test]
+    fn a_page_loses_the_scripts_listed_for_it_alone() {
+        use hermet_syntax::{module_script, page_scripts_lines, page_scripts_list, ElementScript};
+        let out = tmp("scripts-of-pages");
+        let chart = ElementScript { elements: &["x-chart"], src: "/assets/chart.1.js", integrity: "AAA=" };
+        let (path, integrity) = hermet_syntax::folder_script_asset("customElements.define(\"x-menu\", class extends HTMLElement {});");
+        let menu = ElementScript { elements: &["x-menu"], src: &path, integrity: &integrity };
+        let (site, folder) = (module_script(chart.src, chart.integrity), module_script(menu.src, menu.integrity));
+        let page = |body: &str| format!("<!doctype html><html><head>{site}{folder}</head><body>{body}</body></html>\n");
+        for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
+            write(&out.join(file), &page(body));
+        }
+        // The pages of blog/ have a line; the pages of docs/ and the site's page do not. The lines are in the order
+        // the pages were written: the site's first, or a folder's
+        let own = format!("{}{}", page_scripts_lines("blog/index.html", &[menu]), page_scripts_lines("blog/with/index.html", &[menu]));
+        for list in [format!("{}{own}", page_scripts_list(&[chart])), format!("{own}{}", page_scripts_list(&[chart]))] {
+            for (file, body) in [("index.html", "<x-chart></x-chart>"), ("blog/index.html", "<p>blog</p>"), ("blog/with/index.html", "<x-menu></x-menu>"), ("docs/index.html", "<p>docs</p>")] {
+                write(&out.join(file), &page(body));
+            }
+            drop_unused_scripts(&out, &list).unwrap();
+            let read = |file: &str| fs::read_to_string(out.join(file)).unwrap();
+            assert_eq!(read("index.html"), page("<x-chart></x-chart>"));
+            assert_eq!(read("blog/index.html"), page("<p>blog</p>").replace(&site, "").replace(&folder, ""));
+            assert_eq!(read("blog/with/index.html"), page("<x-menu></x-menu>").replace(&site, ""));
+            assert_eq!(read("docs/index.html"), page("<p>docs</p>").replace(&site, ""));
+        }
+    }
+
     /// The JS a render package writes with its pages gets the rule the site's build writes for its own, once (Issue #125)
     #[test]
     fn js_in_the_output_gets_the_assets_rule() {
@@ -1837,6 +1874,15 @@ mod tests {
         write(&public.join("_headers"), ASSETS_RULE);
         assets_rule(&out, &public).unwrap();
         assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), "/a/\n  Cache-Control: no-cache\n");
+        // The JS of a folder of Markdown's layout.html is in a folder of its own under assets/ (Issue #350): it counts
+        let d = tmp("assets-rule-folder");
+        let (out, public) = (d.join("out"), d.join("public"));
+        fs::create_dir_all(&public).unwrap();
+        let (path, _) = hermet_syntax::folder_script_asset(body);
+        assert!(path.starts_with("/assets/hermet/markdown."), "{path}");
+        write(&out.join(path.trim_start_matches('/')), body);
+        assets_rule(&out, &public).unwrap();
+        assert_eq!(fs::read_to_string(out.join("_headers")).unwrap(), ASSETS_RULE);
     }
 
     /// Do not merge when Static Assets also answers URLs with no static file (not_found_handling)

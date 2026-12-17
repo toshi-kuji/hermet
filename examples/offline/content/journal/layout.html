@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+{hermet:head}
+</head>
+<body>
+<main>
+{body}
+<p><x-count></x-count></p>
+<x-note><button type="button" aria-expanded="false">More</button><p hidden>The Client Island of the site, on a page of this folder.</p></x-note>
+</main>
+</body>
+</html>
+
+<script for="x-count" load="visible">
+// The JS of the pages of content/journal/ (Issue #350). It is not loaded with the page: the loader of these pages
+// loads it when an <x-count> comes on screen, beside the site's own loader, which loads the JS of <x-note> on hover.
+// It loads a module of the site by its name: the import map of these pages is the site's, with this file added.
+// tests/offline.cjs changes the word in data-state to make a deploy with another file, and reads data-runs: the
+// element is set up once, also with two loaders on the page.
+customElements.define("x-count", class extends HTMLElement {
+  async connectedCallback() {
+    this.dataset.runs = String(Number(this.dataset.runs || 0) + 1);
+    const { count } = await import("words");
+    this.dataset.words = String(count(document.querySelector("main").textContent));
+    this.dataset.state = "counted one";
+  }
+});
+</script>

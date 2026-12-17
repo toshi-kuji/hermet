@@ -1,10 +1,12 @@
-// The pages of the folders of Markdown, in Chromium against hermet dev (Issue #347): what tests/markdown.cjs reads in
+// The pages of the folders of Markdown, in Chromium against hermet dev (Issues #347 and #350): what tests/markdown.cjs reads in
 // the generated files, as a browser applies it under the policy the pages are served with.
 //  - /blog/ (the standard page with a layout.html and a style.css): the <style> of layout.html styles the layout's
 //    own elements, the folder's style.css styles the page, and the Client Island whose element the layout holds
-//    (src/components/menu.html) runs: its button hides and shows the navigation
+//    (src/components/menu.html) runs: its button hides and shows the navigation. The <script> of layout.html runs
+//    too, from a file of the folder's pages (/assets/hermet/markdown.<hash>.js), beside the site's own JS
 //  - /notes/ (Markdown alone): the standard CSS, and no script
-//  - /docs/ (a page function of the site's own) and / (not from Markdown): no script, and nothing of the blog's CSS
+//  - /docs/ (a page function of the site's own) and / (not from Markdown): no script, and nothing of the blog's CSS.
+//    Under the policy of those pages a browser does not run the JS of the blog's layout
 //  - no page raises an error (a refusal by the policy is one)
 // Exits with status 1 if a check fails.
 //
@@ -32,11 +34,12 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
   const style = (page, selector, property) => page.evaluate(([s, p]) => { const e = document.querySelector(s); return e ? getComputedStyle(e)[p] : null; }, [selector, property]);
 
   // The pages of the folder with a layout.html: every one of them
+  let layoutUrl = "";
   for (const url of ["/blog/", "/blog/first-post/", "/blog/second-post/"]) {
     const { page, errors, policy } = await open(url);
     // The page is served under its policy: the checks below are of what that policy lets through
     const hashes = (name) => ((policy.split(";").map((d) => d.trim()).find((d) => d.startsWith(name + " ")) || "").match(/'sha256-[^']+'/g) || []).length;
-    check(`${url}: it is served with its policy, which allows by hash alone (the JS; the site's CSS and the folder's)`, hashes("script-src") === 1 && hashes("style-src") === 2 && !policy.includes("'unsafe-inline'") && !/(script|style)-src[^;]*'self'/.test(policy), policy);
+    check(`${url}: it is served with its policy, which allows by hash alone (the site's JS and the layout's; the site's CSS and the folder's)`, hashes("script-src") === 2 && hashes("style-src") === 2 && !policy.includes("'unsafe-inline'") && !/(script|style)-src[^;]*'self'/.test(policy), policy);
     check(`${url}: the <style> of layout.html styles the layout's own elements`, (await style(page, "header", "borderBottomWidth")) === "2px" && (await style(page, "article h1", "fontSize")) === "36px", { header: await style(page, "header", "borderBottomWidth"), h1: await style(page, "article h1", "fontSize") });
     check(`${url}: the folder's style.css styles the page`, (await style(page, "body", "maxWidth")) === "640px" && (await style(page, "nav.md-nav ul", "display")) === "flex", { body: await style(page, "body", "maxWidth"), nav: await style(page, "nav.md-nav ul", "display") });
     // The Client Island: the element is defined, and its button hides and shows the navigation
@@ -50,6 +53,13 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
     await page.locator("x-menu button").click();
     const again = await state();
     check(`${url}: and shows it again`, again.hidden === false && again.expanded === "true" && (await page.locator("x-menu nav").isVisible()), again);
+    // The <script> of layout.html: its element is defined once, and it wrote what it counted in the page
+    await page.waitForFunction(() => "words" in (document.querySelector("x-reading-time") || { dataset: {} }).dataset, null, { timeout: 10000 }).catch(() => {});
+    const layoutJs = await page.evaluate(() => ({ defined: customElements.get("x-reading-time") !== undefined, words: Number(document.querySelector("x-reading-time").dataset.words), text: document.querySelector("x-reading-time").textContent, src: [...document.scripts].map((s) => new URL(s.src).pathname) }));
+    check(`${url}: the JS of layout.html runs, from a file under /assets/hermet/, after the site's own`, layoutJs.defined && layoutJs.words > 0 && layoutJs.text.startsWith(`${layoutJs.words} words`) && layoutJs.src.length === 2 && /^\/assets\/menu\.[0-9a-f]{16}\.js$/.test(layoutJs.src[0]) && /^\/assets\/hermet\/markdown\.[0-9a-f]{16}\.js$/.test(layoutJs.src[1]), layoutJs);
+    const file = await page.request.get(base + layoutJs.src[1]);
+    check(`${url}: the file is served as JavaScript, kept by a browser for a year`, file.status() === 200 && /javascript/.test(file.headers()["content-type"] || "") && file.headers()["cache-control"] === "public, max-age=31536000, immutable" && file.headers()["x-content-type-options"] === "nosniff", file.headers());
+    layoutUrl = layoutJs.src[1];
     check(`${url}: the page raised no error`, errors.length === 0, errors);
     await page.close();
   }
@@ -67,8 +77,16 @@ const check = (name, ok, detail) => { console.log(`${ok ? "OK " : "NG "} ${name}
   // A page function of the site's own, and the page that is not from Markdown
   for (const url of ["/docs/", "/"]) {
     const { page, errors } = await open(url);
-    const got = await page.evaluate(() => ({ scripts: document.scripts.length, menu: customElements.get("x-menu") !== undefined, body: getComputedStyle(document.body).maxWidth }));
-    check(`${url}: no script, and nothing of the blog's CSS`, got.scripts === 0 && !got.menu && got.body !== "640px", got);
+    const got = await page.evaluate(() => ({ scripts: document.scripts.length, menu: customElements.get("x-menu") !== undefined, reading: customElements.get("x-reading-time") !== undefined, body: getComputedStyle(document.body).maxWidth }));
+    check(`${url}: no script, and nothing of the blog's CSS`, got.scripts === 0 && !got.menu && !got.reading && got.body !== "640px", got);
+    // The JS of the blog's layout is allowed by the policy of the blog's pages alone: put in this page, a browser stops it
+    const stopped = await page.evaluate((src) => new Promise((done) => {
+      document.addEventListener("securitypolicyviolation", (e) => done({ directive: e.effectiveDirective, blocked: new URL(e.blockedURI).pathname }), { once: true });
+      import(src).then(() => done({ loaded: true }), () => {});
+      setTimeout(() => done({ timeout: true }), 5000);
+    }), layoutUrl);
+    check(`${url}: the policy of this page does not let the JS of the blog's layout run`, /^script-src/.test(stopped.directive || "") && stopped.blocked === layoutUrl && !(await page.evaluate(() => customElements.get("x-reading-time") !== undefined)), stopped);
+    errors.length = 0;
     check(`${url}: the page raised no error`, errors.length === 0, errors);
     await page.close();
   }

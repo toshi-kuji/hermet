@@ -266,12 +266,23 @@ impl crate::Template for StandardPage {
 }
 
 /// A folder, read: its pages, the CSS of its own as it goes in their `<head>` (the standard CSS and the folder's
-/// `style.css`), and what the site should know without the build stopping.
+/// `style.css`), the JS of its own (the `<script>` of its `layout.html`), and what the site should know without the
+/// build stopping.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct FolderRead {
     pub(crate) pages: Vec<MarkdownPage>,
     pub(crate) css: Option<String>,
+    pub(crate) script: Option<FolderScript>,
     pub(crate) warnings: Vec<String>,
+}
+
+/// The `<script>` of a folder's `layout.html` (Issue #350): its JS, and what it declares about when the JS is loaded
+/// (`for`, `load`), read with the rules of a Client Island's `<script>`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FolderScript {
+    pub(crate) body: String,
+    pub(crate) loading: hermet_syntax::client::Loading,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -353,6 +364,14 @@ mod read {
         };
         let (css, style_keyframes) = folder_css(dir, folder.written, standard && own_layout.is_none(), &layout_css, &mut problems);
         problems.extend(css_names(folder, own_names.as_ref(), style_keyframes));
+        let script = match own_names.as_ref().map(|layout| layout_script(folder, layout)) {
+            Some(Ok(script)) => script,
+            Some(Err(problem)) => {
+                problems.push(problem);
+                None
+            }
+            None => None,
+        };
 
         let mut sources = Vec::new();
         for rel in files {
@@ -402,7 +421,7 @@ mod read {
             .collect();
         let standard = standard.then(|| std::rc::Rc::new(Standard::new(layout, &entries, folder.at)));
         let pages = converted.into_iter().enumerate().map(|(index, (_, body))| MarkdownPage { pages: entries.clone(), index, body, standard: standard.clone() }).collect();
-        Ok(super::FolderRead { pages, css, warnings })
+        Ok(super::FolderRead { pages, css, script, warnings })
     }
 
     /// The standard layout: what a page of the standard page is put in when the folder has no `layout.html`.
@@ -600,6 +619,46 @@ mod read {
             scoped.push((own[1].clone(), names(BTreeSet::new(), style_keyframes)));
         }
         hermet_syntax::css::name_problems(&scoped, global.as_deref()).into_iter().filter(|problem| own.iter().any(|rel| problem.contains(rel.as_str()))).collect()
+    }
+
+    /// The `<script>` of the folder's `layout.html`, read as the `<script>` of a Client Island of the site is
+    /// (`hermet_syntax::client`): one `<script>`, the check of its JS, a static `import` on a site with modules, and
+    /// what `for` and `load` may say. `None` for a layout without one.
+    ///
+    /// The JS is on the folder's pages beside the site's own, so an element a `<script>` of the site names (`for`)
+    /// cannot be named here. The site's are read from its `src/components/`, as the build reads them, and whether the
+    /// site has modules from its `src/modules/` (the package's root is found as [`css_names`] finds it). Another
+    /// folder of Markdown is not looked at: its JS is on no page of this one, so the two can name the same element.
+    fn layout_script(folder: &Markdown, layout: &hermet_syntax::markdown_layout::Layout) -> Result<Option<super::FolderScript>, String> {
+        if layout.scripts.scripts.is_empty() {
+            return Ok(None);
+        }
+        let shown = format!("{}/layout.html", folder.written);
+        let Some(root) = folder.dir.strip_suffix(folder.written).map(|root| Path::new(root.trim_end_matches('/'))) else {
+            return Err(format!("{shown}: the <script> cannot be read beside the site's Client Islands: the site's src/ is not found from {}", folder.dir));
+        };
+        let src = root.join("src");
+        // A hidden entry (.gitkeep) is not a module, as for the build
+        let has_modules = fs::read_dir(src.join("modules")).into_iter().flatten().flatten().any(|entry| !entry.file_name().to_string_lossy().starts_with('.'));
+        let mut site = hermet_syntax::client::Scripts::new(has_modules);
+        let mut files = Vec::new();
+        site_html(&src.join("components"), &mut files);
+        files.sort();
+        for file in files {
+            let rel = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+            let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
+            // A file the build could not read, or whose <script> it refused, stopped the build before this program ran
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            let _ = site.read(&rel, &name, &hermet_syntax::extract_scripts_mapped(&text));
+        }
+        match site.read_beside(&layout.scripts) {
+            Ok(read) => Ok(read.map(|(body, loading)| super::FolderScript { body: body.to_string(), loading })),
+            Err(problem) => {
+                // The line of the <script>: the second one, when the problem is that there are two
+                let line = layout.script_lines.get(usize::from(problem.code == "html.client_many_scripts")).or(layout.script_lines.first()).copied().unwrap_or(0);
+                Err(at_line(&shown, line, &problem.message))
+            }
+        }
     }
 
     /// The `.html` files under the site's `src/`.
@@ -1979,6 +2038,160 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The `<script>` of a folder's layout.html (Issue #350): its JS is a file of the folder's pages alone, allowed by
+    /// their policy alone, loaded as a Client Island's is (with the page, on the pages that have its element, or
+    /// later), beside the site's own JS and under the site's one import map
+    #[test]
+    fn the_pages_of_a_folder_have_its_js_and_its_policy() {
+        use hermet_syntax::{base64, module_script, sha256};
+        let dir = temp("js");
+        let out = dir.join("out");
+        let hash = |text: &str| format!("'sha256-{}'", base64(&sha256(text.as_bytes())));
+        // The site: a Client Island for one element, and a module (so the site has an import map)
+        for (file, text) in [
+            ("src/components/menu.html", "<x-menu><slot></slot></x-menu>\n<script for=\"x-menu\">customElements.define(\"x-menu\", class extends HTMLElement {});</script>\n"),
+            ("src/modules/chart.js", "export const draw = () => {};\n"),
+        ] {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let map = "{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-CCC=\"}}";
+        let menu = crate::ElementScript { elements: &["x-menu"], src: "/assets/menu.2.js", integrity: "MMM=" };
+        let site_head: &'static str = format!("<script type=\"importmap\">{map}</script>{}", menu.head_tag()).leak();
+        let site_csp: &'static str = format!("default-src 'none'; script-src {} 'sha256-CCC=' 'sha256-MMM='; style-src 'none'; require-trusted-types-for 'script'; trusted-types 'none'", hash(map)).leak();
+        let generated: &'static crate::Generated = Box::leak(Box::new(crate::Generated { head: site_head, csp: site_csp, form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: vec![menu].leak(), files: &[], html_key: "", websocket_classes: None }));
+
+        let layout = |body: &str, script: &str| format!("<!doctype html><html><head><title>{{title}}</title>{{hermet:head}}</head><body>{body}</body></html>\n{script}\n");
+        let toc = "\ncustomElements.define(\"x-toc\", class extends HTMLElement {});\n";
+        let late = "customElements.define(\"x-late\", class extends HTMLElement { async connectedCallback() { (await import(\"chart\")).draw(); } });";
+        let every = "document.documentElement.dataset.ready = \"1\";";
+        let for_toc = format!("<script for=\"x-toc\">{toc}</script>");
+        let app = crate::App::new(generated)
+            .page(crate::Page::at("/", plain).prerender())
+            // The element is in the pages of /a/ and not in the pages of /b/: the two folders have the same <script>
+            .markdown(folder_of(&dir, "a", &[("index.md", "# A\n"), ("layout.html", &layout("<x-menu><x-toc>{body}</x-toc></x-menu>", &for_toc))]).at("/a/"), super::page)
+            .markdown(folder_of(&dir, "b", &[("index.md", "# B\n"), ("layout.html", &layout("<main>{body}</main>", &for_toc))]).at("/b/"), super::page)
+            .markdown(folder_of(&dir, "c", &[("index.md", "# C\n"), ("layout.html", &layout("<x-late>{body}</x-late>", &format!("<script for=\"x-late\" load=\"visible\">{late}</script>")))]).at("/c/"), super::page)
+            .markdown(folder_of(&dir, "d", &[("index.md", "# D\n"), ("layout.html", &layout("<main>{body}</main>", &format!("<script>{every}</script>")))]).at("/d/"), super::page)
+            .markdown(folder_of(&dir, "e", &[("index.md", "# E\n"), ("layout.html", &layout("<main>{body}</main>", ""))]).at("/e/"), super::page);
+        assert_eq!(crate::with_head(Some(site_head), || app.write_prerendered(&out)), Ok(6));
+
+        let html = |at: &str| std::fs::read_to_string(out.join(at).join("index.html")).unwrap();
+        let rules = hermet_syntax::prerender::parse_headers(&std::fs::read_to_string(out.join("_headers")).unwrap());
+        let policy = |at: &str| rules.iter().find(|(path, _)| path == at).unwrap().1.iter().find(|(name, _)| name == "content-security-policy").unwrap().1.clone();
+        let asset = |js: &str| hermet_syntax::folder_script_asset(js);
+        let file = |js: &str| std::fs::read_to_string(out.join(asset(js).0.trim_start_matches('/'))).unwrap();
+        let with = |tokens: &[String]| site_csp.replacen(" 'sha256-MMM=';", &format!(" 'sha256-MMM=' {};", tokens.join(" ")), 1);
+
+        // The JS of each <script> is a file named by its contents, under /assets/hermet/. Two folders with the same
+        // <script> share one: three files for four folders with a <script>
+        for js in [toc, late, every] {
+            assert!(asset(js).0.starts_with("/assets/hermet/markdown.") && file(js) == js, "{}", asset(js).0);
+        }
+        assert_eq!(std::fs::read_dir(out.join("assets/hermet")).unwrap().count(), 3);
+        // No page has the <script> as it was written
+        for at in ["a", "b", "c", "d", "e", ""] {
+            assert!(!html(at).contains("customElements") && !html(at).contains("dataset") && !html(at).contains(" for="), "{at}: {}", html(at));
+        }
+        // One import map on every page (the pages of /e/ are written with the head of the process, which another
+        // test may have set: they are not looked at for what the site's head holds)
+        for at in ["a", "b", "c", "d", ""] {
+            assert_eq!(html(at).matches("type=\"importmap\"").count(), 1, "{at}");
+        }
+
+        // for="x-toc": after the site's scripts, on the page that has the element. The policy of the folder's pages
+        // is the site's with the file's hash, and nothing else is changed
+        let (toc_path, toc_integrity) = asset(toc);
+        let toc_tag = module_script(&toc_path, &toc_integrity);
+        assert!(html("a").contains(&format!("{site_head}{toc_tag}</head>")), "{}", html("a"));
+        assert_eq!(policy("/a/"), with(&[format!("'sha256-{toc_integrity}'")]));
+        // The page without the element loses the <script>, and the site's own for="x-menu" as well
+        assert!(html("b").contains(&format!("<script type=\"importmap\">{map}</script></head>")), "{}", html("b"));
+        assert_eq!(policy("/b/"), policy("/a/"));
+
+        // load="visible": not a <script src> of the page. The site's import map has the file's integrity, and a loader
+        // with this file alone is right after it. The policy has the new import map's hash in place of the old one's
+        let (late_path, late_integrity) = asset(late);
+        let late_map = map.replacen("\"}}", &format!("\",{late_path:?}:\"sha256-{late_integrity}\"}}}}"), 1);
+        let loader = hermet_syntax::client::loader(&[hermet_syntax::client::Later { elements: vec!["x-late".into()], when: hermet_syntax::client::When::Visible, path: late_path.clone(), integrity: late_integrity.clone(), body: String::new() }]);
+        assert!(loader.contains(&format!("[\"x-late\",{late_path:?}]")) && !loader.contains("x-menu"), "{loader}");
+        assert!(html("c").contains(&format!("<script type=\"importmap\">{late_map}</script><script>{loader}</script></head>")), "{}", html("c"));
+        assert!(!html("c").contains(&format!("src={late_path:?}")));
+        assert_eq!(policy("/c/"), site_csp.replacen(&hash(map), "", 1).replacen("script-src  ", "script-src ", 1).replacen(" 'sha256-MMM=';", &format!(" 'sha256-MMM=' {} 'sha256-{late_integrity}' {};", hash(&late_map), hash(&loader)), 1));
+
+        // Without for: on every page of the folder, with the page
+        let (every_path, every_integrity) = asset(every);
+        assert!(html("d").contains(&format!("{}</head>", module_script(&every_path, &every_integrity))), "{}", html("d"));
+        assert_eq!(policy("/d/"), with(&[format!("'sha256-{every_integrity}'")]));
+
+        // A folder without a <script> and a page that is not from Markdown: the site's head and policy, as before
+        for at in ["e", ""] {
+            assert!(!html(at).contains("/assets/hermet/"), "{at}");
+            assert_eq!(policy(&format!("/{at}{}", if at.is_empty() { "" } else { "/" })), site_csp);
+        }
+        // The check static generation runs on every finished page passes, each page under its own policy
+        for at in ["/a/", "/b/", "/c/", "/d/", "/"] {
+            assert_eq!(hermet_syntax::prerender::check_page(at, &html(at.trim_matches('/')), &rules, &|_| true), Vec::<String>::new(), "{at}");
+        }
+        // And it is that page's policy that allows the loader (the check reads the scripts written in the page): the
+        // page of /c/ under the site's policy does not pass
+        let mut swapped = rules.clone();
+        let site_headers = swapped.iter().find(|(path, _)| path == "/").unwrap().1.clone();
+        swapped.iter_mut().find(|(path, _)| path == "/c/").unwrap().1 = site_headers;
+        assert_eq!(hermet_syntax::prerender::check_page("/c/", &html("c"), &swapped, &|_| true).len(), 1);
+        // No policy gained 'self', a host or 'unsafe-…': hashes alone
+        let all = std::fs::read_to_string(out.join("_headers")).unwrap();
+        assert!(!all.contains("'self'") && !all.contains("unsafe") && !all.contains("https:") && all.matches("trusted-types 'none'").count() == 6, "{all}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The `<script>` of a layout.html follows the rules of a Client Island's `<script>`, and each problem comes with
+    /// the file and the line of the `<script>`
+    #[test]
+    fn the_script_of_a_layout_is_read_as_a_client_island_s_is() {
+        let dir = temp("js-rules");
+        for (file, text) in [
+            ("src/components/nav/menu.html", "<x-menu><slot></slot></x-menu>\n<script for=\"x-menu x-menu-item\">customElements.define(\"x-menu\", class extends HTMLElement {});</script>\n"),
+            ("src/components/card.html", "<div>x</div>\n"),
+        ] {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let layout = |script: &str| format!("<!doctype html>\n<html><head><title>{{title}}</title>{{hermet:head}}</head>\n<body>{{body}}</body></html>\n{script}\n");
+        let read = |name: &str, script: &str| super::read(&folder_of(&dir, name, &[("index.md", "# A\n"), ("layout.html", &layout(script))]), true);
+        let problem = |script: &str| read("content", script).err().unwrap();
+
+        // What is read: the JS as written, and what for and load say
+        let ok = read("content", "<script for=\"x-toc x-toc-item\" load=\"media (min-width: 40rem)\">\nstart();\n</script>").unwrap().script.unwrap();
+        assert_eq!(ok.body, "\nstart();\n");
+        assert_eq!(ok.loading, hermet_syntax::client::Loading { elements: vec!["x-toc".into(), "x-toc-item".into()], when: Some(hermet_syntax::client::When::Media("(min-width: 40rem)".into())) });
+        assert_eq!(read("content", "").unwrap().script, None);
+        // Another folder can name the same element: the two are on no page together
+        assert!(read("other", "<script for=\"x-toc\">start();</script>").unwrap().script.is_some());
+
+        // An element a <script> of the site names: both would be on the folder's pages
+        assert_eq!(problem("<script for=\"x-menu-item\">start();</script>"), "1 problem(s) in the Markdown of content:\n  content/layout.html:4: for=\"x-menu-item\" is also on the <script> of src/components/nav/menu.html: one <script> per element name");
+        // What the JS cannot have, what for and load cannot say, and a second <script>
+        assert!(problem("<script>\nel.innerHTML = a;\n</script>").contains("\n  content/layout.html:4: innerHTML is not allowed in a Client Island <script>"));
+        assert!(problem("<script load=\"visible\">start();</script>").contains("\n  content/layout.html:4: load="), "{}", problem("<script load=\"visible\">start();</script>"));
+        assert!(problem("<script for=\"toc\">start();</script>").contains("\n  content/layout.html:4: "));
+        assert!(problem("<script>one();</script>\n<script>two();</script>").ends_with("\n  content/layout.html:5: only one <script> is allowed"));
+        // A static import is stopped on a site with modules, as in a Client Island, and only there
+        let import = "<script>\nimport { draw } from \"chart\";\ndraw();\n</script>";
+        assert!(read("content", import).is_ok());
+        std::fs::create_dir_all(dir.join("src/modules")).unwrap();
+        std::fs::write(dir.join("src/modules/.gitkeep"), "").unwrap();
+        assert!(read("content", import).is_ok());
+        std::fs::write(dir.join("src/modules/chart.js"), "export const draw = () => {};\n").unwrap();
+        let why = problem(import);
+        assert!(why.contains("\n  content/layout.html:4: line 2 of the <script>: ") && why.contains("is a static import, and a Client Island <script> cannot have one"), "{why}");
+
+        // A folder whose pages a function of the site's own makes: its layout.html is not read, so it has no JS
+        let own = super::read(&folder_of(&dir, "content", &[("index.md", "# A\n"), ("layout.html", &layout("<script>el.innerHTML = a;</script>"))]), false).unwrap();
+        assert!(own.script.is_none() && own.warnings.len() == 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     static WITH_CSS_FILE: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'; script-src 'none'; style-src 'self'; base-uri 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
 
     /// On a site whose own CSS is a file (css = "external"), the CSS of a folder is a file too: written once with the
@@ -2190,7 +2403,8 @@ mod tests {
         assert_eq!(read.warnings.len(), 1);
         assert!(read.warnings[0].starts_with("warning: content/layout.html is not used: the pages of content are made by a page function of the site's own"), "{:?}", read.warnings);
 
-        std::fs::write(dir.join("content/layout.html"), layout.replace("{nav}", "{menu}").replace("<article>{body}</article>", "<script>go()</script>")).unwrap();
+        // What the <script> of a layout cannot have is one of them, with the line of the <script>
+        std::fs::write(dir.join("content/layout.html"), layout.replace("<article>{body}</article>", "<article>{body}</article>\n<script>go.innerHTML = 1</script>")).unwrap();
         std::fs::write(dir.join("content/style.css"), "h1 { color: red }\nbody { background: url(\"bg.png\") }\n").unwrap();
         std::fs::write(dir.join("content/bad.md"), "# Bad\n\n<br>\n").unwrap();
         std::fs::create_dir_all(dir.join("content/guide")).unwrap();
@@ -2198,7 +2412,7 @@ mod tests {
         let why = super::read(&folder, true).err().unwrap();
         assert!(why.starts_with("4 problem(s) in the Markdown of content:\n"), "{why}");
         assert!(why.contains("\n  content/guide/style.css: layout.html and style.css are read at the folder's root only (content/style.css), for all the pages of the folder"), "{why}");
-        assert!(why.contains("\n  content/layout.html:9: <script> is not allowed in layout.html"), "{why}");
+        assert!(why.contains("\n  content/layout.html:10: innerHTML is not allowed in a Client Island <script>"), "{why}");
         assert!(why.contains("\n  content/style.css:2: url(…) is not allowed in style.css. Name a font or an image in src/global.css"), "{why}");
         assert!(why.contains("\n  content/bad.md:3: HTML in Markdown is not read (<br>"), "{why}");
         std::fs::remove_file(dir.join("content/guide/style.css")).unwrap();

@@ -4,7 +4,7 @@
 // (.github/workflows/offline-browsers.yml). PROFILE=1 gives the browser a profile folder (kept on disk for the run), as
 // a browser a person uses has; without it the pages are in a context that keeps nothing on disk.
 //
-// The test starts hermet dev itself and makes ten deploys of this test site by editing its files (hermet dev builds and
+// The test starts hermet dev itself and makes twelve deploys of this test site by editing its files (hermet dev builds and
 // serves each change); the files are put back as they were. The browser reaches hermet dev through a small proxy of
 // this test, which can cut the network (every connection is closed), and can answer one URL with other contents or
 // other headers, as an answer from another deploy would be.
@@ -25,8 +25,13 @@
 //  7. The CSS of a folder of Markdown (Issue #347): after a deploy that changes one folder's style.css alone, its
 //     stored pages have the new look offline, and the pages of another folder are as they were; after a deploy that
 //     removes the file, the pages have the standard look
-//  8. A deploy with another scope: the registration of the scope from before removes itself and its caches
-//  9. ServiceWorker::removed(): no registration is left and none of the caches Hermet made; another cache is left alone
+//  8. The <script> of a folder's layout.html (Issue #350): offline, the JS of a folder's pages runs, also the one
+//     that is loaded later and loads a module of the site by name, on a page where the site's own Client Island is
+//     loaded later too (two loaders, one import map). After a deploy that changes one folder's <script> alone, its
+//     stored pages run the new JS offline, and the pages of another folder are as they were; after a deploy that
+//     removes the <script>, the pages have no JS of their own
+//  9. A deploy with another scope: the registration of the scope from before removes itself and its caches
+// 10. ServiceWorker::removed(): no registration is left and none of the caches Hermet made; another cache is left alone
 const { spawn } = require("child_process");
 const fs = require("fs");
 const http = require("http");
@@ -38,7 +43,7 @@ if (!["chromium", "firefox", "webkit"].includes(engine)) throw new Error(`BROWSE
 const root = path.join(__dirname, "..");
 const DEV = 8795, PORT = 8796;
 const upstream = `http://127.0.0.1:${DEV}`, base = `http://127.0.0.1:${PORT}`;
-const files = { config: "cloudflare.rs", logo: "public/logo.svg", note: "src/components/note.html", doc: "src/pages/doc.rs", notesCss: "content/notes/style.css" };
+const files = { config: "cloudflare.rs", logo: "public/logo.svg", note: "src/components/note.html", doc: "src/pages/doc.rs", notesCss: "content/notes/style.css", journal: "content/journal/layout.html", log: "content/log/layout.html" };
 const original = Object.fromEntries(Object.entries(files).map(([k, f]) => [k, fs.readFileSync(path.join(root, f), "utf8")]));
 const write = (key, text) => fs.writeFileSync(path.join(root, files[key]), text);
 const edit = (key, from, to) => {
@@ -159,6 +164,43 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
         };
       });
     };
+    // What the pages of the two folders with a <script> in their layout.html show, offline (Issue #350).
+    // /journal/: the JS of the layout is loaded by the loader of the folder's pages when its element is on screen, and
+    // loads a module of the site by its name; the site's Client Island on the same page is loaded by the site's own
+    // loader, on hover, and not before. /log/: the JS is loaded with the page
+    const folderJs = async () => {
+      net.down = true;
+      const out = {};
+      const journal = await open("/journal/");
+      if (journal.response) {
+        await journal.page.waitForFunction(() => (document.querySelector("x-count") || {}).dataset?.state, null, { timeout: 5000 }).catch(() => {});
+        const early = await journal.page.evaluate(() => customElements.get("x-note") !== undefined);
+        await journal.page.hover("x-note button").catch(() => {});
+        await journal.page.waitForFunction(() => (document.querySelector("x-note") || {}).dataset?.state, null, { timeout: 5000 }).catch(() => {});
+        out.journal = await journal.page.evaluate((early) => {
+          const inline = [...document.scripts].filter((s) => !s.src);
+          const count = document.querySelector("x-count"), note = document.querySelector("x-note");
+          return {
+            count: count.dataset.state || "", words: Number(count.dataset.words || 0), runs: Number(count.dataset.runs || 0), note: note.dataset.state || "", noteBeforeHover: early,
+            maps: inline.filter((s) => s.type === "importmap").length, loaders: inline.filter((s) => s.text.includes("import(u)")).length,
+            // The files the page loaded from /assets/, without the hash in their names
+            loaded: [...new Set(performance.getEntriesByType("resource").map((e) => new URL(e.name).pathname).filter((p) => p.startsWith("/assets/")).map((p) => p.replace(/\.[0-9a-f]{16}\./, ".")))].sort(),
+          };
+        }, early);
+      } else out.journal = { error: journal.error };
+      const log = await open("/log/");
+      out.log = log.response
+        ? await log.page.evaluate(() => ({ log: document.documentElement.dataset.log || "", scripts: [...document.scripts].filter((s) => s.src).map((s) => new URL(s.src).pathname.replace(/\.[0-9a-f]{16}\./, ".")) }))
+        : { error: log.error };
+      net.down = false;
+      await journal.page.close();
+      await log.page.close();
+      return out;
+    };
+    // The element of the folder's JS is set up once (a second run of either file would also be an error of the page:
+    // an element cannot be defined twice), and the site's Client Island is not loaded before the pointer reaches it.
+    // A browser that lists what a page loaded lists these three files and no other from /assets/
+    const journalWhole = (j, count, note) => j.count === count && j.words > 0 && j.runs === 1 && j.note === note && j.noteBeforeHover === false && j.maps === 1 && j.loaders === 2 && j.loaded.every((p) => ["/assets/hermet/markdown.js", "/assets/note.js", "/assets/words.js"].includes(p));
     const whole = (s, edition, logo, note) => s.edition === edition && s.font && s.styled && s.hashed && s.fixed && s.logo === logo && s.note === note;
     // The new version takes over once no page of the site is open: asked again from a fresh page until it has
     const takenOver = async (what, test) => until(what, async () => { await closeAll(); const { page } = await open("/now"); const got = await held(page).catch(() => null); return !!got && test(got); }, 60);
@@ -177,7 +219,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     check("the Service Worker is registered for / and its one cache is of this version", first.regs.length === 1 && first.regs[0].scope === "/" && first.regs[0].active && JSON.stringify(first.caches) === JSON.stringify([`hermet-sw / ${v1}`]), first);
     await now.page.evaluate(() => caches.open("someone-else").then((c) => c.put("/kept", new Response("kept"))));
     const kept = await now.page.evaluate(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname).sort(), `hermet-sw / ${v1}`);
-    check("it stores the generated pages (those of the folders of Markdown too) and the files they need (the font CSS and its font, the images, the srcset image, the Client Island JS), and not the rendered page (/sw.js is the entry that marks the cache as complete)", kept.length === 12 && ["/", "/docs/a/", "/docs/b/", "/notes/", "/blog/", "/logo.svg", "/logo-2x.svg", "/sw.js"].every((p) => kept.includes(p)) && ["/static/fonts.", ".woff2", "/static/img/mark.", "/assets/note."].every((part) => kept.some((p) => p.includes(part))) && !kept.includes("/now"), kept);
+    check("it stores the generated pages (those of the folders of Markdown too) and the files they need (the font CSS and its font, the images, the srcset image, the Client Island JS, the module, the JS of the two layout.html), and not the rendered page (/sw.js is the entry that marks the cache as complete)", kept.length === 17 && ["/", "/docs/a/", "/docs/b/", "/notes/", "/blog/", "/journal/", "/log/", "/logo.svg", "/logo-2x.svg", "/sw.js"].every((p) => kept.includes(p)) && ["/static/fonts.", ".woff2", "/static/img/mark.", "/assets/note.", "/assets/words."].every((part) => kept.some((p) => p.includes(part))) && kept.filter((p) => /^\/assets\/hermet\/markdown\.[0-9a-f]{16}\.js$/.test(p)).length === 2 && !kept.includes("/now"), kept);
     check("the browser reported nothing (no CSP or Trusted Types violation, no error)", errors.length === 0, errors.join(" / "));
 
     net.down = true;
@@ -192,6 +234,13 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     check("offline, the page rendered on request does not open (it is not stored)", rendered.response === null, rendered.error);
     errors.length = 0;
     net.down = false;
+    // The pages of the folders whose layout.html has a <script>, never opened before
+    const jsFirst = await folderJs();
+    check("offline, the JS of a folder's layout.html that is loaded later runs and loads a module of the site by name; on the same page the site's Client Island is loaded by the site's own loader, on hover and not before (two loaders, one import map, the element set up once)", journalWhole(jsFirst.journal, "counted one", "ready one") && jsFirst.journal.loaded.length === (engine === "chromium" ? 3 : jsFirst.journal.loaded.length), jsFirst.journal);
+    check("offline, the JS of another folder's layout.html, loaded with the page, runs", jsFirst.log.log === "logged one" && JSON.stringify(jsFirst.log.scripts) === JSON.stringify(["/assets/hermet/markdown.js"]), jsFirst.log);
+    // Of those pages alone: what the browser says of /now, which did not open, can come after its page is given up (WebKit)
+    const onFolders = errors.filter((e) => /^\/(journal|log)\/: /.test(e));
+    check("the browser reported nothing on those pages (no double definition of an element, no refusal by the policy)", onFolders.length === 0, onFolders.join(" / "));
 
     // 3. Online, a page comes from the network: an answer without the version header (as the Worker's, for a URL that is
     //    no longer generated) is shown, and is not stored
@@ -250,7 +299,7 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     await wait(1000);
     after = await held(keeper.page);
     const activeNow = await cacheOf(keeper.page, `hermet-sw / ${v1}`);
-    check("going back to the active version while a page is answered as of another version: the active version's cache is as it was", after.regs[0].active && after.caches.includes(`hermet-sw / ${v1}`) && active.length === 12 && JSON.stringify(activeNow) === JSON.stringify(active), { after, activeNow });
+    check("going back to the active version while a page is answered as of another version: the active version's cache is as it was", after.regs[0].active && after.caches.includes(`hermet-sw / ${v1}`) && active.length === 17 && JSON.stringify(activeNow) === JSON.stringify(active), { after, activeNow });
     net.tamper.clear();
     net.down = true;
     const rolled = await open("/docs/b/");
@@ -359,10 +408,38 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     await closeAll();
     errors.length = 0;
 
-    // 8. Deploy 7: another scope
+    // 8. Deploys 7 and 8: the <script> of a folder's layout.html (Issue #350). Its JS is a file of the folder's pages,
+    //    named by its contents, so a deploy that changes it is a new version with another file
+    const layoutFiles = async () => { const driver = await open("/now"); const got = (await cacheOf(driver.page, (await held(driver.page)).caches.find((name) => name.startsWith("hermet-sw ")))).filter((p) => p.startsWith("/assets/hermet/")); await driver.page.close(); return got; };
+    const js0 = await folderJs();
+    const files0 = await layoutFiles();
+    check("offline, the pages of the two folders run the JS of their layout.html (the site's Client Island is the one of deploy 4)", journalWhole(js0.journal, "counted one", "ready two") && js0.log.log === "logged one" && files0.length === 2, { js0, files0 });
+    edit("journal", "counted one", "counted two");
+    const vJs = await deployed("deploy 7 (the <script> of one folder's layout.html)");
+    check("a deploy that changes only the <script> of a folder's layout.html is a new version", /^[0-9a-f]{16}$/.test(vJs) && vJs !== vNoCss, { vNoCss, vJs });
+    check("it took over once the pages were closed", await install("the version with the new JS", vJs));
+    const js1 = await folderJs();
+    const files1 = await layoutFiles();
+    check("offline, the stored pages of that folder run the new JS, whole (the module, the site's Client Island, one import map)", journalWhole(js1.journal, "counted two", "ready two"), js1.journal);
+    check("and the pages of the other folder are as they were", JSON.stringify(js1.log) === JSON.stringify(js0.log), js1.log);
+    check("the cache has the new file in place of the one from before, and the other folder's file as it was", files1.length === 2 && files1.filter((p) => files0.includes(p)).length === 1, { files0, files1 });
+    write("log", original.log.slice(0, original.log.indexOf("\n<script>")) + "\n");
+    const vNoJs = await deployed("deploy 8 (the <script> is removed)");
+    check("a deploy that removes the <script> is a new version", /^[0-9a-f]{16}$/.test(vNoJs) && vNoJs !== vJs && !fs.readFileSync(path.join(root, files.log), "utf8").includes("<script"), { vJs, vNoJs });
+    check("it took over once the pages were closed", await install("the version without the <script>", vNoJs));
+    const js2 = await folderJs();
+    const files2 = await layoutFiles();
+    check("offline, the stored pages of that folder have no JS of their own", js2.log.log === "" && js2.log.scripts.length === 0, js2.log);
+    check("and the pages of the other folder still run theirs", JSON.stringify(js2.journal) === JSON.stringify(js1.journal), js2.journal);
+    check("the cache has the one file that is left", files2.length === 1 && files1.includes(files2[0]), { files1, files2 });
+    check("the browser reported nothing", errors.length === 0, errors.join(" / "));
+    await closeAll();
+    errors.length = 0;
+
+    // 9. Deploy 9: another scope
     edit("config", 'ServiceWorker::scope("/")', 'ServiceWorker::scope("/docs/")');
-    const v5 = await deployed("deploy 7 (the scope /docs/)", (text) => scopeOf(text) === '"/docs/"');
-    check("deploy 7 serves a Service Worker for /docs/", /^[0-9a-f]{16}$/.test(v5) && v5 !== vNoCss, v5);
+    const v5 = await deployed("deploy 9 (the scope /docs/)", (text) => scopeOf(text) === '"/docs/"');
+    check("deploy 9 serves a Service Worker for /docs/", /^[0-9a-f]{16}$/.test(v5) && v5 !== vNoJs, v5);
     const scoped = await open("/docs/a/");
     await until("the registration for /docs/ is active", async () => (await held(scoped.page)).regs.some((r) => r.scope === "/docs/" && r.active));
     await update(scoped.page, "/");
@@ -374,9 +451,9 @@ const scopeOf = (sw) => (sw.match(/const SCOPE = (.*);/) || [])[1] || "";
     await closeAll();
     errors.length = 0;
 
-    // 9. Deploy 8: the site removes its Service Worker
+    // 10. Deploy 10: the site removes its Service Worker
     edit("config", 'ServiceWorker::scope("/docs/")', "ServiceWorker::removed()");
-    await deployed("deploy 8 (removed)", (text) => scopeOf(text) === "null");
+    await deployed("deploy 10 (removed)", (text) => scopeOf(text) === "null");
     const removed = await open("/docs/a/");
     check("the pages no longer register a Service Worker, and their policy has no Trusted Types policy again", removed.csp.includes("trusted-types 'none'") && !removed.csp.includes("worker-src") && !(await removed.page.content()).includes("serviceWorker"), removed.csp);
     await update(removed.page, "/docs/");

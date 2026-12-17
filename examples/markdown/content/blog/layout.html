@@ -14,6 +14,7 @@
 </header>
 <article class="post">
 {body}
+<p><x-reading-time></x-reading-time></p>
 </article>
 {pagination}
 <footer class="colophon">HERMET_MARKDOWN_BLOG_LAYOUT: this page is in content/blog/layout.html.</footer>
@@ -29,3 +30,17 @@
   .post code { font-size: .875em; }
   .colophon { font-size: .875rem; opacity: .7; }
 </style>
+
+<script for="x-reading-time">
+// The JavaScript of this layout (HERMET_MARKDOWN_LAYOUT_JS). It is written here as in a file under src/components/:
+// one script, a custom element, and for="…" naming the element. The build takes it out of the page and serves it as a
+// file (/assets/hermet/markdown.<hash>.js), which the pages of this folder load and their policy allows by its hash.
+// The pages of the other folders, and the pages of the site, do not have it.
+customElements.define("x-reading-time", class extends HTMLElement {
+  connectedCallback() {
+    const words = (this.closest("article").textContent.match(/\S+/g) || []).length;
+    this.textContent = `${words} words, about ${Math.max(1, Math.round(words / 200))} min`;
+    this.dataset.words = String(words);
+  }
+});
+</script>

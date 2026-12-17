@@ -826,10 +826,69 @@ pub fn page_scripts_list(scripts: &[ElementScript]) -> String {
     scripts.iter().map(|s| format!("{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
 }
 
+/// The first field of a line of the scripts list that is for one page alone ([`page_scripts_lines`]). The lines for
+/// every page start with the URL of a file (`/assets/…`), so the two cannot be taken for one another; a `hermet` from
+/// before these lines reads one as a file that no page has, and leaves it.
+const PAGE_LINE: &str = "page";
+
+/// The lines of the scripts list for the [`ElementScript`]s that one page has beside the site's: the JS of a folder of
+/// Markdown's `layout.html` with `for` (Issue #350). One a line: the word `page`, the page's file (relative to the
+/// output folder, as `prerender::output_file` names it), the URL, the integrity and the element names, separated by
+/// tabs. Read back by [`ScriptsList`].
+///
+/// The lines are for a page and not for a file, because two folders with the same JS share the file and each says for
+/// itself when its pages load it. With `for="x-menu"` in one folder and no `for` in the other, the pages of the first
+/// have a line and lose the `<script>` without the element; the pages of the second have no line and keep it.
+pub fn page_scripts_lines(file: &str, scripts: &[ElementScript]) -> String {
+    scripts.iter().map(|s| format!("{PAGE_LINE}\t{file}\t{}\t{}\t{}\n", s.src, s.integrity, s.elements.join(" "))).collect()
+}
+
+/// A scripts list read back: what [`page_scripts_list`] wrote for every page, and what [`page_scripts_lines`] wrote
+/// for single pages.
+pub struct ScriptsList {
+    /// The lines for every page
+    every: String,
+    /// The lines for one page, by its file, in the form of the lines for every page
+    pages: std::collections::HashMap<String, String>,
+}
+
+impl ScriptsList {
+    /// Reads `list`. A line for a page that does not have its five fields is skipped.
+    pub fn read(list: &str) -> ScriptsList {
+        let mut read = ScriptsList { every: String::new(), pages: std::collections::HashMap::new() };
+        for line in list.lines() {
+            match line.strip_prefix(PAGE_LINE).and_then(|rest| rest.strip_prefix('\t')) {
+                Some(rest) => {
+                    let Some((file, script)) = rest.split_once('\t') else { continue };
+                    let lines = read.pages.entry(file.to_string()).or_default();
+                    lines.push_str(script);
+                    lines.push('\n');
+                }
+                None => {
+                    read.every.push_str(line);
+                    read.every.push('\n');
+                }
+            }
+        }
+        read
+    }
+
+    /// [`drop_listed_scripts`] for the finished page at `file` (relative to the output folder, with `/` between its
+    /// parts): with the lines for every page, and the lines for this page. `None` when nothing is taken out. A page
+    /// that is not at the file it was written to has no line of its own, and keeps the scripts of its folder.
+    pub fn drop_unused(&self, file: &str, html: &str) -> Option<String> {
+        match self.pages.get(file) {
+            Some(own) => drop_listed_scripts(html, &format!("{}{own}", self.every)),
+            None => drop_listed_scripts(html, &self.every),
+        }
+    }
+}
+
 /// [`drop_unused_scripts`] for a finished page and a list written by [`page_scripts_list`]: takes out the `<script>` of
 /// each listed file whose elements the page does not have. The tag is the one the build wrote into `{hermet:head}`
 /// ([`module_script`]), found by its text: it names a hashed URL and the file's integrity. `None` when nothing is taken
-/// out. A line that does not have the three fields is skipped.
+/// out. A line that does not have the three fields is skipped. A line for one page alone ([`page_scripts_lines`]) is
+/// not read here: [`ScriptsList`] reads the two kinds.
 pub fn drop_listed_scripts(html: &str, list: &str) -> Option<String> {
     let mut lower = None;
     let mut page = None::<String>;
@@ -1847,7 +1906,7 @@ pub fn extract_scripts(src: &str) -> (String, Vec<String>) {
 
 /// The result of extracting `<script>`, plus where they were removed. Removing them shifts lines up, so this maps line numbers of
 /// errors found in the stripped HTML back to line numbers in the original file (`original_line`. 2026-11-18).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extracted {
     pub html: String,
     pub scripts: Vec<String>,
@@ -2157,9 +2216,15 @@ pub fn add_modules(head: &str, csp: &str, modules: &[BuiltModule]) -> Result<(St
     }
     let imports: Vec<String> = modules.iter().map(|m| format!("{:?}:{:?}", m.name, m.path)).collect();
     let integrity: Vec<String> = modules.iter().map(|m| format!("{:?}:\"sha256-{}\"", m.path, m.integrity)).collect();
-    let (imports, integrity) = (imports.join(","), integrity.join(","));
+    let tokens: Vec<String> = modules.iter().map(|m| format!("'sha256-{}'", m.integrity)).collect();
+    extend_import_map(head, csp, &imports.join(","), &integrity.join(","), tokens, "", "the modules")
+}
+
+/// [`add_modules`] and [`add_folder_script`]: `imports` and `integrity` (entries as the import map writes them, joined
+/// with commas; `imports` can be empty) join the import map of `head`, or a new one. `after` is written right after
+/// the import map. `script-src` loses the old import map's hash and gets the new one's and `tokens`.
+fn extend_import_map(head: &str, csp: &str, imports: &str, integrity: &str, mut tokens: Vec<String>, after: &str, what: &str) -> Result<(String, String), String> {
     let allow = |map: &str| format!("'sha256-{}'", base64(&sha256(map.as_bytes())));
-    let mut tokens: Vec<String> = modules.iter().map(|m| format!("'sha256-{}'", m.integrity)).collect();
     let (head, old) = match head.find(IMPORT_MAP_OPEN) {
         Some(at) => {
             let from = at + IMPORT_MAP_OPEN.len();
@@ -2170,19 +2235,29 @@ pub fn add_modules(head: &str, csp: &str, modules: &[BuiltModule]) -> Result<(St
             let middle = "},\"integrity\":{";
             let cut = rest.find(middle).ok_or_else(odd)?;
             let (had_imports, had_integrity) = (&rest[..cut], rest[cut + middle.len()..].strip_suffix("}}").ok_or_else(odd)?);
-            let both = |new: &str, had: &str| if had.is_empty() { new.to_string() } else { format!("{had},{new}") };
-            let new = format!("{{\"imports\":{{{}}},\"integrity\":{{{}}}}}", both(&imports, had_imports), both(&integrity, had_integrity));
+            let both = |new: &str, had: &str| match (new.is_empty(), had.is_empty()) {
+                (true, _) => had.to_string(),
+                (false, true) => new.to_string(),
+                (false, false) => format!("{had},{new}"),
+            };
+            let new = format!("{{\"imports\":{{{}}},\"integrity\":{{{}}}}}", both(imports, had_imports), both(integrity, had_integrity));
             tokens.insert(0, allow(&new));
-            (format!("{}{new}{}", &head[..from], &head[end..]), Some(allow(map)))
+            let close = end + "</script>".len();
+            (format!("{}{new}</script>{after}{}", &head[..from], &head[close..]), Some(allow(map)))
         }
         None => {
             let new = format!("{{\"imports\":{{{imports}}},\"integrity\":{{{integrity}}}}}");
             tokens.insert(0, allow(&new));
             let at = head.find("<script type=\"module\"").unwrap_or(head.len());
-            (format!("{}{IMPORT_MAP_OPEN}{new}</script>{}", &head[..at], &head[at..]), None)
+            (format!("{}{IMPORT_MAP_OPEN}{new}</script>{after}{}", &head[..at], &head[at..]), None)
         }
     };
     // script-src: the old import map's hash goes, the new one's and the modules' come
+    Ok((head, allow_scripts(csp, &tokens, old.as_deref(), what)?))
+}
+
+/// `csp` with `tokens` added to `script-src`, and `'none'` and `drop` taken out of it. No other directive changes.
+fn allow_scripts(csp: &str, tokens: &[String], drop: Option<&str>, what: &str) -> Result<String, String> {
     let mut found = false;
     let directives: Vec<String> = csp
         .split(';')
@@ -2192,15 +2267,47 @@ pub fn add_modules(head: &str, csp: &str, modules: &[BuiltModule]) -> Result<(St
                 return d.trim().to_string();
             }
             found = true;
-            words.retain(|w| *w != "'none'" && Some(*w) != old.as_deref());
+            words.retain(|w| *w != "'none'" && Some(*w) != drop);
             words.extend(tokens.iter().map(String::as_str));
             words.join(" ")
         })
         .collect();
     if !found {
-        return Err("the Content-Security-Policy has no script-src to allow the modules in".to_string());
+        return Err(format!("the Content-Security-Policy has no script-src to allow {what} in"));
     }
-    Ok((head, directives.join("; ")))
+    Ok(directives.join("; "))
+}
+
+/// The URL and the integrity of the file the JS of a folder's `layout.html` is served as: `/assets/hermet/markdown.<hash>.js`,
+/// named by its contents, so two folders with the same `<script>` share one file. `/assets/hermet/` holds what Hermet
+/// names itself: no file of a site is written there, so a Client Island or a module of the site can be named `markdown`.
+pub fn folder_script_asset(js: &str) -> (String, String) {
+    let digest = sha256(js.as_bytes());
+    (format!("/assets/hermet/markdown.{}.js", &hex(&digest)[..16]), base64(&digest))
+}
+
+/// `head` and `csp` as the build wrote them, for the pages of one folder whose `layout.html` has a `<script>`: the JS
+/// is a file (`path`, with its `integrity`: [`folder_script_asset`]), and the policy allows it by its hash. Nothing
+/// else of the policy changes: `script-src` gets hashes alone.
+/// - `loader` is `None` for JS that is loaded with the page: its `<script type="module">` is the last element of the
+///   head, in the one form of a Client Island's ([`module_script`]), so [`drop_unused_scripts`] finds it.
+/// - `loader` is the inline script that loads the JS later (`load`; `client::loader`, with this file alone). The file's
+///   integrity joins the import map of the page, as for a Client Island of the site that is loaded later: the page
+///   still has one import map, the site's one with one more entry, or a new one. The loader is written right after
+///   it, beside the site's own loader if the site has one: each loader holds its own files and elements, and an
+///   element is named by one `<script>` on a page, so neither loads the other's file.
+pub fn add_folder_script(head: &str, csp: &str, path: &str, integrity: &str, loader: Option<&str>) -> Result<(String, String), String> {
+    let file = format!("'sha256-{integrity}'");
+    match loader {
+        None => Ok((format!("{head}{}", module_script(path, integrity)), allow_scripts(csp, &[file], None, "the JS")?)),
+        Some(loader) => {
+            if loader.contains("</") {
+                return Err("the loader holds the text </, which cannot be written inside <script>".to_string());
+            }
+            let tokens = vec![file, format!("'sha256-{}'", base64(&sha256(loader.as_bytes())))];
+            extend_import_map(head, csp, "", &format!("{path:?}:\"sha256-{integrity}\""), tokens, &format!("<script>{loader}</script>"), "the JS")
+        }
+    }
 }
 
 /// Where the CSS of one folder of pages goes in a `<head>` the build wrote: before the site's own CSS (its `<style>`, or
@@ -2330,6 +2437,64 @@ mod tests {
         // What cannot be written, and a policy with nowhere to allow it
         assert!(add_folder_css("", "style-src 'none'", "a{} </STYLE>").unwrap_err().contains("</style"));
         assert!(add_folder_css("", "default-src 'none'", css).unwrap_err().contains("no style-src"));
+    }
+
+    /// The JS of a folder's layout.html joins the head and the policy of that folder's pages (Issue #350): with the
+    /// page, a module script and its hash; later (load), the site's import map with one more integrity, a loader of its
+    /// own beside the site's, and their hashes. Nothing else of the policy changes
+    #[test]
+    fn the_script_of_a_folder_joins_the_head_and_the_policy() {
+        use super::{add_folder_script, base64, drop_unused_scripts, folder_script_asset, module_script, sha256, ElementScript};
+        let hash = |text: &str| format!("'sha256-{}'", base64(&sha256(text.as_bytes())));
+        let js = "customElements.define(\"x-fold\", class extends HTMLElement {});\n";
+        let (path, integrity) = folder_script_asset(js);
+        assert!(path.starts_with("/assets/hermet/markdown.") && path.ends_with(".js") && path.len() == "/assets/hermet/markdown..js".len() + 16, "{path}");
+        assert_eq!(integrity, base64(&sha256(js.as_bytes())));
+        // The same JS is the same file, and other JS is another
+        assert_eq!(folder_script_asset(js).0, path);
+        assert_ne!(folder_script_asset("other()").0, path);
+        let rest = "default-src 'none'; style-src 'sha256-S='; trusted-types 'none'";
+
+        // Loaded with the page, on a site without JS: 'none' goes, the hash of the file comes
+        let (head, csp) = add_folder_script("<style>a{}</style>", &format!("script-src 'none'; {rest}"), &path, &integrity, None).unwrap();
+        assert_eq!(head, format!("<style>a{{}}</style>{}", module_script(&path, &integrity)));
+        assert_eq!(csp, format!("script-src 'sha256-{integrity}'; {rest}"));
+        // On a site with JS: after the site's scripts, and the site's hashes stay. The tag is the one a page without
+        // the element loses (for)
+        let site = "<script type=\"importmap\">{\"imports\":{\"chart\":\"/assets/chart.1.js\"},\"integrity\":{\"/assets/chart.1.js\":\"sha256-CCC=\"}}</script><script type=\"module\" src=\"/assets/menu.2.js\" integrity=\"sha256-MMM=\"></script>";
+        let map = &site["<script type=\"importmap\">".len()..site.find("</script>").unwrap()];
+        let policy = format!("script-src {} 'sha256-CCC=' 'sha256-MMM='; {rest}", hash(map));
+        let (head, csp) = add_folder_script(site, &policy, &path, &integrity, None).unwrap();
+        assert_eq!(head, format!("{site}{}", module_script(&path, &integrity)));
+        assert_eq!(csp, format!("script-src {} 'sha256-CCC=' 'sha256-MMM=' 'sha256-{integrity}'; {rest}", hash(map)));
+        let page = format!("<html><head>{head}</head><body><p>no element</p></body></html>");
+        let scripts = [ElementScript { elements: &["x-fold"], src: &path, integrity: &integrity }];
+        assert_eq!(drop_unused_scripts(&page, &head, &scripts), format!("<html><head>{site}</head><body><p>no element</p></body></html>"));
+
+        // Loaded later: the site's import map gets the file's integrity (one import map), the loader is right after
+        // it, and the policy has the new map's hash in place of the old one's, the file's and the loader's
+        let loader = "(()=>{/* the loader of the folder */})()";
+        let (head, csp) = add_folder_script(site, &policy, &path, &integrity, Some(loader)).unwrap();
+        let new_map = format!("{{\"imports\":{{\"chart\":\"/assets/chart.1.js\"}},\"integrity\":{{\"/assets/chart.1.js\":\"sha256-CCC=\",\"{path}\":\"sha256-{integrity}\"}}}}");
+        assert_eq!(head, format!("<script type=\"importmap\">{new_map}</script><script>{loader}</script><script type=\"module\" src=\"/assets/menu.2.js\" integrity=\"sha256-MMM=\"></script>"));
+        assert_eq!(head.matches("importmap").count(), 1);
+        assert_eq!(csp, format!("script-src 'sha256-CCC=' 'sha256-MMM=' {} 'sha256-{integrity}' {}; {rest}", hash(&new_map), hash(loader)));
+        assert!(!head.contains(&module_script(&path, &integrity)));
+        // A site with a loader of its own keeps it, after the folder's
+        let with_loader = site.replacen("</script>", "</script><script>(()=>{/* the site's */})()</script>", 1);
+        let (head, _) = add_folder_script(&with_loader, &policy, &path, &integrity, Some(loader)).unwrap();
+        assert!(head.contains(&format!("</script><script>{loader}</script><script>(()=>{{/* the site's */}})()</script><script type=\"module\"")), "{head}");
+        // A site without an import map gets one, before its first module script, or at the end of a head without one
+        let (head, csp) = add_folder_script("<style>a{}</style><script type=\"module\" src=\"/assets/x.js\"></script>", &format!("script-src 'sha256-X='; {rest}"), &path, &integrity, Some(loader)).unwrap();
+        let only = format!("{{\"imports\":{{}},\"integrity\":{{\"{path}\":\"sha256-{integrity}\"}}}}");
+        assert_eq!(head, format!("<style>a{{}}</style><script type=\"importmap\">{only}</script><script>{loader}</script><script type=\"module\" src=\"/assets/x.js\"></script>"));
+        assert_eq!(csp, format!("script-src 'sha256-X=' {} 'sha256-{integrity}' {}; {rest}", hash(&only), hash(loader)));
+        let (head, csp) = add_folder_script("", &format!("script-src 'none'; {rest}"), &path, &integrity, Some(loader)).unwrap();
+        assert_eq!(head, format!("<script type=\"importmap\">{only}</script><script>{loader}</script>"));
+        assert_eq!(csp, format!("script-src {} 'sha256-{integrity}' {}; {rest}", hash(&only), hash(loader)));
+
+        assert!(add_folder_script("", "default-src 'none'", &path, &integrity, None).unwrap_err().contains("no script-src"));
+        assert!(add_folder_script("", "script-src 'none'", &path, &integrity, Some("a</script>")).unwrap_err().contains("</"));
     }
 
     /// Modules made at build time join the import map and the policy the build wrote (Issue #125)
@@ -2469,6 +2634,39 @@ mod tests {
         let trimmed_once = drop_listed_scripts(&page("<p>plain</p>"), &list).unwrap();
         assert_eq!(drop_listed_scripts(&trimmed_once, &list), None);
         assert_eq!(drop_listed_scripts(&both, "broken line\n"), None);
+
+        // A page of a folder of Markdown can have a script beside the site's (Issue #350): its line is for that page
+        use super::{page_scripts_lines, ScriptsList};
+        let fold = ElementScript { elements: &["x-fold", "x-more"], src: "/assets/hermet/markdown.3.js", integrity: "CCC=" };
+        assert_eq!(page_scripts_lines("blog/a/index.html", &[fold]), "page\tblog/a/index.html\t/assets/hermet/markdown.3.js\tCCC=\tx-fold x-more\n");
+        assert_eq!(page_scripts_lines("blog/a/index.html", &[]), "");
+        let folder_head = format!("{head}{}", fold.head_tag());
+        let folder_page = |body: &str| format!("<!doctype html><html><head>{folder_head}</head><body>{body}</body></html>");
+        // Two folders with the same JS share the file. The pages of blog/ load it for an element (for="x-fold"); the
+        // pages of docs/ load it always (no for), and have no line. The lines are in the order the pages were written:
+        // either order gives the same pages
+        let blog = page_scripts_lines("blog/a/index.html", &[fold]);
+        for listed in [format!("{list}{blog}"), format!("{blog}{list}")] {
+            let read = ScriptsList::read(&listed);
+            // With its element, a page of blog/ keeps the folder's script (and loses the site's, whose elements it does not have)
+            let kept = read.drop_unused("blog/a/index.html", &folder_page("<x-more></x-more>")).unwrap();
+            assert!(kept.contains(&fold.head_tag()) && !kept.contains("/assets/chart.1.js"), "{kept}");
+            // Without it, the page of blog/ loses the script, and the page of docs/ keeps it
+            let plain = folder_page("<p>plain</p>");
+            assert!(!read.drop_unused("blog/a/index.html", &plain).unwrap().contains("/assets/hermet/"));
+            let docs = read.drop_unused("docs/index.html", &plain).unwrap();
+            assert!(docs.contains(&fold.head_tag()) && !docs.contains("/assets/chart.1.js") && !docs.contains("/assets/menu.2.js"), "{docs}");
+            // A page of the site is read as before these lines
+            assert_eq!(read.drop_unused("index.html", &page("<p>plain</p>")), drop_listed_scripts(&page("<p>plain</p>"), &list));
+            assert_eq!(read.drop_unused("index.html", &both), None);
+        }
+        // A list without lines for the site: the folder's page alone has something to lose
+        let read = ScriptsList::read(&blog);
+        assert_eq!(read.drop_unused("docs/index.html", &folder_page("<p>plain</p>")), None);
+        assert!(read.drop_unused("blog/a/index.html", &folder_page("<p>plain</p>")).unwrap().contains("/assets/chart.1.js"));
+        // A line for a page is not a line for every page, and one without its fields is skipped
+        assert_eq!(drop_listed_scripts(&folder_page("<p>plain</p>"), &blog), None);
+        assert_eq!(ScriptsList::read("page\tblog/a/index.html\n").drop_unused("blog/a/index.html", &folder_page("<p>plain</p>")), None);
 
         // A Server Island's fragment brings the scripts of its elements, async
         assert_eq!(fragment_scripts("<p>3 items</p>", &scripts), "");

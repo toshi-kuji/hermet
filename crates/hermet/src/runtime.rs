@@ -4365,7 +4365,7 @@ impl App {
                     Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404), and the page {named}")),
                     Ok(Some(Ok(Some(page)))) => page.0.into_html(),
                 };
-                crate::prerender::write_html(out, self.generated, &path, &html, canonical.as_deref())?;
+                crate::prerender::write_html(out, self.generated, &[], &path, &html, canonical.as_deref())?;
                 written += 1;
             }
         }
@@ -4376,12 +4376,14 @@ impl App {
             for warning in &read.warnings {
                 eprintln!("{warning}");
             }
-            // A folder with CSS of its own: its pages get another <head> and another policy than the rest of the site
-            let generated = match &read.css {
-                Some(css) => crate::prerender::with_folder_css(self.generated, css).map_err(|why| format!("the CSS of the pages of {}: {why}", folder.folder.shown()))?,
-                None => self.generated,
+            // A folder with CSS or JS of its own: its pages get another <head> and another policy than the rest of the site
+            // (script: the folder's JS when it is for elements, which the pages without them lose)
+            let own = read.css.is_some() || read.script.is_some();
+            let (generated, script) = match own {
+                true => crate::prerender::with_folder(self.generated, read.css.as_deref(), read.script.as_ref()).map_err(|why| format!("the pages of {}: {why}", folder.folder.shown()))?,
+                false => (self.generated, None),
             };
-            let head = read.css.is_some().then_some(generated.head);
+            let head = own.then_some(generated.head);
             for page in &read.pages {
                 let path = page.url();
                 let route = if path.len() > 1 { path.strip_suffix('/').unwrap_or(path) } else { path };
@@ -4392,7 +4394,7 @@ impl App {
                 // The template writes {hermet:head} as it renders, and the written page is checked against the same head
                 let html = crate::with_head(head, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (folder.render)(page))))
                     .map_err(|panic| format!("{path}: the function given to App::markdown for {} panicked: {}", folder.folder.shown(), crate::prerender::panic_text(&panic)))?;
-                crate::with_head(head, || crate::prerender::write_html(out, generated, path, &html, canonical.as_deref()))
+                crate::with_head(head, || crate::prerender::write_html(out, generated, script.as_slice(), path, &html, canonical.as_deref()))
                     .map_err(|why| format!("{why} (the page of {}/{})", folder.folder.shown(), page.entry().source()))?;
                 if let Some(canonical) = canonical {
                     listed.push((canonical, None));

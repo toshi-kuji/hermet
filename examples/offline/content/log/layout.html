@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+{hermet:head}
+</head>
+<body>
+<main>
+{body}
+</main>
+</body>
+</html>
+
+<script>
+// The JS of the pages of content/log/ (Issue #350), loaded with the page. tests/offline.cjs takes this element out.
+document.documentElement.dataset.log = "logged one";
+</script>

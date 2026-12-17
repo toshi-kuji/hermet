@@ -3,7 +3,7 @@ name = "hermet-offline"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Test site for tests/offline.cjs: the site's Service Worker (Config::service_worker). Generated pages with an external font, images, and a Client Island whose JS is loaded later open offline, and so do the pages of two folders of Markdown, each with its CSS; a page rendered on request registers it too"
+description = "Test site for tests/offline.cjs: the site's Service Worker (Config::service_worker). Generated pages with an external font, images, and a Client Island whose JS is loaded later open offline, and so do the pages of folders of Markdown, each with its CSS or with the JS of its layout.html; a page rendered on request registers it too"
 
 [lib]
 # cdylib: the Worker (worker-build). No rlib beside it: with one, Cargo builds the Worker without LTO. The render
@@ -26,7 +26,7 @@ font_css = "external"
 native = "hermet-offline"
 
 [dependencies]
-# markdown: the two folders of Markdown (content/), for the checks of their CSS offline
+# markdown: the folders of Markdown (content/), for the checks of their CSS and of their JS offline
 hermet = { path = "../../crates/hermet", features = ["markdown"] }
 worker = { workspace = true }
 
