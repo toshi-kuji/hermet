@@ -1,5 +1,5 @@
 # HTTP checks of the knowledge base on a deployed Worker, with curl (stage 1).
-# Usage: python3 tests/http.py [base URL]   (default: the public demo)
+# Usage: python3 tests/reading.py [base URL]   (default: the public demo)
 # It logs in as the demo users alice, bob, carol and nobody-kb (each login writes a session to the Worker's KV); it writes
 # nothing else. Expects the sample data of db/migrations/ and nothing more.
 #  1. The list and an article: 200 from the Renderer (shared HTML), the second request of each a HIT in its cache; an

@@ -57,7 +57,7 @@ fn posting(app: App) -> App {
 
 /// For checks, only in the build for checks (feature local-checks): the production build has none of these routes.
 /// - A page whose load requires a name its route does not have, so it always answers 500 (`RouteParams::require`;
-///   tests/http.py with KB_CHECKS=1)
+///   tests/reading.py with KB_CHECKS=1)
 /// - A POST API and a GET API for the editor alone, and the count of their handlers' calls (`.only_for` on APIs;
 ///   tests/only-for.py)
 /// - A POST API whose handler returns `Reject::Invalid` with a page: an API answers a bare 422, never the page

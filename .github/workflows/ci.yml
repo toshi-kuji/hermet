@@ -386,7 +386,7 @@ jobs:
       # that write (posting, review and publishing) run here against hermet dev with local storage (tests/local.sh;
       # nothing reaches Cloudflare): workerd alone, no Node.js and no Wrangler, with local stand-ins for D1, KV and the
       # Renderer's cache and purge, so the checks of a cached page and of the purge run here too. hermet dev downloads the
-      # pinned workerd once (SHA-256 checked). The checks that only read (tests/http.py, tests/browser.cjs) run on the deployed demo
+      # pinned workerd once (SHA-256 checked). The checks that only read (tests/reading.py, tests/browser.cjs) run on the deployed demo
       - name: Knowledge base - tests, hermet build, and posting, review and publishing in a running Worker (hermet dev, local storage)
         working-directory: examples/knowledge-base
         run: |

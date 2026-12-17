@@ -104,7 +104,10 @@ check("the editor's review page: the post is in the Island's fragment, with its 
 check("the header gives the editor the Review link, and no New post", 'href="/review"' in patches.get("header", "") and "/posts/new" not in patches.get("header", ""), "")
 check("the header shows the fixed (editor) display field", "<strong>(editor)</strong>" in patches.get("header", ""), patches.get("header", ""))
 admin_file = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".hermet", "dev", "default", "admin.json")
-if B.startswith("http://127.0.0.1:") and os.path.isfile(admin_file):
+local = B.startswith("http://127.0.0.1:")
+# On hermet dev (tests/local.sh, and CI) the session check must run: a missing admin.json is a failure, not a skip
+check("hermet dev's admin.json is there, for the session check", not local or os.path.isfile(admin_file), admin_file)
+if local and os.path.isfile(admin_file):
     import json, urllib.request
     with open(admin_file) as f:
         admin = json.load(f)
