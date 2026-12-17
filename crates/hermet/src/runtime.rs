@@ -1791,8 +1791,8 @@ pub async fn scheduled(app: impl std::borrow::Borrow<App>, env: Env, ctx: Schedu
 }
 
 async fn scheduled_inner(app: &App, env: Env, ctx: ScheduleContext) -> Result<()> {
-    if let Some(job) = &app.cron {
-        let deps = CronDeps { bindings: app.bindings(&env), queue: app.purge_queue };
+    if let Some(job) = &app.core.cron {
+        let deps = CronDeps { bindings: app.bindings(&env), queue: app.core.purge_queue };
         if let Err(e) = job(deps).await {
             console_error!("cron: the site job failed: {e}");
         }
@@ -1800,12 +1800,12 @@ async fn scheduled_inner(app: &App, env: Env, ctx: ScheduleContext) -> Result<()
     // The first form removes them too, when the next code is asked for. On a site where that is rare, this run is
     // what removes the address of a request that is over from D1: it stays until the next run whose removal
     // succeeds. A failure is logged and stops nothing: the next run, or the next code, removes them
-    for db in &app.login_dbs {
+    for db in &app.core.login_dbs {
         if let Err(e) = sweep_logins(&env, *db).await {
             console_error!("scheduled: the login requests that are over could not be removed from {}: {e}", db.name());
         }
     }
-    if let Some(db) = app.purge_queue {
+    if let Some(db) = app.core.purge_queue {
         let renderer = Fetcher::unchecked_from_js(ctx.exports().get("Renderer")?);
         let report = drain_queue(&env, db, &renderer).await?;
         console_log!("{report}");
@@ -1982,7 +1982,7 @@ async fn queue_inner(app: &App, batch: QueueBatch, env: Env, ctx: Context) -> Re
     let handle = &handle;
     dispatch_queue_batch(batch.raw_iter(), concurrency, |message| async move {
         let deps = QueueDeps {
-            inner: Deps { bindings: app.bindings(env), cookie_header: None, renderer: renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.purge_queue, ip: None },
+            inner: Deps { bindings: app.bindings(env), cookie_header: None, renderer: renderer.clone(), sessions: app.session_ctl(env, None, None), queue: app.core.purge_queue, ip: None },
         };
         let done = match js_sys::JSON::stringify(&message.body()).ok().and_then(|text| text.as_string()) {
             Some(text) => handle(&text, deps).await,
@@ -4188,69 +4188,59 @@ enum GetRoute<'a> {
 
 /// The site's manifest (plan 5.4).
 ///
-/// What it holds is in [`AppCore`], a type of its own inside the crate: `App` is that and nothing else, so that what
+/// What it holds is in `AppCore`, a type of its own inside the crate: `App` is that and nothing else, so that what
 /// is said of a manifest beside its contents has a place that is not one more field.
+///
+/// The contents have no name and no value outside the crate. A manifest does not dereference to them:
+///
+/// ```compile_fail
+/// fn contents(app: &mut hermet::App) {
+///     let _ = &mut **app;
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn contents(_: &<hermet::App as std::ops::Deref>::Target) {}
+/// ```
 pub struct App {
-    core: AppCore,
+    pub(crate) core: AppCore,
 }
 
-impl std::ops::Deref for App {
-    type Target = AppCore;
-    #[inline(always)]
-    fn deref(&self) -> &AppCore {
-        &self.core
-    }
-}
-
-impl std::ops::DerefMut for App {
-    #[inline(always)]
-    fn deref_mut(&mut self) -> &mut AppCore {
-        &mut self.core
-    }
-}
-
-use app_core::AppCore;
-
-/// In a module of its own so that the type has no name outside the crate (`pub use runtime::*` does not reach it):
-/// it is public only because it is what `App` dereferences to.
-mod app_core {
-    use super::*;
-
-    /// What a manifest holds. Every method is on [`App`]; this type has none.
-    #[doc(hidden)]
-    pub struct AppCore {
-        pub(super) generated: &'static Generated,
-        pub(super) pages: Vec<Page>,
-        pub(super) forms: Vec<Form>,
-        pub(super) apis: Vec<Api>,
-        pub(super) downloads: Vec<Download>,
-        pub(super) files: Vec<PrivateDownload>,
-        pub(super) public_files: Vec<PublicFile>,
-        pub(super) webhooks: Vec<Webhook>,
-        pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
-        /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
-        /// (Where this field stands moves the Wasm of a site without queues by a few bytes either way: here it is 4
-        /// bytes under what it was before the field, at the end 4 over. Measured 2026-12-09.)
-        pub(super) consumers: u32,
-        pub(super) login: Option<Url>,
-        pub(super) shared: std::rc::Rc<SharedNames>,
-        pub(super) shared_r2: Vec<(&'static str, &'static str)>,
-        pub(super) purge_queue: Option<&'static str>,
-        pub(super) cron: Option<CronFn>,
-        pub(super) island_timeout: std::time::Duration,
-        pub(super) own_sitemap: bool,
-        /// The secrets of the login flows (`App::email_login`): `Bindings` refuses them to the site's code
-        pub(super) login_secrets: Vec<&'static str>,
-        /// The databases of the login flows, each once: the scheduled run removes their requests that are over
-        pub(super) login_dbs: Vec<crate::D1>,
-        /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
-        pub(crate) websockets: u64,
-        /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
-        pub(crate) websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
-        /// The folders of Markdown (`App::markdown`), read by the render program. The Worker keeps none
-        #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
-        pub(super) markdown: Vec<crate::markdown::MarkdownFolder>,
-    }
+/// What a manifest holds. Every method is on [`App`]; this type has none, and no name or value of it leaves the
+/// crate: `App` does not dereference to it (a test in its documentation says so), and the crate's code reads it as
+/// `app.core`.
+pub(crate) struct AppCore {
+    generated: &'static Generated,
+    pages: Vec<Page>,
+    forms: Vec<Form>,
+    apis: Vec<Api>,
+    downloads: Vec<Download>,
+    files: Vec<PrivateDownload>,
+    public_files: Vec<PublicFile>,
+    webhooks: Vec<Webhook>,
+    pub(crate) sessions: Option<std::rc::Rc<Sessions>>,
+    /// Which consumers this `App` registered (`App::consumer`): the number of its set in `CONSUMERS`, 0 for none.
+    /// (Where this field stands moves the Wasm of a site without queues by a few bytes either way: here it is 4
+    /// bytes under what it was before the field, at the end 4 over. Measured 2026-12-09.)
+    consumers: u32,
+    login: Option<Url>,
+    shared: std::rc::Rc<SharedNames>,
+    shared_r2: Vec<(&'static str, &'static str)>,
+    purge_queue: Option<&'static str>,
+    cron: Option<CronFn>,
+    island_timeout: std::time::Duration,
+    own_sitemap: bool,
+    /// The secrets of the login flows (`App::email_login`): `Bindings` refuses them to the site's code
+    login_secrets: Vec<&'static str>,
+    /// The databases of the login flows, each once: the scheduled run removes their requests that are over
+    login_dbs: Vec<crate::D1>,
+    /// Which WebSocket routes this `App` registered (`App::websocket`): a bit per route, 0 for none
+    pub(crate) websockets: u64,
+    /// The Gate's entry to the WebSocket routes. `None` for a manifest without one: nothing of them is in its Worker
+    pub(crate) websocket_hooks: Option<&'static crate::websocket::WebSocketHooks>,
+    /// The folders of Markdown (`App::markdown`), read by the render program. The Worker keeps none
+    #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
+    markdown: Vec<crate::markdown::MarkdownFolder>,
 }
 
 /// Default time to wait for a Server Island (`App::island_timeout`; plan 8.1).
@@ -4279,7 +4269,7 @@ impl App {
         F: Fn(&crate::MarkdownPage) -> V + 'static,
         V: Template + DocumentTemplate,
     {
-        self.markdown.push(crate::markdown::MarkdownFolder { folder, standard: V::__markdown_standard(), render: Box::new(move |p| page(p).to_html()) });
+        self.core.markdown.push(crate::markdown::MarkdownFolder { folder, standard: V::__markdown_standard(), render: Box::new(move |p| page(p).to_html()) });
         self
     }
 
@@ -4297,7 +4287,7 @@ impl App {
     /// generation writes no `sitemap.xml`. For a site that declares its public origin (`Config::public_origin`, for the
     /// canonical URLs) and whose sitemap also lists pages the Worker renders, which only the site's data knows.
     pub fn own_sitemap(mut self) -> Self {
-        self.own_sitemap = true;
+        self.core.own_sitemap = true;
         self
     }
 
@@ -4306,7 +4296,7 @@ impl App {
     /// `bindings().d1(…)`, to read and to write (2026-11-28). A site's one database is usually declared here.
     /// `binding`: a typed constant (`hermet::bindings!()`) or a plain name. A KV or R2 constant does not compile.
     pub fn shared_d1(mut self, binding: impl Into<crate::D1>) -> Self {
-        std::rc::Rc::make_mut(&mut self.shared).d1.push(binding.into().name());
+        std::rc::Rc::make_mut(&mut self.core.shared).d1.push(binding.into().name());
         self
     }
 
@@ -4315,21 +4305,21 @@ impl App {
     /// it through `bindings().kv(…)`. Stops at startup if it is the session KV (`App::sessions`), in either order.
     /// `binding`: a typed constant (`hermet::bindings!()`) or a plain name. A D1 or R2 constant does not compile.
     pub fn shared_kv(mut self, binding: impl Into<crate::Kv>) -> Self {
-        std::rc::Rc::make_mut(&mut self.shared).kv.push(binding.into().name());
+        std::rc::Rc::make_mut(&mut self.core.shared).kv.push(binding.into().name());
         self.check_shared_kv();
         self
     }
 
     /// The session KV must not be a shared-data KV. Called by both `App::shared_kv` and `App::sessions`
     fn check_shared_kv(&self) {
-        if let Some(why) = crate::shared_kv_conflict(self.sessions.as_ref().map(|s| s.kv), &self.shared.kv) {
+        if let Some(why) = crate::shared_kv_conflict(self.core.sessions.as_ref().map(|s| s.kv), &self.core.shared.kv) {
             panic!("{why}");
         }
     }
 
     /// The read-only entry point to shared data that the Renderer's loads receive: the same lists as `Bindings::shared`
     fn shared(&self, env: &Env) -> Shared {
-        Shared::of(env, &self.shared)
+        Shared::of(env, &self.core.shared)
     }
 
     /// The paths of the pages that are generated at build time and are still in the Worker: each was given to `Page::at`
@@ -4337,7 +4327,7 @@ impl App {
     /// the Worker is larger by code nothing calls. The render program warns for each ([`crate::render_main!`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn generated_pages_kept(&self) -> Vec<String> {
-        self.pages.iter().filter(|page| page.generated_kept).map(|page| page.pattern.source()).collect()
+        self.core.pages.iter().filter(|page| page.generated_kept).map(|page| page.pattern.source()).collect()
     }
 
     /// Writes every page the manifest declares with `.prerender()` or `.prerender_each(paths)` to `out`, at build time,
@@ -4357,10 +4347,10 @@ impl App {
     pub fn write_prerendered(&self, out: &std::path::Path) -> std::result::Result<usize, String> {
         use crate::PrerenderUrl;
         let mut written = 0;
-        let origin = crate::prerender::public_origin(self.generated);
+        let origin = crate::prerender::public_origin(self.core.generated);
         // The URLs for sitemap.xml: the generated pages whose canonical URL is their own address
         let mut listed: Vec<(String, Option<String>)> = Vec::new();
-        for page in &self.pages {
+        for page in &self.core.pages {
             let Some(prerender) = page.prerender else { continue };
             let at = page.pattern.source();
             // How the manifest named the URL, for the messages below
@@ -4387,7 +4377,7 @@ impl App {
                 if let Some(origin) = origin.as_deref().filter(|origin| canonical.as_deref() == Some(format!("{origin}{path}").as_str())) {
                     listed.push((format!("{origin}{path}"), modified));
                 }
-                let shared = Shared { env: None, names: self.shared.clone() };
+                let shared = Shared { env: None, names: self.core.shared.clone() };
                 // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
                 let load = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::prerender::finished((page.body.load)(shared, params, None))));
                 let html = match load {
@@ -4397,13 +4387,13 @@ impl App {
                     Ok(Some(Ok(None))) => return Err(format!("{path}: the load of the page at {at} returned None (a 404), and the page {named}")),
                     Ok(Some(Ok(Some(page)))) => page.0.into_html(),
                 };
-                crate::prerender::write_html(out, self.generated, &[], &path, &html, canonical.as_deref())?;
+                crate::prerender::write_html(out, self.core.generated, &[], &path, &html, canonical.as_deref())?;
                 written += 1;
             }
         }
         // The pages of the folders of Markdown, in each folder's order
         #[cfg(feature = "markdown")]
-        for folder in &self.markdown {
+        for folder in &self.core.markdown {
             let read = crate::markdown::read(&folder.folder, folder.standard)?;
             for warning in &read.warnings {
                 eprintln!("{warning}");
@@ -4412,8 +4402,8 @@ impl App {
             // (script: the folder's JS when it is for elements, which the pages without them lose)
             let own = read.css.is_some() || read.script.is_some();
             let (generated, script) = match own {
-                true => crate::prerender::with_folder(self.generated, read.css.as_deref(), read.script.as_ref()).map_err(|why| format!("the pages of {}: {why}", folder.folder.shown()))?,
-                false => (self.generated, None),
+                true => crate::prerender::with_folder(self.core.generated, read.css.as_deref(), read.script.as_ref()).map_err(|why| format!("the pages of {}: {why}", folder.folder.shown()))?,
+                false => (self.core.generated, None),
             };
             let head = own.then_some(generated.head);
             for page in &read.pages {
@@ -4437,7 +4427,7 @@ impl App {
         // sitemap.xml is a generated file too: a route written at /sitemap.xml would be replaced by it without a word.
         // Only a route written exactly there is a second sitemap. A route with a {param} that also accepts the path
         // (/{slug}) is not: the generated file answers its own URL, as a file in public/ does (fixed_file_refusal)
-        if self.own_sitemap || listed.is_empty() {
+        if self.core.own_sitemap || listed.is_empty() {
             return Ok(written);
         }
         if let Some((kind, pattern)) = self.get_route_at("/sitemap.xml") {
@@ -4459,17 +4449,17 @@ impl App {
             Some((GetRoute::PublicFile(f), _)) => Some(("the public file", f.pattern.source())),
             None => None,
         }
-        .or_else(|| self.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
+        .or_else(|| self.core.apis.iter().find(|a| a.is_get() && a.pattern.matches(route).is_some()).map(|a| ("the GET API", a.pattern.source())))
     }
 
     /// The GET route written exactly at `path` (no `{param}`), as (what it is, its path).
     #[cfg(not(target_arch = "wasm32"))]
     fn get_route_at(&self, path: &str) -> Option<(&'static str, String)> {
-        let pages = self.pages.iter().map(|p| ("the page", &p.pattern));
-        let downloads = self.downloads.iter().map(|d| ("the public text", &d.pattern));
-        let files = self.files.iter().map(|f| ("the private file", &f.pattern));
-        let public_files = self.public_files.iter().map(|f| ("the public file", &f.pattern));
-        let apis = self.apis.iter().filter(|a| a.is_get()).map(|a| ("the GET API", &a.pattern));
+        let pages = self.core.pages.iter().map(|p| ("the page", &p.pattern));
+        let downloads = self.core.downloads.iter().map(|d| ("the public text", &d.pattern));
+        let files = self.core.files.iter().map(|f| ("the private file", &f.pattern));
+        let public_files = self.core.public_files.iter().map(|f| ("the public file", &f.pattern));
+        let apis = self.core.apis.iter().filter(|a| a.is_get()).map(|a| ("the GET API", &a.pattern));
         pages.chain(downloads).chain(files).chain(public_files).chain(apis).find(|(_, pattern)| pattern.is_path(path)).map(|(kind, pattern)| (kind, pattern.source()))
     }
 
@@ -4478,7 +4468,7 @@ impl App {
     /// Put members-only files outside the declared location (added 2026-11-20 after review. As with `shared_d1` for D1, the boundary between shared and personal
     /// is set by configuration. Before, if a handler forgot the key prefix, members-only files ended up in the public cache).
     pub fn shared_r2(mut self, binding: impl Into<crate::R2>, prefix: &'static str) -> Self {
-        self.shared_r2.push((binding.into().name(), prefix));
+        self.core.shared_r2.push((binding.into().name(), prefix));
         self
     }
 
@@ -4488,14 +4478,14 @@ impl App {
     /// Even after the cut-off, calls and writes that Island already made may still complete (they cannot be cancelled).
     pub fn island_timeout(mut self, timeout: std::time::Duration) -> Self {
         assert!(!timeout.is_zero(), "island_timeout must not be 0 (every Island would time out)");
-        self.island_timeout = timeout;
+        self.core.island_timeout = timeout;
         self
     }
 
     /// The purge queue (plan 7.4, D38). Names the D1 that holds it. Create the `PURGE_QUEUE_SCHEMA` table in that D1 beforehand.
     /// When a handler's purge is refused by the limit, it goes into the queue, and the scheduled job (`hermet::scheduled`) purges it.
     pub fn purge_queue(mut self, d1: impl Into<crate::D1>) -> Self {
-        self.purge_queue = Some(d1.into().name());
+        self.core.purge_queue = Some(d1.into().name());
         self
     }
 
@@ -4505,7 +4495,7 @@ impl App {
         F: Fn(CronDeps) -> Fut + 'static,
         Fut: Future<Output = Result<()>> + 'static,
     {
-        self.cron = Some(Box::new(move |deps| Box::pin(job(deps))));
+        self.core.cron = Some(Box::new(move |deps| Box::pin(job(deps))));
         self
     }
 
@@ -4569,9 +4559,9 @@ impl App {
         // it does not compile here.) The pointer's type is part of what names it: two functions of different types
         // never share an entry
         let handler = (std::any::TypeId::of::<fn(T, QueueDeps) -> Fut>(), handle as usize);
-        self.consumers = CONSUMERS.with(|all| {
+        self.core.consumers = CONSUMERS.with(|all| {
             let mut all = all.borrow_mut();
-            let mut set = match self.consumers {
+            let mut set = match self.core.consumers {
                 0 => Vec::new(),
                 id => all.sets[id as usize - 1].clone(),
             };
@@ -4604,8 +4594,8 @@ impl App {
     }
 
     pub(crate) fn bindings(&self, env: &Env) -> Bindings {
-        let webhook_secrets = self.webhooks.iter().flat_map(|w| w.verify.secrets.iter().copied()).collect();
-        Bindings { env: env.clone(), shared: self.shared.clone(), sessions_kv: self.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.login_secrets.clone()), websockets: self.websockets }
+        let webhook_secrets = self.core.webhooks.iter().flat_map(|w| w.verify.secrets.iter().copied()).collect();
+        Bindings { env: env.clone(), shared: self.core.shared.clone(), sessions_kv: self.core.sessions.as_ref().map(|s| s.kv), webhook_secrets: std::rc::Rc::new(webhook_secrets), login_secrets: std::rc::Rc::new(self.core.login_secrets.clone()), websockets: self.core.websockets }
     }
 
     /// Adds a page. Stops at startup if a page with the same shape already exists (including one that differs only in `{param}` names), or if it is under a path Hermet uses
@@ -4630,7 +4620,7 @@ impl App {
                 panic!("{why}");
             }
         }
-        self.pages.push(page);
+        self.core.pages.push(page);
         self
     }
 
@@ -4656,8 +4646,8 @@ impl App {
         S: 'static,
     {
         self.check_get("WebSocket route", route.pattern());
-        let (routes, hooks) = crate::websocket::register(self.websockets, route);
-        (self.websockets, self.websocket_hooks) = (routes, Some(hooks));
+        let (routes, hooks) = crate::websocket::register(self.core.websockets, route);
+        (self.core.websockets, self.core.websocket_hooks) = (routes, Some(hooks));
         self
     }
 
@@ -4668,15 +4658,15 @@ impl App {
     /// larger by kilobytes (measured on `examples/counter`, 2026-12-12).
     #[inline(never)]
     fn check_get(&self, kind: &str, pattern: &Pattern) {
-        check_route(kind, pattern, self.get_routes(), self.generated.fixed_files);
-        if let Some(hooks) = self.websocket_hooks {
-            (hooks.refuse_same_shape)(self.websockets, kind, pattern);
+        check_route(kind, pattern, self.get_routes(), self.core.generated.fixed_files);
+        if let Some(hooks) = self.core.websocket_hooks {
+            (hooks.refuse_same_shape)(self.core.websockets, kind, pattern);
         }
     }
 
     /// The pattern of the GET API, page or file that answers GET for `path`, if there is one.
     pub(crate) fn get_pattern_for(&self, path: &str) -> Option<&Pattern> {
-        if let Some(api) = self.apis.iter().find(|a| a.is_get() && a.pattern.matches(path).is_some()) {
+        if let Some(api) = self.core.apis.iter().find(|a| a.is_get() && a.pattern.matches(path).is_some()) {
             return Some(&api.pattern);
         }
         Some(match self.find_get(path)?.0 {
@@ -4689,8 +4679,8 @@ impl App {
 
     /// Adds a form. Forms and POST APIs are both POST, so it stops at startup if a form or POST API already exists at the same path.
     pub fn form(mut self, form: Form) -> Self {
-        check_route("form", &form.pattern, self.post_routes(), self.generated.fixed_files);
-        self.forms.push(form);
+        check_route("form", &form.pattern, self.post_routes(), self.core.generated.fixed_files);
+        self.core.forms.push(form);
         self
     }
 
@@ -4700,23 +4690,23 @@ impl App {
         if api.is_get() {
             self.check_get("GET API", &api.pattern);
         } else {
-            check_route("API", &api.pattern, self.post_routes(), self.generated.fixed_files);
+            check_route("API", &api.pattern, self.post_routes(), self.core.generated.fixed_files);
         }
-        self.apis.push(api);
+        self.core.apis.push(api);
         self
     }
 
     /// Sessions (plan 7.3, D9). On every request the Gate reads KV by the cookie ID and builds an `Option<Session>`.
     /// Guests without a cookie are not read. If omitted, everyone is a guest.
     pub fn sessions(mut self, sessions: Sessions) -> Self {
-        self.sessions = Some(std::rc::Rc::new(sessions));
+        self.core.sessions = Some(std::rc::Rc::new(sessions));
         self.check_shared_kv();
         self
     }
 
     fn session_ctl(&self, env: &Env, id: Option<std::rc::Rc<CookieId>>, current: Option<Session>) -> SessionCtl {
         SessionCtl {
-            cfg: self.sessions.clone(), env: env.clone(), cookie: id, websockets: self.websocket_hooks, current, revoked: Default::default(), started: Default::default(), cookie_retired: Default::default(),
+            cfg: self.core.sessions.clone(), env: env.clone(), cookie: id, websockets: self.core.websocket_hooks, current, revoked: Default::default(), started: Default::default(), cookie_retired: Default::default(),
             #[cfg(feature = "test-faults")]
             marker_fault: Default::default(),
         }
@@ -4724,7 +4714,7 @@ impl App {
 
     /// The member types the manifest declares (`Sessions::members`).
     pub(crate) fn declared_members(&self) -> Vec<Member> {
-        self.sessions.as_ref().map(|sessions| sessions.members.clone()).unwrap_or_default()
+        self.core.sessions.as_ref().map(|sessions| sessions.members.clone()).unwrap_or_default()
     }
 
     /// The login page. When a guest comes to an `only_for` page, they are sent here with a 302 (with the original page in `next`).
@@ -4739,7 +4729,7 @@ impl App {
     /// to that same page, `/login/?next=/login` (2026-12-01).
     pub fn guest_redirect(mut self, path: &str) -> Self {
         assert!(crate::access::login_path_ok(path), "the login page must be a same-site path (starting with /, without a query or #): {path:?}");
-        self.login = Some(Url::local(&crate::page_path(path)).expect("a path that passed the LocalUrl check"));
+        self.core.login = Some(Url::local(&crate::page_path(path)).expect("a path that passed the LocalUrl check"));
         self
     }
 
@@ -4785,9 +4775,9 @@ impl App {
         let (code_page, code_refused) = flow.code.expect("the type says code was called");
         let (ask_path, code_path) = (ask_page.pattern.source(), code_page.pattern.source());
         let secret = flow.secret.expect("checked above");
-        self.login_secrets.push(secret);
-        if !self.login_dbs.contains(&flow.db) {
-            self.login_dbs.push(flow.db);
+        self.core.login_secrets.push(secret);
+        if !self.core.login_dbs.contains(&flow.db) {
+            self.core.login_dbs.push(flow.db);
         }
         let run = std::rc::Rc::new(LoginFlow {
             db: flow.db,
@@ -4817,7 +4807,7 @@ impl App {
     /// the link would lead to the page it is on. `path` is a request's path that matched a route, so it is in the
     /// form [`App::guest_redirect`] keeps.
     fn login_link(&self, path: &str, next: &str) -> Option<Url> {
-        self.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, next)))
+        self.core.login.as_ref().filter(|login| login.as_str() != path).and_then(|login| Url::local(&login_location(login, next)))
     }
 
     /// The login link an Island may show on the page a form shows again for input it did not accept (422), and where it
@@ -4832,7 +4822,7 @@ impl App {
     /// Also `None` without a login page, and when the form's path or the page it was sent from is the login page: the
     /// link would lead to the page it is on.
     fn form_login_link(&self, form_path: &str, form_next: &str, page_at_form: bool, referer: Option<&str>, self_origin: &str) -> Option<Url> {
-        let login = self.login.as_ref()?;
+        let login = self.core.login.as_ref()?;
         let next = match page_at_form {
             true => form_next,
             false => crate::form_sent_from(referer, self_origin, form_path, false)?,
@@ -4846,10 +4836,10 @@ impl App {
     /// Picks the one page or public text that answers GET for `path`. The one whose fixed segment comes first wins,
     /// regardless of registration order or kind (`crate::best_match`; 2026-11-19). The Gate and the Renderer both go through here.
     fn find_get(&self, path: &str) -> Option<(GetRoute<'_>, RouteParams)> {
-        let pages = self.pages.iter().map(|p| (&p.pattern, GetRoute::Page(p)));
-        let downloads = self.downloads.iter().map(|d| (&d.pattern, GetRoute::Download(d)));
-        let files = self.files.iter().map(|f| (&f.pattern, GetRoute::File(f)));
-        let public_files = self.public_files.iter().map(|f| (&f.pattern, GetRoute::PublicFile(f)));
+        let pages = self.core.pages.iter().map(|p| (&p.pattern, GetRoute::Page(p)));
+        let downloads = self.core.downloads.iter().map(|d| (&d.pattern, GetRoute::Download(d)));
+        let files = self.core.files.iter().map(|f| (&f.pattern, GetRoute::File(f)));
+        let public_files = self.core.public_files.iter().map(|f| (&f.pattern, GetRoute::PublicFile(f)));
         crate::best_match(pages.chain(downloads).chain(files).chain(public_files), path)
     }
 
@@ -4869,33 +4859,33 @@ impl App {
 
     fn add_public_download(mut self, download: Download) -> Self {
         self.check_get("public text", &download.pattern);
-        self.downloads.push(download);
+        self.core.downloads.push(download);
         self
     }
 
     fn add_public_file(mut self, file: PublicFile) -> Self {
         self.check_get("public file", &file.pattern);
-        self.public_files.push(file);
+        self.core.public_files.push(file);
         self
     }
 
     fn add_private_download(mut self, file: PrivateDownload) -> Self {
         self.check_get("private file", &file.pattern);
-        self.files.push(file);
+        self.core.files.push(file);
         self
     }
 
     /// Adds a webhook entry point. Stops at startup if a POST entry point (form, POST API, webhook) has the same path.
     pub fn webhook(mut self, webhook: Webhook) -> Self {
-        check_route("Webhook", &webhook.pattern, self.post_routes(), self.generated.fixed_files);
-        self.webhooks.push(webhook);
+        check_route("Webhook", &webhook.pattern, self.post_routes(), self.core.generated.fixed_files);
+        self.core.webhooks.push(webhook);
         self
     }
 
     /// The consumer this `App` registered for a queue: the consumer's name, what names its handler, its within-batch
     /// concurrency, and the handler.
     fn consumer_of(&self, queue: &str) -> Option<(crate::Consumer, (std::any::TypeId, usize), usize, ConsumerFn)> {
-        let set = self.consumers.checked_sub(1)? as usize;
+        let set = self.core.consumers.checked_sub(1)? as usize;
         CONSUMERS.with(|all| {
             let all = all.borrow();
             all.sets[set].iter().map(|&i| &all.entries[i]).find(|e| e.consumer.queue() == queue).map(|e| (e.consumer, e.handler, e.concurrency, e.call.clone()))
@@ -4904,30 +4894,30 @@ impl App {
 
     /// Paths of entry points that answer POST (forms, POST APIs, webhooks). Only one per shape.
     fn post_routes(&self) -> impl Iterator<Item = &Pattern> {
-        self.forms
+        self.core.forms
             .iter()
             .map(|f| &f.pattern)
-            .chain(self.apis.iter().filter(|a| !a.is_get()).map(|a| &a.pattern))
-            .chain(self.webhooks.iter().map(|w| &w.pattern))
+            .chain(self.core.apis.iter().filter(|a| !a.is_get()).map(|a| &a.pattern))
+            .chain(self.core.webhooks.iter().map(|w| &w.pattern))
     }
 
     /// Paths of entry points that answer GET (pages, GET APIs, public text). Only one per shape.
     fn get_routes(&self) -> impl Iterator<Item = &Pattern> {
-        self.pages
+        self.core.pages
             .iter()
             .map(|p| &p.pattern)
-            .chain(self.apis.iter().filter(|a| a.is_get()).map(|a| &a.pattern))
-            .chain(self.downloads.iter().map(|d| &d.pattern))
-            .chain(self.files.iter().map(|f| &f.pattern))
-            .chain(self.public_files.iter().map(|f| &f.pattern))
+            .chain(self.core.apis.iter().filter(|a| a.is_get()).map(|a| &a.pattern))
+            .chain(self.core.downloads.iter().map(|d| &d.pattern))
+            .chain(self.core.files.iter().map(|f| &f.pattern))
+            .chain(self.core.public_files.iter().map(|f| &f.pattern))
     }
 
     /// Whether the path has a route that answers GET and one that accepts POST (to build the 405 `Allow`).
     fn allow_for(&self, path: &str) -> &'static str {
-        let get = self.find_get(path).is_some() || self.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some());
-        let post = self.forms.iter().any(|f| f.pattern.matches(path).is_some())
-            || self.apis.iter().any(|a| !a.is_get() && a.pattern.matches(path).is_some())
-            || self.webhooks.iter().any(|w| w.pattern.matches(path).is_some());
+        let get = self.find_get(path).is_some() || self.core.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some());
+        let post = self.core.forms.iter().any(|f| f.pattern.matches(path).is_some())
+            || self.core.apis.iter().any(|a| !a.is_get() && a.pattern.matches(path).is_some())
+            || self.core.webhooks.iter().any(|w| w.pattern.matches(path).is_some());
         crate::allow_header(get, post)
     }
 }
@@ -5266,7 +5256,7 @@ async fn gate_with_inner(middleware: &Middleware, app: &App, req: Request, env: 
                 let response = middleware_redirect(&incoming, to.as_str())?;
                 // When returning 303 for a form submission, the CSP form-action applies, so check against the declared origins
                 stopped = Some(if response.status_code() == 303 {
-                    match crate::http::form_redirect_check(to.as_str(), app.generated.form_redirects) {
+                    match crate::http::form_redirect_check(to.as_str(), app.core.generated.form_redirects) {
                         Ok(()) => response,
                         Err(origin) => {
                             console_error!("{} {}: middleware redirect to {origin} is not declared in form_redirects; 500", incoming.method(), incoming.path());
@@ -5674,7 +5664,7 @@ fn page_response_headers(app: &App, renderer_res: &Response, session_timing: Ses
     let headers = Headers::new();
     headers.set("content-type", "text/html; charset=utf-8")?;
     headers.set("cache-control", "private, no-store")?;
-    headers.set("content-security-policy", app.generated.csp)?;
+    headers.set("content-security-policy", app.core.generated.csp)?;
     headers.set("x-content-type-options", "nosniff")?;
     headers.set("referrer-policy", "strict-origin-when-cross-origin")?;
     let renderer_cache = renderer_res.headers().get("cf-cache-status")?;
@@ -5709,13 +5699,13 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
         return write(app, req, env, renderer, &url, &path).await;
     }
     // WebSocket routes (App::websocket): the handshake is the route's own code, which a manifest without a route does not have
-    if let Some(hooks) = app.websocket_hooks {
+    if let Some(hooks) = app.core.websocket_hooks {
         if let Some(answer) = (hooks.answer)(app, &req, &env, &url, &path) {
             return answer.await;
         }
     }
     // GET APIs (fixed paths). Checked before pages. No redirect (308) to the page path form either
-    if let Some((handle, only_for, limits)) = app.apis.iter().find_map(|a| match &a.handle {
+    if let Some((handle, only_for, limits)) = app.core.apis.iter().find_map(|a| match &a.handle {
         ApiHandle::Get(h) if a.pattern.matches(&path).is_some() => Some((h, a.only_for.as_deref(), a.limits.as_slice())),
         _ => None,
     }) {
@@ -5743,9 +5733,9 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
         Some((GetRoute::Page(page), params)) => (page, params),
         None => {
             // A GET to a path that has only forms or APIs is 405 (there is no page). If there is nothing, 404. Both get the Gate's standard headers
-            if app.forms.iter().any(|f| f.pattern.matches(&path).is_some())
-                || app.apis.iter().any(|a| a.pattern.matches(&path).is_some())
-                || app.webhooks.iter().any(|w| w.pattern.matches(&path).is_some())
+            if app.core.forms.iter().any(|f| f.pattern.matches(&path).is_some())
+                || app.core.apis.iter().any(|a| a.pattern.matches(&path).is_some())
+                || app.core.webhooks.iter().any(|w| w.pattern.matches(&path).is_some())
             {
                 let res = plain(405, "Method Not Allowed")?;
                 res.headers().set("allow", "POST")?;
@@ -5766,7 +5756,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
     let (session_timing, renderer_dur, mut renderer_res, mut ready, mut fragments) = match session_need {
         PageSessionNeed::BeforeRenderer => {
             let cookie_header = req.headers().get("cookie")?;
-            let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+            let (_, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
             let t_session = now_ms();
 
             // Whether to serve the page is decided before calling the Renderer (plan 7.3). Those not allowed get the same answer whether or not the page exists.
@@ -5782,7 +5772,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             match decide(page.only_for.as_deref(), session.as_ref().map(|s| s.member)) {
                 Access::Allow => {}
                 Access::Login => {
-                    let Some(login) = &app.login else {
+                    let Some(login) = &app.core.login else {
                         return plain(401, "Unauthorized");
                     };
                     // The login page itself asks for a login: the redirect would lead back here, with a longer `next` each time,
@@ -5852,7 +5842,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 (Some(s), true) => Some(s.member.name()),
                 _ => None,
             };
-            let kept = page.kept_key(app.generated.html_key);
+            let kept = page.kept_key(app.core.generated.html_key);
             let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, member_name, kept.as_deref()))?;
             // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
             // Islands start at the same time the Renderer is called (V12. Starting them after waiting for the Renderer delayed everything by the Renderer's time on a cache miss).
@@ -5869,8 +5859,8 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                     session,
                     params,
                     url.query(),
-                    app.island_timeout,
-                    app.generated.page_scripts,
+                    app.core.island_timeout,
+                    app.core.generated.page_scripts,
                     t0,
                 )
             };
@@ -5904,7 +5894,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let mut init = RequestInit::new();
             init.with_method(Method::Get);
             let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-            let kept = page.kept_key(app.generated.html_key);
+            let kept = page.kept_key(app.core.generated.html_key);
             let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, None, kept.as_deref()))?;
             let t_renderer_start = now_ms();
             let renderer_res = target.fetch_request(renderer_req).await?;
@@ -5922,7 +5912,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let mut init = RequestInit::new();
             init.with_method(Method::Get);
             let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-            let kept = page.kept_key(app.generated.html_key);
+            let kept = page.kept_key(app.core.generated.html_key);
             let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, None, kept.as_deref()))?;
 
             let cookie_header = req.headers().get("cookie")?;
@@ -5935,10 +5925,10 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let bindings = app.bindings(&env);
             let islands = page.body.islands.clone();
             let islands_for_err = islands.clone();
-            let timeout = app.island_timeout;
-            let page_scripts = app.generated.page_scripts;
+            let timeout = app.core.island_timeout;
+            let page_scripts = app.core.generated.page_scripts;
 
-            let sessions_cfg = app.sessions.clone();
+            let sessions_cfg = app.core.sessions.clone();
             let session_env = env.clone();
             let session_cookie = cookie_header.clone();
             let t_session_start = now_ms();
@@ -6005,22 +5995,22 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
 /// The Origin is always checked before the handler is called. Site code cannot turn this off.
 async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &worker::Url, path: &str) -> Result<Response> {
     // Webhooks are accepted under a different protection (signatures) from forms and APIs. They are not subject to the Origin check
-    if let Some(hook) = app.webhooks.iter().find(|w| w.pattern.matches(path).is_some()) {
+    if let Some(hook) = app.core.webhooks.iter().find(|w| w.pattern.matches(path).is_some()) {
         return webhook(app, req, env, renderer, path, hook).await;
     }
     enum Kind<'a> {
         Form(&'a Form),
         Api(&'a WriteFn, Option<&'a [Member]>, &'a [crate::Limit]),
     }
-    let route = app.forms.iter().find(|f| f.pattern.matches(path).is_some()).map(Kind::Form).or_else(|| {
-        app.apis.iter().find_map(|a| match &a.handle {
+    let route = app.core.forms.iter().find(|f| f.pattern.matches(path).is_some()).map(Kind::Form).or_else(|| {
+        app.core.apis.iter().find_map(|a| match &a.handle {
             ApiHandle::Post(h) if a.pattern.matches(path).is_some() => Some(Kind::Api(h, a.only_for.as_deref(), &a.limits)),
             _ => None,
         })
     });
     let Some(route) = route else {
         // A POST etc. to a path that has only a page or GET API is 405
-        if app.find_get(path).is_some() || app.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some()) {
+        if app.find_get(path).is_some() || app.core.apis.iter().any(|a| a.is_get() && a.pattern.matches(path).is_some()) {
             let res = plain(405, "Method Not Allowed")?;
             res.headers().set("allow", "GET, HEAD")?;
             return Ok(res);
@@ -6062,9 +6052,9 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     let ip = if limits_by_client(limits) { headers.get("cf-connecting-ip")? } else { None };
     let mut loaded = None;
     if only_for.is_some() {
-        let (id, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+        let (id, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
         // A form (not an API) on a site with a login page sends a guest there, to come back to the page the form was on
-        let guest_to = match (&route, &app.login) {
+        let guest_to = match (&route, &app.core.login) {
             // A Referer that is the form's own address, where no page answers (a second submission from the page shown
             // for refused input), is not a page to come back to: the guest goes back to the top page
             (Kind::Form(_), Some(login)) => {
@@ -6103,7 +6093,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
     }
     let (session_id, session) = match loaded {
         Some(pair) => pair,
-        None => load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?,
+        None => load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?,
     };
     if by_client {
         if let Some(refused) = refuse_by_limit(&env, "POST", path, limits, session.as_ref(), ip.as_deref()).await? {
@@ -6119,7 +6109,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
 
     let sessions = app.session_ctl(&env, session_id, session.clone());
     let for_islands = (session.clone(), cookie_header.clone());
-    match handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.purge_queue, ip: client_ip }, session, body).await {
+    match handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body).await {
         Ok(response) if is_form => form_redirect_guard(app, path, response),
         Ok(response) => Ok(response),
         Err(Reject::Invalid(page)) if is_form => invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, referer.as_deref(), &self_origin).await,
@@ -6154,7 +6144,7 @@ async fn invalid_response(
         return plain(500, "Internal Server Error");
     }
     let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
-    let mut body = match postprocess_owned_html(page.html, &registered, crate::head(), app.generated.page_scripts, None) {
+    let mut body = match postprocess_owned_html(page.html, &registered, crate::head(), app.core.generated.page_scripts, None) {
         // As on a page from the Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
         Ok(body) => body,
         Err(problem) => {
@@ -6169,8 +6159,8 @@ async fn invalid_response(
     };
     let login_url = app.form_login_link(path, &form_next, app.find(path).is_some(), referer, self_origin);
     let t0 = now_ms();
-    let timeout = app.island_timeout;
-    let page_scripts = app.generated.page_scripts;
+    let timeout = app.core.island_timeout;
+    let page_scripts = app.core.generated.page_scripts;
     let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
         let name = island.name;
         let fut = (island.render)(
@@ -6212,7 +6202,7 @@ async fn invalid_response(
     let headers = Headers::new();
     headers.set("content-type", "text/html; charset=utf-8")?;
     headers.set("cache-control", "private, no-store")?;
-    headers.set("content-security-policy", app.generated.csp)?;
+    headers.set("content-security-policy", app.core.generated.csp)?;
     headers.set("x-content-type-options", "nosniff")?;
     headers.set("referrer-policy", "strict-origin-when-cross-origin")?;
     Ok(Response::ok(body)?.with_status(422).with_headers(headers))
@@ -6225,7 +6215,7 @@ fn form_redirect_guard(app: &App, path: &str, response: Response) -> Result<Resp
     let Some(location) = response.headers().get("location")? else {
         return Ok(response);
     };
-    match crate::http::form_redirect_check(&location, app.generated.form_redirects) {
+    match crate::http::form_redirect_check(&location, app.core.generated.form_redirects) {
         Ok(()) => Ok(response),
         Err(origin) => {
             console_error!("POST {path}: form redirect to {origin} is not declared in form_redirects; 500");
@@ -6296,7 +6286,7 @@ async fn serve_file_inner(app: &App, req: &Request, env: Env, url: &worker::Url,
         return plain(403, "Forbidden");
     }
     let cookie_header = headers.get("cookie")?;
-    let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+    let (_, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
     // An <audio> sent to the login page cannot come back, so unlike pages there is no redirect; refuse with a status code only
     // Login is required (default). Even without only_for, the handler is not called for guests
     if let Some(mistake) = only_for_mistake_response(app, path, file.only_for.as_deref())? {
@@ -6489,7 +6479,7 @@ async fn webhook(app: &App, mut req: Request, env: Env, renderer: Fetcher, path:
         return plain(400, "Bad Request");
     }
     let sessions = app.session_ctl(&env, None, None);
-    let deps = WebhookDeps { inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer, sessions, queue: app.purge_queue, ip: None } };
+    let deps = WebhookDeps { inner: Deps { bindings: app.bindings(&env), cookie_header: None, renderer, sessions, queue: app.core.purge_queue, ip: None } };
     match (hook.handle)(deps, WebhookBody(body)).await {
         Ok(()) => Ok(Response::empty()?.with_headers(write_headers()?)),
         Err(reject) => reject_response(path, reject),
@@ -6781,7 +6771,7 @@ pub(crate) fn refuse_by_member(app: &App, path: &str, only_for: Option<&[Member]
 /// 500 for an `only_for` that can let no one in (`crate::only_for_mistake`), with the reason in the log. Used by pages,
 /// forms, APIs and private downloads alike.
 fn only_for_mistake_response(app: &App, path: &str, only_for: Option<&[Member]>) -> Result<Option<Response>> {
-    match crate::only_for_mistake(only_for, app.sessions.as_ref().map(|s| s.members.as_slice())) {
+    match crate::only_for_mistake(only_for, app.core.sessions.as_ref().map(|s| s.members.as_slice())) {
         Some(why) => {
             console_error!("{path}: only_for can let no one in ({why}); 500");
             plain(500, "Internal Server Error").map(Some)
@@ -6819,7 +6809,7 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
     let cookie_header = headers.get("cookie")?;
     let mut loaded = None;
     if only_for.is_some() {
-        let (_, session) = load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
+        let (_, session) = load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?;
         if let Some(refused) = refuse_by_member(app, path, only_for, session.as_ref(), None)? {
             return Ok(refused);
         }
@@ -6838,7 +6828,7 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
     }
     let session = match loaded {
         Some(session) => session,
-        None => load_session(app.sessions.as_deref(), &env, cookie_header.as_deref()).await?.1,
+        None => load_session(app.core.sessions.as_deref(), &env, cookie_header.as_deref()).await?.1,
     };
     if by_client {
         let ip = headers.get("cf-connecting-ip")?;
@@ -6916,7 +6906,7 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
                 }
                 FileSource::R2 { bucket, key } => {
                     // The public entry point can read only locations declared with App::shared_r2 (keeps members-only files out of the public cache)
-                    if !crate::shared_r2_allows(&app.shared_r2, &bucket, &key) {
+                    if !crate::shared_r2_allows(&app.core.shared_r2, &bucket, &key) {
                         console_error!("public file {path}: {key:?} in R2 bucket {bucket} is outside the locations declared with App::shared_r2. Not returned");
                         return renderer_typed_response(500, "no-store", PLAIN, "Internal Server Error".into(), "");
                     }
@@ -6963,11 +6953,11 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
     } else {
         None
     };
-    if !keyed(member.map(|m| m.name()), page.kept_key(app.generated.html_key).as_deref()) {
+    if !keyed(member.map(|m| m.name()), page.kept_key(app.core.generated.html_key).as_deref()) {
         return not_keyed();
     }
     let tags = cache_tag_header(&path, &(page.tags)(&params));
-    let canonical = page.canonical_url(app.generated.public_origin, &path, &params);
+    let canonical = page.canonical_url(app.core.generated.public_origin, &path, &params);
     match (page.body.load)(app.shared(&env), params, member).await {
         Ok(Some(html)) => {
             let html = html.0.into_html();
@@ -6984,7 +6974,7 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
                 html,
                 &registered,
                 crate::head(),
-                app.generated.page_scripts,
+                app.core.generated.page_scripts,
                 canonical.as_deref(),
             ) {
                 Ok(html) => html,
@@ -7098,8 +7088,8 @@ mod tests {
     fn the_two_classes_tell_the_record_without_a_route() {
         static WITH_CLASSES: crate::Generated =
             crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: Some(&crate::WEBSOCKET_CLASSES) };
-        assert!(App::new(&WITH_CLASSES).websocket_hooks.is_some());
-        assert!(App::new(&GENERATED).websocket_hooks.is_none());
+        assert!(App::new(&WITH_CLASSES).core.websocket_hooks.is_some());
+        assert!(App::new(&GENERATED).core.websocket_hooks.is_none());
     }
 
     struct LoginDoc;
@@ -7184,9 +7174,9 @@ mod tests {
         let concurrent = App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
         assert_eq!(concurrent.consumer_of("site-jobs").map(|(_, _, concurrency, _)| concurrency), Some(6));
         assert_eq!(with.consumer_of("site-jobs").map(|(_, _, concurrency, _)| concurrency), Some(1));
-        assert_ne!(concurrent.consumers, with.consumers);
+        assert_ne!(concurrent.core.consumers, with.core.consumers);
         let concurrent_again = App::new(&GENERATED).consumer_concurrent(NOTIFY, 6, first_handler);
-        assert_eq!(concurrent_again.consumers, concurrent.consumers);
+        assert_eq!(concurrent_again.core.consumers, concurrent.core.consumers);
     }
 
     /// A site builds its manifest on every request: building the same one again adds nothing to what is kept.
@@ -7198,7 +7188,7 @@ mod tests {
         assert_eq!(sizes, (2, 2));
         for _ in 0..100 {
             let again = build();
-            assert_eq!(again.consumers, first.consumers);
+            assert_eq!(again.core.consumers, first.core.consumers);
         }
         assert_eq!(registry_sizes(), sizes);
     }
@@ -7233,16 +7223,16 @@ mod tests {
     fn a_login_flow_adds_its_two_pages_and_the_form_behind_each() {
         // The order of ask and code is free, and the top page can be the first page
         let app = App::new(&GENERATED).email_login(login_flow().code(login_page("/login/code"), code_refused).ask(login_page("/"), ask_refused));
-        let pages: Vec<String> = app.pages.iter().map(|p| p.pattern.source()).collect();
+        let pages: Vec<String> = app.core.pages.iter().map(|p| p.pattern.source()).collect();
         assert_eq!(pages, ["/", "/login/code"]);
-        let forms: Vec<String> = app.forms.iter().map(|f| f.pattern.source()).collect();
+        let forms: Vec<String> = app.core.forms.iter().map(|f| f.pattern.source()).collect();
         assert_eq!(forms, ["/", "/login/code"]);
-        assert_eq!(app.login_secrets, ["LOGIN_KEY"]);
+        assert_eq!(app.core.login_secrets, ["LOGIN_KEY"]);
         // The database the scheduled run removes the requests that are over from, once for two flows on it
-        assert_eq!(app.login_dbs.len(), 1);
+        assert_eq!(app.core.login_dbs.len(), 1);
         let two = app.email_login(login_flow().ask(login_page("/in"), ask_refused).code(login_page("/in/code"), code_refused));
-        assert_eq!(two.login_dbs.len(), 1);
-        assert!(App::new(&GENERATED).login_dbs.is_empty());
+        assert_eq!(two.core.login_dbs.len(), 1);
+        assert!(App::new(&GENERATED).core.login_dbs.is_empty());
     }
 
     #[test]
@@ -7287,7 +7277,7 @@ mod tests {
         assert_eq!(page().keep_across_deploys(2).kept_key(""), None);
         // The manifest takes it, with what runs in the Gate before the Renderer (redirect_with) and a canonical URL
         let app = App::new(&GENERATED).page(page().keep_across_deploys(1).redirect_with(|_, _| Go::Stay).canonical(|_| None).tags(|_| vec!["articles".into()]));
-        assert_eq!(app.pages[0].kept, Some(1));
+        assert_eq!(app.core.pages[0].kept, Some(1));
     }
 
     #[test]
@@ -7346,9 +7336,9 @@ mod tests {
         }
         const KEY: &str = "0123456789abcdef0123456789abcdef";
         let app = App::new(&GENERATED).page(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).keep_across_deploys(1));
-        assert_eq!(app.pages[0].body.islands.len(), 2);
+        assert_eq!(app.core.pages[0].body.islands.len(), 2);
         // Sorted, after the build's value, the page's version and the seconds
-        assert_eq!(app.pages[0].kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.1.60.60.favorite,header"));
+        assert_eq!(app.core.pages[0].kept_key(KEY).as_deref(), Some("0123456789abcdef0123456789abcdef.1.60.60.favorite,header"));
         // The same page without the choice ends at the deploy, as before
         assert_eq!(Page::at("/articles/{id}", load).cache(Cache::Ttl(60)).kept_key(KEY), None);
     }
@@ -7393,7 +7383,7 @@ mod tests {
     fn the_login_page_gets_no_login_link_however_its_path_is_written() {
         for written in ["/login", "/login/", "/%6Cogin", "/lo%67in/"] {
             let app = App::new(&GENERATED).guest_redirect(written);
-            assert_eq!(app.login.as_ref().map(Url::as_str), Some("/login"), "{written}");
+            assert_eq!(app.core.login.as_ref().map(Url::as_str), Some("/login"), "{written}");
             // On the login page itself: no link (it was /login/?next=/login for "/login/")
             assert_eq!(app.login_link("/login", "/login"), None, "{written}");
             assert_eq!(app.login_link("/login", "/login?next=/members"), None, "{written}");
@@ -7401,12 +7391,12 @@ mod tests {
             assert_eq!(app.login_link("/products", "/products?sort=price").as_ref().map(Url::as_str), Some("/login?next=/products%3Fsort%3Dprice"), "{written}");
         }
         // A longer path keeps its own trailing-/ rule, and the root stays the root
-        assert_eq!(App::new(&GENERATED).guest_redirect("/members/login/").login.as_ref().map(Url::as_str), Some("/members/login"));
-        assert_eq!(App::new(&GENERATED).guest_redirect("/").login.as_ref().map(Url::as_str), Some("/"));
+        assert_eq!(App::new(&GENERATED).guest_redirect("/members/login/").core.login.as_ref().map(Url::as_str), Some("/members/login"));
+        assert_eq!(App::new(&GENERATED).guest_redirect("/").core.login.as_ref().map(Url::as_str), Some("/"));
         // The earlier name still sets it
         #[allow(deprecated)]
         let earlier = App::new(&GENERATED).login("/members/login/");
-        assert_eq!(earlier.login.as_ref().map(Url::as_str), Some("/members/login"));
+        assert_eq!(earlier.core.login.as_ref().map(Url::as_str), Some("/members/login"));
         // Without a login page there is no link
         assert_eq!(App::new(&GENERATED).login_link("/products", "/products"), None);
     }

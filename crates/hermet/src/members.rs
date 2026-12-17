@@ -698,7 +698,7 @@ impl WebSocketRegistryObject {
         if self.as_without_rooms.get() {
             return true;
         }
-        *self.no_rooms.get_or_init(|| (self.app)().websocket_hooks.is_some_and(|hooks| !hooks.rooms))
+        *self.no_rooms.get_or_init(|| (self.app)().core.websocket_hooks.is_some_and(|hooks| !hooks.rooms))
     }
 
     /// The user tag this record is named with.
@@ -781,7 +781,7 @@ impl WebSocketRegistryObject {
                 _ => {}
             }
         }
-        let binding = (self.app)().sessions.as_ref().map(|sessions| sessions.kv).ok_or("the manifest declares no sessions (App::sessions), so there is no session store to write")?;
+        let binding = (self.app)().core.sessions.as_ref().map(|sessions| sessions.kv).ok_or("the manifest declares no sessions (App::sessions), so there is no session store to write")?;
         let kv = self.env.kv(binding).map_err(|e| e.to_string())?;
         kv.put(&crate::revoked_key(tag), at_ms.to_string()).map_err(|e| e.to_string())?.expiration_ttl(crate::marker_ttl_secs()).execute().await.map_err(|e| e.to_string())
     }
