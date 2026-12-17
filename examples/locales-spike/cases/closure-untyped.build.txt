@@ -1,5 +1,5 @@
 error[E0282]: type annotations needed
-   --> examples/locales-spike/src/bin/../cases.rs:105:75
+   --> examples/locales-spike/src/cases.rs:105:75
     |
 105 | ...g>().page(Page::at("/x", |ctx| async move { Ok(StatusView { text: ctx.locale().hello() }) }).until_deploy())
     |                              ^^^                                     --- type must be known at this point
@@ -10,7 +10,7 @@ help: consider giving this closure parameter an explicit type
     |                                                                              ++++++++++++
 
 error[E0282]: type annotations needed
-   --> examples/locales-spike/src/cases.rs:105:75
+   --> examples/locales-spike/src/bin/../cases.rs:105:75
     |
 105 | ...g>().page(Page::at("/x", |ctx| async move { Ok(StatusView { text: ctx.locale().hello() }) }).until_deploy())
     |                              ^^^                                     --- type must be known at this point

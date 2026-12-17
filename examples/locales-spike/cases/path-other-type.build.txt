@@ -8,8 +8,6 @@ error[E0308]: `?` operator has incompatible types
     = note: expected struct `PagePath<Lang>`
                found struct `PagePath<cases::Other>`
 
-For more information about this error, try `rustc --explain E0308`.
-error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
 error[E0308]: `?` operator has incompatible types
    --> examples/locales-spike/src/bin/../cases.rs:111:22
     |
@@ -20,4 +18,6 @@ error[E0308]: `?` operator has incompatible types
     = note: expected struct `PagePath<Lang>`
                found struct `PagePath<site::cases::Other>`
 
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
 error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error

@@ -27,5 +27,5 @@ error[E0599]: the method `locale` exists for struct `BundledPage`, but its trait
            `NoLocale: hermet::Locale`
 
 For more information about this error, try `rustc --explain E0599`.
-error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error
 error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
+error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error

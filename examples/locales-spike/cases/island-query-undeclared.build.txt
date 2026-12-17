@@ -1,24 +1,4 @@
 error[E0277]: this is not a Server Island's render function
-    --> examples/locales-spike/src/bin/../cases.rs:99:78
-     |
-  99 |     hermet::template!(View, "components/case_island.html", islands { "part": crate::pages::home::sorted });
-     |                                                                      ------  ^^^^^^^^^^^^^^^^^^^^^^^^^^ takes `context::ServerIsland` (or `GetDeps, Option<Session>, RouteParams`) and returns `Result<View>`
-     |                                                                      |
-     |                                                                      required by a bound introduced by this call
-     |
-     = help: the trait `hermet::IslandRender<_>` is not implemented for fn item `fn(ServerIsland<WithQuery<Lang>>) -> impl Future<Output = _> {sorted}`
-     = note: an Island that reads the page's query is declared with it: `"name": render with query("sort")`, and takes `context::ServerIsland<context::WithQuery>`
-note: required by a bound in `hermet::IslandRegistry::<Loc>::add`
-    --> crates/hermet/src/runtime.rs:2977:25
-     |
-2965 | impl<Loc: SiteLocale> IslandRegistry<Loc> {
-...
-2977 |     pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F) {
-     |                         ^^^^^^^^^^^^^^^^^^ required by this bound in `IslandRegistry::<Loc>::add`
-     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/6372ff6f42dbab6e/out/render.long-type-5705227911058855123.txt'
-     = note: consider using `--verbose` to print the full type name to the console
-
-error[E0277]: this is not a Server Island's render function
     --> examples/locales-spike/src/cases.rs:99:78
      |
   99 |     hermet::template!(View, "components/case_island.html", islands { "part": crate::pages::home::sorted });
@@ -35,7 +15,27 @@ note: required by a bound in `hermet::IslandRegistry::<Loc>::add`
 ...
 2977 |     pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F) {
      |                         ^^^^^^^^^^^^^^^^^^ required by this bound in `IslandRegistry::<Loc>::add`
-     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/994b5a2c6747a825/out/hermet_locales_spike.long-type-7538242962118951289.txt'
+     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/994b5a2c6747a825/out/hermet_locales_spike.long-type-1584075606988740088.txt'
+     = note: consider using `--verbose` to print the full type name to the console
+
+error[E0277]: this is not a Server Island's render function
+    --> examples/locales-spike/src/bin/../cases.rs:99:78
+     |
+  99 |     hermet::template!(View, "components/case_island.html", islands { "part": crate::pages::home::sorted });
+     |                                                                      ------  ^^^^^^^^^^^^^^^^^^^^^^^^^^ takes `context::ServerIsland` (or `GetDeps, Option<Session>, RouteParams`) and returns `Result<View>`
+     |                                                                      |
+     |                                                                      required by a bound introduced by this call
+     |
+     = help: the trait `hermet::IslandRender<_>` is not implemented for fn item `fn(ServerIsland<WithQuery<Lang>>) -> impl Future<Output = _> {sorted}`
+     = note: an Island that reads the page's query is declared with it: `"name": render with query("sort")`, and takes `context::ServerIsland<context::WithQuery>`
+note: required by a bound in `hermet::IslandRegistry::<Loc>::add`
+    --> crates/hermet/src/runtime.rs:2977:25
+     |
+2965 | impl<Loc: SiteLocale> IslandRegistry<Loc> {
+...
+2977 |     pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F) {
+     |                         ^^^^^^^^^^^^^^^^^^ required by this bound in `IslandRegistry::<Loc>::add`
+     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/6372ff6f42dbab6e/out/render.long-type-15870547933943582723.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 For more information about this error, try `rustc --explain E0277`.

@@ -1,3 +1,13 @@
+# What rust-analyzer offers
+
+The answers of `editor/completions.py` (rust-analyzer 1.100.1), from a start on which rust-analyzer had read the
+standard library. Keywords, snippets and the methods of traits every type has are left out.
+
+In this container most starts of rust-analyzer do not read the standard library (its own `cargo metadata` call for
+the library fails), and on such a start it offers every method without reading the bounds. The script says which
+start it was. The list below is from the first full run, made before the manifest's methods were arranged as they are
+now; the two places that changed since are marked.
+
 ## ctx. in a load that takes context::BundledPage<Lang>
 
 - `locale` (method) fn(&self) -> L
@@ -29,16 +39,24 @@
 
 - `params` (method) fn(&self) -> &RouteParams
 
+## ctx.lo (typing the start of locale) on context::BundledPage (no language)
+
+- `params` (method) fn(&self) -> &RouteParams
+
 ## ctx. in a Server Island that takes context::ServerIsland<Lang>
 
-- `locale` (method) fn(&self) -> impl Locale
+Asked again after the change (one place, on a start that had read the standard library):
+
+- `locale` (method) fn(&self) -> L
 - `deps` (method) fn(&self) -> &GetDeps
 - `session` (method) fn(&self) -> Option<&Session>
 - `params` (method) fn(&self) -> &RouteParams
 
 ## ctx. in a Server Island that takes context::ServerIsland<context::WithQuery<Lang>>
 
-- `locale` (method) fn(&self) -> impl Locale
+From the first run, where `locale` was written `fn(&self) -> impl Locale`; it is `fn(&self) -> L` now, as above.
+
+- `locale` (method)
 - `deps` (method) fn(&self) -> &GetDeps
 - `session` (method) fn(&self) -> Option<&Session>
 - `params` (method) fn(&self) -> &RouteParams
@@ -72,15 +90,16 @@
 
 ## context::
 
+From the first run. `IslandKind` was offered too; it is hidden from the documentation since, and that it is no longer
+offered was not asked again.
+
 - `BundledMemberPage` (struct) BundledMemberPage<L>
 - `BundledPage` (struct) BundledPage<L>
-- `IslandKind` (trait) 
 - `MemberPage` (struct) MemberPage<L>
 - `Page` (struct) Page<L>
 - `ServerIsland` (struct) ServerIsland<K>
 - `WithQuery` (struct) WithQuery<L>
 
-## ctx.lo (typing the start of locale) on context::BundledPage (no language)
+## Not asked on a start that had read the standard library
 
-- `params` (method) fn(&self) -> &RouteParams
-
+- `App::new(…).locales::<Lang>().` and `Page::at("/", pages::home::load).` in the manifest.

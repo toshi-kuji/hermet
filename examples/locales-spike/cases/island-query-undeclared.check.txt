@@ -15,7 +15,7 @@ note: required by a bound in `hermet::IslandRegistry::<Loc>::add`
 ...
 2977 |     pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F) {
      |                         ^^^^^^^^^^^^^^^^^^ required by this bound in `IslandRegistry::<Loc>::add`
-     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/caf69ba2ef39ff0f/out/hermet_locales_spike-caf69ba2ef39ff0f.long-type-4426859748865547193.txt'
+     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/caf69ba2ef39ff0f/out/hermet_locales_spike-caf69ba2ef39ff0f.long-type-7626742247926635938.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 error[E0277]: this is not a Server Island's render function
@@ -35,9 +35,9 @@ note: required by a bound in `hermet::IslandRegistry::<Loc>::add`
 ...
 2977 |     pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F) {
      |                         ^^^^^^^^^^^^^^^^^^ required by this bound in `IslandRegistry::<Loc>::add`
-     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/c4d26e5e1ff8c684/out/render-c4d26e5e1ff8c684.long-type-575520692393913169.txt'
+     = note: the full name for the type has been written to '/home/user/hermet/target/debug/build/hermet-locales-spike/c4d26e5e1ff8c684/out/render-c4d26e5e1ff8c684.long-type-7909039784723976355.txt'
      = note: consider using `--verbose` to print the full type name to the console
 
 For more information about this error, try `rustc --explain E0277`.
-error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
 error: could not compile `hermet-locales-spike` (bin "render") due to 1 previous error
+error: could not compile `hermet-locales-spike` (lib) due to 1 previous error
