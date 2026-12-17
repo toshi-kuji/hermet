@@ -434,7 +434,7 @@ const VISIT_RS: &str = r#"//! A Server Island: rendered by the Worker for each r
 //! same for everyone; what differs per user or per request (who is logged in, a cart) goes in a Server Island.
 //! `home.rs` wires `render` to the placeholder `data-island="visit"` in `home.html`.
 
-use hermet::{GetDeps, Result, RouteParams, Session};
+use hermet::{context, Result};
 
 pub struct VisitView {
     at: String,
@@ -442,9 +442,9 @@ pub struct VisitView {
 hermet::template!(VisitView, "components/visit.html");
 
 /// Called for each request of a page that has the placeholder.
-/// `deps` gives the storage the site connects to, and `session` is who is logged in (always `None` here: this site
-/// has no login yet). This one only reads the time.
-pub async fn render(_deps: GetDeps, _session: Option<Session>, _params: RouteParams) -> Result<VisitView> {
+/// `ctx` has what a Server Island can read: `ctx.bindings()` is the storage the site connects to, and `ctx.session()`
+/// is who is logged in (always `None` here: this site has no login yet). This one only reads the time.
+pub async fn render(_ctx: context::ServerIsland) -> Result<VisitView> {
     Ok(VisitView { at: worker::Date::now().to_string() })
 }
 "#;
@@ -457,7 +457,7 @@ const HOME_RS: &str = r#"//! The home page, rendered on request (SSR): the manif
 //! The Worker calls `load` when the page is first asked for, and the HTML is cached until the next deploy.
 //! This file has the view (what the HTML shows) and `load`, which makes it.
 
-use hermet::{Markup, Result, RouteParams};
+use hermet::{context, Markup, Result};
 
 use crate::components::{visit, Counter};
 
@@ -476,10 +476,11 @@ struct Step {
 }
 hermet::template!(Step, "pages/home/step.html");
 
-/// `load` takes only the parts of the path, so it can read only what is deployed with the code. To read a database,
-/// take `Shared` too and choose `.cache(…)` in the manifest.
+/// `context::BundledPage` is for a page that reads only what is deployed with the code: `ctx.params()` gives the parts
+/// of the path, and nothing else. To read a database, take `context::Page` (it has `ctx.shared()` too) and choose
+/// `.cache(…)` in the manifest.
 /// `Ok(None)` would be a 404: for a page whose path has a part (`/posts/{id}`) and nothing by that name.
-pub async fn load(_params: RouteParams) -> Result<Option<HomeView>> {
+pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>> {
     let steps = [
         "Change this page: src/pages/home.rs and src/pages/home.html.",
         "Add a page: src/manifest.rs.",
@@ -844,5 +845,14 @@ mod tests {
         assert!(manifest.contains(r#".page(Page::at("/", home::load).layout(layout("Home | demo")).until_deploy())"#), "{manifest}");
         assert!(manifest.contains(r#".page(Page::at("/about", hermet::html!("pages/about.html")).layout(layout("About | demo")).prerender())"#), "{manifest}");
         assert!(!manifest.contains("{name}"), "{manifest}");
+
+        // The page's Load and the Server Island take a context, as a new site's code is the first a site's owner reads
+        let home = file("src/pages/home.rs");
+        assert!(home.contains("use hermet::{context, Markup, Result};") && home.contains("pub async fn load(_ctx: context::BundledPage) -> Result<Option<HomeView>>"), "{home}");
+        let visit = file("src/components/visit.rs");
+        assert!(visit.contains("use hermet::{context, Result};") && visit.contains("pub async fn render(_ctx: context::ServerIsland) -> Result<VisitView>"), "{visit}");
+        for (name, text) in [("home.rs", &home), ("visit.rs", &visit)] {
+            assert!(!["RouteParams", "GetDeps", "Session", "Shared"].iter().any(|old| text.contains(old)), "{name}: {text}");
+        }
     }
 }
