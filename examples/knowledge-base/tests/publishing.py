@@ -110,7 +110,10 @@ if B.startswith("http://127.0.0.1:") and os.path.isfile(admin_file):
         admin = json.load(f)
     with open(editor) as f:
         cookie_val = next((line.strip().split("\t")[-1] for line in f if "__Host-hermet-session" in line), "")
-    sid = cookie_val.split(".", 1)[1] if "." in cookie_val else ""
+    # The cookie is tag.sessionID.keyNumber.expiry.MAC; the KV key is session:<sessionID>
+    parts = cookie_val.split(".")
+    check("the editor's session cookie has its five parts (tag, session ID, key number, expiry, MAC)", len(parts) == 5, f"{len(parts)} parts")
+    sid = parts[1] if len(parts) == 5 else ""
     kv_req = urllib.request.Request(f"http://127.0.0.1:{admin['port']}/kv/SESSIONS/session:{sid}", headers={"x-hermet-dev-token": admin["token"]})
     stored = json.loads(urllib.request.urlopen(kv_req, timeout=5).read().decode())
     stored_values = dict(stored.get("values", []))
