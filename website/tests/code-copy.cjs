@@ -1,7 +1,7 @@
 // <x-code> copy-button, overflow-accessibility, and layout-batching regression checks for the Hermet website,
 // in Chromium against hermet dev.
 // Verifies:
-//  - all 36 <x-code> blocks on /guide/forms and 19 on /guide/pages upgrade with data-ready="1" and zero console,
+//  - all 36 <x-code> blocks on /guide/forms and 20 on /guide/pages upgrade with data-ready="1" and zero console,
 //    page, CSP, or Trusted Types errors
 //  - overflowing <pre> blocks get tabindex="0", role="group", aria-label, and data-scrollable="", while
 //    non-overflowing blocks omit all four attributes
@@ -89,7 +89,7 @@ const inspectCodeBlocks = (page) =>
   try {
     for (const { path, expectedCount, checkLayouts } of [
       { path: "/guide/forms", expectedCount: 36, checkLayouts: true },
-      { path: "/guide/pages", expectedCount: 19, checkLayouts: false },
+      { path: "/guide/pages", expectedCount: 20, checkLayouts: false },
     ]) {
       const context = await browser.newContext({
         viewport: { width: 1280, height: 800 },
