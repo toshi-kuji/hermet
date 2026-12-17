@@ -46,3 +46,24 @@ What it costs:
   (`cases/confirm/hermet-build.txt`).
 - `crates/hermet-cli/tests/check_rust.rs` has one test that reads the compiler's words for a Server Island of the
   wrong shape. The words changed with the first round, and the test still expects the old ones.
+
+## What `hermet check --full` would run
+
+Times of this site in one container (seconds; "first" builds every dependency, "after an edit" is the mean of three):
+
+| | first | after an edit | stops a Server Island of the wrong language type |
+|---|---|---|---|
+| `cargo check --target wasm32-unknown-unknown` (today) | 21.6 | 0.2 | no (6 cases of 6 compile) |
+| `cargo build --lib` (native) | 23.6 | 0.8 | yes (6 of 6) |
+| `cargo build --lib --target wasm32-unknown-unknown` | 27.1 | 0.8 | yes (6 of 6) |
+
+The `shop` sample (1,410 lines of Rust), after an edit: 0.25, 0.6, 0.75. A build shares nothing with a check: its first
+run builds the dependencies again. One build names each pair of an Island function and a language type once: two
+templates with the same wrong function are one error, and the second shows after the first is fixed.
+
+## A page outside the manifest's chain
+
+On a site without languages these compile as before: a helper that returns `Page`, a page in a variable then given to
+the manifest, pages in a `Vec` added in a loop, a page in a field of type `Page`, a helper that takes and returns
+`App`, a page changed step by step in a `mut` variable, a closure that makes pages, the manifest in a variable. What
+does not: a page whose `load` takes no language, made and given to nothing whose type is written.
