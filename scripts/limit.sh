@@ -13,23 +13,35 @@
 
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) limit_windows=1 ;; *) limit_windows= ;; esac
 
-# "pid parent-pid name" for every process of this machine. On Windows these are Windows' ids (Git Bash's ps has none of
-# the native processes' parents)
+# "pid parent-pid name" for every process of this machine. On Windows these are Windows' ids, and a process may have two
+# lines: its parent in Windows, and its parent in bash. Bash's is kept across exec: a program that a forked bash execs
+# (`sleep 300 &`) has, in Windows, a parent that has already ended. Windows' is the only one for the processes a native
+# program starts (workerd under hermet)
 limit_table() {
   if [ -n "$limit_windows" ]; then
     powershell.exe -NoProfile -NonInteractive -Command 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }' 2>/dev/null | tr -d '\r'
+    local d w pp pw name
+    for d in /proc/[0-9]*; do
+      # These files may end without a newline: read then fails but has read the value
+      w= pp= pw= name=
+      read -r w 2>/dev/null <"$d/winpid"; read -r pp 2>/dev/null <"$d/ppid"
+      [ -n "$w" ] && [ -n "$pp" ] || continue
+      read -r pw 2>/dev/null <"/proc/$pp/winpid"; [ -n "$pw" ] || continue
+      read -r name 2>/dev/null <"$d/exename"
+      echo "$w $pw ${name##*/}"
+    done
   else
     ps -A -o pid= -o ppid= -o comm=
   fi
 }
-# The lines of limit_table for a process and all the processes under it (its id as limit_table gives it)
+# The lines of limit_table for a process and all the processes under it (its id as limit_table gives it), one per process
 limit_tree() {
   limit_table | awk -v root="$1" '
-    { parent[$1] = $2; line[$1] = $0; order[NR] = $1 }
+    { from[NR] = $2; to[NR] = $1; if (!($1 in line)) { line[$1] = $0; order[++n] = $1 } }
     END {
       keep[root] = 1
-      for (changed = 1; changed;) { changed = 0; for (i = 1; i <= NR; i++) { p = order[i]; if (!(p in keep) && (parent[p] in keep)) { keep[p] = 1; changed = 1 } } }
-      for (i = 1; i <= NR; i++) if (order[i] in keep) print line[order[i]]
+      for (changed = 1; changed;) { changed = 0; for (i = 1; i <= NR; i++) if ((from[i] in keep) && !(to[i] in keep)) { keep[to[i]] = 1; changed = 1 } }
+      for (i = 1; i <= n; i++) if (order[i] in keep) print line[order[i]]
     }'
 }
 # The id limit_table uses for a process bash started ($!): on Windows, the Windows id. Empty once it has ended
