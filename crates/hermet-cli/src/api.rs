@@ -644,36 +644,29 @@ mod tests {
 
     #[test]
     fn only_visible_account_fetches_accounts_and_memberships_in_parallel() {
-        const DELAY_MS: u64 = 100;
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let in_flight_srv = Arc::clone(&in_flight);
-        let peak_srv = Arc::clone(&peak);
+        // Each request is answered only once both are in flight at the same time
+        let overlap = Arc::new(crate::overlap::Overlap::new(2));
+        let overlap_srv = Arc::clone(&overlap);
 
         let server = ParallelKeepAliveServer::start(move |req| {
-            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
-            peak_srv.fetch_max(cur, Ordering::SeqCst);
-            thread::sleep(Duration::from_millis(DELAY_MS));
-            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
-            if req.starts_with("GET /accounts?") {
-                (200, r#"{"success":true,"result":[{"id":"acc999"}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
-            } else {
-                (200, r#"{"success":true,"result":[{"account":{"id":"acc999"}}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
-            }
+            overlap_srv.call(|| {
+                if req.starts_with("GET /accounts?") {
+                    (200, r#"{"success":true,"result":[{"id":"acc999"}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
+                } else {
+                    (200, r#"{"success":true,"result":[{"account":{"id":"acc999"}}],"result_info":{"page":1,"per_page":50,"total_count":1}}"#.to_string())
+                }
+            })
         });
 
         let creds = Credentials { token: "acct-token".to_string(), base: server.base.clone() };
         let client = build_client(&creds.base).expect("build client");
-        let start = Instant::now();
         let account = creds.only_visible_account(&client, IN_CLOUDFLARE_RS).expect("only visible account");
-        let elapsed = start.elapsed();
         drop(client);
         let _ = server.shutdown();
 
         assert_eq!(account, "acc999");
-        assert_eq!(peak.load(Ordering::SeqCst), 2, "expected /accounts and /memberships to overlap concurrently");
-        // Serial would take >= 200ms; parallel should finish near 100ms.
-        assert!(elapsed < Duration::from_millis(DELAY_MS * 2 - 20), "expected parallel speedup, elapsed={elapsed:?}");
+        assert_eq!(overlap.peak(), 2, "expected /accounts and /memberships to be in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
     }
 
     #[test]

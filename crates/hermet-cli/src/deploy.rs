@@ -752,10 +752,7 @@ where
                         }
                         Err(err) => {
                             failed.store(true, Ordering::Release);
-                            let mut slot = first_err.lock().unwrap();
-                            if slot.as_ref().is_none_or(|(best, _)| idx < *best) {
-                                *slot = Some((idx, err));
-                            }
+                            keep_lowest(&mut first_err.lock().unwrap(), idx, err);
                             break;
                         }
                     }
@@ -768,6 +765,13 @@ where
         return Err(err);
     }
     Ok(results.into_inner().unwrap().into_iter().map(|r| r.expect("every item completed without error")).collect())
+}
+
+/// Keeps the error of the lowest index in `slot`, whichever order the errors come in.
+fn keep_lowest<E>(slot: &mut Option<(usize, E)>, idx: usize, err: E) {
+    if slot.as_ref().is_none_or(|(best, _)| idx < *best) {
+        *slot = Some((idx, err));
+    }
 }
 
 fn detach_queues<'a>(api: &Api, detach: &'a [Detach]) -> Result<(), (&'a str, String)> {
@@ -1804,8 +1808,7 @@ mod tests {
 
     #[test]
     fn run_bounded_caps_concurrency_preserves_order_and_fails_fast() {
-        use std::sync::Arc;
-        use std::time::{Duration, Instant};
+        use crate::overlap::Overlap;
 
         // 0 and 1 items run inline on the current thread.
         let main_id = std::thread::current().id();
@@ -1817,66 +1820,95 @@ mod tests {
         .unwrap();
         assert_eq!(one, vec![43]);
 
-        // 8 items with 60ms delay each: bounded to MAX_API_CONCURRENCY=4, preserves input order, faster than serial.
+        // 8 items: MAX_API_CONCURRENCY (4) of them run at the same time, never more, and the results keep the input
+        // order. Item 0 ends only after the 3 items that started with it, so the order of the results is not the order in
+        // which the items ended.
         const ITEMS: usize = 8;
-        const DELAY_MS: u64 = 60;
         let items: Vec<usize> = (0..ITEMS).collect();
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let start = Instant::now();
+        let overlap = Overlap::new(MAX_API_CONCURRENCY);
         let out = run_bounded(&items, |&i| {
-            let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-            peak.fetch_max(cur, Ordering::SeqCst);
-            // Reverse sleep slightly so higher indices finish earlier, verifying output order is still input order.
-            std::thread::sleep(Duration::from_millis(DELAY_MS + (ITEMS - i) as u64 * 2));
-            in_flight.fetch_sub(1, Ordering::SeqCst);
-            Ok::<usize, String>(i * 10)
+            overlap.call(|| {
+                if i == 0 {
+                    overlap.wait_done(MAX_API_CONCURRENCY - 1);
+                }
+                Ok::<usize, String>(i * 10)
+            })
         })
         .unwrap();
-        let elapsed = start.elapsed();
         assert_eq!(out, vec![0, 10, 20, 30, 40, 50, 60, 70]);
-        let observed_peak = peak.load(Ordering::SeqCst);
-        assert!(observed_peak >= 2 && observed_peak <= MAX_API_CONCURRENCY, "expected peak in 2..={MAX_API_CONCURRENCY}, got {observed_peak}");
-        assert!(elapsed < Duration::from_millis(DELAY_MS * (ITEMS as u64 - 2)), "expected parallel speedup, elapsed={elapsed:?}");
+        assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY items in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
 
-        // Fail-fast: 12 items, item 0 fails immediately while others sleep -> stops unstarted work.
-        let started = Arc::new(AtomicUsize::new(0));
+        // Fail-fast: 12 items. Items 0..4 run at the same time; item 0 fails, and the other three end after it. A worker
+        // that has not failed may have taken its next item before it sees the failure, so at most one more item per worker
+        // starts: those items hold their worker (PATIENCE), so no worker gets further. The other items never start.
+        let started = AtomicUsize::new(0);
+        let first = Overlap::new(MAX_API_CONCURRENCY);
         let many: Vec<usize> = (0..12).collect();
         let err = run_bounded(&many, |&i| {
             started.fetch_add(1, Ordering::SeqCst);
-            if i == 0 {
-                return Err("err-0");
+            if i >= MAX_API_CONCURRENCY {
+                std::thread::sleep(crate::overlap::PATIENCE);
+                return Ok(i);
             }
-            std::thread::sleep(Duration::from_millis(80));
-            Ok(i)
+            first.call(|| {
+                if i == 0 {
+                    return Err("err-0");
+                }
+                first.wait_done(1);
+                Ok(i)
+            })
         })
         .unwrap_err();
         assert_eq!(err, "err-0");
-        assert!(started.load(Ordering::SeqCst) < 12, "expected fail-fast to stop unstarted items, started={}", started.load(Ordering::SeqCst));
+        assert!(first.kept(), "items 0..MAX_API_CONCURRENCY were not in flight at the same time, or item 0 did not end first");
+        let started = started.load(Ordering::SeqCst);
+        assert!(
+            (MAX_API_CONCURRENCY..=2 * MAX_API_CONCURRENCY - 1).contains(&started),
+            "expected fail-fast to stop unstarted items, started={started}"
+        );
 
-        // Deterministic error precedence: item 1 fails immediately, item 0 fails after a short delay while in-flight -> item 0 wins.
+        // Error precedence: both items are in flight at the same time and fail, item 1 first and item 0 after it -> item 0's
+        // error wins. (Which error reaches the slot first is up to the scheduler; keep_lowest is tested with both orders
+        // below.)
+        let both = Overlap::new(2);
         let err = run_bounded(&[0usize, 1usize], |&i| {
-            if i == 0 {
-                std::thread::sleep(Duration::from_millis(40));
-                Err::<usize, _>("err-0")
-            } else {
-                Err("err-1")
-            }
+            both.call(|| {
+                if i == 0 {
+                    both.wait_done(1);
+                    Err::<usize, _>("err-0")
+                } else {
+                    Err("err-1")
+                }
+            })
         })
         .unwrap_err();
         assert_eq!(err, "err-0");
+        assert!(both.kept(), "the two items were not in flight at the same time, or item 1 did not end first");
+    }
+
+    #[test]
+    fn the_error_of_the_lowest_index_is_kept_in_either_order() {
+        let mut slot = None;
+        keep_lowest(&mut slot, 1, "err-1");
+        keep_lowest(&mut slot, 0, "err-0");
+        assert_eq!(slot, Some((0, "err-0")), "a lower index replaces a higher one");
+        let mut slot = None;
+        keep_lowest(&mut slot, 0, "err-0");
+        keep_lowest(&mut slot, 1, "err-1");
+        assert_eq!(slot, Some((0, "err-0")), "a higher index does not replace a lower one");
+        keep_lowest(&mut slot, 0, "again");
+        assert_eq!(slot, Some((0, "err-0")), "the same index does not replace the error kept");
     }
 
     #[test]
     fn set_domains_parallelizes_record_lookups_and_keeps_input_order() {
         use std::sync::Arc;
-        use std::time::{Duration, Instant};
 
-        const DELAY_MS: u64 = 70;
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let in_flight_srv = Arc::clone(&in_flight);
-        let peak_srv = Arc::clone(&peak);
+        // The lookups are answered once MAX_API_CONCURRENCY of them are in flight at the same time. rec-0 is answered only
+        // after the three that started with it, so the order of the list is not the order of the answers.
+        let overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let overlap_srv = Arc::clone(&overlap);
 
         let server = MockServer::start(move |method, path| {
             if method == "POST" && path.contains("/domains/changeset") {
@@ -1896,23 +1928,19 @@ mod tests {
             assert_eq!(method, "GET");
             let id = path.rsplit('/').next().unwrap();
             let idx: u64 = id.strip_prefix("rec-").unwrap().parse().unwrap();
-            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
-            peak_srv.fetch_max(cur, Ordering::SeqCst);
-            // Reverse sleep so later indices finish first, verifying output order still matches input order.
-            std::thread::sleep(Duration::from_millis(DELAY_MS + (6 - idx) * 5));
-            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+            overlap_srv.call(|| {
+                if idx == 0 {
+                    overlap_srv.wait_done(MAX_API_CONCURRENCY - 1);
+                }
+            });
             (200, format!(r#"{{"success":true,"errors":[],"result":{{"id":"{id}","service":"other-{idx}"}}}}"#))
         });
 
         let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let start = Instant::now();
         let err = set_domains(&api, "/workers/scripts/app", "app", "[]").unwrap_err();
-        let elapsed = start.elapsed();
 
-        let observed_peak = peak.load(Ordering::SeqCst);
-        assert!(observed_peak >= 2 && observed_peak <= MAX_API_CONCURRENCY, "expected peak in 2..={MAX_API_CONCURRENCY}, got {observed_peak}");
-        // Serial 6 x ~85ms >= 510ms; bounded 4 workers should complete in ~170ms.
-        assert!(elapsed < Duration::from_millis(DELAY_MS * 4), "expected parallel speedup for domain lookups, elapsed={elapsed:?}");
+        assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY lookups in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
         assert!(
             err.starts_with(
                 "d0.example.com is a custom domain of the Worker other-0; d1.example.com is a custom domain of the Worker other-1; d2.example.com is a custom domain of the Worker other-2; d3.example.com is a custom domain of the Worker other-3; d4.example.com is a custom domain of the Worker other-4; d5.example.com is a custom domain of the Worker other-5."
@@ -1924,24 +1952,21 @@ mod tests {
     #[test]
     fn post_upload_runs_branches_in_parallel_and_preserves_error_precedence() {
         use std::sync::Arc;
-        use std::time::{Duration, Instant};
 
-        const DELAY_MS: u64 = 90;
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let in_flight_srv = Arc::clone(&in_flight);
-        let peak_srv = Arc::clone(&peak);
+        // There are 4 requests: the schedules, the 2 queue attaches and the domains changeset (it updates nothing, so no
+        // record is looked up). They are answered only once all 4 are in flight at the same time, which needs the three
+        // branches, and the two attaches, to run at the same time.
+        let overlap = Arc::new(crate::overlap::Overlap::new(4));
+        let overlap_srv = Arc::clone(&overlap);
 
         let server = MockServer::start(move |method, path| {
-            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
-            peak_srv.fetch_max(cur, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(DELAY_MS));
-            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
-            if method == "POST" && path.contains("/domains/changeset") {
-                (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"hostname":"old.example.com"}],"conflicting":[]}}"#.to_string())
-            } else {
-                (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
-            }
+            overlap_srv.call(|| {
+                if method == "POST" && path.contains("/domains/changeset") {
+                    (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"hostname":"old.example.com"}],"conflicting":[]}}"#.to_string())
+                } else {
+                    (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+                }
+            })
         });
 
         let api = Api::for_test(server.base.clone(), "acc", "tok");
@@ -1960,23 +1985,18 @@ mod tests {
             },
         ];
 
-        let start = Instant::now();
         let outcome = apply_post_upload(&api, "/workers/scripts/app", "app", "[]", &attach, Some(r#"[{"hostname":"a.example.com"}]"#));
-        let elapsed = start.elapsed();
 
         assert!(outcome.cron.is_ok());
         assert!(matches!(outcome.queues, Some(Ok(()))));
         assert_eq!(outcome.domains.unwrap().unwrap(), vec!["old.example.com".to_string()]);
-        // All 3 branches (schedules, 2 queue attaches, domains changeset) overlap concurrently.
-        assert!(peak.load(Ordering::SeqCst) >= 3, "expected >= 3 concurrent post-upload requests, got {}", peak.load(Ordering::SeqCst));
-        // Serial would be 5 calls x 90ms = 450ms; parallel should complete in ~2 x 90ms (domains has changeset + records).
-        assert!(elapsed < Duration::from_millis(DELAY_MS * 4), "expected parallel post-upload speedup, elapsed={elapsed:?}");
+        assert_eq!(overlap.peak(), 4, "expected the 4 post-upload requests in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // Partial failure: domains succeeds and removes a hostname while cron fails -> outcome preserves removed
         // hostnames and format_failure surfaces them alongside steps already applied.
         let server = MockServer::start(|method, path| {
             if method == "PUT" && path.ends_with("/schedules") {
-                std::thread::sleep(Duration::from_millis(40));
                 (500, r#"{"success":false,"errors":[{"code":10000,"message":"cron boom"}],"result":null}"#.to_string())
             } else if method == "POST" && path.contains("/domains/changeset") {
                 (200, r#"{"success":true,"errors":[],"result":{"added":[],"updated":[],"removed":[{"hostname":"old.example.com"}],"conflicting":[]}}"#.to_string())
@@ -2001,71 +2021,54 @@ mod tests {
     #[test]
     fn detach_queues_runs_with_bounded_concurrency_and_fails_fast() {
         use std::sync::Arc;
-        use std::time::{Duration, Instant};
 
-        const DELAY_MS: u64 = 70;
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let in_flight_srv = Arc::clone(&in_flight);
-        let peak_srv = Arc::clone(&peak);
+        // The deletes are answered once MAX_API_CONCURRENCY of them are in flight at the same time
+        let overlap = Arc::new(crate::overlap::Overlap::new(MAX_API_CONCURRENCY));
+        let overlap_srv = Arc::clone(&overlap);
 
         let server = MockServer::start(move |method, _| {
             assert_eq!(method, "DELETE");
-            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
-            peak_srv.fetch_max(cur, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(DELAY_MS));
-            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
-            (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string())
+            overlap_srv.call(|| (200, r#"{"success":true,"errors":[],"result":{}}"#.to_string()))
         });
 
         let detaches: Vec<Detach> = (0..6)
             .map(|i| Detach { queue: format!("q-{i}"), queue_id: format!("qid-{i}"), consumer_id: format!("cid-{i}") })
             .collect();
         let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let start = Instant::now();
         detach_queues(&api, &detaches).expect("all detaches succeed");
-        let elapsed = start.elapsed();
 
-        let observed_peak = peak.load(Ordering::SeqCst);
-        assert!(observed_peak >= 2 && observed_peak <= MAX_API_CONCURRENCY, "expected peak in 2..={MAX_API_CONCURRENCY}, got {observed_peak}");
-        assert!(elapsed < Duration::from_millis(DELAY_MS * 4), "expected parallel detach speedup, elapsed={elapsed:?}");
+        assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY deletes in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
     }
 
     #[test]
     fn fetch_report_info_parallelizes_when_workers_dev_enabled_and_skips_subdomain_when_disabled() {
         use std::sync::Arc;
-        use std::time::{Duration, Instant};
 
-        const DELAY_MS: u64 = 90;
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
+        // The two requests are answered once both are in flight at the same time (after that, requests do not wait)
+        let overlap = Arc::new(crate::overlap::Overlap::new(2));
+        let overlap_srv = Arc::clone(&overlap);
         let subdomain_calls = Arc::new(AtomicUsize::new(0));
-        let in_flight_srv = Arc::clone(&in_flight);
-        let peak_srv = Arc::clone(&peak);
         let subdomain_srv = Arc::clone(&subdomain_calls);
 
         let server = MockServer::start(move |method, path| {
             assert_eq!(method, "GET");
-            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
-            peak_srv.fetch_max(cur, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(DELAY_MS));
-            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
-            if path.ends_with("/workers/subdomain") {
-                subdomain_srv.fetch_add(1, Ordering::SeqCst);
-                (200, r#"{"success":true,"errors":[],"result":{"subdomain":"my-sub"}}"#.to_string())
-            } else {
-                (200, r#"{"success":true,"errors":[],"result":[{"name":"API_KEY","type":"secret_text"}]}"#.to_string())
-            }
+            overlap_srv.call(|| {
+                if path.ends_with("/workers/subdomain") {
+                    subdomain_srv.fetch_add(1, Ordering::SeqCst);
+                    (200, r#"{"success":true,"errors":[],"result":{"subdomain":"my-sub"}}"#.to_string())
+                } else {
+                    (200, r#"{"success":true,"errors":[],"result":[{"name":"API_KEY","type":"secret_text"}]}"#.to_string())
+                }
+            })
         });
 
         let api = Api::for_test(server.base.clone(), "acc", "tok");
-        let start = Instant::now();
         let (sub, secrets) = fetch_report_info(&api, "/workers/scripts/app", true);
-        let elapsed = start.elapsed();
         assert_eq!(sub.as_deref(), Some("my-sub"));
         assert_eq!(secrets, Some(vec!["API_KEY".to_string()]));
-        assert_eq!(peak.load(Ordering::SeqCst), 2, "expected /workers/subdomain and /secrets to run concurrently");
-        assert!(elapsed < Duration::from_millis(DELAY_MS * 2 - 20), "expected parallel report speedup, elapsed={elapsed:?}");
+        assert_eq!(overlap.peak(), 2, "expected /workers/subdomain and /secrets to be in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // When workers_dev is false, /workers/subdomain is not called.
         subdomain_calls.store(0, Ordering::SeqCst);
