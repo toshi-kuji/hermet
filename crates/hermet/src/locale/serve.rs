@@ -58,7 +58,12 @@ pub struct Here<L> {
 
 impl<L: Locale> SiteLocale for L {
     type Here = Here<L>;
+    type Current = L;
     const LOCALIZED: bool = true;
+    fn current(lang: IslandLang) -> L {
+        // The Gate passes an index of the site's languages, and the manifest refuses an Island of another type
+        L::ALL.get(usize::from(lang)).copied().unwrap_or(L::DEFAULT)
+    }
     fn hooks() -> Option<&'static LocaleHooks> {
         Some(HooksOf::<L>::HOOKS)
     }

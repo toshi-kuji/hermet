@@ -1145,7 +1145,7 @@ pub async fn with_q(_deps: GetDeps, _session: Option<Session>, _params: RoutePar
     assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true") && json.contains("\"warnings\":0"), "an Island with query(…): {json}\n{stderr}");
 
     // The same two Islands written with the context (hermet::context, #316), beside the functions of before
-    let contexts = "pub async fn ctx_q(ctx: hermet::context::ServerIsland<hermet::context::WithQuery>) -> Result<Option<Part>> { let _ = ctx.query(); Ok(None) }\npub async fn ctx_plain(ctx: hermet::context::ServerIsland) -> Result<Part> { let _ = ctx.session(); Ok(Part) }\n";
+    let contexts = "pub async fn ctx_q(ctx: hermet::context::ServerIslandWithQuery) -> Result<Option<Part>> { let _ = ctx.query(); Ok(None) }\npub async fn ctx_plain(ctx: hermet::context::ServerIsland) -> Result<Part> { let _ = ctx.session(); Ok(Part) }\n";
     write(PAGE, &format!("{}{contexts}", page_rs(&wired.replace("\"cart\": part", "\"cart\": ctx_plain").replace("\"recent\": part", "\"recent\": ctx_q with query(\"sort\")"), "")));
     let (json, stderr) = check();
     assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true") && json.contains("\"warnings\":0"), "Islands with the context: {json}\n{stderr}");
@@ -1173,7 +1173,7 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
     // [what is wrong, the template, the page's Rust, what must be said, where]
     let path_only = "an Island's render function is written as its path";
     // A render function that takes the context (hermet::context): its type says which entry it is for
-    let ctx_q = "pub async fn ctx_q(ctx: hermet::context::ServerIsland<hermet::context::WithQuery>) -> Result<Option<Part>> { let _ = ctx.query(); Ok(None) }\n";
+    let ctx_q = "pub async fn ctx_q(ctx: hermet::context::ServerIslandWithQuery) -> Result<Option<Part>> { let _ = ctx.query(); Ok(None) }\n";
     let ctx_plain = "pub async fn ctx_plain(ctx: hermet::context::ServerIsland) -> Result<Part> { let _ = ctx.session(); Ok(Part) }\n";
     let cases: [(&str, String, String, &[&str], &str); 20] = [
         // The render function is a path: an expression is stopped at its entry, and the site's tokens keep their place
@@ -1198,7 +1198,7 @@ pub fn page() -> hermet::BundledPageBody { PageBody::bundled(load).layout(|m: he
         ("with something other than query", PAGE.into(), page_rs(&with_query("with_q with cookies(\"a\")"), ""), &["after the render function, write with query("], "src/pages/wired.rs:14:"),
         ("with query(…) on a function of three arguments", PAGE.into(), page_rs(&with_query("part with query(\"sort\")"), ""), &["this is not the render function of a Server Island registered `with query(…)`"], "src/pages/wired.rs:14:"),
         ("a function of four arguments without with query(…)", PAGE.into(), page_rs(&with_query("with_q"), ""), &["this is not a Server Island's render function"], "src/pages/wired.rs:14:15"),
-        ("a context with the query, registered without with query(…)", PAGE.into(), format!("{}{ctx_q}", page_rs(&with_query("ctx_q"), "")), &["this is not a Server Island's render function", "takes `context::ServerIsland<context::WithQuery>`"], "src/pages/wired.rs:14:15"),
+        ("a context with the query, registered without with query(…)", PAGE.into(), format!("{}{ctx_q}", page_rs(&with_query("ctx_q"), "")), &["this is not a Server Island's render function", "takes `context::ServerIslandWithQuery`"], "src/pages/wired.rs:14:15"),
         ("a context without the query, registered with query(…)", PAGE.into(), format!("{}{ctx_plain}", page_rs(&with_query("ctx_plain with query(\"sort\")"), "")), &["this is not the render function of a Server Island registered `with query(…)`", "An Island that does not read the query is registered without `with query(…)`"], "src/pages/wired.rs:14:"),
         ("a placeholder only inside <template>, in the block", PAGE.into(), page_rs(&wired.replace("    \"recent\"", "    \"preview\": part,\n    \"recent\""), ""), &["pages/wired.html has no data-island=\"preview\" outside <template>"], "src/pages/wired.rs:14:5"),
     ];

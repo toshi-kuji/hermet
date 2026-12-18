@@ -2066,7 +2066,7 @@ impl std::fmt::Debug for InvalidPage {
 impl InvalidPage {
     /// A view that is a whole document (`<head>` and `<body>`). Its Server Islands (`islands { … }`) are wired.
     pub fn of<U: Template + DocumentTemplate>(document: &U) -> Self {
-        let mut registry = IslandRegistry { islands: Vec::new() };
+        let mut registry = IslandRegistry::<OnInvalidPage>::with(Vec::new());
         U::wire(&mut registry);
         InvalidPage { html: Markup::wired(document).into_html(), islands: registry.islands }
     }
@@ -2085,7 +2085,7 @@ impl InvalidPage {
                 "the view and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
             )
         };
-        let mut registry = IslandRegistry { islands: Vec::new() };
+        let mut registry = IslandRegistry::<OnInvalidPage>::with(Vec::new());
         V::wire(&mut registry);
         U::wire(&mut registry);
         InvalidPage { html: Markup::wired(&layout(PageMain(view))).into_html(), islands: registry.islands }
@@ -2811,7 +2811,7 @@ type LoadFn<V> = Box<dyn Fn(Shared, RouteParams, Option<Member>) -> Boxed<Result
 #[cfg(feature = "locales")]
 type LoadPage = fn(&App, &str, &LoadFn<Closed>, Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<Closed>>>;
 /// `None`: the Island leaves its placeholder as the Renderer rendered it (only an Island that takes the query can)
-type IslandFn = std::rc::Rc<dyn Fn(GetDeps, Option<Session>, RouteParams, Query) -> Boxed<Result<Option<String>>>>;
+type IslandFn = std::rc::Rc<dyn Fn(GetDeps, Option<Session>, RouteParams, Query, crate::locale::IslandLang) -> Boxed<Result<Option<String>>>>;
 
 /// A Server Island. Runs in the Gate and streams after the Renderer. Wired by the template that has its placeholder
 /// (`hermet::template!(…, islands { … })`), when its page is put together (`.layout`, `.map`, `Page::at`).
@@ -2822,6 +2822,10 @@ struct Island {
     /// an Island that takes no query
     query_keys: &'static [&'static str],
     render: IslandFn,
+    /// The language type its context takes (`context::ServerIsland<Lang>`), and its name for the manifest's message:
+    /// checked against the site's when the manifest is complete ([`__erase_app`]). `None` for an Island that takes none
+    #[cfg(feature = "locales")]
+    locale: Option<(std::any::TypeId, &'static str)>,
 }
 
 /// The contents of a page: Load and its Server Islands (plan 5.4). Defined in the page's file.
@@ -2884,7 +2888,7 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
 
     /// Adds the Islands that template `W` wires in its `islands { … }` block (prototype, 2026-11-26).
     fn wire_from<W: Islands>(mut self) -> Self {
-        let mut registry = IslandRegistry { islands: self.islands };
+        let mut registry = IslandRegistry::<OnPage>::with(self.islands);
         W::wire(&mut registry);
         self.islands = registry.islands;
         #[cfg(feature = "locales")]
@@ -2897,10 +2901,45 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
 
 /// The Server Islands of a page, as a template's `islands { … }` block registers them (`hermet::template!`; prototype,
 /// 2026-11-26). The block is in the page's file, so the Islands stay on the page side.
+///
+/// `K` is where the Islands go: a page of the manifest ([`OnPage`]), or the page a form shows for input that was not
+/// accepted ([`OnInvalidPage`]), which does not run an Island that takes a language yet (#302, part 6).
 #[doc(hidden)]
-pub struct IslandRegistry {
+pub struct IslandRegistry<K: IslandWiring = OnPage> {
     islands: Vec<Island>,
+    _on: std::marker::PhantomData<K>,
 }
+
+impl<K: IslandWiring> IslandRegistry<K> {
+    fn with(islands: Vec<Island>) -> Self {
+        IslandRegistry { islands, _on: std::marker::PhantomData }
+    }
+}
+
+/// Where the Islands an [`IslandRegistry`] wires go.
+#[doc(hidden)]
+pub trait IslandWiring: 'static {
+    /// Whether an Island that takes a language (`context::ServerIsland<Lang>`) can go there
+    const LANGUAGES: bool;
+}
+/// The Islands of a page of the manifest.
+#[doc(hidden)]
+pub struct OnPage;
+impl IslandWiring for OnPage {
+    const LANGUAGES: bool = true;
+}
+/// The Islands of the page a form shows for input that was not accepted ([`InvalidPage`]).
+#[doc(hidden)]
+pub struct OnInvalidPage;
+impl IslandWiring for OnInvalidPage {
+    const LANGUAGES: bool = false;
+}
+
+/// Why an Island that takes a language is not on [`InvalidPage`] yet: the form's answer does not know the language of
+/// the page it shows (#302, part 6). Stops the build of the code (`cargo build`, `hermet check --full`, `hermet
+/// build`), when the function that makes the `InvalidPage` is built; `cargo check` does not build it.
+#[cfg(feature = "locales")]
+const INVALID_PAGE_LANGUAGE: &str = "a Server Island that takes a language (context::ServerIsland<Lang>, context::ServerIslandWithQuery<Lang>) is wired in a template given to InvalidPage::of or InvalidPage::in_layout: the page a form shows for input that was not accepted does not run such an Island yet. Show a template whose Islands take no language";
 
 /// What `islands { "name": render }` accepts as `render`: a function that takes `context::ServerIsland`, or the three
 /// arguments of before (`GetDeps, Option<Session>, RouteParams`), and returns `Result<View>`. `Form` tells the two
@@ -2909,13 +2948,25 @@ pub struct IslandRegistry {
 #[diagnostic::on_unimplemented(
     message = "this is not a Server Island's render function",
     label = "an Island takes `ctx: context::ServerIsland` (or `GetDeps, Option<Session>, RouteParams`) and returns `Result<View>`",
-    note = "an Island that reads the page's query is registered `\"name\": render with query(\"sort\")` and takes `context::ServerIsland<context::WithQuery>`"
+    note = "an Island that reads the page's query is registered `\"name\": render with query(\"sort\")` and takes `context::ServerIslandWithQuery`"
 )]
 pub trait IslandRender<Form>: Sized + 'static {
     /// What the function returns. It is asked to be embeddable where the Island is registered, so that a view with
     /// placeholders of its own is reported as that, and not as a function of the wrong form.
     type View: Template;
+    /// The language type the function's context takes, if any (`context::ServerIsland<Lang>`)
+    #[cfg(feature = "locales")]
+    const LOCALE: Option<fn() -> (std::any::TypeId, &'static str)> = None;
     fn into_island_fn(self) -> IslandFn;
+}
+
+/// The language type of an Island's context, as [`Island::locale`] keeps it: `None` for [`NoLocale`].
+#[cfg(feature = "locales")]
+const fn island_locale<L: SiteLocale>() -> Option<fn() -> (std::any::TypeId, &'static str)> {
+    fn of<L: 'static>() -> (std::any::TypeId, &'static str) {
+        (std::any::TypeId::of::<L>(), std::any::type_name::<L>())
+    }
+    if L::LOCALIZED { Some(of::<L>) } else { None }
 }
 
 impl<F, Fut, T> IslandRender<(GetDeps, Option<Session>, RouteParams)> for F
@@ -2930,33 +2981,39 @@ where
     }
 }
 
-impl<F, Fut, T> IslandRender<(context::ServerIsland,)> for F
+impl<F, Fut, T, L> IslandRender<(context::ServerIsland<L>,)> for F
 where
-    F: Fn(context::ServerIsland) -> Fut + 'static,
+    F: Fn(context::ServerIsland<L>) -> Fut + 'static,
     Fut: Future<Output = Result<T>> + 'static,
     T: Template,
+    L: SiteLocale,
 {
     type View = T;
+    #[cfg(feature = "locales")]
+    const LOCALE: Option<fn() -> (std::any::TypeId, &'static str)> = island_locale::<L>();
     fn into_island_fn(self) -> IslandFn {
-        // The query an Island registered without `with query(…)` is given holds nothing: `query_keys` is empty
-        std::rc::Rc::new(move |deps, session, params, query| {
-            let fut = self(context::ServerIsland { deps, session, params, query, shared: std::cell::OnceCell::new(), _kind: std::marker::PhantomData });
+        // An Island registered without `with query(…)` reads no query
+        std::rc::Rc::new(move |deps, session, params, _query, lang| {
+            let fut = self(context::ServerIsland::new(deps, session, params, lang));
             Box::pin(async move { Ok(Some(fut.await?.to_html())) })
         })
     }
 }
 
 /// As [`IslandRender`], for an entry registered `with query(…)`: a function that takes
-/// `context::ServerIsland<context::WithQuery>`, or the four arguments of before, and returns `Result<Option<View>>`.
+/// `context::ServerIslandWithQuery`, or the four arguments of before, and returns `Result<Option<View>>`.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "this is not the render function of a Server Island registered `with query(…)`",
-    label = "an Island registered `with query(…)` takes `ctx: context::ServerIsland<context::WithQuery>` (or `GetDeps, Option<Session>, RouteParams, Query`) and returns `Result<Option<View>>`",
+    label = "an Island registered `with query(…)` takes `ctx: context::ServerIslandWithQuery` (or `GetDeps, Option<Session>, RouteParams, Query`) and returns `Result<Option<View>>`",
     note = "`None` leaves the placeholder as the Renderer rendered it. An Island that does not read the query is registered without `with query(…)`"
 )]
 pub trait IslandRenderWithQuery<Form>: Sized + 'static {
     /// As [`IslandRender::View`].
     type View: Template;
+    /// As [`IslandRender::LOCALE`].
+    #[cfg(feature = "locales")]
+    const LOCALE: Option<fn() -> (std::any::TypeId, &'static str)> = None;
     fn into_island_fn(self) -> IslandFn;
 }
 
@@ -2972,26 +3029,36 @@ where
     }
 }
 
-impl<F, Fut, T> IslandRenderWithQuery<(context::ServerIsland<context::WithQuery>,)> for F
+impl<F, Fut, T, L> IslandRenderWithQuery<(context::ServerIslandWithQuery<L>,)> for F
 where
-    F: Fn(context::ServerIsland<context::WithQuery>) -> Fut + 'static,
+    F: Fn(context::ServerIslandWithQuery<L>) -> Fut + 'static,
     Fut: Future<Output = Result<Option<T>>> + 'static,
     T: Template,
+    L: SiteLocale,
 {
     type View = T;
+    #[cfg(feature = "locales")]
+    const LOCALE: Option<fn() -> (std::any::TypeId, &'static str)> = island_locale::<L>();
     fn into_island_fn(self) -> IslandFn {
-        island_fn_with_query(move |deps, session, params, query| self(context::ServerIsland { deps, session, params, query, shared: std::cell::OnceCell::new(), _kind: std::marker::PhantomData }))
+        std::rc::Rc::new(move |deps, session, params, query, lang| {
+            let fut = self(context::ServerIslandWithQuery { island: context::ServerIsland::new(deps, session, params, lang), query });
+            Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
+        })
     }
 }
 
-impl IslandRegistry {
+impl<K: IslandWiring> IslandRegistry<K> {
     /// Registers `render` for the placeholder `data-island="{name}"`. The macro checked that the template has it. What
     /// `render` returns has no placeholders of its own ([`crate::EmbeddableTemplate`]): nothing would wire them (2026-11-27).
     pub fn add<Form, F: IslandRender<Form>>(&mut self, name: &'static str, render: F)
     where
         F::View: crate::EmbeddableTemplate,
     {
-        self.islands.push(Island { name, query_keys: &[], render: render.into_island_fn() });
+        #[cfg(feature = "locales")]
+        const {
+            assert!(K::LANGUAGES || F::LOCALE.is_none(), "{}", INVALID_PAGE_LANGUAGE)
+        };
+        self.islands.push(Island { name, query_keys: &[], #[cfg(feature = "locales")] locale: F::LOCALE.map(|of| of()), render: render.into_island_fn() });
     }
 
     /// Registers an Island that receives part of the page's query: `"articles": render with query("sort", "page")` in a
@@ -3006,7 +3073,11 @@ impl IslandRegistry {
     where
         F::View: crate::EmbeddableTemplate,
     {
-        self.islands.push(Island { name, query_keys: query, render: render.into_island_fn() });
+        #[cfg(feature = "locales")]
+        const {
+            assert!(K::LANGUAGES || F::LOCALE.is_none(), "{}", INVALID_PAGE_LANGUAGE)
+        };
+        self.islands.push(Island { name, query_keys: query, #[cfg(feature = "locales")] locale: F::LOCALE.map(|of| of()), render: render.into_island_fn() });
     }
 }
 
@@ -3027,7 +3098,7 @@ where
     Fut: Future<Output = Result<T>> + 'static,
     T: Template,
 {
-    std::rc::Rc::new(move |deps, session, params, _query| {
+    std::rc::Rc::new(move |deps, session, params, _query, _lang| {
         let fut = render(deps, session, params);
         Box::pin(async move { Ok(Some(fut.await?.to_html())) })
     })
@@ -3039,7 +3110,7 @@ where
     Fut: Future<Output = Result<Option<T>>> + 'static,
     T: Template,
 {
-    std::rc::Rc::new(move |deps, session, params, query| {
+    std::rc::Rc::new(move |deps, session, params, query, _lang| {
         let fut = render(deps, session, params, query);
         Box::pin(async move { Ok(fut.await?.map(|view| view.to_html())) })
     })
@@ -4758,6 +4829,25 @@ impl App {
     /// fn read(ctx: hermet::context::Page) { let _ = ctx.locale(); }
     /// ```
     ///
+    /// A Server Island reads the language of the page it is on (the default language on a page marked `.unlocalized()`):
+    ///
+    /// ```
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// use hermet::context;
+    /// fn island(ctx: context::ServerIsland<Lang>) -> Lang { ctx.locale() }
+    /// fn island_with_query(ctx: &context::ServerIslandWithQuery<Lang>) -> (Lang, &hermet::Query) { (ctx.locale(), ctx.query()) }
+    /// ```
+    ///
+    /// ```compile_fail,E0599
+    /// // An Island of a site without languages has none to read
+    /// fn read(ctx: hermet::context::ServerIsland) { let _ = ctx.locale(); }
+    /// ```
+    ///
+    /// An Island whose language type is not the site's stops the manifest when it is complete: `hermet build` reports
+    /// it (`build.manifest`), and a Worker built otherwise stops at its first request. The pages are put together from
+    /// templates and layouts written apart from the manifest, so the compiler does not see it. On the page a form shows
+    /// for input that was not accepted ([`InvalidPage`]), an Island that takes a language stops the build of the code.
+    ///
     /// Stops at startup if the type has more than 64 languages, if a route already added is at the path of a language
     /// (`/ja/…`, which the routing per language never gives it), or if a file in `public/` is at the path of a page
     /// in a language (`public/ja/about.html` for `/ja/about`: Static Assets would answer it before the page).
@@ -4853,6 +4943,33 @@ fn refuse_language_without_languages(pages: &[Page]) {
     }
 }
 
+/// On a complete manifest: stops at startup when a page has a Server Island whose context takes a language type other
+/// than the site's (`site`; `None` for a site without languages). The pages are put together from templates and layouts
+/// that are written apart from the manifest, so this is checked here, once the site's type is known, and not by the
+/// compiler. An Island that takes no language is on every page.
+#[cfg(feature = "locales")]
+#[inline(never)]
+fn refuse_islands_of_other_languages(pages: &[Page], site: Option<(std::any::TypeId, &'static str)>) {
+    for page in pages {
+        for island in &page.body.islands {
+            let Some((of, name)) = island.locale else { continue };
+            match site {
+                Some((site, _)) if site == of => {}
+                Some((_, site)) => panic!(
+                    "page {}: the Server Island \"{}\" takes the language type {name}, and the site's is {site} (App::locales): an Island takes context::ServerIsland<{site}>, or context::ServerIsland without a language",
+                    page.pattern.source(),
+                    island.name
+                ),
+                None => panic!(
+                    "page {}: the Server Island \"{}\" takes the language type {name}, and the site declares no languages (App::locales): declare them, or take context::ServerIsland without a language",
+                    page.pattern.source(),
+                    island.name
+                ),
+            }
+        }
+    }
+}
+
 /// The path to look up for a request: the path itself, and on a site with languages the path without its language
 /// ([`language_lookup`], which `App::locales` puts in its place).
 /// The key of the HTML of a page kept across deploys ([`Generated::html_key`]), with, on a site with languages, what
@@ -4864,6 +4981,20 @@ fn html_key(app: &App) -> &'static str {
     #[cfg(not(feature = "locales"))]
     app.core.generated.html_key
 }
+
+/// The language the Gate passes to the Server Islands of the page at `path`: the language of its path, the default one
+/// for a page marked `.unlocalized()`. Nothing on a site without languages.
+#[cfg(feature = "locales")]
+fn island_lang(app: &App, path: &str) -> crate::locale::IslandLang {
+    match app.core.locales.map(|hooks| (hooks.route)(app, path, None)) {
+        Some(crate::locale::Routed::Path(_, Some(locale))) => locale.index,
+        _ => 0,
+    }
+}
+
+#[cfg(not(feature = "locales"))]
+#[inline(always)]
+fn island_lang(_app: &App, _path: &str) -> crate::locale::IslandLang {}
 
 #[cfg(feature = "locales")]
 #[inline(always)]
@@ -4889,6 +5020,8 @@ pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
     if !L::LOCALIZED {
         refuse_language_without_languages(&app.core.pages);
     }
+    #[cfg(feature = "locales")]
+    refuse_islands_of_other_languages(&app.core.pages, L::LOCALIZED.then(|| (std::any::TypeId::of::<L>(), std::any::type_name::<L>())));
     App { core: app.core, _locale: std::marker::PhantomData }
 }
 
@@ -6053,6 +6186,7 @@ fn spawn_islands(
     session: Option<Session>,
     params: RouteParams,
     raw_query: Option<&str>,
+    lang: crate::locale::IslandLang,
     timeout: std::time::Duration,
     page_scripts: &'static [hermet_syntax::ElementScript<'static>],
     t0: u64,
@@ -6066,6 +6200,7 @@ fn spawn_islands(
             params.clone(),
             // Only the names this Island declared, from the page's query (the Renderer gets none of it)
             Query(crate::island_query(if island.query_keys.is_empty() { "" } else { raw_query.unwrap_or("") }, island.query_keys)),
+            lang,
         );
         fragments.push(Box::pin(async move {
             let started = now_ms().saturating_sub(t0);
@@ -6559,6 +6694,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                     session,
                     params,
                     url.query(),
+                    island_lang(app, &path),
                     app.core.island_timeout,
                     app.core.generated.page_scripts,
                     t0,
@@ -6627,6 +6763,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let islands_for_err = islands.clone();
             let timeout = app.core.island_timeout;
             let page_scripts = app.core.generated.page_scripts;
+            let lang = island_lang(app, &path);
 
             let sessions_cfg = app.core.sessions.clone();
             let session_env = env.clone();
@@ -6651,6 +6788,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                         session,
                         params,
                         query_str.as_deref(),
+                        lang,
                         timeout,
                         page_scripts,
                         t0,
@@ -6872,6 +7010,8 @@ async fn invalid_response(
             // form at /cart/add) would have Islands that find no value: this answer is not for that
             RouteParams::default(),
             Query(crate::island_query(if island.query_keys.is_empty() { "" } else { url.query().unwrap_or("") }, island.query_keys)),
+            // No language: an Island that takes one is not on this page (InvalidPage refuses it when the code is built)
+            crate::locale::IslandLang::default(),
         );
         async move {
             let outcome = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
@@ -8191,7 +8331,7 @@ mod tests {
         struct WithIslands;
         impl crate::Islands for WithIslands {
             const PLACEHOLDER_NAMES: &'static [&'static str] = &["header", "favorite"];
-            fn wire(islands: &mut IslandRegistry) {
+            fn wire<K: IslandWiring>(islands: &mut IslandRegistry<K>) {
                 islands.add("header", |_deps, _session, _params| async { Ok(Part) });
                 islands.add("favorite", |_deps, _session, _params| async { Ok(Part) });
             }
@@ -8502,7 +8642,7 @@ mod tests {
         }
         impl crate::DocumentTemplate for DocWithIsland {}
         impl crate::Islands for DocWithIsland {
-            fn wire(islands: &mut IslandRegistry) {
+            fn wire<K: IslandWiring>(islands: &mut IslandRegistry<K>) {
                 islands.add("cart", island_handler);
             }
         }
@@ -8562,7 +8702,7 @@ mod tests {
             Ok(Frag)
         }
 
-        let mut registry = IslandRegistry { islands: Vec::new() };
+        let mut registry = IslandRegistry::<OnPage>::with(Vec::new());
         registry.add("cart", handler);
         registry.add("recent", handler);
 
@@ -8667,7 +8807,7 @@ mod tests {
             Ok(Frag)
         }
 
-        let mut registry = IslandRegistry { islands: Vec::new() };
+        let mut registry = IslandRegistry::<OnPage>::with(Vec::new());
         registry.add("cart", handler);
         registry.add("recent", handler);
         let islands = registry.islands;
@@ -9890,6 +10030,144 @@ mod tests {
             // No other language's URL is written (no hreflang)
             assert_eq!(html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /status</body></html>");
             assert!(crate::locale::rendering_is_empty());
+        }
+
+        /// What an Island returns
+        struct Bit;
+        impl crate::Islands for Bit {}
+        impl crate::EmbeddableTemplate for Bit {}
+        impl crate::Template for Bit {
+            fn __hermet_render(&self, _out: &mut String) {}
+        }
+        async fn cart(ctx: context::ServerIsland<Lang>) -> crate::Result<Bit> {
+            let _: Lang = ctx.locale();
+            Ok(Bit)
+        }
+        async fn sorted(ctx: context::ServerIslandWithQuery<Lang>) -> crate::Result<Option<Bit>> {
+            let _: (Lang, &crate::Query) = (ctx.locale(), ctx.query());
+            Ok(None)
+        }
+        async fn anyone(_ctx: context::ServerIsland) -> crate::Result<Bit> {
+            Ok(Bit)
+        }
+        async fn prefixed(_ctx: context::ServerIsland<Prefixed>) -> crate::Result<Bit> {
+            Ok(Bit)
+        }
+        /// Another type of the same name as the site's
+        mod same_name {
+            use crate::locale::{Dir, Prefix};
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub(super) enum Lang {
+                En,
+            }
+            impl crate::Locale for Lang {
+                const ALL: &'static [Self] = &[Lang::En];
+                const DEFAULT: Self = Lang::En;
+                fn tag(self) -> &'static str {
+                    "en"
+                }
+                fn prefix(self) -> Option<Prefix> {
+                    None
+                }
+                fn dir(self) -> Dir {
+                    Dir::Ltr
+                }
+            }
+        }
+        async fn same_name_island(_ctx: context::ServerIsland<same_name::Lang>) -> crate::Result<Bit> {
+            Ok(Bit)
+        }
+
+        /// A document whose template wires the Islands `I` (one placeholder, "cart")
+        struct Wired<I>(std::marker::PhantomData<I>);
+        trait WireOne: 'static {
+            fn wire<K: IslandWiring>(islands: &mut IslandRegistry<K>);
+        }
+        impl<I: WireOne> crate::Islands for Wired<I> {
+            const PLACEHOLDER_NAMES: &'static [&'static str] = &["cart"];
+            fn wire<K: IslandWiring>(islands: &mut IslandRegistry<K>) {
+                I::wire(islands)
+            }
+        }
+        impl<I: WireOne> crate::DocumentTemplate for Wired<I> {}
+        impl<I: WireOne> crate::Template for Wired<I> {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<html><head></head><body><div data-island=\"cart\"></div></body></html>");
+            }
+        }
+        macro_rules! wires {
+            ($name:ident, $($add:tt)*) => {
+                struct $name;
+                impl WireOne for $name {
+                    fn wire<K: IslandWiring>(islands: &mut IslandRegistry<K>) {
+                        islands.$($add)*;
+                    }
+                }
+            };
+        }
+        wires!(CartOfLang, add("cart", cart));
+        wires!(SortedOfLang, add_with_query("cart", &["sort"], sorted));
+        wires!(CartOfAnyone, add("cart", anyone));
+        wires!(CartOfPrefixed, add("cart", prefixed));
+        wires!(CartOfSameName, add("cart", same_name_island));
+        async fn fragment() -> crate::Result<Bit> {
+            Ok(Bit)
+        }
+        fn load<I: WireOne>() -> impl Fn() -> std::pin::Pin<Box<dyn Future<Output = crate::Result<Wired<I>>>>> {
+            || Box::pin(async { Ok(Wired(std::marker::PhantomData)) })
+        }
+
+        #[test]
+        fn an_island_receives_the_language_of_its_page() {
+            let app = __erase_app(app());
+            let of = |path| <Lang as SiteLocale>::current(island_lang(&app, path));
+            assert_eq!((of("/articles/1"), of("/ja/articles/1"), of("/ar/articles/1"), of("/ja/campaign")), (Lang::En, Lang::Ja, Lang::Ar, Lang::Ja));
+            // A page marked .unlocalized(): the default language, on a site with a prefix on every language too
+            assert_eq!(of("/status"), Lang::En);
+            let prefixed = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/status", status).until_deploy().unlocalized()));
+            assert_eq!(<Prefixed as SiteLocale>::current(island_lang(&prefixed, "/status")), Prefixed::En);
+            assert_eq!(<Prefixed as SiteLocale>::current(island_lang(&prefixed, "/ja/status")), Prefixed::En, "a 404, which runs no Island");
+        }
+
+        #[test]
+        fn an_island_of_the_site_language_type_is_on_its_pages() {
+            // On a page, in the layout, with the query, on a page marked .unlocalized(), and on a page added before the
+            // languages are declared (checked when the manifest is complete)
+            let _ = __erase_app(
+                App::new(&GENERATED)
+                    .page(Page::at("/before", load::<CartOfLang>()).until_deploy())
+                    .locales::<Lang>()
+                    .page(Page::at("/cart", load::<CartOfLang>()).until_deploy())
+                    .page(Page::at("/sorted", load::<SortedOfLang>()).until_deploy())
+                    .page(Page::at("/anyone", load::<CartOfAnyone>()).until_deploy())
+                    .page(Page::at("/framed", fragment).layout(|_main: crate::PageMain<Bit>| Wired::<CartOfLang>(std::marker::PhantomData)).until_deploy())
+                    .page(Page::at("/one", load::<CartOfLang>()).until_deploy().unlocalized()),
+            );
+            // An Island that takes no language is on a site without languages
+            let _ = __erase_app(App::new(&GENERATED).page(Page::at("/anyone", load::<CartOfAnyone>()).until_deploy()));
+        }
+
+        #[test]
+        fn an_island_of_another_language_type_stops_the_manifest() {
+            let other = stopped(|| {
+                let _ = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/cart", load::<CartOfPrefixed>()).until_deploy()));
+            });
+            assert!(other.contains("page /cart: the Server Island \"cart\" takes the language type") && other.contains("Prefixed, and the site's is"), "{other}");
+            // A type of the same name is another type
+            let same_name = stopped(|| {
+                let _ = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/cart", load::<CartOfSameName>()).until_deploy()));
+            });
+            assert!(same_name.contains("same_name::Lang, and the site's is"), "{same_name}");
+            // In the layout, and on a page added before the languages
+            let framed = stopped(|| {
+                let _ = __erase_app(App::new(&GENERATED).page(Page::at("/framed", fragment).layout(|_main: crate::PageMain<Bit>| Wired::<CartOfPrefixed>(std::marker::PhantomData)).until_deploy()).locales::<Lang>());
+            });
+            assert!(framed.contains("page /framed: the Server Island \"cart\""), "{framed}");
+            // On a site without languages
+            let without = stopped(|| {
+                let _ = __erase_app(App::new(&GENERATED).page(Page::at("/cart", load::<CartOfLang>()).until_deploy()));
+            });
+            assert!(without.contains("takes the language type") && without.contains("the site declares no languages"), "{without}");
         }
 
         #[test]

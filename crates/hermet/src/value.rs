@@ -67,7 +67,7 @@ pub trait Islands {
     /// `{hermet:lang}` or `{hermet:dir}` (`hermet_syntax::page_language`).
     const PAGE_LANGUAGE: u8 = 0;
     /// Registers the Islands of the `islands { … }` block.
-    fn wire(_islands: &mut crate::IslandRegistry) {}
+    fn wire<K: crate::IslandWiring>(_islands: &mut crate::IslandRegistry<K>) {}
 }
 // Rendered Markup is not a template the macro made: it wires nothing (a page that returns it is refused at `Page::at`)
 impl Islands for Markup {}
@@ -99,7 +99,7 @@ impl EmbeddableTemplate for Markup {}
 impl<T: Islands + ?Sized> Islands for &T {
     const PLACEHOLDER_NAMES: &'static [&'static str] = T::PLACEHOLDER_NAMES;
     const PAGE_LANGUAGE: u8 = T::PAGE_LANGUAGE;
-    fn wire(islands: &mut crate::IslandRegistry) {
+    fn wire<K: crate::IslandWiring>(islands: &mut crate::IslandRegistry<K>) {
         T::wire(islands)
     }
 }

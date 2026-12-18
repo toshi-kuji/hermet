@@ -73,7 +73,7 @@ pub async fn listing(shared: &Shared, tag: &str, view: View) -> Result<Option<Ta
 }
 
 /// Server Island "articles" of a tag's page, registered `with query("sort", "page")`: its context has `query()`.
-pub async fn render(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<TagListing>> {
+pub async fn render(ctx: context::ServerIslandWithQuery) -> Result<Option<TagListing>> {
     let view = View::from_query(ctx.query().get("sort"), ctx.query().get("page"));
     let tag = ctx.params().require("tag")?;
     // The default view is already in the page (rendered by the Renderer, cached): leave it, and read nothing

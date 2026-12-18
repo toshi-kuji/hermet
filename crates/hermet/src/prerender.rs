@@ -1014,7 +1014,7 @@ mod tests {
         struct FrameWithIsland;
         impl crate::Islands for FrameWithIsland {
             const PLACEHOLDER_NAMES: &'static [&'static str] = &["who"];
-            fn wire(islands: &mut crate::IslandRegistry) {
+            fn wire<K: crate::IslandWiring>(islands: &mut crate::IslandRegistry<K>) {
                 islands.add("who", |_deps: crate::GetDeps, _session: Option<crate::Session>, _params: crate::RouteParams| async { Ok(crate::Markup::wired(&Part("who"))) });
             }
         }

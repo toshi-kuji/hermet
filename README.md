@@ -1672,7 +1672,7 @@ pub async fn render(ctx: context::ServerIsland) -> Result<CartView> {
 | `ctx.shared()` | the shared data, read only (`&Shared`, as on a page) |
 | `ctx.cookie(name)` | a cookie of the request |
 | `ctx.login_url()` | the login page, with this page in `?next=` |
-| `ctx.query()` | only on `context::ServerIsland<context::WithQuery>`, for an Island registered `with query(…)` (below) |
+| `ctx.query()` | only on `context::ServerIslandWithQuery`, for an Island registered `with query(…)` (below) |
 
 The three arguments the context holds are accepted too, as before: `render(deps: GetDeps, session: Option<Session>, params: RouteParams)`. The two forms can be mixed, even in one template's `islands { … }`.
 
@@ -1706,8 +1706,8 @@ hermet::template!(TagView, "pages/tag.html", islands {
     "articles": crate::components::tag_listing::render with query("sort", "page"),
 });
 
-// The context with WithQuery has query(), and the result is an Option: None leaves the placeholder as the Renderer rendered it
-pub async fn render(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<TagListing>> {
+// ServerIslandWithQuery has query(), and the result is an Option: None leaves the placeholder as the Renderer rendered it
+pub async fn render(ctx: context::ServerIslandWithQuery) -> Result<Option<TagListing>> {
     let view = View::from_query(ctx.query().get("sort"), ctx.query().get("page"));   // anything not understood is the default
     if view == View::DEFAULT {
         return Ok(None);   // the default view is already in the page: cached, and there without JS
@@ -1721,7 +1721,7 @@ pub async fn render(ctx: context::ServerIsland<context::WithQuery>) -> Result<Op
 - **`ctx.query()` holds only the declared names** (so does the `Query` argument). `utm_source` and the like are not in it. (This is about the query: `ctx.login_url()`, which any Island of the page can call, carries the page's whole path and query in `?next=`, so that signing in returns to the same URL.) The query is read pair by pair: the value of an undeclared pair is never decoded, and a declared pair that is broken (bad `%xx`, not UTF-8) or whose value is over 2,048 bytes has no value (it is dropped, not cut). A query over 8,192 bytes is not read. Nothing here answers 400: an Island is part of a page, and the page still opens. The first pair of a repeated name decides, as `URLSearchParams.get` reads it: if that one is broken or too long, the name has no value.
 - **The query is available only inside that Island.** The rest of the page is the same whatever the query, so anything that shows the query (a heading with the search words, a form that keeps its value: `<input name="q" value="{q}">`) belongs in the HTML the Island returns. Values go through the template's escaping like any other.
 - **Build links with `Url::with_query`**: `Url::local("/tags/d1")?.with_query(&[("sort", "oldest"), ("page", "2")])` percent-encodes each name and value, so a value holding `&`, `=` or `#` stays one value. Leave default values out so the default view links to the plain path (the cached page, with no Island work).
-- Mistakes stop the build at the entry: `with query()` without names, a name twice, an empty name; a function that takes `context::ServerIsland` (or three arguments) under `with query(…)`, or one that takes `context::ServerIsland<context::WithQuery>` (or four arguments) without it.
+- Mistakes stop the build at the entry: `with query()` without names, a name twice, an empty name; a function that takes `context::ServerIsland` (or three arguments) under `with query(…)`, or one that takes `context::ServerIslandWithQuery` (or four arguments) without it.
 - **Which to use**: a path segment (`/tags/{tag}`) for what should be cached and shared; the query with a Server Island for results, orders, pages and filters that a URL names and a page load may show; an `Api::get` called from a Client Island to change what is shown without loading a page (search as you type, a panel read when opened). `examples/knowledge-base` has all three.
 
 ### Client Islands
