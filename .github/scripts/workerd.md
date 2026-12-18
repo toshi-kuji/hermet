@@ -27,14 +27,11 @@ create pull requests. If creation failed after the push, rerun the failed job.
 It reuses an identical tree and refuses to overwrite other changes. An existing
 PR for that release, even a closed one, suppresses a second proposal.
 
-After opening a PR the updater dispatches **CI** and **Website** on the
-proposal branch. The dispatch jobs check that the branch still points to the
-proposed commit. They have Actions write access and do not check out code.
-Website only publishes on main. A repeat run that finds an existing PR skips
-both dispatches.
+After opening a PR the updater dispatches **CI** only on the proposal branch.
+The dispatch job verifies the branch name and commit before starting CI.
+It has Actions write access and does not check out code. A repeat run that
+finds an existing PR skips the dispatch.
 
 GitHub may still show the original pull request events waiting for approval.
-Check the separate workflow runs for the proposed SHA. A successful dispatch
-only means GitHub accepted the request. If a dispatch fails, rerun that job.
-For **CLI on macOS and Windows**, use **Run workflow** on the proposal branch
-before merging.
+Check the separate CI run for the proposed SHA. A successful dispatch only
+means GitHub accepted the request. If dispatch fails, rerun that job.
