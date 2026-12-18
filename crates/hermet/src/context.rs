@@ -116,7 +116,9 @@
 //! ```
 
 use crate::locale::SiteLocale;
-use crate::{Bindings, GetDeps, Locale, Member, NoLocale, Query, RouteParams, Session, Shared, Url};
+#[cfg(feature = "locales")]
+use crate::Locale;
+use crate::{Bindings, GetDeps, Member, NoLocale, Query, RouteParams, Session, Shared, Url};
 use std::marker::PhantomData;
 
 /// What a page's `load` receives, on a page that is the same for everyone and reads the data shared outside the deploy
@@ -127,9 +129,11 @@ use std::marker::PhantomData;
 pub struct Page<L: SiteLocale = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) shared: Shared,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
     pub(crate) here: L::Here,
 }
 
+#[cfg(feature = "locales")]
 impl<L: Locale> Page<L> {
     /// The language this copy of the page is rendered in: the language of its path (`/ja/about` is `Lang::Ja`), the
     /// default language for a path without a prefix.
@@ -160,9 +164,11 @@ impl<L: SiteLocale> Page<L> {
 /// (`.until_deploy()`) or generated at build time (`.prerender()`).
 pub struct BundledPage<L: SiteLocale = NoLocale> {
     pub(crate) params: RouteParams,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
     pub(crate) here: L::Here,
 }
 
+#[cfg(feature = "locales")]
 impl<L: Locale> BundledPage<L> {
     /// The language this copy of the page is rendered in: the language of its path (`/ja/about` is `Lang::Ja`), the
     /// default language for a path without a prefix.
@@ -189,9 +195,11 @@ pub struct MemberPage<L: SiteLocale = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) shared: Shared,
     pub(crate) member: Member,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
     pub(crate) here: L::Here,
 }
 
+#[cfg(feature = "locales")]
 impl<L: Locale> MemberPage<L> {
     /// The language this copy of the page is rendered in: the language of its path (`/ja/about` is `Lang::Ja`), the
     /// default language for a path without a prefix.
@@ -227,9 +235,11 @@ impl<L: SiteLocale> MemberPage<L> {
 pub struct BundledMemberPage<L: SiteLocale = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) member: Member,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
     pub(crate) here: L::Here,
 }
 
+#[cfg(feature = "locales")]
 impl<L: Locale> BundledMemberPage<L> {
     /// The language this copy of the page is rendered in: the language of its path (`/ja/about` is `Lang::Ja`), the
     /// default language for a path without a prefix.

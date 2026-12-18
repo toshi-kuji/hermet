@@ -11,7 +11,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 ## Contents
 
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
-- [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
+- [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler)
 - [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
@@ -258,6 +258,23 @@ You choose when and where HTML is rendered for each page. Static generation is a
 | Files at a fixed URL (`/favicon.ico`, `/robots.txt` and the like) | Supported (`public/`) | Supported (`public/`; also from the post-processing step or the render program) | Supported (`public/` of the site, not of the render package; also from the post-processing step or the render program) |
 | Node.js and Wrangler needed to build | No | No | No |
 | Sample | `examples/shop`, `examples/law` | `examples/prerender-worker` | `examples/guide` |
+
+### Optional features
+
+Hermet builds into a site only what the site uses. A feature that a site turns on in its `Cargo.toml` adds its code to that site's build, and a site that does not turn it on has none of it, in its Worker's Wasm or anywhere else. A small site stays small as Hermet gains features.
+
+| Feature | For | Default |
+|---|---|---|
+| `markdown` | Pages generated at build time from a folder of Markdown ([`App::markdown`](#a-site-of-markdown-pages-hermet-new---markdown)) | Off |
+| `locales` | Serving a site in its languages: the routing per language and the pages in each language ([Serving a site in its languages](#serving-a-site-in-its-languages)) | Off |
+
+Turn a feature on for the `hermet` dependency in the site's `Cargo.toml`, one or both:
+
+```toml
+hermet = { git = "…", tag = "…", features = ["markdown", "locales"] }
+```
+
+What needs a feature does not compile without it, and the message names the feature to add (`hermet::markdown!` without `markdown`; `.locales()`, `.only_in(…)`, `.unlocalized()` and `{hermet:lang}` without `locales`).
 
 ### Development workflow (with or without Wrangler)
 
@@ -2280,6 +2297,8 @@ Lang::urls(&article);                       // the URL in each language, in the 
 - A site that declares no languages has none of this in its Wasm.
 
 #### Serving a site in its languages
+
+Serving a site in its languages needs the Cargo feature `locales` on the `hermet` dependency in the site's Cargo.toml (`hermet = { git = "…", tag = "…", features = ["locales"] }`; with Markdown, `features = ["markdown", "locales"]`). A site without the feature has none of the code below in its Worker. Without it, `.locales()`, `.only_in(…)`, `.unlocalized()`, a page context with a language (`context::Page<Lang>`), `{hermet:lang}` and `{hermet:dir}` do not compile, and the message names the feature to add. The language type itself (`#[derive(Locale)]`, `Lang::path`, the URLs, above) needs no feature.
 
 The manifest declares the languages with `.locales()`; the type comes from the manifest's return type (`.locales::<Lang>()` is the same).
 

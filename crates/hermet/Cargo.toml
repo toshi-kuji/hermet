@@ -35,6 +35,9 @@ toml = { version = "1.2", optional = true }
 unicase = { version = "2", optional = true }
 
 [features]
+# Serving a site in its languages (App::locales, {hermet:lang}, Issue #302). Off by default: a site without languages
+# has none of its code in its Worker. The language type itself (#[derive(Locale)], PagePath, the URLs) needs no feature
+locales = ["hermet-macros/locales"]
 markdown = ["dep:pulldown-cmark", "dep:toml", "dep:unicase"]
 # For Hermet's own tests of the WebSocket routes (examples/websocket-checks): a room can be made to lose a notice or to
 # accept slowly, and a session can be started that expires in seconds. Not for a site

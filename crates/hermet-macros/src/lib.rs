@@ -425,6 +425,16 @@ fn expand_file(ty: &str, rel: &str, wired: Option<(Vec<Wired>, Span)>, block_pro
     // The build rewrites the CSS side with the same function, so the names always match. <style> lines are kept as newlines, so line numbers do not shift
     let html = scope_file(rel, html).map_err(|e| format!("{rel}:{}: {}", line(e.line), e.msg))?.html;
     let (parts, offsets) = parse_template_with_offsets(&html).map_err(|e| format!("{rel}:{}: {}", line(e.line), e.msg))?;
+    // {hermet:lang} and {hermet:dir} write the language of a page of a site with languages: the Cargo feature `locales`
+    #[cfg(not(feature = "locales"))]
+    if let Some((part, at)) = parts.iter().filter(|part| !matches!(part, Part::Lit(_))).zip(&offsets).find(|(part, _)| matches!(part, Part::PageLang | Part::PageDir)) {
+        let name = if matches!(part, Part::PageLang) { "lang" } else { "dir" };
+        return Err(format!(
+            "{rel}:{}: {{hermet:{name}}} requires the `locales` feature of hermet.\nEnable it on the hermet dependency in Cargo.toml:\nfeatures = [\"locales\"]",
+            line(html[..*at].matches('\n').count() + 1)
+        )
+        .into());
+    }
 
     // The Server Island placeholders: data-island outside <template> (a browser does not search there, so nothing would fill
     // it), with the line each is on. The same function the Renderer checks the rendered page with (hermet-syntax)

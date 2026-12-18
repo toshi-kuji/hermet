@@ -364,10 +364,13 @@ pub fn render_main<L: crate::locale::SiteLocale>(app: fn() -> crate::App<L>) -> 
             }
             // A site with languages writes its pages in the site: its default language for what is not a page in a
             // language (the pages of a folder of Markdown)
-            match app.core.locales {
-                Some(hooks) => crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered(std::path::Path::new(&out))),
-                None => app.write_prerendered(std::path::Path::new(&out)),
-            }
+            let write = || app.write_prerendered(std::path::Path::new(&out));
+            #[cfg(feature = "locales")]
+            let write = || match app.core.locales {
+                Some(hooks) => crate::locale::in_site((hooks.default_locale)(), write),
+                None => write(),
+            };
+            write()
         }
         Err(panic) => Err(format!("the manifest stopped: {}", panic_text(&panic))),
     };

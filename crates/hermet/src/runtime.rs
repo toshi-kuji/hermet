@@ -14,8 +14,12 @@ use crate::{
 };
 use wasm_bindgen::prelude::*;
 use crate::context;
-use crate::locale::{PageLangs, SiteLocale};
-use crate::{Locale, NoLocale, Unlocalized};
+#[cfg(feature = "locales")]
+use crate::locale::PageLangs;
+use crate::locale::SiteLocale;
+#[cfg(feature = "locales")]
+use crate::Unlocalized;
+use crate::{Locale, NoLocale};
 
 #[wasm_bindgen(module = "cloudflare:workers")]
 extern "C" {
@@ -2804,6 +2808,7 @@ pub(crate) fn plain(status: u16, message: &str) -> Result<Response> {
 type Boxed<T> = Pin<Box<dyn Future<Output = T>>>;
 type LoadFn<V> = Box<dyn Fn(Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<V>>>>;
 /// [`load_in_language`], as a hook of a site with languages
+#[cfg(feature = "locales")]
 type LoadPage = fn(&App, &str, &LoadFn<Closed>, Shared, RouteParams, Option<Member>) -> Boxed<Result<Option<Closed>>>;
 /// `None`: the Island leaves its placeholder as the Renderer rendered it (only an Island that takes the query can)
 type IslandFn = std::rc::Rc<dyn Fn(GetDeps, Option<Session>, RouteParams, Query) -> Boxed<Result<Option<String>>>>;
@@ -2846,6 +2851,7 @@ pub struct PageBody<V = Closed, K = Everyone, D = Live> {
     per_member: bool,
     islands: Vec<Island>,
     /// What the page's templates write of its language on `<html>` ([`Islands::PAGE_LANGUAGE`], of each template wired)
+    #[cfg(feature = "locales")]
     language: u8,
     _kind: std::marker::PhantomData<(K, D)>,
 }
@@ -2873,7 +2879,7 @@ pub type BundledMemberPageBody<V = Closed> = PageBody<V, PerMember, Bundled>;
 
 impl<V: 'static, K, D> PageBody<V, K, D> {
     fn from_load(load: LoadFn<V>, per_member: bool) -> Self {
-        PageBody { load, per_member, islands: Vec::new(), language: 0, _kind: std::marker::PhantomData }
+        PageBody { load, per_member, islands: Vec::new(), #[cfg(feature = "locales")] language: 0, _kind: std::marker::PhantomData }
     }
 
     /// Adds the Islands that template `W` wires in its `islands { … }` block (prototype, 2026-11-26).
@@ -2881,7 +2887,10 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
         let mut registry = IslandRegistry { islands: self.islands };
         W::wire(&mut registry);
         self.islands = registry.islands;
-        self.language |= W::PAGE_LANGUAGE;
+        #[cfg(feature = "locales")]
+        {
+            self.language |= W::PAGE_LANGUAGE;
+        }
         self
     }
 }
@@ -3119,7 +3128,7 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
             let language = writes_language::<U>();
             Box::pin(async move { Ok(fut.await?.map(|view| Closed(page_markup::<U>(language, &f(view))))) })
         });
-        PageBody { load, per_member: self.per_member, islands: self.islands, language: self.language, _kind: std::marker::PhantomData }.wire_from::<U>()
+        PageBody { load, per_member: self.per_member, islands: self.islands, #[cfg(feature = "locales")] language: self.language, _kind: std::marker::PhantomData }.wire_from::<U>()
     }
 
     /// Puts a view that is a template in the site's layout `f` (prototype, 2026-11-26): `.map(f)`, and the view's own Server
@@ -3151,7 +3160,7 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
             let language = writes_language::<U>();
             Box::pin(async move { Ok(fut.await?.map(|view| Closed(page_markup::<U>(language, &f(PageMain(view)))))) })
         });
-        PageBody { load, per_member: body.per_member, islands: body.islands, language: body.language, _kind: std::marker::PhantomData }.wire_from::<U>()
+        PageBody { load, per_member: body.per_member, islands: body.islands, #[cfg(feature = "locales")] language: body.language, _kind: std::marker::PhantomData }.wire_from::<U>()
     }
 }
 
@@ -3189,6 +3198,7 @@ pub struct Page<Lc = NoLocale> {
     #[cfg(not(target_arch = "wasm32"))]
     generated_kept: bool,
     /// The languages the page is at, on a site with languages (`.only_in(…)`, `.unlocalized()`)
+    #[cfg(feature = "locales")]
     langs: PageLangs,
     _locale: std::marker::PhantomData<fn() -> Lc>,
 }
@@ -3513,7 +3523,7 @@ impl<V: document::Place> PageDocument for V {}
 impl document::Place for Closed {
     // Already rendered and closed (in the site's layout): kept as it is
     fn place<K, D>(body: PageBody<Closed, K, D>) -> PageBody<Closed, Placed, Placed> {
-        PageBody { load: body.load, per_member: body.per_member, islands: body.islands, language: body.language, _kind: std::marker::PhantomData }
+        PageBody { load: body.load, per_member: body.per_member, islands: body.islands, #[cfg(feature = "locales")] language: body.language, _kind: std::marker::PhantomData }
     }
 }
 impl<V: Template + DocumentTemplate + 'static> document::Place for V {
@@ -3526,7 +3536,7 @@ impl<V: Template + DocumentTemplate + 'static> document::Place for V {
             Box::pin(async move { Ok(fut.await?.map(|view| Closed(page_markup::<V>(language, &view)))) })
         });
         // The document's own Islands (its template's islands { … })
-        PageBody { load, per_member: body.per_member, islands: body.islands, language: body.language, _kind: std::marker::PhantomData }.wire_from::<V>()
+        PageBody { load, per_member: body.per_member, islands: body.islands, #[cfg(feature = "locales")] language: body.language, _kind: std::marker::PhantomData }.wire_from::<V>()
     }
 }
 
@@ -3588,6 +3598,7 @@ where
 /// The language of the page whose `load` is being called, for its document `T` when `T` writes it
 /// (`{hermet:lang}`, `{hermet:dir}`). Taken when the `load` is called, before its future is awaited: the Renderer sets
 /// it around that call only. For a document that writes none, nothing is taken, and no code is left for it.
+#[cfg(feature = "locales")]
 #[inline(always)]
 fn writes_language<T: Template>() -> Option<crate::locale::PageLocale> {
     if T::PAGE_LANGUAGE & hermet_syntax::PAGE_LANGUAGE_PLACEHOLDER != 0 {
@@ -3599,6 +3610,7 @@ fn writes_language<T: Template>() -> Option<crate::locale::PageLocale> {
 
 /// Renders a page's document, with `language` as the value of `{hermet:lang}` and `{hermet:dir}` for a document that
 /// writes them; the language before is put back when the rendering ends ([`crate::locale::render_in`]).
+#[cfg(feature = "locales")]
 #[inline(always)]
 fn page_markup<T: Template>(language: Option<crate::locale::PageLocale>, document: &T) -> Markup {
     if T::PAGE_LANGUAGE & hermet_syntax::PAGE_LANGUAGE_PLACEHOLDER != 0 {
@@ -3606,6 +3618,18 @@ fn page_markup<T: Template>(language: Option<crate::locale::PageLocale>, documen
     } else {
         Markup::wired(document)
     }
+}
+
+/// Without the feature `locales`, a template writes no language of a page (`{hermet:lang}` does not compile), and a
+/// page's document is rendered as it is.
+#[cfg(not(feature = "locales"))]
+#[inline(always)]
+fn writes_language<T: Template>() {}
+
+#[cfg(not(feature = "locales"))]
+#[inline(always)]
+fn page_markup<T: Template>((): (), document: &T) -> Markup {
+    Markup::wired(document)
 }
 
 /// A `load` function as a page: one impl per shape of its arguments. `$data` says whether the shape takes `Shared`
@@ -3769,6 +3793,7 @@ impl<D, V, L: PageContents> PageAt<D, V, L> {
         Page { pattern: self.pattern, body: self.body.into_body(), cache, not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: None, canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: false,
+            #[cfg(feature = "locales")]
             langs: PageLangs::EVERY,
             _locale: std::marker::PhantomData,
         }
@@ -3886,6 +3911,7 @@ impl<V, L: PageContents> PageAt<Bundled, V, L> {
         Page { pattern: self.pattern, body, cache: CachePolicy::Chosen(Cache::None), not_found_ttl: 60, tags: |_| Vec::new(), only_for: self.only_for, redirect: None, build_time: L::BUILD_TIME, prerender: Some(prerender), canonical: None, kept: None,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: L::KEPT_WHEN_GENERATED,
+            #[cfg(feature = "locales")]
             langs: PageLangs::EVERY,
             _locale: std::marker::PhantomData,
         }
@@ -3920,12 +3946,33 @@ impl Page {
     ///
     /// Only a page whose `load` reads no language can be marked so, and a site without languages does not take one
     /// (both do not compile). It cannot be given `.only_in(…)` as well.
+    #[cfg(feature = "locales")]
     pub fn unlocalized(self) -> Page<Unlocalized> {
         Page { langs: PageLangs::UNLOCALIZED, ..self }.retyped()
     }
 }
 
 impl<Lc> Page<Lc> {
+    /// Without the feature `locales`: does not compile, and says how to turn the feature on.
+    #[cfg(not(feature = "locales"))]
+    #[doc(hidden)]
+    pub fn only_in<L: Locale, const N: usize>(self, _langs: [L; N]) -> Self
+    where
+        L: crate::locale::LocalesFeature,
+    {
+        self
+    }
+
+    /// Without the feature `locales`: does not compile, and says how to turn the feature on.
+    #[cfg(not(feature = "locales"))]
+    #[doc(hidden)]
+    pub fn unlocalized(self) -> Self
+    where
+        Lc: crate::locale::LocalesFeature,
+    {
+        self
+    }
+
     /// The same page, under another language type. `App::page` keeps every page as `Page<NoLocale>`: the language type
     /// is checked when the page is added, and what is left of it is `langs`.
     fn retyped<To>(self) -> Page<To> {
@@ -3943,6 +3990,7 @@ impl<Lc> Page<Lc> {
             build_time: self.build_time,
             #[cfg(not(target_arch = "wasm32"))]
             generated_kept: self.generated_kept,
+            #[cfg(feature = "locales")]
             langs: self.langs,
             _locale: std::marker::PhantomData,
         }
@@ -3956,6 +4004,7 @@ impl<Lc> Page<Lc> {
     /// that exists for some values of a path and not for others is not this: its `load` returns `None` (a 404).
     ///
     /// An empty list, and a page marked `.unlocalized()`, do not compile. Given twice, the second list is the page's.
+    #[cfg(feature = "locales")]
     pub fn only_in<L: Locale, const N: usize>(self, langs: [L; N]) -> Page<L>
     where
         Lc: crate::locale::OnlyIn<L>,
@@ -4526,14 +4575,18 @@ pub(crate) struct AppCore {
     #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))]
     markdown: Vec<crate::markdown::MarkdownFolder>,
     /// The languages of the site (`App::locales`). `None` for a site without: nothing of them is in its Worker
+    #[cfg(feature = "locales")]
     pub(crate) locales: Option<&'static crate::locale::LocaleHooks>,
     /// What the HTML of a page kept across deploys depends on ([`Generated::html_key`]), with, on a site with
     /// languages, what the declaration of the languages decides of a page's HTML and URL (each language's tag, prefix
     /// and direction, and the default): a deploy that changes either renders the page again
+    #[cfg(feature = "locales")]
     html_key: &'static str,
     /// The path to look up for a request ([`lookup_path`])
+    #[cfg(feature = "locales")]
     lookup: for<'a> fn(&App, &'a str) -> &'a str,
     /// How the Renderer calls a page's `load` on a site with languages ([`load_in_language`]); `None` without
+    #[cfg(feature = "locales")]
     load_in: Option<LoadPage>,
 }
 
@@ -4545,10 +4598,11 @@ const ISLAND_FAILED: &str = r#"<p role="alert">Could not load.</p>"#;
 impl App {
     pub fn new(generated: &'static Generated) -> Self {
         crate::set_head(generated.head);
-        App { _locale: std::marker::PhantomData, core: AppCore { locales: None, html_key: generated.html_key, lookup: |_, path| path, load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
+        App { _locale: std::marker::PhantomData, core: AppCore { #[cfg(feature = "locales")] locales: None, #[cfg(feature = "locales")] html_key: generated.html_key, #[cfg(feature = "locales")] lookup: |_, path| path, #[cfg(feature = "locales")] load_in: None, generated, pages: Vec::new(), forms: Vec::new(), apis: Vec::new(), downloads: Vec::new(), files: Vec::new(), public_files: Vec::new(), webhooks: Vec::new(), sessions: None, login: None, shared: Default::default(), shared_r2: Vec::new(), purge_queue: None, cron: None, island_timeout: ISLAND_TIMEOUT_DEFAULT, own_sitemap: false, login_secrets: Vec::new(), login_dbs: Vec::new(), consumers: 0, websockets: 0, websocket_hooks: generated.websocket_classes.map(|classes| classes.0), #[cfg(all(feature = "markdown", not(target_arch = "wasm32")))] markdown: Vec::new() } }
     }
 
     /// Declares the site's languages: the type that `#[derive(Locale)]` made, named in the manifest's return type.
+    /// Needs the Cargo feature `locales` of hermet (`features = ["locales"]`): without it, this does not compile.
     ///
     /// ```ignore
     /// pub fn app() -> App<Lang> {
@@ -4635,6 +4689,7 @@ impl App {
     /// Stops at startup if the type has more than 64 languages, if a route already added is at the path of a language
     /// (`/ja/…`, which the routing per language never gives it), or if a file in `public/` is at the path of a page
     /// in a language (`public/ja/about.html` for `/ja/about`: Static Assets would answer it before the page).
+    #[cfg(feature = "locales")]
     pub fn locales<L: Locale>(mut self) -> App<L> {
         let hooks = crate::locale::HooksOf::<L>::HOOKS;
         assert!((hooks.count)() <= 64, "a site has at most 64 languages: {} has {}", std::any::type_name::<L>(), (hooks.count)());
@@ -4652,10 +4707,21 @@ impl App {
         }
         App { core: self.core, _locale: std::marker::PhantomData }
     }
+
+    /// Without the feature `locales`: does not compile, and says how to turn the feature on.
+    #[cfg(not(feature = "locales"))]
+    #[doc(hidden)]
+    pub fn locales<L: Locale>(self) -> App<L>
+    where
+        L: crate::locale::LocalesFeature,
+    {
+        App { core: self.core, _locale: std::marker::PhantomData }
+    }
 }
 
 /// On a site with languages: stops at startup when a route is at the path of a language (`/ja/…`). The routing per
 /// language takes such a path as the language's, so the route would never get the request.
+#[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_language_path(hooks: &crate::locale::LocaleHooks, kind: &str, pattern: &Pattern) {
     let source = pattern.source();
@@ -4667,6 +4733,7 @@ fn refuse_language_path(hooks: &crate::locale::LocaleHooks, kind: &str, pattern:
 
 /// On a site with languages: stops at startup on what a page cannot be there. Called by `App::page` for a page added
 /// after `App::locales`, and by `App::locales` for the pages added before, so the order of the two does not matter.
+#[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_page_in_languages(hooks: &crate::locale::LocaleHooks, page: &Page, fixed_files: &[&str]) {
     refuse_files_at_language_paths(hooks, &page.pattern, page.langs, fixed_files);
@@ -4685,6 +4752,7 @@ fn refuse_page_in_languages(hooks: &crate::locale::LocaleHooks, page: &Page, fix
 
 /// On a site with languages: stops at startup when a file in `public/` is at the path of a page in one of its
 /// languages (`/ja/about`), which Static Assets would answer before the Worker.
+#[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &Pattern, langs: PageLangs, fixed_files: &[&str]) {
     if fixed_files.is_empty() {
@@ -4705,6 +4773,7 @@ fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &
 
 /// On a complete manifest without languages: stops at startup when a page's template writes `{hermet:lang}` or
 /// `{hermet:dir}`, which have no language to write.
+#[cfg(feature = "locales")]
 #[inline(never)]
 fn refuse_language_without_languages(pages: &[Page]) {
     if let Some(page) = pages.iter().find(|page| page.body.language & hermet_syntax::PAGE_LANGUAGE_PLACEHOLDER != 0) {
@@ -4714,9 +4783,26 @@ fn refuse_language_without_languages(pages: &[Page]) {
 
 /// The path to look up for a request: the path itself, and on a site with languages the path without its language
 /// ([`language_lookup`], which `App::locales` puts in its place).
+/// The key of the HTML of a page kept across deploys ([`Generated::html_key`]), with, on a site with languages, what
+/// the declaration of its languages decides ([`AppCore::html_key`]).
+#[inline(always)]
+fn html_key(app: &App) -> &'static str {
+    #[cfg(feature = "locales")]
+    return app.core.html_key;
+    #[cfg(not(feature = "locales"))]
+    app.core.generated.html_key
+}
+
+#[cfg(feature = "locales")]
 #[inline(always)]
 fn lookup_path<'a>(app: &App, path: &'a str) -> &'a str {
     (app.core.lookup)(app, path)
+}
+
+#[cfg(not(feature = "locales"))]
+#[inline(always)]
+fn lookup_path<'a>(_app: &App, path: &'a str) -> &'a str {
+    path
 }
 
 /// The manifest of a site with the language type `L`, as the entry points take it: `hermet::cached_app!` and the
@@ -4727,6 +4813,7 @@ fn lookup_path<'a>(app: &App, path: &'a str) -> &'a str {
 /// it).
 #[doc(hidden)]
 pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
+    #[cfg(feature = "locales")]
     if !L::LOCALIZED {
         refuse_language_without_languages(&app.core.pages);
     }
@@ -4860,11 +4947,11 @@ impl<L: SiteLocale> App<L> {
                 }
                 let shared = Shared { env: None, names: self.core.shared.clone() };
                 // A load that reaches the Worker runtime (there is none here) panics in a stub: reported with the URL, not as a bare panic
-                let load = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match self.core.locales {
-                    None => crate::prerender::finished((page.body.load)(shared, params, None)),
+                let load = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     // On a site with languages only a page marked .unlocalized() is generated (App::page): it is
                     // written in the default language
-                    Some(hooks) => {
+                    #[cfg(feature = "locales")]
+                    if let Some(hooks) = self.core.locales {
                         let mut args = Some((shared, params));
                         let mut finished = None;
                         (hooks.with_page)((hooks.default_locale)(), &path, &mut || {
@@ -4872,8 +4959,9 @@ impl<L: SiteLocale> App<L> {
                                 finished = crate::prerender::finished((page.body.load)(shared, params, None));
                             }
                         });
-                        finished
+                        return finished;
                     }
+                    crate::prerender::finished((page.body.load)(shared, params, None))
                 }));
                 let html = match load {
                     Err(panic) => return Err(format!("{path}: the load of the page at {at} panicked: {}. A page generated at build time can use only what is deployed with the code: there is no Worker runtime here (the time, random numbers, fetch, storage)", crate::prerender::panic_text(&panic))),
@@ -5104,6 +5192,7 @@ impl<L: SiteLocale> App<L> {
     pub fn page<Lc: crate::locale::PageOf<L>>(mut self, page: Page<Lc>) -> Self {
         let page: Page = page.retyped();
         self.check_get("page", &page.pattern);
+        #[cfg(feature = "locales")]
         if let Some(hooks) = L::hooks() {
             refuse_page_in_languages(hooks, &page, self.core.generated.fixed_files);
         }
@@ -5162,6 +5251,7 @@ impl<L: SiteLocale> App<L> {
     #[inline(never)]
     fn check_get(&self, kind: &str, pattern: &Pattern) {
         check_route(kind, pattern, self.get_routes(), self.core.generated.fixed_files);
+        #[cfg(feature = "locales")]
         if let Some(hooks) = L::hooks() {
             refuse_language_path(hooks, kind, pattern);
         }
@@ -5186,6 +5276,7 @@ impl<L: SiteLocale> App<L> {
     /// Adds a form. Forms and POST APIs are both POST, so it stops at startup if a form or POST API already exists at the same path.
     pub fn form(mut self, form: Form) -> Self {
         check_route("form", &form.pattern, self.post_routes(), self.core.generated.fixed_files);
+        #[cfg(feature = "locales")]
         if let Some(hooks) = L::hooks() {
             refuse_language_path(hooks, "form", &form.pattern);
         }
@@ -5200,6 +5291,7 @@ impl<L: SiteLocale> App<L> {
             self.check_get("GET API", &api.pattern);
         } else {
             check_route("API", &api.pattern, self.post_routes(), self.core.generated.fixed_files);
+        #[cfg(feature = "locales")]
         if let Some(hooks) = L::hooks() {
             refuse_language_path(hooks, "API", &api.pattern);
         }
@@ -5390,6 +5482,7 @@ impl<L: SiteLocale> App<L> {
     /// Adds a webhook entry point. Stops at startup if a POST entry point (form, POST API, webhook) has the same path.
     pub fn webhook(mut self, webhook: Webhook) -> Self {
         check_route("Webhook", &webhook.pattern, self.post_routes(), self.core.generated.fixed_files);
+        #[cfg(feature = "locales")]
         if let Some(hooks) = L::hooks() {
             refuse_language_path(hooks, "Webhook", &webhook.pattern);
         }
@@ -6255,6 +6348,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
         None => {
             // On a site with languages, a path that is no page in its language comes here (`lookup_path` gives the
             // path ""): its 404, or the redirect of a page's path without a language to one of its languages
+            #[cfg(feature = "locales")]
             if let Some(hooks) = app.core.locales {
                 if let Some(answer) = (hooks.gate)(app, &req, &url, &path) {
                     return answer;
@@ -6370,7 +6464,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
                 (Some(s), true) => Some(s.member.name()),
                 _ => None,
             };
-            let kept = page.kept_key(app.core.html_key);
+            let kept = page.kept_key(html_key(app));
             let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, member_name, kept.as_deref()))?;
             // Fragments are streamed in the order they complete. A failed Island shows a failure message in its own region only (plan 8.1).
             // Islands start at the same time the Renderer is called (V12. Starting them after waiting for the Renderer delayed everything by the Renderer's time on a cache miss).
@@ -6422,7 +6516,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let mut init = RequestInit::new();
             init.with_method(Method::Get);
             let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-            let kept = page.kept_key(app.core.html_key);
+            let kept = page.kept_key(html_key(app));
             let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, None, kept.as_deref()))?;
             let t_renderer_start = now_ms();
             let renderer_res = target.fetch_request(renderer_req).await?;
@@ -6440,7 +6534,7 @@ async fn run_app(app: &App, req: Request, env: Env, ctx: Context, parsed_url: Op
             let mut init = RequestInit::new();
             init.with_method(Method::Get);
             let renderer_req = Request::new_with_init(&format!("{RENDERER_ORIGIN}{path}"), &init)?;
-            let kept = page.kept_key(app.core.html_key);
+            let kept = page.kept_key(html_key(app));
             let target = renderer_with(&ctx, &crate::cache::renderer_props(&version, None, kept.as_deref()))?;
 
             let cookie_header = req.headers().get("cookie")?;
@@ -7382,12 +7476,15 @@ pub async fn renderer(app: impl std::borrow::Borrow<App>, req: Request, env: Env
 /// ([`crate::locale::InSite`]).
 #[inline(always)]
 fn in_site(app: &App, work: Boxed<std::result::Result<Response, Reject>>) -> Boxed<std::result::Result<Response, Reject>> {
-    match app.core.locales {
-        Some(hooks) => (hooks.in_site)(work),
-        None => work,
+    #[cfg(feature = "locales")]
+    if let Some(hooks) = app.core.locales {
+        return (hooks.in_site)(work);
     }
+    let _ = app;
+    work
 }
 
+#[cfg(feature = "locales")]
 /// The Gate's routing per language ([`crate::locale::LocaleHooks::gate`]): the path to look up, without its language,
 /// or the answer itself (a 404, or a redirect to the page in one of its languages).
 pub(crate) fn gate_language<L: Locale>(app: &App, hooks: &crate::locale::LocaleHooks, req: &Request, url: &worker::Url, path: &str) -> Option<Result<Response>> {
@@ -7402,6 +7499,7 @@ pub(crate) fn gate_language<L: Locale>(app: &App, hooks: &crate::locale::LocaleH
     }
 }
 
+#[cfg(feature = "locales")]
 /// The path the Gate and the Renderer look up for a request on a site with languages: without the language's prefix,
 /// and `""`, which nothing answers, for a path the routing per language does not serve (the Gate answered it first).
 pub(crate) fn language_lookup<'a, L: Locale>(app: &App, path: &'a str) -> &'a str {
@@ -7412,6 +7510,7 @@ pub(crate) fn language_lookup<'a, L: Locale>(app: &App, path: &'a str) -> &'a st
     }
 }
 
+#[cfg(feature = "locales")]
 /// Calls a page's `load` with its language set, and puts the language back when the call returns, before the future is
 /// awaited: the call takes the language into the page's context, and into its template's rendering. A path that is not
 /// a page in a language (what is not a page, which has none) calls it as it is.
@@ -7429,6 +7528,7 @@ pub(crate) fn load_in_language<L: Locale>(app: &App, path: &str, load: &LoadFn<C
     loaded.unwrap_or_else(|| Box::pin(async { Err(Error::RustError("the page's load was not called".into())) }))
 }
 
+#[cfg(feature = "locales")]
 /// The redirect of a page's path without a language (`/about`) to the page in one of its languages (`/ja/about`), on a
 /// site with a prefix on every language. Chosen per visitor (`Accept-Language`), so it is not cached anywhere.
 fn language_redirect<L: Locale>(url: &worker::Url, to: &str) -> Result<Response> {
@@ -7441,6 +7541,7 @@ fn language_redirect<L: Locale>(url: &worker::Url, to: &str) -> Result<Response>
     Ok(Response::empty()?.with_status(302).with_headers(headers))
 }
 
+#[cfg(feature = "locales")]
 /// What is at `path` (a path without a language) for the routing per language: a page and its languages, something
 /// else that answers GET, or nothing.
 pub(crate) fn found_at<L: Locale>(app: &App, path: &str) -> crate::locale::Found {
@@ -7557,16 +7658,18 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
     } else {
         None
     };
-    if !keyed(member.map(|m| m.name()), page.kept_key(app.core.html_key).as_deref()) {
+    if !keyed(member.map(|m| m.name()), page.kept_key(html_key(app)).as_deref()) {
         return not_keyed();
     }
     let tags = cache_tag_header(&path, &(page.tags)(&params));
     let canonical = page.canonical_url(app.core.generated.public_origin, &path, &params);
-    let shared = app.shared(&env);
+    #[cfg(feature = "locales")]
     let loaded = match app.core.load_in {
-        None => (page.body.load)(shared, params, member),
-        Some(load_in) => load_in(app, &path, &page.body.load, shared, params, member),
+        None => (page.body.load)(app.shared(&env), params, member),
+        Some(load_in) => load_in(app, &path, &page.body.load, app.shared(&env), params, member),
     };
+    #[cfg(not(feature = "locales"))]
+    let loaded = (page.body.load)(app.shared(&env), params, member);
     match loaded.await {
         Ok(Some(html)) => {
             let html = html.0.into_html();
@@ -9497,6 +9600,7 @@ mod tests {
 
     /// The pages of a site with languages (#302, part 4-a): which path is which page in which language, what the
     /// manifest refuses, and the language a page is rendered in.
+    #[cfg(feature = "locales")]
     mod languages {
         use super::*;
         use crate::locale::Routed;

@@ -246,7 +246,9 @@ fn a_refused_path_is_an_error_of_a_load() {
 }
 
 /// `{hermet:lang}` and `{hermet:dir}` in a template, from the macro to a page generated at build time: a page marked
-/// `.unlocalized()` is written in the default language (#302, part 4-a).
+/// `.unlocalized()` is written in the default language (#302, part 4-a). With the feature `locales` only: without it,
+/// the template does not compile.
+#[cfg(feature = "locales")]
 #[test]
 fn a_page_in_one_language_writes_the_default_one() {
     use hermet::{App, Generated, Page};

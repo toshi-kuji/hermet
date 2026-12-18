@@ -113,8 +113,16 @@ jobs:
           key: test-v2-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'crates/hermet-cli/Cargo.lock') }}
       - name: cargo test
         run: cargo test --locked
-      - name: Markdown conversion (opt-in)
-        run: cargo test --locked -p hermet --features markdown --lib markdown
+      # hermet alone (-p hermet), in each combination of its opt-in features: the workspace's cargo test builds hermet once,
+      # with every feature a member turns on (examples/markdown turns on markdown), so it never builds hermet without
+      # them. locales is the runtime of a site with languages (#302); without it, its code is not compiled at all
+      - name: hermet with each combination of the features markdown and locales
+        run: |
+          for features in "" markdown locales markdown,locales; do
+            echo "::group::features: ${features:-none}"
+            cargo test --locked -p hermet ${features:+--features "$features"}
+            echo "::endgroup::"
+          done
       # The sitemap static generation writes, with every form of date it accepts, against the schema of the sitemap protocol.
       # The schema is the copy in this repository (.github/schemas/sitemap-0.9, with its source and license), not a download
       - name: sitemap.xml against the sitemap schema (xmllint)
