@@ -2100,6 +2100,19 @@ impl From<crate::MissingRouteParam> for Error {
     }
 }
 
+// `Lang::path("/articles/1")?` in a `load`, an Island or a handler: the same as a missing route parameter
+impl From<crate::PagePathRefused> for Error {
+    fn from(e: crate::PagePathRefused) -> Self {
+        Error::RustError(e.to_string())
+    }
+}
+
+impl From<crate::PagePathRefused> for Reject {
+    fn from(e: crate::PagePathRefused) -> Self {
+        Reject::Internal(e.into())
+    }
+}
+
 impl From<crate::MissingRouteParam> for Reject {
     fn from(e: crate::MissingRouteParam) -> Self {
         Reject::Internal(e.into())
@@ -3655,10 +3668,10 @@ direct_load!(per_member, Bundled, (RouteParams, Member), |load, _shared, params,
 direct_load!(per_member, Live, (Shared, Member), |load, shared, _params, member| load(shared, member));
 direct_load!(per_member, Live, (Shared, RouteParams, Member), |load, shared, params, member| load(shared, params, member));
 // One context value (#317): the same four kinds of page, each with what it may read
-direct_load!(everyone, Bundled, (context::BundledPage), |load, _shared, params| load(context::BundledPage { params }));
-direct_load!(everyone, Live, (context::Page), |load, shared, params| load(context::Page { params, shared }));
-direct_load!(per_member, Bundled, (context::BundledMemberPage), |load, _shared, params, member| load(context::BundledMemberPage { params, member }));
-direct_load!(per_member, Live, (context::MemberPage), |load, shared, params, member| load(context::MemberPage { params, shared, member }));
+direct_load!(everyone, Bundled, (context::BundledPage), |load, _shared, params| load(context::BundledPage { params, _locale: std::marker::PhantomData }));
+direct_load!(everyone, Live, (context::Page), |load, shared, params| load(context::Page { params, shared, _locale: std::marker::PhantomData }));
+direct_load!(per_member, Bundled, (context::BundledMemberPage), |load, _shared, params, member| load(context::BundledMemberPage { params, member, _locale: std::marker::PhantomData }));
+direct_load!(per_member, Live, (context::MemberPage), |load, shared, params, member| load(context::MemberPage { params, shared, member, _locale: std::marker::PhantomData }));
 
 impl<D, V, L> PageAt<D, V, L>
 where

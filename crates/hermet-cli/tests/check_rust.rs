@@ -979,6 +979,80 @@ pub fn paths() -> Vec<String> { vec!["/each/a".to_string()] }
     let _ = fs::remove_dir_all(&base);
 }
 
+/// `#[derive(hermet::Locale)]` (Issue #302): a site's languages compile into the Worker, and each mistake the derive
+/// refuses stops at compile time with the derive's own words, at the language to change. The doctests of
+/// `hermet::locale` only see that these do not compile; this sees what the compiler says.
+///
+/// Compiled for wasm32-unknown-unknown through `hermet check --full`, on the site `hermet new` writes, reduced to one
+/// page (`plain`).
+#[test]
+fn the_languages_of_a_site_are_checked_with_the_derives_words() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+    let base = std::env::temp_dir().join(format!("hermet-check-rust-locale-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let made = Command::new(env!("CARGO_BIN_EXE_hermet")).args(["new", "languages", "--hermet-path"]).arg(&repo).current_dir(&base).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let dir = base.join("languages");
+    fs::copy(repo.join("Cargo.lock"), dir.join("Cargo.lock")).unwrap();
+    plain(&dir);
+    let lib = fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    fs::write(dir.join("src/lib.rs"), format!("{lib}pub mod lang;\n")).unwrap();
+    const GOOD: &str = r#"#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+pub enum Lang {
+    #[locale(default)]
+    En,
+    Ja,
+    #[locale(tag = "pt-br")]
+    PtBr,
+    #[locale(tag = "ku", dir = "rtl")]
+    Kurdish,
+}
+
+pub fn urls() -> Result<Vec<hermet::Url>, hermet::PagePathRefused> {
+    Ok(Lang::urls(&Lang::path("/articles/1")?))
+}
+"#;
+    let check = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet"))
+            .args(["check", "--format", "json", "--full"])
+            .current_dir(&dir)
+            .env("CARGO_TARGET_DIR", repo.join("target"))
+            .env("PATH", path_with_worker_build())
+            .env_remove("HERMET_MODE")
+            .output()
+            .unwrap();
+        (String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+
+    // The languages compile, and the compiler has nothing to say about the code the derive wrote
+    fs::write(dir.join("src/lang.rs"), GOOD).unwrap();
+    let (json, stderr) = check();
+    assert!(json.contains("\"ok\":true") && json.contains("\"cargo_check\":true"), "{json}\n{stderr}");
+    assert!(!stderr.contains("warning"), "{stderr}");
+
+    // [the enum, what the compiler must say]. Each enum is its own mistake: the compiler reports each one
+    let cases: [(&str, &str); 7] = [
+        ("pub enum NoDefault { En, Ja }", "one language is the default: write #[locale(default)] on it"),
+        ("pub enum TwoDefaults { #[locale(default)] En, #[locale(default)] Ja }", "En and Ja are both the default: a site has one default language"),
+        ("pub enum SameTag { #[locale(default)] En, #[locale(tag = \"EN\")] English }", "English and En have the same tag (en): two languages cannot answer one URL"),
+        ("pub enum WrongForm { #[locale(default)] En, #[locale(tag = \"pt_BR\")] PtBr }", "\"pt_BR\" is not a language tag"),
+        ("pub enum NameIsNoTag { #[locale(default)] En, PtBr }", "the language tag of PtBr is not its name: write it, as in #[locale(tag = \"pt-BR\")]"),
+        ("pub enum WrongDir { #[locale(default)] En, #[locale(tag = \"ku\", dir = \"right\")] Ku }", "dir is \"ltr\" (left to right) or \"rtl\" (right to left), not \"right\""),
+        ("pub enum HoldsValue { #[locale(default)] En, Ja(u8) }", "Ja holds a value: a language is a variant with nothing in it"),
+    ];
+    let wrong: String = cases.iter().map(|(item, _)| format!("#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]\n{item}\n")).collect();
+    fs::write(dir.join("src/lang.rs"), format!("{GOOD}{wrong}")).unwrap();
+    let (json, stderr) = check();
+    assert!(json.contains("\"errors\":0") && json.contains("\"cargo_check\":false"), "{json}\n{stderr}");
+    for (item, says) in cases {
+        assert!(stderr.contains(says), "{item}: expected the compiler to say {says:?}\n{stderr}");
+    }
+    // Those mistakes and no other: the code that uses the good languages still compiles
+    assert!(stderr.contains(&format!("due to {} previous errors", cases.len())) && stderr.contains("src/lang.rs"), "{stderr}");
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// A template's Server Islands wired in `hermet::template!(…, islands { … })` (2026-11-26), checked by `hermet check --full`
 /// on a site `hermet new` writes, reduced to one page (`plain`): a page and a layout that each wire their own Islands compile, a placeholder only inside
 /// `<template>` is not one, and each mistake in one template stops with the file and line to fix. The same name wired by

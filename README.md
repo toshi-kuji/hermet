@@ -12,7 +12,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
 - [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
-- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
+- [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
 - [License](#license)
@@ -2248,6 +2248,39 @@ deps.sessions().set("list", "in-stock").await?;
 - The destination must be a public page that anyone may see, so that no personal data ends up in shared HTML.
 - The preference is stored in the session (KV). It takes effect immediately in the data center that wrote it but can take about 60 seconds to reach the others.
 
+### Languages of a site
+
+A site in more than one language declares its languages as an enum. The derive checks each language when the site is compiled and writes what the site needs at run time.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+pub enum Lang {
+    #[locale(default)]
+    En,                        // the tag "en", from the name
+    Ja,
+    #[locale(tag = "pt-BR")]   // a tag of more than one part is written
+    PtBr,
+    Ar,                        // right to left, from Unicode CLDR
+    #[locale(tag = "ku", dir = "rtl")]
+    Kurdish,                   // the site says the direction
+}
+
+let article = Lang::path("/articles/1")?;   // a path without a language, checked once
+Lang::Ja.url(&article);                     // "/ja/articles/1"
+Lang::En.url(&article);                     // "/articles/1": the default language has no prefix
+Lang::urls(&article);                       // the URL in each language, in the order of the enum
+```
+
+- **Tag**: written with `tag = "…"`, or the variant's name when it is a language of two or three letters (`En` is `en`). It must have the form of BCP 47 (the standard for language tags, IETF BCP 47) and is written in its canonical case: `pt-br` becomes `pt-BR`. `Lang::Ja.tag()` is the value for `<html lang>` and `hreflang`, and `Lang::from_tag("PT-br")` finds a language ignoring case.
+- **Prefix**: the first segment of the language's URLs, the tag in lowercase (`/pt-br/…`), as a `hermet::Prefix`. The default language has none (`/articles/1`); `#[locale(prefix = "all")]` on the enum gives it one too (`/en/articles/1`). The top page of a language is `/ja`, with no `/` at the end: for a page the Gate serves, that is the form it answers without a redirect (it redirects `/ja/` to `/ja`). Any other path keeps its spelling, a `/` at the end included (`/docs/setup/` is `/ja/docs/setup/`), since a public file or a generated page can be served at either form before the Gate.
+- **Direction** (`Lang::Ar.dir()`, `Dir::Rtl`, for `dir` on `<html>`): what the site writes (`dir = "ltr"` or `"rtl"`; any other value does not compile), else from the data of Unicode CLDR (the Common Locale Data Repository), in this order: the script subtag of the tag (`az-Arab` is right to left, `ar-Latn` left to right); the likely script of the language in its region (`pa-PK` right to left, `pa-IN` left to right); the likely script of the language (`ar`, `he`, `fa`). A language that CLDR does not list is left to right. Hermet keeps the part of CLDR 49 it needs; the site's Wasm gets only the result for each of its languages, with no table and no code that decides.
+- **Paths**: `Lang::path(…)` is a `PagePath<Lang>`, a path in no language. It refuses a path that does not start with a single `/`, that holds `\`, a control character, a space, `?` or `#`, that has a segment `.` or `..` (a browser would resolve `/ja/../about` to `/about` and lose the language), or whose first segment is a language's prefix (`/ja/articles/1` would get the prefix twice). The last two are checked on the path as a browser and the Gate read it, with `%xx` of letters, digits and `-._~` decoded: `/%2e%2E/about` is `/../about`, and `/%6Aa/about` is `/ja/about`. An accepted path keeps the spelling it was given. A refused path is an error (`PagePathRefused`) that `?` turns into an error of the load. A path of one language type is not accepted by the URLs of another: it does not compile.
+- **A hand-written `impl Locale`** (without the derive) makes each prefix with `Prefix::new("ja")` in a `const`: an empty prefix, or one with anything but `a`–`z`, `0`–`9` and `-`, does not compile, so a URL never becomes `//docs`, another host. Outside a `const`, `Prefix::new` panics on such a prefix.
+- **Mistakes that do not compile**: no default language, or two; two languages with one tag (`En` and `tag = "EN"`), which would answer one URL; a tag of a wrong form (`pt_BR`); a variant name that is not a language, without `tag`; a variant that holds a value.
+- A site that declares no languages has none of this in its Wasm.
+
+Serving each page in each language (routes per language, the language of a page's load and of a Server Island) and the cache per language come in later steps of [#302](https://github.com/toshi-kuji/hermet/issues/302); for now the type gives the tags, the directions and the URLs.
+
 ### Forms, APIs, and cache purge
 
 ```rust
@@ -3789,4 +3822,4 @@ The only external dependencies that Hermet brings into a site's Wasm are workers
 
 ## License
 
-MIT. See [LICENSE](LICENSE). What Hermet follows or uses from other projects (the stand-ins of `hermet dev` follow Wrangler and Miniflare; the table of file types comes from mime) is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT. See [LICENSE](LICENSE). What Hermet follows or uses from other projects (the stand-ins of `hermet dev` follow Wrangler and Miniflare; the table of file types comes from mime; the direction of a language comes from Unicode CLDR, under the Unicode License v3 in [crates/hermet-macros/LICENSE-UNICODE](crates/hermet-macros/LICENSE-UNICODE)) is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
