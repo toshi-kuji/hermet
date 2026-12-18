@@ -217,14 +217,14 @@ pub struct NoQuery {
 mod sealed {
     pub trait Sealed {}
     impl Sealed for super::NoQuery {}
-    impl Sealed for super::WithQuery {}
+    impl<L: 'static> Sealed for super::WithQuery<L> {}
 }
 
 /// What the type argument of [`ServerIsland`] can be: nothing, or [`WithQuery`].
 #[doc(hidden)]
 pub trait IslandKind: sealed::Sealed + 'static {}
 impl IslandKind for NoQuery {}
-impl IslandKind for WithQuery {}
+impl<L: 'static> IslandKind for WithQuery<L> {}
 
 /// What a Server Island's render function receives: `pub async fn cart(ctx: context::ServerIsland) -> Result<CartView>`.
 ///
@@ -277,7 +277,7 @@ impl<K: IslandKind> ServerIsland<K> {
     }
 }
 
-impl ServerIsland<WithQuery> {
+impl<L: 'static> ServerIsland<WithQuery<L>> {
     /// The names of the page's query this Island declared (`with query("sort", "page")`), and no others. A pair that is
     /// broken or too long is not there.
     pub fn query(&self) -> &Query {

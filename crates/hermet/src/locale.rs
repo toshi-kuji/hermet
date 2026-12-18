@@ -176,10 +176,12 @@ pub trait Locale: Copy + Eq + 'static {
     }
 
     /// The URL of the page in this language: the path with the language's prefix (`/ja/articles/1`), or the path itself
-    /// for a language without a prefix. The page's root is `/ja/`.
+    /// for a language without a prefix. The top page is `/ja`, with no `/` at the end: the form the Gate answers without a
+    /// redirect ([`page_path`](crate::page_path)), as every page but `/` is.
     fn url(self, path: &PagePath<Self>) -> Url {
         let url = match self.prefix() {
             None => path.path.clone(),
+            Some(prefix) if path.path == "/" => format!("/{}", prefix.0),
             Some(prefix) => format!("/{}{}", prefix.0, path.path),
         };
         // The path starts with one / and has no \ and no control character (Locale::path), and a prefix is one segment
@@ -393,7 +395,7 @@ mod tests {
         assert_eq!(L::Ja.url(&article).as_str(), "/ja/articles/1");
         assert_eq!(L::PtBr.url(&article).as_str(), "/pt-br/articles/1");
         let root = L::path("/").unwrap();
-        assert_eq!(L::urls(&root).iter().map(Url::as_str).collect::<Vec<_>>(), ["/", "/ja/", "/pt-br/"]);
+        assert_eq!(L::urls(&root).iter().map(Url::as_str).collect::<Vec<_>>(), ["/", "/ja", "/pt-br"]);
         let docs = L::path("/docs/setup/").unwrap();
         assert_eq!(L::Ja.url(&docs).as_str(), "/ja/docs/setup/");
         assert_eq!(L::from_tag("pt-br"), Some(L::PtBr));

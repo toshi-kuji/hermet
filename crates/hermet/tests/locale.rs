@@ -115,6 +115,20 @@ fn the_url_of_a_page_in_a_language() {
     assert!(Prefixed::path("/en/about").is_err());
     // Without it, /en/about is a path like any other: en is no prefix there
     assert!(Lang::path("/en/about").is_ok());
+    // The top page of a language has no / at the end, the form the Gate answers without a redirect (page_path)
+    let top = Lang::path("/").unwrap();
+    let every: Vec<String> = Lang::urls(&top).iter().map(|u| u.as_str().to_string()).collect();
+    assert_eq!(every, ["/", "/ja", "/pt-br", "/zh-hant", "/ar"]);
+    for url in &every {
+        assert_eq!(&hermet::page_path(url), url);
+    }
+    assert_eq!(Prefixed::urls(&Prefixed::path("/").unwrap()).iter().map(|u| u.as_str()).collect::<Vec<_>>(), ["/en", "/fr"]);
+}
+
+/// A Server Island with the page's query, for a site with languages: the type has its `query()` as without them
+#[allow(dead_code)]
+fn an_island_with_the_query_and_languages(ctx: &hermet::context::ServerIsland<hermet::context::WithQuery<Lang>>) -> &hermet::Query {
+    ctx.query()
 }
 
 /// A path is checked as a browser and the Gate read it, and kept as it was written
