@@ -9719,6 +9719,67 @@ mod tests {
         }
 
         #[test]
+        fn handlers_polled_in_turn_each_keep_their_sites_default() {
+            /// Pending once, then ready: the handler awaits something, and another request runs in between
+            struct Yield(bool);
+            impl Future for Yield {
+                type Output = ();
+                fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+                    if std::mem::replace(&mut self.0, true) {
+                        std::task::Poll::Ready(())
+                    } else {
+                        cx.waker().wake_by_ref();
+                        std::task::Poll::Pending
+                    }
+                }
+            }
+            let written = || {
+                let mut out = String::new();
+                out.push_str(crate::locale::__page_lang());
+                out.push(' ');
+                out.push_str(crate::locale::__page_dir());
+                out
+            };
+            let work = move || -> Pin<Box<dyn Future<Output = (String, String)>>> {
+                Box::pin(async move {
+                    let before = written();
+                    Yield(false).await;
+                    (before, written())
+                })
+            };
+            let ja = crate::locale::PageLocale { index: 1, tag: "ja", dir: "ltr" };
+            let ar = crate::locale::PageLocale { index: 2, tag: "ar", dir: "rtl" };
+            let mut first = Box::pin(crate::locale::InSite { default: ja, work: work() });
+            let mut second = Box::pin(crate::locale::InSite { default: ar, work: work() });
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            // first, second, first, second: each poll sets its own and puts back what was there
+            assert!(first.as_mut().poll(&mut cx).is_pending());
+            assert!(crate::locale::site_default_is_empty());
+            assert!(second.as_mut().poll(&mut cx).is_pending());
+            assert!(crate::locale::site_default_is_empty());
+            let std::task::Poll::Ready(one) = first.as_mut().poll(&mut cx) else { panic!("the first handler is done") };
+            let std::task::Poll::Ready(two) = second.as_mut().poll(&mut cx) else { panic!("the second handler is done") };
+            assert_eq!(one, ("ja ltr".to_string(), "ja ltr".to_string()));
+            assert_eq!(two, ("ar rtl".to_string(), "ar rtl".to_string()));
+            assert!(crate::locale::site_default_is_empty());
+            // A poll inside another (a handler that drives a future of another site) is put back to the outer one
+            let mut outer = Box::pin(crate::locale::InSite {
+                default: ja,
+                work: Box::pin(async move {
+                    let mut inner = Box::pin(crate::locale::InSite { default: ar, work: Box::pin(async move { written() }) as Pin<Box<dyn Future<Output = String>>> });
+                    let inner_wrote = match inner.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                        std::task::Poll::Ready(text) => text,
+                        std::task::Poll::Pending => unreachable!(),
+                    };
+                    (inner_wrote, written())
+                }) as Pin<Box<dyn Future<Output = (String, String)>>>,
+            });
+            let std::task::Poll::Ready(nested) = outer.as_mut().poll(&mut cx) else { panic!("done") };
+            assert_eq!(nested, ("ar rtl".to_string(), "ja ltr".to_string()));
+            assert!(crate::locale::site_default_is_empty());
+        }
+
+        #[test]
         fn a_site_without_languages_has_no_language_to_write() {
             let page = Page::at("/about", campaign).until_deploy();
             let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
