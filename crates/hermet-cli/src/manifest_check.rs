@@ -16,13 +16,16 @@
 //! - Whether the Worker can answer is read from its Wasm before anything is started (the custom section the runtime
 //!   writes, [`hermet_syntax::MANIFEST_CHECK_SECTION`]). A Worker built with a Hermet that has no check is told apart that
 //!   way, not by its not answering: a Worker that can answer and does not is a failure of the check.
-//! - `workerd` is stopped and its folder removed whatever the outcome.
+//! - The answer is the first response: a redirect is not followed, and is a failure of the check.
+//! - Each check runs in a folder of its own, made for it under `.hermet/manifest-check/` (two builds of one site at the
+//!   same time, as `hermet dev` rebuilding while `hermet build` runs, do not share files). `workerd` is stopped and that
+//!   folder removed whatever the outcome; the other checks' folders are left as they are.
 
 use std::{
     collections::BTreeMap,
     fs,
     net::TcpListener,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Stdio},
     time::{Duration, Instant},
 };
@@ -31,7 +34,8 @@ use hermet_build::{credentials, target};
 
 use crate::{deploy::Module, dev::capnp_string};
 
-/// Where the check's `workerd` runs, relative to the site folder. Removed when the check ends.
+/// Where the checks' `workerd` run, relative to the site folder: each in a folder of its own inside it, removed when the
+/// check ends (and this one too, once it is empty).
 pub(crate) const FOLDER: &str = ".hermet/manifest-check";
 
 /// How long the Worker has to answer, from the start of `workerd`.
@@ -103,18 +107,37 @@ fn cannot_answer(modules: &BTreeMap<String, Module>) -> Option<Outcome> {
     }
 }
 
-/// Starts `bin` (a `workerd`) in `folder` with the Worker of `site`, asks the check's path once and stops it. The folder
-/// is emptied first and removed at the end.
-pub(crate) fn run(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome {
-    // A folder left by a check that was stopped half way
-    let _ = fs::remove_dir_all(folder);
-    let outcome = run_in(bin, folder, site, timeout);
-    if let Err(e) = fs::remove_dir_all(folder) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            println!("Note: cannot remove {} ({e}); nothing in it is used again", folder.display());
+/// Starts `bin` (a `workerd`) with the Worker of `site` in a folder of its own inside `base`, asks the check's path once
+/// and stops it. That folder is removed at the end, and `base` too when nothing else is in it.
+pub(crate) fn run(bin: &Path, base: &Path, site: &Site, timeout: Duration) -> Outcome {
+    let folder = match own_folder(base) {
+        Ok(folder) => folder,
+        Err(why) => return Outcome::Failed(why),
+    };
+    let outcome = run_in(bin, &folder, site, timeout);
+    if let Err(e) = fs::remove_dir_all(&folder) {
+        println!("Note: cannot remove {} ({e}); nothing in it is used again", folder.display());
+    }
+    // Only when it is empty: another check may be running in it
+    let _ = fs::remove_dir(base);
+    outcome
+}
+
+/// A new folder inside `base`, made for one check: its name is random, and it is created only if nothing has that name
+/// (so no two checks get the same one). `base` is made when it is missing, again when another check removed it meanwhile.
+fn own_folder(base: &Path) -> Result<PathBuf, String> {
+    let mut last = String::new();
+    for _ in 0..8 {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes).map_err(|e| format!("the operating system gave no random bytes ({e})"))?;
+        let folder = base.join(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        match fs::create_dir_all(base).and_then(|_| fs::create_dir(&folder)) {
+            Ok(()) => return Ok(folder),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound) => last = e.to_string(),
+            Err(e) => return Err(format!("cannot make a folder in {} ({e})", base.display())),
         }
     }
-    outcome
+    Err(format!("cannot make a folder in {} ({last})", base.display()))
 }
 
 fn run_in(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome {
@@ -251,7 +274,8 @@ enum Asked {
 
 /// One GET of the check's path: the status and the body.
 fn ask(port: u16, timeout: Duration) -> Result<(u16, String), Asked> {
-    let client = reqwest::blocking::Client::builder().no_proxy().timeout(timeout).build().map_err(|e| Asked::Other(format!("cannot set up the HTTP client: {e}")))?;
+    // The first response is the answer: a redirect would make the client ask another address, which is not the Worker
+    let client = reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(timeout).build().map_err(|e| Asked::Other(format!("cannot set up the HTTP client: {e}")))?;
     let url = format!("http://127.0.0.1:{port}{}", hermet_syntax::MANIFEST_CHECK_PATH);
     // Elsewhere than on Unix workerd opens the port itself, a moment after it starts: until then the connection is refused
     let deadline = Instant::now() + timeout;
@@ -403,10 +427,18 @@ while b"\r\n\r\n" not in req:
 open(os.path.join(out, "request"), "wb").write(req)
 if mode == "hang":
     time.sleep(600)
-status, body = {"pass": (200, value), "wrong": (200, "0" * 32), "404": (404, "Not Found")}.get(mode, (500, "Internal Server Error"))
+if mode == "slow":
+    # Another check runs meanwhile: what this one was given must still be there
+    time.sleep(1.5)
+    if not (os.path.exists("config.capnp") and os.path.exists(os.path.join("worker", "index_bg.wasm"))):
+        value = "files-gone"
+extra = ""
+if mode in ("302", "307", "308"):
+    extra = "location: %s\r\n" % open(os.path.join(out, "target")).read()
+status, body = {"pass": (200, value), "slow": (200, value), "wrong": (200, "0" * 32), "404": (404, "Not Found"), "302": (302, ""), "307": (307, ""), "308": (308, "")}.get(mode, (500, "Internal Server Error"))
 if mode == "panic":
     print("panicked at src/manifest.rs:3:5:\npage path /a has the same shape as /a\n    at stack", file=sys.stderr, flush=True)
-conn.sendall(("HTTP/1.1 %d X\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, len(body), body)).encode())
+conn.sendall(("HTTP/1.1 %d X\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, extra, len(body), body)).encode())
 conn.close()
 time.sleep(600)
 "#;
@@ -425,6 +457,11 @@ time.sleep(600)
 
             /// Runs the check with a workerd that behaves as `mode`.
             fn run(&self, mode: &str, timeout: Duration) -> Outcome {
+                self.run_in(mode, timeout, &self.folder())
+            }
+
+            /// [`Fake::run`], with the checks' folder `base`.
+            fn run_in(&self, mode: &str, timeout: Duration, base: &Path) -> Outcome {
                 let bin = self.root.join(format!("workerd-{mode}"));
                 // The mode and where to write go first: the check adds `serve config.capnp --socket-fd=…`
                 let script = self.root.join("fake.py");
@@ -432,7 +469,7 @@ time.sleep(600)
                 fs::write(&bin, format!("#!/bin/sh\nexec python3 {} {mode} {} \"$@\"\n", script.display(), self.root.join("out").display())).unwrap();
                 fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
                 let modules = answering();
-                run(&bin, &self.folder(), &site(&modules), timeout)
+                run(&bin, base, &site(&modules), timeout)
             }
 
             fn folder(&self) -> PathBuf {
@@ -485,6 +522,44 @@ time.sleep(600)
                 assert!(matches!(&outcome, Outcome::Failed(why) if why.contains(if mode == "wrong" { "not the one this check gave it" } else { "status" })), "{mode}: {outcome:?}");
                 fake.assert_cleaned_up();
             }
+        }
+
+        /// The answer is the first response. A redirect is not followed (its target gets no request), and fails
+        #[test]
+        fn a_redirect_is_not_followed() {
+            let target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = target.local_addr().unwrap().port();
+            target.set_nonblocking(true).unwrap();
+            for status in ["302", "307", "308"] {
+                let fake = Fake::new(&format!("redirect-{status}"));
+                fs::write(fake.root.join("out/target"), format!("http://127.0.0.1:{port}{}", hermet_syntax::MANIFEST_CHECK_PATH)).unwrap();
+                let outcome = fake.run(status, LONG);
+                assert!(matches!(&outcome, Outcome::Failed(why) if why.contains(&format!("status {status}"))), "{status}: {outcome:?}");
+                fake.assert_cleaned_up();
+                assert!(target.accept().is_err(), "{status}: the redirect's target was asked");
+            }
+        }
+
+        /// Two checks of one site at the same time (`hermet dev` rebuilding while `hermet build` runs): each has a folder
+        /// of its own, and the one that ends first removes only its own
+        #[test]
+        fn checks_at_the_same_time_keep_their_own_files() {
+            let (slow, quick) = (Fake::new("overlap-slow"), Fake::new("overlap-quick"));
+            let base = slow.folder();
+            let slow_base = base.clone();
+            let running = std::thread::spawn(move || {
+                let outcome = slow.run_in("slow", LONG, &slow_base);
+                (slow, outcome)
+            });
+            std::thread::sleep(Duration::from_millis(400));
+            assert_eq!(fs::read_dir(&base).unwrap().count(), 1, "the slow check has its folder");
+            assert_eq!(quick.run_in("pass", LONG, &base), Outcome::Passed);
+            // The quick one is done and its folder gone; the slow one's is still there
+            assert_eq!(fs::read_dir(&base).unwrap().count(), 1);
+            let (slow, outcome) = running.join().unwrap();
+            assert_eq!(outcome, Outcome::Passed, "the slow check lost its files to the other one");
+            slow.assert_cleaned_up();
+            assert!(!base.exists());
         }
 
         #[test]
