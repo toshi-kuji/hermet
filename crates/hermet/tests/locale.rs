@@ -244,3 +244,26 @@ fn a_refused_path_is_an_error_of_a_load() {
     let e = load().unwrap_err().to_string();
     assert!(e.contains("query string"), "{e}");
 }
+
+/// `{hermet:lang}` and `{hermet:dir}` in a template, from the macro to a page generated at build time: a page marked
+/// `.unlocalized()` is written in the default language (#302, part 4-a).
+#[test]
+fn a_page_in_one_language_writes_the_default_one() {
+    use hermet::{App, Generated, Page};
+    static GENERATED: Generated = Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+    enum Site {
+        Ar,
+        #[locale(default)]
+        En,
+    }
+    let out = std::env::temp_dir().join(format!("hermet-languages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).unwrap();
+    let app: App<Site> = App::new(&GENERATED).locales().page(Page::at("/status", hermet::html!("testdata/html/Languages.html")).prerender().unlocalized());
+    assert_eq!(app.write_prerendered(&out), Ok(1));
+    let html = std::fs::read_to_string(out.join("status.html")).unwrap();
+    assert!(html.contains("<html lang=\"en\" dir=\"ltr\">"), "{html}");
+    let _ = std::fs::remove_dir_all(&out);
+    let _ = Site::Ar;
+}

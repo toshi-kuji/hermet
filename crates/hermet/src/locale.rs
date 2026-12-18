@@ -315,6 +315,368 @@ pub struct NoLocale {
     _no_value: (),
 }
 
+/// The language type of a page marked `.unlocalized()`: one page, at its path only, on a site with languages. A site
+/// does not write it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unlocalized {
+    _no_value: (),
+}
+
+/// What the context of a page holds of its language: nothing on a site without languages ([`NoLocale`]), and the
+/// language with the page's URL on a site with them. Hermet implements it for `NoLocale` and for every [`Locale`].
+#[doc(hidden)]
+pub trait SiteLocale: 'static {
+    type Here: 'static;
+    /// Whether this is a language type of a site ([`Locale`]) and not [`NoLocale`]
+    const LOCALIZED: bool;
+    fn here() -> Self::Here;
+    /// What a site with languages adds to the Gate and the Renderer; `None` without languages
+    fn hooks() -> Option<&'static LocaleHooks>;
+}
+
+impl SiteLocale for NoLocale {
+    type Here = ();
+    const LOCALIZED: bool = false;
+    fn here() {}
+    fn hooks() -> Option<&'static LocaleHooks> {
+        None
+    }
+}
+
+/// The language types of pages a site with the language type `Site` takes (`App::page`): a page that reads no language
+/// ([`NoLocale`]), one in the site's languages (`Site`), and, on a site with languages, one marked `.unlocalized()`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a page of language type `{Self}` cannot be added to an `App<{Site}>`",
+    label = "the page's language type is not the site's",
+    note = "a page whose `load` takes `context::Page<Lang>` (or another context with a language) is added to the `App<Lang>` that `.locales()` made, with the same `Lang`",
+    note = "a site without languages (`App`) takes pages whose `load` reads no language, and no page marked `.unlocalized()`"
+)]
+pub trait PageOf<Site> {}
+impl<S: SiteLocale> PageOf<S> for NoLocale {}
+impl<L: Locale> PageOf<L> for L {}
+impl<L: Locale> PageOf<L> for Unlocalized {}
+
+/// The pages that can be given `.only_in(…)` with languages of type `L`: one that reads no language, and one in the
+/// languages of `L` already.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "`.only_in(…)` with languages of type `{L}` is not for a page of language type `{Self}`",
+    label = "this page cannot be given its languages",
+    note = "a page marked `.unlocalized()` is at its path only, in no language: it does not take `.only_in(…)` as well. Keep one of the two",
+    note = "a page whose `load` reads a language takes `.only_in(…)` with languages of that type"
+)]
+pub trait OnlyIn<L> {}
+impl<L: Locale> OnlyIn<L> for NoLocale {}
+impl<L: Locale> OnlyIn<L> for L {}
+
+/// The language of the page being rendered and its URL, in the context of a page of a site with languages.
+#[doc(hidden)]
+pub struct Here<L> {
+    pub(crate) locale: L,
+    pub(crate) url: Url,
+}
+
+impl<L: Locale> SiteLocale for L {
+    type Here = Here<L>;
+    const LOCALIZED: bool = true;
+    fn hooks() -> Option<&'static LocaleHooks> {
+        Some(HooksOf::<L>::HOOKS)
+    }
+    fn here() -> Here<L> {
+        PAGE.with(|page| match &*page.borrow() {
+            Some((locale, path)) => Here { locale: L::ALL[usize::from(locale.index)], url: Url::local(path).unwrap_or_else(|| default_url::<L>()) },
+            None => Here { locale: L::DEFAULT, url: default_url::<L>() },
+        })
+    }
+}
+
+fn default_url<L: Locale>() -> Url {
+    L::DEFAULT.url(&PagePath { path: "/".to_string(), _locale: PhantomData })
+}
+
+/// The languages a page is at: every language of the site, the ones of `.only_in(…)` (a bit per language, in the order
+/// of [`Locale::ALL`]), or none, for a page marked `.unlocalized()`, which is at its path only.
+///
+/// Two halves of 32 bits, so that a `Page` keeps the alignment it had without languages (a `u64` would make it 8 on
+/// wasm32, and every move of a page larger, in the Worker of every site).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageLangs([u32; 2]);
+
+impl PageLangs {
+    pub(crate) const EVERY: PageLangs = PageLangs([u32::MAX; 2]);
+    /// No language: `.only_in(…)` cannot give it (an empty list does not compile)
+    pub(crate) const UNLOCALIZED: PageLangs = PageLangs([0; 2]);
+
+    pub(crate) fn only(mask: u64) -> PageLangs {
+        PageLangs([mask as u32, (mask >> 32) as u32])
+    }
+
+    pub(crate) fn has(self, index: usize) -> bool {
+        index < 64 && self.0[index / 32] & (1 << (index % 32)) != 0
+    }
+}
+
+/// The language a page is rendered in, as the Renderer and the templates need it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PageLocale {
+    pub(crate) index: u8,
+    pub(crate) tag: &'static str,
+    pub(crate) dir: &'static str,
+}
+
+std::thread_local! {
+    /// The language and the path of the page whose `load` is being called. Set by the Renderer just before it calls the
+    /// `load` and put back just after (no `await` between the two): the call reads it before it returns its future.
+    static PAGE: std::cell::RefCell<Option<(PageLocale, std::rc::Rc<str>)>> = const { std::cell::RefCell::new(None) };
+    /// The language of the page whose template is being written: `{hermet:lang}` and `{hermet:dir}` read it. Set around
+    /// the writing alone, which does not wait for anything.
+    static RENDERING: std::cell::Cell<Option<PageLocale>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether no template is being written in a language: what is left between two requests.
+#[cfg(test)]
+pub(crate) fn rendering_is_empty() -> bool {
+    RENDERING.with(|rendering| rendering.get().is_none())
+}
+
+/// Runs `f` with `locale` and `path` as the page whose `load` is called, and puts back what was there, also when `f`
+/// panics.
+pub(crate) fn with_page(locale: PageLocale, path: &str, f: &mut dyn FnMut()) {
+    struct Restore(Option<(PageLocale, std::rc::Rc<str>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let before = self.0.take();
+            PAGE.with(|page| *page.borrow_mut() = before);
+        }
+    }
+    let _restore = Restore(PAGE.with(|page| page.borrow_mut().replace((locale, std::rc::Rc::from(path)))));
+    f();
+}
+
+/// The language of the page whose `load` is being called, taken when the call is made: what its template is written
+/// with later.
+pub(crate) fn page_locale() -> Option<PageLocale> {
+    PAGE.with(|page| page.borrow().as_ref().map(|(locale, _)| *locale))
+}
+
+/// Writes a template with `locale` as the language of `{hermet:lang}` and `{hermet:dir}`, and puts back the language
+/// that was there, also when the writing panics: a template written inside another is written in its own language,
+/// and the outer one goes on in the outer language.
+pub(crate) fn render_in<R>(locale: Option<PageLocale>, f: impl FnOnce() -> R) -> R {
+    let Some(locale) = locale else { return f() };
+    struct Restore(Option<PageLocale>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RENDERING.with(|rendering| rendering.set(self.0));
+        }
+    }
+    let _restore = Restore(RENDERING.with(|rendering| rendering.replace(Some(locale))));
+    f()
+}
+
+std::thread_local! {
+    /// The default language of a site with languages (`App::locales`): what `{hermet:lang}` writes in a document
+    /// that is not rendered as a page in a language (the pages of a folder of Markdown, until a folder has languages)
+    static SITE_DEFAULT: std::cell::Cell<Option<PageLocale>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn set_site_default(locale: PageLocale) {
+    SITE_DEFAULT.with(|default| default.set(Some(locale)));
+}
+
+/// The language `{hermet:lang}` and `{hermet:dir}` write: the page's, else the site's default. A site that declares no
+/// languages has neither, and its template stops there with the reason, at its first rendering: at build time for a
+/// page generated then, at the first request for any other. (Not when the manifest is built: a check there would be
+/// in the Worker of every site without languages, and these functions are only in the Worker of a site whose
+/// templates write the language.)
+fn written() -> PageLocale {
+    RENDERING.with(|rendering| rendering.get()).or_else(|| SITE_DEFAULT.with(|default| default.get())).unwrap_or_else(|| {
+        panic!("a template writes {{hermet:lang}} or {{hermet:dir}}, and the site declares no languages (App::locales): write the language as text (<html lang=\"en\">), or declare the site's languages")
+    })
+}
+
+/// The value of `{hermet:lang}`: the tag of the language of the page being written. Called by templates.
+#[doc(hidden)]
+pub fn __page_lang() -> &'static str {
+    written().tag
+}
+
+/// The value of `{hermet:dir}`: the direction of the language of the page being written. Called by templates.
+#[doc(hidden)]
+pub fn __page_dir() -> &'static str {
+    written().dir
+}
+
+/// What the Gate and the Renderer find at a path without its language: a page and its languages, something that is not
+/// a page (a file, public text), or nothing.
+pub(crate) enum Found {
+    Page(PageLangs),
+    Other,
+    Nothing,
+}
+
+/// Where a request goes on a site with languages.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Routed<'a> {
+    /// The path to look up, without the language's prefix, and the language of the page (none for what is not a page)
+    Path(&'a str, Option<PageLocale>),
+    NotFound,
+    /// The page in one of its languages: a path without a language on a site with a prefix on every language
+    Redirect(String),
+}
+
+/// What a site with languages adds to the Gate and the Renderer. `App::locales` puts it in the manifest; a manifest
+/// without languages has none, and none of this code is in its Worker.
+#[doc(hidden)]
+pub struct LocaleHooks {
+    /// Where a request for this path goes, with the visitor's `Accept-Language` (the Gate) or none (the Renderer)
+    pub(crate) route: for<'a> fn(&crate::App, &'a str, Option<&str>) -> Routed<'a>,
+    /// The Gate's answer for a path the routing per language does not serve: a 404, or a redirect
+    /// (`crate::runtime::gate_language`)
+    pub(crate) gate: fn(&crate::App, &worker::Request, &worker::Url, &str) -> Option<worker::Result<worker::Response>>,
+    /// The key of a page kept across deploys, with what the declaration decides (`fingerprint`)
+    pub(crate) kept_html_key: fn(&str) -> String,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) with_page: fn(PageLocale, &str, &mut dyn FnMut()),
+    /// The site's default language (the render program writes a generated page in it)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) default_locale: fn() -> PageLocale,
+    /// The tag of the language whose prefix is this first segment of a path, compared ignoring case
+    pub(crate) prefix_of: fn(&str) -> Option<&'static str>,
+    /// The prefix of the language at this index of `Locale::ALL`, if it has one
+    pub(crate) prefix_at: fn(usize) -> Option<&'static str>,
+    pub(crate) count: fn() -> usize,
+}
+
+pub(crate) struct HooksOf<L>(PhantomData<L>);
+
+impl<L: Locale> HooksOf<L> {
+    pub(crate) const HOOKS: &'static LocaleHooks = &LocaleHooks {
+        route: |app, path, accept| route::<L>(path, &|p| crate::runtime::found_at(app, p), accept),
+        gate: |app, req, url, path| crate::runtime::gate_language(app, HooksOf::<L>::HOOKS, req, url, path),
+        kept_html_key: |html_key| format!("{html_key}-{}", fingerprint::<L>()),
+        with_page,
+        default_locale: || locale_of::<L>(default_index::<L>()),
+        prefix_of: prefix_of::<L>,
+        prefix_at: |index| L::ALL.get(index).and_then(|l| l.prefix()).map(|p| p.0),
+        count: || L::ALL.len(),
+    };
+}
+
+fn locale_of<L: Locale>(index: usize) -> PageLocale {
+    let l = L::ALL[index];
+    PageLocale { index: index as u8, tag: l.tag(), dir: l.dir().as_str() }
+}
+
+fn default_index<L: Locale>() -> usize {
+    L::ALL.iter().position(|l| *l == L::DEFAULT).unwrap_or(0)
+}
+
+/// The language of a path and the path without it (see [`Routed`]). A prefix is matched as it is written in URLs, in
+/// lowercase: `/JA/about` is no language's path.
+fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Option<&str>) -> Routed<'a> {
+    let end = path[1..].find('/').map_or(path.len(), |i| i + 1);
+    let first = &path[1..end];
+    if let Some(index) = L::ALL.iter().position(|l| l.prefix().is_some_and(|p| p.as_str() == first)) {
+        let rest = if end == path.len() { "/" } else { &path[end..] };
+        return match found(rest) {
+            Found::Page(langs) if langs.has(index) => Routed::Path(rest, Some(locale_of::<L>(index))),
+            _ => Routed::NotFound,
+        };
+    }
+    match found(path) {
+        // One page at its path: written in the default language ({hermet:lang})
+        Found::Page(PageLangs::UNLOCALIZED) => Routed::Path(path, Some(locale_of::<L>(default_index::<L>()))),
+        Found::Page(langs) => {
+            if L::DEFAULT.prefix().is_some() {
+                match choose::<L>(accept, langs) {
+                    Some(index) => Routed::Redirect(url_in::<L>(index, path)),
+                    None => Routed::NotFound,
+                }
+            } else {
+                let index = default_index::<L>();
+                if langs.has(index) {
+                    Routed::Path(path, Some(locale_of::<L>(index)))
+                } else {
+                    Routed::NotFound
+                }
+            }
+        }
+        Found::Other | Found::Nothing => Routed::Path(path, None),
+    }
+}
+
+fn url_in<L: Locale>(index: usize, path: &str) -> String {
+    match L::ALL[index].prefix() {
+        None => path.to_string(),
+        Some(prefix) if path == "/" => format!("/{}", prefix.0),
+        Some(prefix) => format!("/{}{path}", prefix.0),
+    }
+}
+
+/// The language a visitor is sent to, among the page's: the first in `Accept-Language`, by its weight, that is one of
+/// them (`ja-JP` matches `ja`, and `pt` matches `pt-BR`), else the default language when the page is in it, else the
+/// page's first language in the order of the enum.
+fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
+    let allowed = |i: &usize| langs.has(*i);
+    let mut wanted: Vec<(&str, u16)> = accept
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|item| {
+            let mut parts = item.split(';');
+            let range = parts.next()?.trim();
+            let weight = parts.find_map(|p| p.trim().strip_prefix("q=")).map_or(Some(1000), quality)?;
+            (!range.is_empty() && range != "*" && weight > 0).then_some((range, weight))
+        })
+        .collect();
+    // By weight, the order of the header among equals
+    wanted.sort_by(|a, b| b.1.cmp(&a.1));
+    let primary = |tag: &str| tag.split('-').next().unwrap_or("").to_ascii_lowercase();
+    for (range, _) in &wanted {
+        let found = (0..L::ALL.len()).filter(allowed).find(|&i| L::ALL[i].tag().eq_ignore_ascii_case(range)).or_else(|| {
+            (0..L::ALL.len()).filter(allowed).find(|&i| primary(L::ALL[i].tag()) == primary(range))
+        });
+        if found.is_some() {
+            return found;
+        }
+    }
+    let default = default_index::<L>();
+    if langs.has(default) {
+        return Some(default);
+    }
+    (0..L::ALL.len()).find(|i| allowed(i))
+}
+
+/// A weight of `Accept-Language` (`0.8`), in thousandths; `None` for one that is not a weight.
+fn quality(text: &str) -> Option<u16> {
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    if part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let thousandths = format!("{part:0<3}").parse::<u16>().ok()?;
+    match whole {
+        "0" => Some(thousandths),
+        "1" if thousandths == 0 => Some(1000),
+        _ => None,
+    }
+}
+
+fn fingerprint<L: Locale>() -> String {
+    // FNV-1a over what the declaration decides: each language's tag, prefix and direction in order, and the default
+    let mut text = String::new();
+    for l in L::ALL {
+        text.push_str(&format!("{}|{}|{};", l.tag(), l.prefix().map_or("", |p| p.0), l.dir().as_str()));
+    }
+    text.push_str(L::DEFAULT.tag());
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
+}
+
+fn prefix_of<L: Locale>(segment: &str) -> Option<&'static str> {
+    L::ALL.iter().find(|l| l.prefix().is_some_and(|p| p.0.eq_ignore_ascii_case(segment))).map(|l| l.tag())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +766,151 @@ mod tests {
         assert_eq!(L::from_tag("PT-BR"), Some(L::PtBr));
         assert_eq!(L::from_tag("fr"), None);
         assert_eq!((Dir::Ltr.as_str(), Dir::Rtl.as_str()), ("ltr", "rtl"));
+    }
+
+    /// `L` with a prefix on every language, as `#[locale(prefix = "all")]` writes it
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum All {
+        En,
+        Ja,
+    }
+    impl Locale for All {
+        const ALL: &'static [Self] = &[All::En, All::Ja];
+        const DEFAULT: Self = All::En;
+        fn tag(self) -> &'static str {
+            match self {
+                All::En => "en",
+                All::Ja => "ja",
+            }
+        }
+        fn prefix(self) -> Option<Prefix> {
+            const EN: Prefix = Prefix::new("en");
+            const JA: Prefix = Prefix::new("ja");
+            Some(match self {
+                All::En => EN,
+                All::Ja => JA,
+            })
+        }
+        fn dir(self) -> Dir {
+            Dir::Ltr
+        }
+    }
+
+    /// A site's paths: `/about` in every language, `/campaign` in Japanese only, `/status` unlocalized, `/feed.xml`
+    /// public text
+    fn site(path: &str) -> Found {
+        match path {
+            "/" | "/about" => Found::Page(PageLangs::EVERY),
+            "/campaign" => Found::Page(PageLangs::only(1 << 1)),
+            "/status" => Found::Page(PageLangs::UNLOCALIZED),
+            "/feed.xml" => Found::Other,
+            _ => Found::Nothing,
+        }
+    }
+
+    fn at<'a, T: Locale>(path: &'a str, accept: Option<&str>) -> Routed<'a> {
+        route::<T>(path, &site, accept)
+    }
+
+    fn page<T: Locale>(path: &str, index: usize) -> Routed<'_> {
+        Routed::Path(path, Some(locale_of::<T>(index)))
+    }
+
+    #[test]
+    fn the_default_language_without_a_prefix_is_at_the_path_as_written() {
+        assert_eq!(at::<L>("/about", None), page::<L>("/about", 0));
+        assert_eq!(at::<L>("/ja/about", None), page::<L>("/about", 1));
+        assert_eq!(at::<L>("/pt-br/about", None), page::<L>("/about", 2));
+        // The top page of a language is /ja; the Gate has already sent /ja/ there
+        assert_eq!(at::<L>("/ja", None), page::<L>("/", 1));
+        assert_eq!(at::<L>("/", Some("ja")), page::<L>("/", 0), "no redirect when the default language has no prefix");
+        // A prefix is matched as URLs are written: /JA/about is no language's path, and no page's
+        assert_eq!(at::<L>("/JA/about", None), Routed::Path("/JA/about", None));
+        assert_eq!(at::<L>("/japan/about", None), Routed::Path("/japan/about", None));
+        // A page in Japanese only: its English path is a 404, without its load
+        assert_eq!(at::<L>("/ja/campaign", None), page::<L>("/campaign", 1));
+        assert_eq!(at::<L>("/campaign", Some("ja")), Routed::NotFound);
+        assert_eq!(at::<L>("/pt-br/campaign", None), Routed::NotFound);
+        // One page at its path, written in the default language
+        assert_eq!(at::<L>("/status", None), page::<L>("/status", 0));
+        assert_eq!(at::<L>("/ja/status", None), Routed::NotFound);
+        // What is not a page is at its path only
+        assert_eq!(at::<L>("/feed.xml", None), Routed::Path("/feed.xml", None));
+        assert_eq!(at::<L>("/ja/feed.xml", None), Routed::NotFound);
+        assert_eq!(at::<L>("/ja/unknown", None), Routed::NotFound);
+        assert_eq!(at::<L>("/unknown", None), Routed::Path("/unknown", None));
+    }
+
+    #[test]
+    fn with_a_prefix_on_every_language_a_path_without_one_redirects() {
+        assert_eq!(at::<All>("/en/about", None), page::<All>("/about", 0));
+        assert_eq!(at::<All>("/ja/about", None), page::<All>("/about", 1));
+        assert_eq!(at::<All>("/about", Some("ja-JP,ja;q=0.9,en;q=0.8")), Routed::Redirect("/ja/about".into()));
+        assert_eq!(at::<All>("/about", Some("en-US,en;q=0.9")), Routed::Redirect("/en/about".into()));
+        assert_eq!(at::<All>("/about", Some("fr")), Routed::Redirect("/en/about".into()), "a language the site does not have: the default");
+        assert_eq!(at::<All>("/about", None), Routed::Redirect("/en/about".into()));
+        assert_eq!(at::<All>("/", Some("ja")), Routed::Redirect("/ja".into()));
+        // The table of the decision (#302): a page in Japanese only
+        assert_eq!(at::<All>("/ja/campaign", None), page::<All>("/campaign", 1));
+        assert_eq!(at::<All>("/en/campaign", None), Routed::NotFound);
+        assert_eq!(at::<All>("/campaign", Some("ja")), Routed::Redirect("/ja/campaign".into()));
+        assert_eq!(at::<All>("/campaign", Some("en")), Routed::Redirect("/ja/campaign".into()));
+        assert_eq!(at::<All>("/unknown", Some("ja")), Routed::Path("/unknown", None), "no page: no redirect (the Gate answers 404)");
+        // An unlocalized page and what is not a page stay at their paths
+        assert_eq!(at::<All>("/status", Some("ja")), page::<All>("/status", 0));
+        assert_eq!(at::<All>("/en/status", None), Routed::NotFound);
+        assert_eq!(at::<All>("/feed.xml", Some("ja")), Routed::Path("/feed.xml", None));
+    }
+
+    #[test]
+    fn accept_language_is_read_by_weight() {
+        let every = PageLangs::EVERY;
+        assert_eq!(choose::<L>(Some("pt-BR"), every), Some(2));
+        assert_eq!(choose::<L>(Some("pt"), every), Some(2), "a primary subtag matches a tag with a region");
+        assert_eq!(choose::<L>(Some("ja-JP"), every), Some(1), "a region matches the language");
+        assert_eq!(choose::<L>(Some("en;q=0.5, ja"), every), Some(1));
+        assert_eq!(choose::<L>(Some("ja;q=0.5, en;q=0.5"), every), Some(1), "equal weights: the order of the header");
+        assert_eq!(choose::<L>(Some("ja;q=0, fr"), every), Some(0), "q=0 is not wanted");
+        assert_eq!(choose::<L>(Some("ja;q=2"), every), Some(0), "not a weight");
+        assert_eq!(choose::<L>(Some("*"), every), Some(0));
+        assert_eq!(choose::<L>(Some("en"), PageLangs::only(1 << 2)), Some(2), "the page's own language when the default is not one");
+        assert_eq!(choose::<L>(Some("ja"), PageLangs::UNLOCALIZED), None);
+        assert_eq!(quality("0.875"), Some(875));
+        assert_eq!(quality("1.000"), Some(1000));
+        assert_eq!(quality("0.1234"), None);
+        assert_eq!(quality("1.5"), None);
+    }
+
+    #[test]
+    fn the_fingerprint_is_what_the_declaration_decides() {
+        assert_eq!(fingerprint::<L>(), fingerprint::<L>());
+        assert_ne!(fingerprint::<L>(), fingerprint::<All>());
+        assert_eq!(fingerprint::<L>().len(), 16);
+        assert_eq!(prefix_of::<L>("PT-BR"), Some("pt-BR"));
+        assert_eq!(prefix_of::<L>("en"), None);
+    }
+
+    #[test]
+    fn the_language_being_rendered_is_put_back() {
+        let ja = locale_of::<L>(1);
+        let pt = locale_of::<L>(2);
+        assert!(rendering_is_empty());
+        render_in(Some(ja), || {
+            assert_eq!(__page_lang(), "ja");
+            render_in(Some(pt), || assert_eq!(__page_lang(), "pt-BR"));
+            assert_eq!(__page_lang(), "ja", "a rendering inside another puts the outer language back");
+            render_in(None, || assert_eq!(__page_lang(), "ja", "None leaves the language as it is"));
+        });
+        assert!(rendering_is_empty());
+        let panicked = std::panic::catch_unwind(|| render_in(Some(ja), || panic!("a template that panics")));
+        assert!(panicked.is_err());
+        assert!(rendering_is_empty(), "put back when the rendering panics");
+
+        with_page(ja, "/ja/about", &mut || {
+            assert_eq!(page_locale(), Some(ja));
+            with_page(pt, "/pt-br/about", &mut || assert_eq!(page_locale(), Some(pt)));
+            assert_eq!(page_locale(), Some(ja));
+        });
+        assert_eq!(page_locale(), None);
     }
 }

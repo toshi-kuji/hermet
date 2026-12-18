@@ -2316,7 +2316,7 @@ macro_rules! websocket_classes {
 
             impl ::worker::DurableObject for HermetWebSocketRoom {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
-                    Self($crate::WebSocketRoomObject::new(state, env, || $app))
+                    Self($crate::WebSocketRoomObject::new(state, env, || $crate::__erase_app($app)))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await
@@ -2351,7 +2351,7 @@ macro_rules! websocket_classes {
             impl ::worker::DurableObject for HermetWebSocketRegistry {
                 fn new(state: ::worker::State, env: ::worker::Env) -> Self {
                     // The record is given the manifest for the name of the session store, which it writes
-                    Self($crate::WebSocketRegistryObject::new(state, env, || $app))
+                    Self($crate::WebSocketRegistryObject::new(state, env, || $crate::__erase_app($app)))
                 }
                 async fn fetch(&self, req: ::worker::Request) -> ::worker::Result<::worker::Response> {
                     self.0.fetch(req).await
