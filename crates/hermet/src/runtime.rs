@@ -4811,11 +4811,12 @@ impl App {
     /// fn add(app: hermet::App<Lang>, page: hermet::Page) -> hermet::App<Lang> { app.page(page.only_in([Other::Fr])) }
     /// ```
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0080
     /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
-    /// // A page in no language (stopped when the code is built: `cargo build`, `hermet build`, `hermet check --full`)
-    /// fn none(page: hermet::Page) -> hermet::Page<Lang> { page.only_in([]) }
-    /// let _ = none as fn(hermet::Page) -> hermet::Page<Lang>;
+    /// // A page in no language (stopped when the code is built: `cargo build`, `hermet build`, `hermet check --full`).
+    /// // The types are right: what stops it is the check of the list (E0080, the evaluation of a constant)
+    /// fn none(page: hermet::Page) -> hermet::Page<hermet::OnlyIn<Lang>> { page.only_in([]) }
+    /// let _ = none as fn(hermet::Page) -> hermet::Page<hermet::OnlyIn<Lang>>;
     /// ```
     ///
     /// ```compile_fail,E0599
