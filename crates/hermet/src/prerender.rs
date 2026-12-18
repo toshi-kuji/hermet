@@ -350,19 +350,27 @@ pub(crate) fn finished<T>(mut future: std::pin::Pin<Box<dyn std::future::Future<
 /// written there. Exit code 0 when all are written, 1 with the reason when one is not, 2 without the argument. A panic of
 /// the manifest or of a page's `load` is a reason too (exit code 1); Rust also prints its own line for the panic.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn render_main(app: fn() -> crate::App) -> std::process::ExitCode {
+pub fn render_main<L: crate::locale::SiteLocale>(app: fn() -> crate::App<L>) -> std::process::ExitCode {
     let Some(out) = std::env::args_os().nth(1) else {
         eprintln!("usage: render <output directory> (passed by static generation in hermet build)");
         return std::process::ExitCode::from(2);
     };
     // The manifest's own checks stop by panicking (they are written to stop a Worker at startup): a path that does not
     // parse, .prerender() or .prerender_each(…) on a page with Server Islands or only_for. Here that is a reason and exit code 1, like the rest
-    let written = match std::panic::catch_unwind(app) {
+    let written = match std::panic::catch_unwind(|| crate::runtime::__erase_app(app())) {
         Ok(app) => {
             for at in app.generated_pages_kept() {
                 eprintln!("{}", kept_warning(&at));
             }
-            app.write_prerendered(std::path::Path::new(&out))
+            // A site with languages writes its pages in the site: its default language for what is not a page in a
+            // language (the pages of a folder of Markdown)
+            let write = || app.write_prerendered(std::path::Path::new(&out));
+            #[cfg(feature = "locales")]
+            let write = || match app.core.locales {
+                Some(hooks) => crate::locale::in_site((hooks.default_locale)(), write),
+                None => write(),
+            };
+            write()
         }
         Err(panic) => Err(format!("the manifest stopped: {}", panic_text(&panic))),
     };

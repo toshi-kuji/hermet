@@ -34,7 +34,27 @@
 <td data-label="What it is for">Runs the Worker locally with <code>wrangler dev</code>. Not used to build or deploy</td>
 </tr>
 </tbody>
-</table></div><p>The standard steps, <code>hermet check</code>, <code>hermet build</code>, <code>hermet dev</code> and <code>hermet deploy</code>, do not use Node.js or Wrangler. To run the Worker locally and view it in a browser, use <code>hermet dev</code>. The first time only, it downloads Cloudflare's Workers runtime (workerd, about 45 MB) for you.</p><h2>How to install</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># 1. Add the Wasm target to Rust</span>
+</table></div><p>The standard steps, <code>hermet check</code>, <code>hermet build</code>, <code>hermet dev</code> and <code>hermet deploy</code>, do not use Node.js or Wrangler. To run the Worker locally and view it in a browser, use <code>hermet dev</code>. The first time only, it downloads Cloudflare's Workers runtime (workerd, about 45 MB) for you.</p><h2 id="optional-features">Optional features</h2><p>Hermet builds into a site only what the site uses. A feature that you turn on in the site's <code>Cargo.toml</code> adds its code to that site's build. A site that does not turn it on has none of it in its Worker, so a small site stays small as Hermet gains features.</p><div class="doc-table" role="region" tabindex="0" aria-label="Optional features"><table>
+<thead>
+<tr>
+<th scope="col">Feature</th>
+<th scope="col">What it is for</th>
+<th scope="col">Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="Feature"><code>markdown</code></td>
+<td data-label="What it is for">Pages generated at build time from a folder of Markdown</td>
+<td data-label="Default">Off</td>
+</tr>
+<tr>
+<td data-label="Feature"><code>locales</code></td>
+<td data-label="What it is for">Serving a site in its languages: the routing per language and the pages in each language</td>
+<td data-label="Default">Off</td>
+</tr>
+</tbody>
+</table></div><p>Turn a feature on for the <code>hermet</code> dependency in the site's <code>Cargo.toml</code>: <code>hermet = { git = "…", tag = "…", features = ["markdown", "locales"] }</code>. What needs a feature does not compile without it, and the error message names the feature to add.</p><h2>How to install</h2><x-code class="doc-code"><pre class="highlight" data-lang="bash"><code class="language-bash"><span class="c1"># 1. Add the Wasm target to Rust</span>
 rustup<span class="w"> </span>target<span class="w"> </span>add<span class="w"> </span>wasm32-unknown-unknown
 
 <span class="c1"># 2. Install the hermet command from crates.io (hermet installs worker-build at the first build)</span>

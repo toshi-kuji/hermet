@@ -62,6 +62,8 @@ fn render(parts: &[Part], value: &dyn Fn(usize) -> String) -> String {
         match part {
             Part::Lit(s) => out.push_str(s),
             Part::Head => out.push_str("<script src=\"/assets/hermet-patch.js\"></script>"),
+            Part::PageLang => out.push_str("ja"),
+            Part::PageDir => out.push_str("ltr"),
             Part::Text(_) => {
                 escape_text(&value(field), &mut out);
                 field += 1;

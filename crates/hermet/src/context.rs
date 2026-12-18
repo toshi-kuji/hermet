@@ -115,6 +115,9 @@
 //! }
 //! ```
 
+use crate::locale::SiteLocale;
+#[cfg(feature = "locales")]
+use crate::Locale;
 use crate::{Bindings, GetDeps, Member, NoLocale, Query, RouteParams, Session, Shared, Url};
 use std::marker::PhantomData;
 
@@ -123,13 +126,28 @@ use std::marker::PhantomData;
 ///
 /// It has no session, no cookie and no query: the page's HTML is shared by every visitor. What is per visitor is
 /// rendered in a Server Island.
-pub struct Page<L = NoLocale> {
+pub struct Page<L: SiteLocale = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) shared: Shared,
-    pub(crate) _locale: PhantomData<L>,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
+    pub(crate) here: L::Here,
 }
 
-impl<L> Page<L> {
+#[cfg(feature = "locales")]
+impl<L: Locale> Page<L> {
+    /// The language this copy of the page is rendered in: the language of its path (`/ja/about` is `Lang::Ja`), the
+    /// default language for a path without a prefix.
+    pub fn locale(&self) -> L {
+        self.here.locale
+    }
+
+    /// This page, in this language (`/ja/articles/1`): the path it was asked for.
+    pub fn url(&self) -> &Url {
+        &self.here.url
+    }
+}
+
+impl<L: SiteLocale> Page<L> {
     /// The values of the route's `{name}` parts (`params.require("id")?` for `/articles/{id}`).
     pub fn params(&self) -> &RouteParams {
         &self.params
@@ -144,12 +162,27 @@ impl<L> Page<L> {
 /// What a page's `load` receives, on a page that is the same for everyone and uses only what is in the Worker (its
 /// code, its templates, its bundled files). It reads no store at a request, so it can be cached until the next deploy
 /// (`.until_deploy()`) or generated at build time (`.prerender()`).
-pub struct BundledPage<L = NoLocale> {
+pub struct BundledPage<L: SiteLocale = NoLocale> {
     pub(crate) params: RouteParams,
-    pub(crate) _locale: PhantomData<L>,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
+    pub(crate) here: L::Here,
 }
 
-impl<L> BundledPage<L> {
+#[cfg(feature = "locales")]
+impl<L: Locale> BundledPage<L> {
+    /// The language this copy of the page is rendered in: the language of its path (`/ja/about` is `Lang::Ja`), the
+    /// default language for a path without a prefix.
+    pub fn locale(&self) -> L {
+        self.here.locale
+    }
+
+    /// This page, in this language (`/ja/articles/1`): the path it was asked for.
+    pub fn url(&self) -> &Url {
+        &self.here.url
+    }
+}
+
+impl<L: SiteLocale> BundledPage<L> {
     /// The values of the route's `{name}` parts (`params.require("slug")?` for `/docs/{slug}`).
     pub fn params(&self) -> &RouteParams {
         &self.params
@@ -158,14 +191,29 @@ impl<L> BundledPage<L> {
 
 /// What a page's `load` receives, on a page rendered once per member type (`.only_for(…)` in the manifest) that reads
 /// the data shared outside the deploy.
-pub struct MemberPage<L = NoLocale> {
+pub struct MemberPage<L: SiteLocale = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) shared: Shared,
     pub(crate) member: Member,
-    pub(crate) _locale: PhantomData<L>,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
+    pub(crate) here: L::Here,
 }
 
-impl<L> MemberPage<L> {
+#[cfg(feature = "locales")]
+impl<L: Locale> MemberPage<L> {
+    /// The language this copy of the page is rendered in: the language of its path (`/ja/about` is `Lang::Ja`), the
+    /// default language for a path without a prefix.
+    pub fn locale(&self) -> L {
+        self.here.locale
+    }
+
+    /// This page, in this language (`/ja/articles/1`): the path it was asked for.
+    pub fn url(&self) -> &Url {
+        &self.here.url
+    }
+}
+
+impl<L: SiteLocale> MemberPage<L> {
     /// The values of the route's `{name}` parts.
     pub fn params(&self) -> &RouteParams {
         &self.params
@@ -184,13 +232,28 @@ impl<L> MemberPage<L> {
 
 /// What a page's `load` receives, on a page rendered once per member type (`.only_for(…)`) that uses only what is in
 /// the Worker.
-pub struct BundledMemberPage<L = NoLocale> {
+pub struct BundledMemberPage<L: SiteLocale = NoLocale> {
     pub(crate) params: RouteParams,
     pub(crate) member: Member,
-    pub(crate) _locale: PhantomData<L>,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
+    pub(crate) here: L::Here,
 }
 
-impl<L> BundledMemberPage<L> {
+#[cfg(feature = "locales")]
+impl<L: Locale> BundledMemberPage<L> {
+    /// The language this copy of the page is rendered in: the language of its path (`/ja/about` is `Lang::Ja`), the
+    /// default language for a path without a prefix.
+    pub fn locale(&self) -> L {
+        self.here.locale
+    }
+
+    /// This page, in this language (`/ja/articles/1`): the path it was asked for.
+    pub fn url(&self) -> &Url {
+        &self.here.url
+    }
+}
+
+impl<L: SiteLocale> BundledMemberPage<L> {
     /// The values of the route's `{name}` parts.
     pub fn params(&self) -> &RouteParams {
         &self.params

@@ -30,6 +30,18 @@ pub enum Part {
     Url(String),
     /// `{hermet:head}`. Where the `<script>` decided at build time goes
     Head,
+    /// `{hermet:lang}`: the language tag of the page being rendered, as the value of `lang` on `<html>`
+    PageLang,
+    /// `{hermet:dir}`: the direction of that language (`ltr`, `rtl`), as the value of `dir` on `<html>`
+    PageDir,
+}
+
+/// Where `{hermet:lang}` and `{hermet:dir}` may be written, for the messages that refuse them anywhere else.
+const PAGE_LANGUAGE_PLACE: &str = "is written only as the whole value of an attribute of <html>: <html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">";
+
+/// Whether a placeholder's content is one of Hermet's own (`{hermet:…}`), which a template does not fill.
+fn is_hermet_value(inner: &str) -> bool {
+    matches!(inner, "hermet:head" | "hermet:lang" | "hermet:dir")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,7 +68,8 @@ fn flush(lit: &mut String, parts: &mut Vec<Part>) {
     }
 }
 
-/// When `at` is `{`, if it starts `{field}` or `{hermet:head}`, returns the content and the position after the closing brace.
+/// When `at` is `{`, if it starts `{field}`, `{hermet:head}`, `{hermet:lang}` or `{hermet:dir}`, returns the content
+/// and the position after the closing brace.
 fn placeholder(src: &str, at: usize) -> Option<(&str, usize)> {
     let rest = &src[at..];
     if !rest.starts_with('{') {
@@ -68,7 +81,7 @@ fn placeholder(src: &str, at: usize) -> Option<(&str, usize)> {
     let first = chars.next()?;
     let is_ident = (first.is_ascii_lowercase() || first == '_')
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    (is_ident || inner == "hermet:head").then_some((inner, at + close + 1))
+    (is_ident || is_hermet_value(inner)).then_some((inner, at + close + 1))
 }
 
 fn has_placeholder(s: &str) -> bool {
@@ -1298,6 +1311,39 @@ pub struct PlaceholderNesting {
     pub fields_in_placeholders: Vec<String>,
 }
 
+/// What a template writes of its page's language on `<html>`: [`PAGE_LANGUAGE_WRITTEN`] for a `lang` or `dir` written
+/// as text (`lang="en"`), [`PAGE_LANGUAGE_PLACEHOLDER`] for `{hermet:lang}` or `{hermet:dir}`, both, or 0. The first
+/// `<html>` outside comments, `<script>`, `<style>` and `<template>` is the one read, as a browser reads it.
+pub fn page_language(parts: &[Part]) -> u8 {
+    const MARK: char = '\u{E001}';
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            Part::Lit(s) => text.push_str(s),
+            Part::PageLang | Part::PageDir => text.push(MARK),
+            Part::Text(_) | Part::Attr(_) | Part::Url(_) => text.push('x'),
+            Part::Head => {}
+        }
+    }
+    let masked = mask_html(&text, false, true);
+    let lower = masked.to_ascii_lowercase();
+    let Some(at) = find_tag(&lower, "<html", 0) else { return 0 };
+    let Some(tag) = html::start_tag(&lower, at) else { return 0 };
+    let mut found = 0;
+    for name in ["lang", "dir"] {
+        if let Some(attr) = tag.attr(name) {
+            let value = attr.value.map_or("", |(from, to)| &masked[from..to]);
+            found |= if value.contains(MARK) { PAGE_LANGUAGE_PLACEHOLDER } else { PAGE_LANGUAGE_WRITTEN };
+        }
+    }
+    found
+}
+
+/// [`page_language`]: `lang` or `dir` on `<html>` written as text.
+pub const PAGE_LANGUAGE_WRITTEN: u8 = 1;
+/// [`page_language`]: `{hermet:lang}` or `{hermet:dir}` on `<html>`.
+pub const PAGE_LANGUAGE_PLACEHOLDER: u8 = 2;
+
 /// Reads a parsed template's elements with a stack (start and end tags; void elements, `/>`, and the end tags a browser
 /// implies for `p`, `li`, `dt`, `dd`, `option`, `tr`, `td`, `th`). Comments, the content of `<script>` and `<style>`, and
 /// `<template>` are not read (a placeholder inside `<template>` is not one, as for [`data_islands`]).
@@ -1317,7 +1363,7 @@ pub fn placeholder_nesting(parts: &[Part]) -> PlaceholderNesting {
                 fields.push((text.len(), f));
                 text.push(MARK);
             }
-            Part::Attr(_) | Part::Url(_) => text.push('x'),
+            Part::Attr(_) | Part::Url(_) | Part::PageLang | Part::PageDir => text.push('x'),
             Part::Head => {}
         }
     }
@@ -1689,6 +1735,9 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
                         if inner == "hermet:head" {
                             return err(src, i + k, &format!("{{hermet:head}} is not allowed inside <{name}>"));
                         }
+                        if is_hermet_value(inner) {
+                            return err(src, i + k, &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"));
+                        }
                         if lit.ends_with('&') {
                             return err(src, i + k, "a value cannot be interpolated directly after & (together they would form a character reference). Write & as &amp;");
                         }
@@ -1724,6 +1773,9 @@ pub fn parse_template_with_offsets(src: &str) -> Result<(Vec<Part>, Vec<usize>),
                 }
                 if lit.ends_with('&') {
                     return err(src, i, "a value cannot be interpolated directly after & (together they would form a character reference). Write & as &amp;");
+                }
+                if inner == "hermet:lang" || inner == "hermet:dir" {
+                    return err(src, i, &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"));
                 }
                 flush(&mut lit, &mut parts);
                 parts.push(if inner == "hermet:head" { Part::Head } else { Part::Text(inner.to_string()) });
@@ -1852,7 +1904,10 @@ fn parse_tag(
             }
             if URL_ATTRS.contains(&attr_lower.as_str()) {
                 match placeholder(value, 0) {
-                    Some((inner, end)) if end == value.len() && inner != "hermet:head" => {
+                    Some((inner, _)) if inner == "hermet:lang" || inner == "hermet:dir" => {
+                        return err(src, value_start, &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"));
+                    }
+                    Some((inner, end)) if end == value.len() && !is_hermet_value(inner) => {
                         flush(lit, parts);
                         parts.push(Part::Url(inner.to_string()));
                         offsets.push(value_start);
@@ -1868,6 +1923,17 @@ fn parse_tag(
                     if let Some((inner, end)) = placeholder(value, k) {
                         if inner == "hermet:head" {
                             return err(src, value_start, "{hermet:head} is not allowed in an attribute value");
+                        }
+                        if inner == "hermet:lang" || inner == "hermet:dir" {
+                            let wanted = if inner == "hermet:lang" { "lang" } else { "dir" };
+                            if name != "html" || attr_lower != wanted || k != 0 || end != value.len() {
+                                return err(src, value_start, &format!("{{{inner}}} {PAGE_LANGUAGE_PLACE}"));
+                            }
+                            flush(lit, parts);
+                            parts.push(if inner == "hermet:lang" { Part::PageLang } else { Part::PageDir });
+                            offsets.push(value_start);
+                            k = end;
+                            continue;
                         }
                         if value[..k].ends_with('&') {
                             return err(src, value_start, "a value cannot be interpolated directly after & (together they would form a character reference). Write & as &amp;");
@@ -2510,6 +2576,8 @@ mod tests {
             .filter_map(|part| match part {
                 Part::Text(f) | Part::Attr(f) | Part::Url(f) => Some(f.as_str()),
                 Part::Head => Some("hermet:head"),
+                Part::PageLang => Some("hermet:lang"),
+                Part::PageDir => Some("hermet:dir"),
                 Part::Lit(_) => None,
             })
             .collect();
@@ -3639,6 +3707,46 @@ mod tests {
                 page.len(),
                 legacy_us / single_us,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod page_language_tests {
+    use super::*;
+
+    fn of(src: &str) -> Result<u8, String> {
+        parse_template(src).map(|parts| page_language(&parts)).map_err(|e| e.msg)
+    }
+
+    #[test]
+    fn the_language_of_a_page_is_read_from_html() {
+        assert_eq!(of("<!doctype html><html><head>{hermet:head}</head><body></body></html>"), Ok(0));
+        assert_eq!(of("<html lang=\"en\"><head></head><body></body></html>"), Ok(PAGE_LANGUAGE_WRITTEN));
+        assert_eq!(of("<html dir=\"rtl\"><head></head><body></body></html>"), Ok(PAGE_LANGUAGE_WRITTEN));
+        assert_eq!(of("<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\"><head></head><body></body></html>"), Ok(PAGE_LANGUAGE_PLACEHOLDER));
+        assert_eq!(of("<HTML LANG=\"{hermet:lang}\" dir=\"ltr\"><head></head><body></body></html>"), Ok(PAGE_LANGUAGE_PLACEHOLDER | PAGE_LANGUAGE_WRITTEN));
+        // A comment and <template> are not the page's <html>
+        assert_eq!(of("<!-- <html lang=\"en\"> --><html><head></head><body><template><html lang=\"en\"></template></body></html>"), Ok(0));
+        let parts = parse_template("<html lang=\"{hermet:lang}\"><head></head></html>").unwrap();
+        assert!(parts.contains(&Part::PageLang));
+    }
+
+    #[test]
+    fn the_language_placeholders_are_only_on_html() {
+        for src in [
+            "<p>{hermet:lang}</p>",
+            "<div lang=\"{hermet:lang}\"></div>",
+            "<html dir=\"{hermet:lang}\"></html>",
+            "<html lang=\"{hermet:dir}\"></html>",
+            "<html lang=\"x-{hermet:lang}\"></html>",
+            "<html lang=\"{hermet:lang} \"></html>",
+            "<a href=\"{hermet:lang}\">a</a>",
+            "<title>{hermet:lang}</title>",
+            "<html lang={hermet:lang}></html>",
+        ] {
+            let error = parse_template(src).expect_err(src);
+            assert!(error.msg.contains("is written only as the whole value of an attribute of <html>") || error.msg.contains("unquoted"), "{src}: {}", error.msg);
         }
     }
 }

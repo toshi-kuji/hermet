@@ -11,7 +11,7 @@ Hermet separates shared page HTML from visitor-specific content. A page can shar
 ## Contents
 
 - [How it works](#how-it-works): the four roles (Builder, Gate, Renderer, Patcher), the Gate and the Renderer, why `hermet-patch`, where state lives (why most sites need no client-side store)
-- [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, development workflow (with or without Wrangler)
+- [Getting started](#getting-started): prerequisites, creating a minimal site, choosing where HTML is rendered, optional features (`markdown`, `locales`), development workflow (with or without Wrangler)
 - [Writing a site](#writing-a-site): pages, writing a component, templates, CSS, static files, shared data, rendering and serving HTML, Islands, members-only pages, logging in with a code sent by email, languages of a site, forms and APIs, queues, Durable Objects, WebSocket routes (rooms), webhooks, middleware, scheduled jobs, mistakes the build catches
 - [Testing and deploying](#testing-and-deploying): tests, samples (an index from each feature to its code and to the check that shows it, and where that check runs), local vs. production, CLI, moving a site to a newer version (`hermet update`), notes for AI coding agents (`hermet agents`), `hermet deploy`, canonical URLs and `sitemap.xml`, Cloudflare Web Analytics, offline pages (a Service Worker), deployment settings
 - [Repository layout](#repository-layout)
@@ -258,6 +258,23 @@ You choose when and where HTML is rendered for each page. Static generation is a
 | Files at a fixed URL (`/favicon.ico`, `/robots.txt` and the like) | Supported (`public/`) | Supported (`public/`; also from the post-processing step or the render program) | Supported (`public/` of the site, not of the render package; also from the post-processing step or the render program) |
 | Node.js and Wrangler needed to build | No | No | No |
 | Sample | `examples/shop`, `examples/law` | `examples/prerender-worker` | `examples/guide` |
+
+### Optional features
+
+Hermet builds into a site only what the site uses. A feature that a site turns on in its `Cargo.toml` adds its code to that site's build, and a site that does not turn it on has none of it, in its Worker's Wasm or anywhere else. A small site stays small as Hermet gains features.
+
+| Feature | For | Default |
+|---|---|---|
+| `markdown` | Pages generated at build time from a folder of Markdown ([`App::markdown`](#a-site-of-markdown-pages-hermet-new---markdown)) | Off |
+| `locales` | Serving a site in its languages: the routing per language and the pages in each language ([Serving a site in its languages](#serving-a-site-in-its-languages)) | Off |
+
+Turn a feature on for the `hermet` dependency in the site's `Cargo.toml`, one or both:
+
+```toml
+hermet = { git = "…", tag = "…", features = ["markdown", "locales"] }
+```
+
+What needs a feature does not compile without it, and the message names the feature to add (`hermet::markdown!` without `markdown`; `.locales()`, `.only_in(…)`, `.unlocalized()` and `{hermet:lang}` without `locales`).
 
 ### Development workflow (with or without Wrangler)
 
@@ -2279,7 +2296,47 @@ Lang::urls(&article);                       // the URL in each language, in the 
 - **Mistakes that do not compile**: no default language, or two; two languages with one tag (`En` and `tag = "EN"`), which would answer one URL; a tag of a wrong form (`pt_BR`); a variant name that is not a language, without `tag`; a variant that holds a value.
 - A site that declares no languages has none of this in its Wasm.
 
-Serving each page in each language (routes per language, the language of a page's load and of a Server Island) and the cache per language come in later steps of [#302](https://github.com/toshi-kuji/hermet/issues/302); for now the type gives the tags, the directions and the URLs.
+#### Serving a site in its languages
+
+Serving a site in its languages needs the Cargo feature `locales` on the `hermet` dependency in the site's Cargo.toml (`hermet = { git = "…", tag = "…", features = ["locales"] }`; with Markdown, `features = ["markdown", "locales"]`). A site without the feature has none of the code below in its Worker. Without it, `.locales()`, `.only_in(…)`, `.unlocalized()`, a page context with a language (`context::Page<Lang>`), `{hermet:lang}` and `{hermet:dir}` do not compile, and the message names the feature to add. The language type itself (`#[derive(Locale)]`, `Lang::path`, the URLs, above) needs no feature.
+
+The manifest declares the languages with `.locales()`; the type comes from the manifest's return type (`.locales::<Lang>()` is the same).
+
+```rust
+pub fn app() -> App<Lang> {
+    App::new(hermet::generated!())
+        .locales()
+        .page(Page::at("/articles/{id}", pages::article::load).cache(Cache::Ttl(300)))  // /articles/1 and /ja/articles/1
+        .page(Page::at("/campaign", pages::campaign::load).cache(Cache::Ttl(300)).only_in([Lang::Ja]))  // /ja/campaign only
+        .page(Page::at("/legal", pages::legal::load).cache(Cache::Ttl(300)).unlocalized())  // one page, at /legal only
+}
+
+// pages/article.rs: a load that reads the language takes the site's type
+pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
+    let lang = ctx.locale();  // Lang::Ja for /ja/articles/1, the default language for /articles/1
+    let here = ctx.url();     // the path this copy was asked for: /ja/articles/1
+    // …
+}
+```
+
+- **Routes**: a page is written once, at its path without a language, and is served at the path of each language (`/articles/1`, `/ja/articles/1`). A page whose `load` reads no language (`context::Page`, without a type) is served the same way; one whose `load` reads `Lang` can be added only to an `App<Lang>`, and one of another language type does not compile. The prefix is matched as written in URLs, in lowercase: `/JA/about` is no language's path (404). Forms, APIs and webhooks have one path and no language.
+- **A path without a language**, on a site with a prefix on every language (`#[locale(prefix = "all")]`): `/about` is redirected (302) to the page in the visitor's language, chosen from `Accept-Language` among the page's languages (`ja-JP` matches `ja`; `zh-Hant-TW` is looked up as `zh-Hant`, then `zh`, so it matches `zh-Hant` before `zh-Hans`), else the default language when the page is in it, else the page's first language. The redirect is per visitor, so it has `Cache-Control: private, no-store` and `Vary: Accept-Language`, and keeps the query. A path that is no page is a 404, with no redirect.
+- **`.only_in([Lang::Ja])`**, written after the cache (`.cache(…)`, `.until_deploy()`): the page is served only at the paths of those languages. With `.only_in([Lang::Ja])` on a site with a prefix on every language, `/ja/campaign` is the page, `/en/campaign` is a 404, and `/campaign` redirects to `/ja/campaign` for every visitor. On a site whose default language has no prefix, `/campaign` is the default language's path, so it is a 404 when the page is not in that language. `.only_in([])` does not compile (when the code is built: `cargo build`, `hermet build`, `hermet check --full`).
+- **`.unlocalized()`**: one page at its path only, in no language (`/legal`; `/ja/legal` is a 404). Only a page whose `load` reads no language can be unlocalized, and it cannot also be `.only_in(…)`: neither compiles. Its template keeps what it writes; `{hermet:lang}` in it is the default language.
+- **`<html lang dir>`**: a template writes `<html lang="{hermet:lang}" dir="{hermet:dir}">`, and each copy of the page gets its language's tag and direction, written when the template is compiled (no HTML is read or rewritten at run time). The two placeholders are accepted only as the whole value of `lang` and `dir` on `<html>`; anywhere else the template does not compile. What each combination does:
+
+  | Page | `lang`/`dir` written as text (`lang="en"`) | `{hermet:lang}`/`{hermet:dir}` |
+  |---|---|---|
+  | in each language (or `.only_in`) | refused when the server starts | the language of the path |
+  | `.unlocalized()` | kept as written | the default language |
+  | on a site without languages | as before | refused when the server starts (and in the render program, at build time) |
+
+  A document that is not a page in a language, such as the page a form's handler shows again (`InvalidPage`), writes the site's default language.
+
+- **The kept HTML** (`.until_deploy()`, `.keep_across_deploys()`): the key of a kept page includes what the declaration of the languages decides (each language's tag, prefix and direction, and the default). A deploy that changes the declaration renders the kept pages again; a page that `.only_in(…)` no longer lists in a language is a 404 at that language's path, and its kept copy there is not served.
+- **Mistakes refused when the server starts**, whether `.locales()` comes before the pages or after: a route of the site at a language's path (`/ja/…`, which the routing never gives it), a file in `public/` at the path of a page in a language (`public/ja/about.html`, which Static Assets would serve before the page), more than 64 languages, and a page in a language generated at build time (`.prerender()`; see below).
+
+Generating the pages of each language at build time, the language of a Server Island, and the sample site come in later steps of [#302](https://github.com/toshi-kuji/hermet/issues/302). Until then a page in a language cannot be `.prerender()`ed: a page whose `load` reads `Lang` does not compile with it (when the code is built), and any other page in a language stops the server at startup. An `.unlocalized()` page can be generated at build time as before.
 
 ### Forms, APIs, and cache purge
 

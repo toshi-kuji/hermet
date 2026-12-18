@@ -10,3 +10,7 @@ proc-macro = true
 
 [dependencies]
 hermet-syntax = { path = "../hermet-syntax" }
+
+[features]
+# Set by hermet's feature `locales`: {hermet:lang} and {hermet:dir} in a template. Without it they do not compile
+locales = []

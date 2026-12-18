@@ -101,6 +101,12 @@
 use crate::Url;
 use std::marker::PhantomData;
 
+/// The runtime of a site with languages: only with the Cargo feature `locales`
+#[cfg(feature = "locales")]
+mod serve;
+#[cfg(feature = "locales")]
+pub use serve::*;
+
 /// The direction of a language's text, for `dir` on `<html>`: [`Locale::dir`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Dir {
@@ -315,14 +321,101 @@ pub struct NoLocale {
     _no_value: (),
 }
 
+/// What the context of a page holds of its language: nothing on a site without languages ([`NoLocale`]), and the
+/// language with the page's URL on a site with them. Hermet implements it for `NoLocale` and for every [`Locale`].
+#[doc(hidden)]
+#[cfg_attr(
+    not(feature = "locales"),
+    diagnostic::on_unimplemented(
+        message = "a page that reads its language (`{Self}`) requires the `locales` feature of hermet",
+        label = "a context with a language is for a site built with the feature `locales`",
+        note = "enable it on the hermet dependency in Cargo.toml: features = [\"locales\"]"
+    )
+)]
+pub trait SiteLocale: 'static {
+    type Here: 'static;
+    /// Whether this is a language type of a site ([`Locale`]) and not [`NoLocale`]
+    const LOCALIZED: bool;
+    fn here() -> Self::Here;
+    /// What a site with languages adds to the Gate and the Renderer; `None` without languages
+    #[cfg(feature = "locales")]
+    fn hooks() -> Option<&'static LocaleHooks>;
+}
+
+impl SiteLocale for NoLocale {
+    type Here = ();
+    const LOCALIZED: bool = false;
+    fn here() {}
+    #[cfg(feature = "locales")]
+    fn hooks() -> Option<&'static LocaleHooks> {
+        None
+    }
+}
+
+/// What `App::locales`, `Page::only_in` and `Page::unlocalized` ask of a type when the Cargo feature `locales` is off:
+/// nothing has it, so a call does not compile, and says how to turn the feature on.
+///
+/// ```compile_fail,E0277
+/// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+/// fn declare(app: hermet::App) -> hermet::App<Lang> { app.locales() }
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+/// fn some(page: hermet::Page) { let _ = page.only_in([Lang::Ja]); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// fn one(page: hermet::Page) { let _ = page.unlocalized(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+/// fn read(ctx: hermet::context::Page<Lang>) {}
+/// ```
+///
+/// ```compile_fail
+/// // {hermet:lang} and {hermet:dir} in a template
+/// let _ = hermet::html!("testdata/html/Languages.html");
+/// ```
+///
+/// What the feature leaves as it is:
+///
+/// ```
+/// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+/// use hermet::Locale;
+/// let article = Lang::path("/articles/1").unwrap();
+/// assert_eq!(Lang::Ja.url(&article).as_str(), "/ja/articles/1");
+/// ```
+#[cfg(not(feature = "locales"))]
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "this requires the `locales` feature of hermet",
+    label = "`.locales()`, `.only_in(…)` and `.unlocalized()` are for a site built with the feature `locales`",
+    note = "enable it on the hermet dependency in Cargo.toml: features = [\"locales\"]"
+)]
+pub trait LocalesFeature {}
+
+/// The language types of pages a site with the language type `Site` takes (`App::page`): a page that reads no language
+/// ([`NoLocale`]), one in the site's languages (`Site`), and, on a site with languages, one marked `.unlocalized()`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a page of language type `{Self}` cannot be added to an `App<{Site}>`",
+    label = "the page's language type is not the site's",
+    note = "a page whose `load` takes `context::Page<Lang>` (or another context with a language) is added to the `App<Lang>` that `.locales()` made, with the same `Lang`",
+    note = "a site without languages (`App`) takes pages whose `load` reads no language, and no page marked `.unlocalized()`"
+)]
+pub trait PageOf<Site> {}
+impl<S: SiteLocale> PageOf<S> for NoLocale {}
+
 #[cfg(test)]
-mod tests {
+pub(in crate::locale) mod tests {
     use super::*;
 
     // What the derive writes for `enum L { #[locale(default)] En, Ja, #[locale(tag = "pt-BR")] PtBr }`, by hand: the
     // derive itself is tested from outside the crate (tests/locale.rs), where `::hermet` is this crate
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum L {
+    pub(in crate::locale) enum L {
         En,
         Ja,
         PtBr,
@@ -405,4 +498,6 @@ mod tests {
         assert_eq!(L::from_tag("fr"), None);
         assert_eq!((Dir::Ltr.as_str(), Dir::Rtl.as_str()), ("ltr", "rtl"));
     }
+
+
 }

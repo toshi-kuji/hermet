@@ -63,6 +63,9 @@ const _: fn(&dyn DocumentTemplate) = |_| ();
 pub trait Islands {
     /// The placeholders (`data-island`) in this template, outside `<template>`, in order.
     const PLACEHOLDER_NAMES: &'static [&'static str] = &[];
+    /// What the template writes of its page's language on `<html>`: 1 for a `lang` or `dir` written as text, 2 for
+    /// `{hermet:lang}` or `{hermet:dir}` (`hermet_syntax::page_language`).
+    const PAGE_LANGUAGE: u8 = 0;
     /// Registers the Islands of the `islands { … }` block.
     fn wire(_islands: &mut crate::IslandRegistry) {}
 }
@@ -95,6 +98,7 @@ impl EmbeddableTemplate for Markup {}
 // naming the template's type (#314; before, `&Row` was refused with a message about placeholders that `Row` did not have)
 impl<T: Islands + ?Sized> Islands for &T {
     const PLACEHOLDER_NAMES: &'static [&'static str] = T::PLACEHOLDER_NAMES;
+    const PAGE_LANGUAGE: u8 = T::PAGE_LANGUAGE;
     fn wire(islands: &mut crate::IslandRegistry) {
         T::wire(islands)
     }
