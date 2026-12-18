@@ -4,28 +4,50 @@
 
 use super::*;
 
-/// The language type of a page marked `.unlocalized()`: one page, at its path only, on a site with languages. A site
-/// does not write it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unlocalized {
-    _no_value: (),
+/// The language type of a page marked `.unlocalized()`: one page, at its path only, on a site with languages. `Lc` is
+/// the language type its `load` reads ([`NoLocale`] for one that reads none), still checked against the site's: the
+/// `load` receives the site's default language. A site does not write it.
+pub struct Unlocalized<Lc = NoLocale> {
+    _no_value: PhantomData<fn() -> Lc>,
+}
+
+/// The language type of a page given its languages (`.only_in(…)`): it is in some of the languages of `L`. Apart from
+/// `L` itself, so that such a page cannot be marked `.unlocalized()` as well. A site does not write it.
+pub struct OnlyIn<L> {
+    _no_value: PhantomData<fn() -> L>,
 }
 
 impl<L: Locale> PageOf<L> for L {}
-impl<L: Locale> PageOf<L> for Unlocalized {}
+impl<L: Locale> PageOf<L> for OnlyIn<L> {}
+impl<L: Locale> PageOf<L> for Unlocalized<NoLocale> {}
+impl<L: Locale> PageOf<L> for Unlocalized<L> {}
 
-/// The pages that can be given `.only_in(…)` with languages of type `L`: one that reads no language, and one in the
-/// languages of `L` already.
+/// The pages that languages of type `Self` can be given to (`.only_in(…)`): one that reads no language, one that
+/// reads `Self`, and one given languages of `Self` already. The languages are `Self`, not the page: the compiler then
+/// reads their type from the list given, not from the page, and a wrong page stops at this error.
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
-    message = "`.only_in(…)` with languages of type `{L}` is not for a page of language type `{Self}`",
-    label = "this page cannot be given its languages",
+    message = "`.only_in(…)` with languages of type `{Self}` is not for a page of language type `{Lc}`",
+    label = "this page cannot be given these languages",
     note = "a page marked `.unlocalized()` is at its path only, in no language: it does not take `.only_in(…)` as well. Keep one of the two",
     note = "a page whose `load` reads a language takes `.only_in(…)` with languages of that type"
 )]
-pub trait OnlyIn<L> {}
-impl<L: Locale> OnlyIn<L> for NoLocale {}
-impl<L: Locale> OnlyIn<L> for L {}
+pub trait LangsFor<Lc> {}
+impl<L: Locale> LangsFor<NoLocale> for L {}
+impl<L: Locale> LangsFor<L> for L {}
+impl<L: Locale> LangsFor<OnlyIn<L>> for L {}
+
+/// The pages that can be marked `.unlocalized()`: one whose `load` reads no language, and one whose `load` reads a
+/// language (it receives the site's default language). Not one given its languages, nor one marked already.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a page of language type `{Self}` cannot be marked `.unlocalized()`",
+    label = "this page is not one that can be at its path only",
+    note = "a page given its languages with `.only_in(…)` is in those languages: it is not marked `.unlocalized()` as well. Keep one of the two"
+)]
+pub trait TakesUnlocalized {}
+impl TakesUnlocalized for NoLocale {}
+impl<L: Locale> TakesUnlocalized for L {}
 
 /// The language of the page being rendered and its URL, in the context of a page of a site with languages.
 #[doc(hidden)]
@@ -36,7 +58,12 @@ pub struct Here<L> {
 
 impl<L: Locale> SiteLocale for L {
     type Here = Here<L>;
+    type Current = L;
     const LOCALIZED: bool = true;
+    fn current(lang: IslandLang) -> L {
+        // The Gate passes an index of the site's languages, and the manifest refuses an Island of another type
+        L::ALL.get(usize::from(lang)).copied().unwrap_or(L::DEFAULT)
+    }
     fn hooks() -> Option<&'static LocaleHooks> {
         Some(HooksOf::<L>::HOOKS)
     }

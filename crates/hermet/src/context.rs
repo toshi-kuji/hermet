@@ -11,7 +11,7 @@
 //! | [`MemberPage`] | a page's `load`, per member type (`only_for`) | `params()`, `shared()`, `member()` |
 //! | [`BundledMemberPage`] | a page's `load`, per member type, from what is in the Worker alone | `params()`, `member()` |
 //! | [`ServerIsland`] | a Server Island's render function | `session()`, `params()`, `bindings()`, `shared()`, `cookie()`, `login_url()` |
-//! | `ServerIsland<WithQuery>` | the same, registered `with query(…)` | the same, and `query()` |
+//! | [`ServerIslandWithQuery`] | the same, registered `with query(…)` | the same, and `query()` |
 //!
 //! "Bundled" is the word Hermet uses for what is built into the Worker and reads no store at a request
 //! (`PageBody::bundled`, `Download::bundled`). A page whose `load` takes a bundled context can be cached until the next
@@ -30,8 +30,8 @@
 //! `PageBody::per_member` and `PageBody::per_member_bundled` take the arguments, not a context.
 //!
 //! Each context type has a type argument for the site's languages (Issue #302), with a default for a site that declares
-//! none ([`NoLocale`]): `context::Page` is `context::Page<NoLocale>`, and `context::WithQuery` is
-//! `context::WithQuery<NoLocale>`. A site without languages writes the types without it, as above.
+//! none ([`NoLocale`]): `context::Page` is `context::Page<NoLocale>`, and `context::ServerIsland` is
+//! `context::ServerIsland<NoLocale>`. A site without languages writes the types without it, as above.
 //!
 //! The functions of today (`load(shared, params)`, an Island with `deps, session, params`) are accepted beside these,
 //! and the two forms can be mixed in one site, one manifest and one template.
@@ -102,7 +102,7 @@
 //!     let _: (Option<&Session>, &RouteParams, &Shared, Option<String>, Option<&Url>) =
 //!         (ctx.session(), ctx.params(), ctx.shared(), ctx.cookie("cart"), ctx.login_url());
 //! }
-//! fn island_with_query(ctx: context::ServerIsland<context::WithQuery>) {
+//! fn island_with_query(ctx: context::ServerIslandWithQuery) {
 //!     let _: (&Query, Option<&Session>) = (ctx.query(), ctx.session());
 //! }
 //!
@@ -119,7 +119,6 @@ use crate::locale::SiteLocale;
 #[cfg(feature = "locales")]
 use crate::Locale;
 use crate::{Bindings, GetDeps, Member, NoLocale, Query, RouteParams, Session, Shared, Url};
-use std::marker::PhantomData;
 
 /// What a page's `load` receives, on a page that is the same for everyone and reads the data shared outside the deploy
 /// (`Shared`: D1, KV, R2, read only). Such a page cannot be `.until_deploy()`: what it reads changes without a deploy.
@@ -265,47 +264,30 @@ impl<L: SiteLocale> BundledMemberPage<L> {
     }
 }
 
-/// `context::ServerIsland<context::WithQuery>`: the Island is registered `with query(…)` in its template, and receives
-/// the names of the page's query it declared ([`ServerIsland::query`]).
-pub struct WithQuery<L = NoLocale> {
-    _no_value: PhantomData<L>,
-}
-
-/// The type argument of [`ServerIsland`] when none is written: an Island without the page's query.
-#[doc(hidden)]
-pub struct NoQuery {
-    _no_value: (),
-}
-
-mod sealed {
-    pub trait Sealed {}
-    impl Sealed for super::NoQuery {}
-    impl<L: 'static> Sealed for super::WithQuery<L> {}
-}
-
-/// What the type argument of [`ServerIsland`] can be: nothing, or [`WithQuery`].
-#[doc(hidden)]
-pub trait IslandKind: sealed::Sealed + 'static {}
-impl IslandKind for NoQuery {}
-impl<L: 'static> IslandKind for WithQuery<L> {}
-
 /// What a Server Island's render function receives: `pub async fn cart(ctx: context::ServerIsland) -> Result<CartView>`.
 ///
 /// An Island runs in the Gate for each request, so it has the visitor's session and cookies. It is a GET: it can read
 /// and write the site's data, and it cannot end a session or purge the shared cache, since a GET arrives when someone
 /// merely follows a link (the session cookie is `SameSite=Lax`).
-pub struct ServerIsland<K: IslandKind = NoQuery> {
+///
+/// On a site with languages, `context::ServerIsland<Lang>` also has the language of the page it is on
+/// ([`ServerIsland::locale`]).
+pub struct ServerIsland<L: SiteLocale = NoLocale> {
     pub(crate) deps: GetDeps,
     pub(crate) session: Option<Session>,
     pub(crate) params: RouteParams,
-    pub(crate) query: Query,
     /// Made on the first call of `shared()`, and kept for the rest of this Island's call: one per call of a render
     /// function, never shared between requests. An Island that does not read it does not make it.
     pub(crate) shared: std::cell::OnceCell<Shared>,
-    pub(crate) _kind: PhantomData<K>,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
+    pub(crate) locale: L::Current,
 }
 
-impl<K: IslandKind> ServerIsland<K> {
+impl<L: SiteLocale> ServerIsland<L> {
+    pub(crate) fn new(deps: GetDeps, session: Option<Session>, params: RouteParams, lang: crate::locale::IslandLang) -> Self {
+        ServerIsland { deps, session, params, shared: std::cell::OnceCell::new(), locale: L::current(lang) }
+    }
+
     /// The visitor's session, or `None` for a guest: who they are (`session.user`) and their member type
     /// (`session.member`).
     pub fn session(&self) -> Option<&Session> {
@@ -340,10 +322,34 @@ impl<K: IslandKind> ServerIsland<K> {
     }
 }
 
-impl<L: 'static> ServerIsland<WithQuery<L>> {
+#[cfg(feature = "locales")]
+impl<L: Locale> ServerIsland<L> {
+    /// The language of the page this Island is on: the language of its path (`/ja/cart` is `Lang::Ja`), the default
+    /// language for a path without a prefix, and for a page marked `.unlocalized()`.
+    pub fn locale(&self) -> L {
+        self.locale
+    }
+}
+
+/// What the render function of an Island registered `with query(…)` receives: what [`ServerIsland`] has, and the names
+/// of the page's query it declared ([`ServerIslandWithQuery::query`]).
+pub struct ServerIslandWithQuery<L: SiteLocale = NoLocale> {
+    pub(crate) island: ServerIsland<L>,
+    pub(crate) query: Query,
+}
+
+impl<L: SiteLocale> ServerIslandWithQuery<L> {
     /// The names of the page's query this Island declared (`with query("sort", "page")`), and no others. A pair that is
     /// broken or too long is not there.
     pub fn query(&self) -> &Query {
         &self.query
+    }
+}
+
+/// The methods of [`ServerIsland`]: `ctx.session()`, `ctx.params()`, and, on a site with languages, `ctx.locale()`.
+impl<L: SiteLocale> std::ops::Deref for ServerIslandWithQuery<L> {
+    type Target = ServerIsland<L>;
+    fn deref(&self) -> &ServerIsland<L> {
+        &self.island
     }
 }

@@ -60,13 +60,17 @@
 <td data-label="Method"><code>ctx.login_url()</code></td>
 <td data-label="Contents">The login page, with this page in <code>?next=</code>. <code>None</code> when the site has no login page</td>
 </tr>
+<tr>
+<td data-label="Method"><code>ctx.locale()</code></td>
+<td data-label="Contents">On a site with languages, when the function takes <code>context::ServerIsland&lt;Lang&gt;</code>: the language of the page the Island is on (the default language on a page marked <code>.unlocalized()</code>). An Island of another language type stops <code>hermet build</code>. See "Serving a site in its languages" in the README</td>
+</tr>
 </tbody>
 </table></div><p>The context has no operation that signs the user out or purges the cache. A GET can arrive just because someone followed a link on another site, and such a GET must not cause these things. Write operations that require the user's intent, such as purchases or contract changes, in a form or a POST API. A write such as recording "this page was viewed" is fine in a Server Island.</p><p>A render function written with three arguments, <code>render(deps: GetDeps, session: Option&lt;Session&gt;, params: RouteParams)</code>, is still accepted, and the two ways can be mixed in one template. <code>deps</code> has the four methods <code>bindings()</code>, <code>shared()</code>, <code>cookie()</code> and <code>login_url()</code>.</p><h3 id="island-query">Receiving the query</h3><p>To change an Island's content with the URL's <code>?sort=…</code>, for sorting or paging for example, declare the names to receive in the page's template.</p><x-code class="doc-code"><pre class="highlight" data-lang="rust"><code class="language-rust">hermet::template!(TagView, "pages/tag.html", islands {
     "articles": crate::components::tag_listing::render with query("sort", "page"),
 });</code></pre></x-code><ul>
 <li>Only the values of the declared names arrive. The Island cannot see the rest of the query.</li>
 <li>The shared HTML is the same whatever the query, so the cache is still used. Only the content of the Island changes.</li>
-<li>The function takes <code>ctx: context::ServerIsland&lt;context::WithQuery&gt;</code> and reads the values with <code>ctx.query()</code> (a function written with arguments receives them as a fourth argument). <code>ctx.query()</code> exists only on this type: an Island that is not registered <code>with query(…)</code> cannot call it, and compilation stops. If it returns <code>Ok(None)</code>, the content already in the placeholder stays as it is. For the full way to write it, see "Passing the page's query to a Server Island" in the README.</li>
+<li>The function takes <code>ctx: context::ServerIslandWithQuery</code> and reads the values with <code>ctx.query()</code> (a function written with arguments receives them as a fourth argument). <code>ctx.query()</code> exists only on this type: an Island that is not registered <code>with query(…)</code> cannot call it, and compilation stops. If it returns <code>Ok(None)</code>, the content already in the placeholder stays as it is. For the full way to write it, see "Passing the page's query to a Server Island" in the README.</li>
 </ul><h2 id="files">The files of a Server Island</h2><p>A Server Island has work of its own (its <code>render</code> function), so it gets a <code>.rs</code> beside its HTML, <strong>directly in <code>src/components/</code></strong>. Its type and its <code>hermet::template!</code> line are in that <code>.rs</code>.</p><x-code class="doc-code"><pre class="highlight" data-lang="text"><code class="language-text">src/
   components/
     mod.rs                   ← names the file: pub mod review;

@@ -107,7 +107,7 @@ async fn island_with_arguments_and_query(_deps: GetDeps, _session: Option<Sessio
     Ok(query.get("sort").map(|sort| Fragment { text: sort.to_string() }))
 }
 
-async fn island_with_context_and_query(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<Fragment>> {
+async fn island_with_context_and_query(ctx: context::ServerIslandWithQuery) -> Result<Option<Fragment>> {
     let _: &Shared = ctx.shared();
     let _ = (ctx.session(), ctx.params(), ctx.bindings(), ctx.cookie("cart"), ctx.login_url());
     Ok(ctx.query().get("page").map(|page| Fragment { text: page.to_string() }))

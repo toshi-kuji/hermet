@@ -314,6 +314,16 @@ impl std::fmt::Display for PagePathRefused {
 
 impl std::error::Error for PagePathRefused {}
 
+/// The language the Gate passes to the Server Islands of a page: its index in [`Locale::ALL`] (the default language's
+/// on a page marked `.unlocalized()`). Nothing without the feature `locales`, whose sites have no language to pass.
+#[cfg(feature = "locales")]
+#[doc(hidden)]
+pub type IslandLang = u8;
+/// The language the Gate passes to the Server Islands of a page: nothing without the feature `locales`.
+#[cfg(not(feature = "locales"))]
+#[doc(hidden)]
+pub type IslandLang = ();
+
 /// The language type of a site that declares none: what the context types take when no language is written
 /// (`context::Page` is `context::Page<NoLocale>`). A site does not write it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -327,16 +337,21 @@ pub struct NoLocale {
 #[cfg_attr(
     not(feature = "locales"),
     diagnostic::on_unimplemented(
-        message = "a page that reads its language (`{Self}`) requires the `locales` feature of hermet",
+        message = "a page or a Server Island that reads its language (`{Self}`) requires the `locales` feature of hermet",
         label = "a context with a language is for a site built with the feature `locales`",
         note = "enable it on the hermet dependency in Cargo.toml: features = [\"locales\"]"
     )
 )]
 pub trait SiteLocale: 'static {
     type Here: 'static;
+    /// The language of the page a Server Island is on: nothing on a site without languages, the language on a site
+    /// with them
+    type Current: Copy + 'static;
     /// Whether this is a language type of a site ([`Locale`]) and not [`NoLocale`]
     const LOCALIZED: bool;
     fn here() -> Self::Here;
+    /// The language the Gate passes to a Server Island ([`IslandLang`])
+    fn current(lang: IslandLang) -> Self::Current;
     /// What a site with languages adds to the Gate and the Renderer; `None` without languages
     #[cfg(feature = "locales")]
     fn hooks() -> Option<&'static LocaleHooks>;
@@ -344,8 +359,10 @@ pub trait SiteLocale: 'static {
 
 impl SiteLocale for NoLocale {
     type Here = ();
+    type Current = ();
     const LOCALIZED: bool = false;
     fn here() {}
+    fn current(_: IslandLang) {}
     #[cfg(feature = "locales")]
     fn hooks() -> Option<&'static LocaleHooks> {
         None
@@ -372,6 +389,11 @@ impl SiteLocale for NoLocale {
 /// ```compile_fail,E0277
 /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
 /// fn read(ctx: hermet::context::Page<Lang>) {}
+/// ```
+///
+/// ```compile_fail,E0277
+/// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+/// fn island(ctx: hermet::context::ServerIsland<Lang>) {}
 /// ```
 ///
 /// ```compile_fail

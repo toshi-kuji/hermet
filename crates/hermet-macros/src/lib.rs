@@ -585,7 +585,7 @@ fn islands_impl(ty: &str, found: &[&str], fragment: bool, language: u8, wired: O
                 TokenTree::Punct(Punct::new(';', Spacing::Alone)),
             ]);
         }
-        let head: TokenStream = "fn wire(islands: &mut ::hermet::IslandRegistry)".parse().unwrap();
+        let head: TokenStream = "fn wire<K: ::hermet::IslandWiring>(islands: &mut ::hermet::IslandRegistry<K>)".parse().unwrap();
         items.extend(head);
         items.extend([TokenTree::Group(Group::new(Delimiter::Brace, adds))]);
     }

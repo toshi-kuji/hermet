@@ -91,7 +91,7 @@ pub async fn context_bundled_member(ctx: context::BundledMemberPage) -> Result<D
 }
 
 /// Three Islands in one template: one written with the arguments, one with `context::ServerIsland`, and one with
-/// `context::ServerIsland<context::WithQuery>`.
+/// `context::ServerIslandWithQuery`.
 pub struct ContextIslandView {
     text: String,
 }
@@ -127,7 +127,7 @@ async fn island_with_context(ctx: context::ServerIsland) -> Result<ContextCheck>
     Ok(ContextCheck { check: "context", text: format!("{who} on {}, cookie {cookie}, shared {shared}", ctx.params().require("id")?) })
 }
 
-async fn island_with_query(ctx: context::ServerIsland<context::WithQuery>) -> Result<Option<ContextCheck>> {
+async fn island_with_query(ctx: context::ServerIslandWithQuery) -> Result<Option<ContextCheck>> {
     // Only the declared name (`sort`) is in the query: tests/direct.cjs also sends `utm_source`, which must not arrive
     let undeclared = ctx.query().get("utm_source").unwrap_or("none");
     Ok(ctx.query().get("sort").map(|sort| ContextCheck { check: "context-query", text: format!("sort: {sort}, utm_source: {undeclared}") }))

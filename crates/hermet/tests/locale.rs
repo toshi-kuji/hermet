@@ -131,10 +131,12 @@ fn the_url_of_a_page_in_a_language() {
     }
 }
 
-/// A Server Island with the page's query, for a site with languages: the type has its `query()` as without them
+/// A Server Island with the page's query, for a site with languages: the type has its `query()` as without them, and
+/// the language of its page. With the feature `locales` only: without it, a context with a language does not compile
+#[cfg(feature = "locales")]
 #[allow(dead_code)]
-fn an_island_with_the_query_and_languages(ctx: &hermet::context::ServerIsland<hermet::context::WithQuery<Lang>>) -> &hermet::Query {
-    ctx.query()
+fn an_island_with_the_query_and_languages(ctx: &hermet::context::ServerIslandWithQuery<Lang>) -> (Lang, &hermet::Query) {
+    (ctx.locale(), ctx.query())
 }
 
 /// A path is checked as a browser and the Gate read it, and kept as it was written
