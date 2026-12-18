@@ -15,7 +15,7 @@
 //!
 //! use hermet::Dir;
 //! assert_eq!(Lang::PtBr.tag(), "pt-BR");
-//! assert_eq!(Lang::PtBr.prefix(), Some("pt-br"));
+//! assert_eq!(Lang::PtBr.prefix().map(|p| p.as_str()), Some("pt-br"));
 //! assert_eq!(Lang::En.prefix(), None);
 //! assert_eq!((Lang::Ja.dir(), Lang::Ar.dir(), Lang::Kurdish.dir()), (Dir::Ltr, Dir::Rtl, Dir::Rtl));
 //! assert_eq!(Lang::DEFAULT, Lang::En);
@@ -134,8 +134,8 @@ pub trait Locale: Copy + Eq + 'static {
     fn tag(self) -> &'static str;
 
     /// The first segment of this language's URLs, the tag in lowercase (`pt-br`), or `None` for the default language when
-    /// it has no prefix.
-    fn prefix(self) -> Option<&'static str>;
+    /// it has no prefix. A [`Prefix`] is checked when it is made, so a URL made from it stays on the site.
+    fn prefix(self) -> Option<Prefix>;
 
     /// The direction of the language's text, for `dir` on `<html>`.
     fn dir(self) -> Dir;
@@ -147,8 +147,12 @@ pub trait Locale: Copy + Eq + 'static {
     }
 
     /// A page's path without a language (`/articles/1`), checked: it starts with one `/`, has no query string and no
-    /// fragment, and does not already start with a language's prefix (`/ja/articles/1` is refused, so that
-    /// `Lang::Ja.url` never gives `/ja/ja/articles/1`).
+    /// fragment, has no segment `.` or `..`, and does not already start with a language's prefix (`/ja/articles/1` is
+    /// refused, so that `Lang::Ja.url` never gives `/ja/ja/articles/1`).
+    ///
+    /// The last two are checked on the path as a browser and the Gate read it, with the `%xx` of letters, digits and
+    /// `-._~` decoded ([`normalize_path`](crate::normalize_path)): `/%2e%2E/about` is `/../about`, which a browser would
+    /// resolve to `/about` and so lose the language, and `/%6Aa/about` is `/ja/about`. The path is kept as it was written.
     fn path(path: &str) -> Result<PagePath<Self>, PagePathRefused> {
         let refused = |reason| Err(PagePathRefused { path: path.to_string(), reason });
         if !path.starts_with('/') || path.starts_with("//") {
@@ -160,8 +164,12 @@ pub trait Locale: Copy + Eq + 'static {
         if path.contains('?') || path.contains('#') {
             return refused(Refusal::QueryOrFragment);
         }
-        let first = path[1..].split('/').next().unwrap_or("");
-        if let Some(l) = Self::ALL.iter().find(|l| l.prefix().is_some_and(|p| p.eq_ignore_ascii_case(first))) {
+        let read = crate::normalize_path(path);
+        if read.split('/').any(|segment| segment == "." || segment == "..") {
+            return refused(Refusal::DotSegment);
+        }
+        let first = read[1..].split('/').next().unwrap_or("");
+        if let Some(l) = Self::ALL.iter().find(|l| l.prefix().is_some_and(|p| p.0.eq_ignore_ascii_case(first))) {
             return refused(Refusal::HasPrefix(l.tag()));
         }
         Ok(PagePath { path: path.to_string(), _locale: PhantomData })
@@ -170,16 +178,63 @@ pub trait Locale: Copy + Eq + 'static {
     /// The URL of the page in this language: the path with the language's prefix (`/ja/articles/1`), or the path itself
     /// for a language without a prefix. The page's root is `/ja/`.
     fn url(self, path: &PagePath<Self>) -> Url {
-        match self.prefix() {
-            None => Url(path.path.clone()),
-            Some(prefix) => Url(format!("/{prefix}{}", path.path)),
-        }
+        let url = match self.prefix() {
+            None => path.path.clone(),
+            Some(prefix) => format!("/{}{}", prefix.0, path.path),
+        };
+        // The path starts with one / and has no \ and no control character (Locale::path), and a prefix is one segment
+        // of a-z, 0-9 and - (Prefix::new): the check of a same-site path always passes
+        Url::local(&url).expect("a language's URL is a path of the site")
     }
 
     /// The URL of the page in every language of the site, in the order of [`Locale::ALL`], whether the page exists in
     /// each or not: right for a purge, and not the list to write links from.
     fn urls(path: &PagePath<Self>) -> Vec<Url> {
         Self::ALL.iter().map(|l| l.url(path)).collect()
+    }
+}
+
+/// The first segment of a language's URLs (`ja`, `pt-br`): one or more of `a`–`z`, `0`–`9` and `-`. The derive makes
+/// it from the tag. A hand-written [`Locale`] makes it in a `const`, so that a wrong prefix stops the compilation:
+///
+/// ```
+/// const JA: hermet::Prefix = hermet::Prefix::new("ja");
+/// assert_eq!(JA.as_str(), "ja");
+/// ```
+///
+/// ```compile_fail,E0080
+/// // Empty: the URL of /docs would be //docs, another host
+/// const DEFAULT: hermet::Prefix = hermet::Prefix::new("");
+/// ```
+///
+/// ```compile_fail,E0080
+/// // More than one segment, or a character of another kind
+/// const JA: hermet::Prefix = hermet::Prefix::new("ja/jp");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Prefix(&'static str);
+
+impl Prefix {
+    /// A prefix, checked. Panics when it is empty or holds anything but `a`–`z`, `0`–`9` and `-`: in a `const`, that is a
+    /// compile error.
+    pub const fn new(prefix: &'static str) -> Prefix {
+        let bytes = prefix.as_bytes();
+        if bytes.is_empty() {
+            panic!("a language's prefix is not empty: a language without one returns None");
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            if !matches!(bytes[i], b'a'..=b'z' | b'0'..=b'9' | b'-') {
+                panic!("a language's prefix is one segment of a-z, 0-9 and - (pt-br)");
+            }
+            i += 1;
+        }
+        Prefix(prefix)
+    }
+
+    /// The prefix (`pt-br`).
+    pub const fn as_str(self) -> &'static str {
+        self.0
     }
 }
 
@@ -222,6 +277,7 @@ enum Refusal {
     NotAPath,
     Character,
     QueryOrFragment,
+    DotSegment,
     HasPrefix(&'static str),
 }
 
@@ -240,6 +296,7 @@ impl std::fmt::Display for PagePathRefused {
             Refusal::NotAPath => write!(f, "{path:?} is not a path of this site: a page's path starts with one / (/articles/1)"),
             Refusal::Character => write!(f, "{path:?} has a space, a control character or a \\: a page's path has none"),
             Refusal::QueryOrFragment => write!(f, "{path:?} has a query string or a fragment: a page's path names the page alone (/articles/1)"),
+            Refusal::DotSegment => write!(f, "{path:?} has a segment . or .. (%2e counts as .): a browser would resolve it and drop the language's prefix"),
             Refusal::HasPrefix(tag) => write!(f, "{path:?} already starts with the prefix of the language {tag}: give the path without a language (/articles/1), and the language makes its URL"),
         }
     }
@@ -276,11 +333,13 @@ mod tests {
                 L::PtBr => "pt-BR",
             }
         }
-        fn prefix(self) -> Option<&'static str> {
+        fn prefix(self) -> Option<Prefix> {
+            const JA: Prefix = Prefix::new("ja");
+            const PT_BR: Prefix = Prefix::new("pt-br");
             match self {
                 L::En => None,
-                L::Ja => Some("ja"),
-                L::PtBr => Some("pt-br"),
+                L::Ja => Some(JA),
+                L::PtBr => Some(PT_BR),
             }
         }
         fn dir(self) -> Dir {
@@ -291,7 +350,7 @@ mod tests {
     /// The table of Issue #302: what `Lang::path` accepts and refuses
     #[test]
     fn a_path_is_a_page_without_a_language() {
-        for ok in ["/articles/1", "/docs/setup/", "/", "/japan/", "/jab", "/%E6%97%A5"] {
+        for ok in ["/articles/1", "/docs/setup/", "/", "/japan/", "/jab", "/%E6%97%A5", "/.well-known/x", "/a..b/", "/.../", "/%2E%2E%2E/", "/%6Aapan/", "/%2Fja/x"] {
             assert_eq!(L::path(ok).map(|p| p.as_str().to_string()), Ok(ok.to_string()), "{ok}");
         }
         for (bad, says) in [
@@ -299,6 +358,19 @@ mod tests {
             ("/ja", "prefix of the language ja"),
             ("/JA/x", "prefix of the language ja"),
             ("/pt-br/x", "prefix of the language pt-BR"),
+            // As a browser and the Gate read it: %6A is j, %41 is A
+            ("/%6Aa/about", "prefix of the language ja"),
+            ("/%4A%41", "prefix of the language ja"),
+            ("/pt%2Dbr/x", "prefix of the language pt-BR"),
+            // A segment . or .., written or with %2e in any case and mix: a browser resolves it, and the prefix goes
+            ("/../about", "segment . or .."),
+            ("/%2e%2E/about", "segment . or .."),
+            ("/.%2e/about", "segment . or .."),
+            ("/%2E./about", "segment . or .."),
+            ("/a/./b", "segment . or .."),
+            ("/a/%2e", "segment . or .."),
+            ("/a/..", "segment . or .."),
+            ("/.", "segment . or .."),
             ("https://example.com", "starts with one /"),
             ("//example.com", "starts with one /"),
             ("articles/1", "starts with one /"),

@@ -1,6 +1,6 @@
 //! `#[derive(hermet::Locale)]` as a site writes it (Issue #302): the tag, the prefix and the direction of each language,
 //! decided when the site is compiled, and the URLs made from a path.
-use hermet::{Dir, Locale, PagePath};
+use hermet::{Dir, Locale, PagePath, Prefix};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
 pub enum Lang {
@@ -82,14 +82,14 @@ fn the_direction_is_decided_in_this_order() {
 fn a_language_has_its_tag_and_prefix() {
     assert_eq!(Lang::ALL, &[Lang::En, Lang::Ja, Lang::PtBr, Lang::ZhHant, Lang::Ar]);
     assert_eq!(Lang::DEFAULT, Lang::En);
-    let tags: Vec<_> = Lang::ALL.iter().map(|l| (l.tag(), l.prefix())).collect();
+    let tags: Vec<_> = Lang::ALL.iter().map(|l| (l.tag(), l.prefix().map(Prefix::as_str))).collect();
     // The tag in its canonical case (pt-br is written pt-BR), the prefix in lowercase, none for the default language
     assert_eq!(tags, [("en", None), ("ja", Some("ja")), ("pt-BR", Some("pt-br")), ("zh-Hant", Some("zh-hant")), ("ar", Some("ar"))]);
     assert_eq!((Lang::Ar.dir(), Lang::ZhHant.dir()), (Dir::Rtl, Dir::Ltr));
     assert_eq!(Lang::from_tag("PT-br"), Some(Lang::PtBr));
     assert_eq!(Lang::from_tag("zh-hant"), Some(Lang::ZhHant));
     assert_eq!(Lang::from_tag("fr"), None);
-    assert_eq!(Prefixed::En.prefix(), Some("en"));
+    assert_eq!(Prefixed::En.prefix().map(Prefix::as_str), Some("en"));
     assert_eq!((OnlyHebrew::DEFAULT, OnlyHebrew::He.prefix()), (OnlyHebrew::He, None));
     // The trait has the same as the enum's own functions, for code that is generic over the languages
     fn tags_of<L: Locale>() -> Vec<&'static str> {
@@ -115,6 +115,104 @@ fn the_url_of_a_page_in_a_language() {
     assert!(Prefixed::path("/en/about").is_err());
     // Without it, /en/about is a path like any other: en is no prefix there
     assert!(Lang::path("/en/about").is_ok());
+}
+
+/// A path is checked as a browser and the Gate read it, and kept as it was written
+#[test]
+fn a_path_is_checked_as_it_is_read() {
+    // /%6Aa/about is /ja/about once read: in Japanese it would be /ja/ja/about, and in English the Japanese page
+    for (path, says) in [("/%6Aa/about", "prefix of the language ja"), ("/ZH-%48ant/x", "prefix of the language zh-Hant")] {
+        let e = Lang::path(path).unwrap_err().to_string();
+        assert!(e.contains(says), "{path}: {e}");
+    }
+    // /../about and /%2e%2E/about would resolve to /about in Japanese, and the language would be lost
+    for path in ["/../about", "/%2e%2E/about", "/.%2E/about", "/about/.", "/a/%2e/b"] {
+        let e = Lang::path(path).unwrap_err().to_string();
+        assert!(e.contains("segment . or .."), "{path}: {e}");
+    }
+    // Accepted paths keep their spelling, encoded text included
+    let tag = Lang::path("/tags/%E6%86%B2%E6%B3%95").unwrap();
+    assert_eq!(Lang::Ja.url(&tag).as_str(), "/ja/tags/%E6%86%B2%E6%B3%95");
+    assert_eq!(Lang::path("/%6Aapan/").unwrap().as_str(), "/%6Aapan/");
+}
+
+/// Hand-written implementations: their prefixes are `Prefix`, checked when they are made, so their URLs stay on the site
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByHand {
+    En,
+    Ja,
+}
+
+impl Locale for ByHand {
+    const ALL: &'static [Self] = &[ByHand::En, ByHand::Ja];
+    const DEFAULT: Self = ByHand::En;
+    fn tag(self) -> &'static str {
+        match self {
+            ByHand::En => "en",
+            ByHand::Ja => "ja",
+        }
+    }
+    fn prefix(self) -> Option<Prefix> {
+        const JA: Prefix = Prefix::new("ja");
+        match self {
+            ByHand::En => None,
+            ByHand::Ja => Some(JA),
+        }
+    }
+    fn dir(self) -> Dir {
+        Dir::Ltr
+    }
+}
+
+/// An empty prefix for the default language, which would make /docs/index into //docs/index, another host
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EmptyPrefix {
+    En,
+}
+
+impl Locale for EmptyPrefix {
+    const ALL: &'static [Self] = &[EmptyPrefix::En];
+    const DEFAULT: Self = EmptyPrefix::En;
+    fn tag(self) -> &'static str {
+        "en"
+    }
+    fn prefix(self) -> Option<Prefix> {
+        // Made outside a const, it panics as soon as it is asked for, before any URL exists. In a const, it does not
+        // compile (the doctests of Prefix)
+        Some(Prefix::new(std::hint::black_box("")))
+    }
+    fn dir(self) -> Dir {
+        Dir::Ltr
+    }
+}
+
+#[test]
+fn a_hand_written_language_makes_urls_of_the_site() {
+    let docs = ByHand::path("/docs/index").unwrap();
+    for url in ByHand::urls(&docs) {
+        assert_eq!(hermet::Url::local(url.as_str()), Some(url.clone()));
+    }
+    assert_eq!(ByHand::Ja.url(&docs).as_str(), "/ja/docs/index");
+    assert!(ByHand::path("/%6A%61/docs").is_err());
+}
+
+#[test]
+#[should_panic(expected = "a language's prefix is not empty")]
+fn an_empty_prefix_of_a_hand_written_language_never_makes_a_url() {
+    if let Ok(docs) = EmptyPrefix::path("/docs/index") {
+        EmptyPrefix::En.url(&docs);
+    }
+}
+
+#[test]
+fn a_prefix_is_one_segment_of_lowercase_letters_digits_and_hyphens() {
+    for bad in ["", "ja/jp", "/ja", "JA", "j a", ".", "..", "ja?", "日本"] {
+        let made = std::panic::catch_unwind(|| Prefix::new(std::hint::black_box(bad)));
+        assert!(made.is_err(), "{bad:?}");
+    }
+    for ok in ["ja", "pt-br", "zh-hant", "x-0"] {
+        assert_eq!(Prefix::new(std::hint::black_box(ok)).as_str(), ok);
+    }
 }
 
 /// `?` turns a refused path into the error of a `load` or a Server Island

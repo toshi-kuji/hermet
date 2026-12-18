@@ -311,7 +311,8 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
         if l.variant == default && !prefix_all {
             "::core::option::Option::None".to_string()
         } else {
-            format!("::core::option::Option::Some({:?})", l.tag.to_ascii_lowercase())
+            // In a const, so that the check of Prefix::new is done when the site is compiled
+            format!("{{ const P: ::hermet::Prefix = ::hermet::Prefix::new({:?}); ::core::option::Option::Some(P) }}", l.tag.to_ascii_lowercase())
         }
     });
     let dirs = arms(&|l| if l.rtl { "::hermet::Dir::Rtl".to_string() } else { "::hermet::Dir::Ltr".to_string() });
@@ -320,7 +321,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
          const ALL: &'static [Self] = &[{all}];\n\
          const DEFAULT: Self = Self::{default};\n\
          fn tag(self) -> &'static str {{ match self {{ {tags} }} }}\n\
-         fn prefix(self) -> ::core::option::Option<&'static str> {{ match self {{ {prefixes} }} }}\n\
+         fn prefix(self) -> ::core::option::Option<::hermet::Prefix> {{ match self {{ {prefixes} }} }}\n\
          fn dir(self) -> ::hermet::Dir {{ match self {{ {dirs} }} }}\n\
          }}\n\
          #[allow(dead_code)]\n\
@@ -332,7 +333,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<String, Problem> {
          /// The language tag, in its canonical case (`pt-BR`): `<html lang>`, `hreflang`.\n\
          pub fn tag(self) -> &'static str {{ <Self as ::hermet::Locale>::tag(self) }}\n\
          /// The first segment of this language's URLs (`pt-br`), or `None` for the default language without a prefix.\n\
-         pub fn prefix(self) -> ::core::option::Option<&'static str> {{ <Self as ::hermet::Locale>::prefix(self) }}\n\
+         pub fn prefix(self) -> ::core::option::Option<::hermet::Prefix> {{ <Self as ::hermet::Locale>::prefix(self) }}\n\
          /// The direction of the language's text, for `dir` on `<html>`.\n\
          pub fn dir(self) -> ::hermet::Dir {{ <Self as ::hermet::Locale>::dir(self) }}\n\
          /// The language of a tag from outside (a row, a message), in any case; `None` for no language of the site.\n\
