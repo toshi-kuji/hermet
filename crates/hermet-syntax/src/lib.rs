@@ -2115,6 +2115,24 @@ pub const WEBSOCKET_BINDING_PREFIX: &str = "HERMET_WEBSOCKET_";
 /// then the ID. The runtime's macro writes it under this name, and `hermet build` reads it there.
 pub const WEBSOCKET_ROUTES_SECTION: &str = "hermet_websocket_routes";
 
+/// The Renderer's internal path that `hermet build` asks once, in the `workerd` it starts for the Worker it has just
+/// built, to know that the Worker completes its manifest (#398). The Renderer is a named entry point: nothing outside
+/// the Worker reaches this path. The number at the end is the version of what is asked and answered.
+pub const MANIFEST_CHECK_PATH: &str = "/__hermet/manifest-check/1";
+
+/// The text binding whose value the Renderer answers [`MANIFEST_CHECK_PATH`] with: a random value that `hermet build`
+/// makes for each check and gives only to the `workerd` it starts, never in the request. Without the binding (every
+/// Worker that `hermet build` did not start for the check), the path is what any other path without a route is.
+pub const MANIFEST_CHECK_BINDING: &str = "HERMET_MANIFEST_CHECK";
+
+/// The custom section of a built Worker's Wasm that says the Worker answers [`MANIFEST_CHECK_PATH`]: one byte, the
+/// version of the check (1). The runtime writes it beside the Renderer, and `hermet build` reads it before it starts
+/// `workerd`, so that a Worker built with a Hermet older than the check is told apart from one whose check failed.
+pub const MANIFEST_CHECK_SECTION: &str = "hermet_manifest_check";
+
+/// The version of the check that [`MANIFEST_CHECK_PATH`] and [`MANIFEST_CHECK_SECTION`] are for.
+pub const MANIFEST_CHECK_VERSION: u8 = 1;
+
 /// SHA-256. Used only at build time (not included in the Wasm).
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [

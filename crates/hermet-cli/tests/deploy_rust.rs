@@ -8,8 +8,9 @@
 //!   configuration is evaluated and can print: a result for another mode, a second result for the same mode, or no result
 //!   at all stops the command, and the mock API receives no request.
 //!
-//! The build is a stand-in `worker-build` (a shell script on PATH that records `HERMET_MODE` and writes `build/index.js`),
-//! so the tests need neither the real one nor the wasm32 target.
+//! The build is a stand-in `worker-build` (a shell script on PATH that records `HERMET_MODE` and writes `build/index.js`
+//! and a Wasm file that says it answers the check of the manifest), and the check runs in a stand-in `workerd` (Python,
+//! named by `HERMET_WORKERD_BIN`), so the tests need neither the real tools nor the wasm32 target.
 #![cfg(unix)]
 
 use std::{
@@ -125,29 +126,88 @@ fn read_request(stream: &mut TcpStream) -> Option<Req> {
     Some((method, path, body))
 }
 
+/// The folder of the stand-in tools.
+fn tools() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/deploy-rust-tools")
+}
+
 /// A PATH that starts with a folder holding the stand-in `worker-build`: `--version` prints the version Hermet expects;
-/// anything else is "the build", which records the mode it was started with, writes the Worker's main file and copies
-/// `static/` to the public directory (as the site's build script does in a real build); it fails if `fail-build` exists.
+/// anything else is "the build", which records the mode it was started with, writes the Worker's main file and its Wasm
+/// file and copies `static/` to the public directory (as the site's build script does in a real build); it fails if
+/// `fail-build` exists. The Wasm file says it answers the check of the manifest, unless `old-hermet` exists (a Worker
+/// built with a Hermet older than the check).
 fn path_with_worker_build() -> std::ffi::OsString {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/deploy-rust-tools");
-    let script = dir.join("worker-build");
-    // Once per test process (the tests run in parallel threads)
-    static WRITTEN: std::sync::Once = std::sync::Once::new();
-    WRITTEN.call_once(|| {
-        fs::create_dir_all(&dir).unwrap();
-        let tmp = dir.join(format!("worker-build.{}", std::process::id()));
-        fs::write(
-            &tmp,
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'worker-build 0.9.0'; exit 0; fi\nprintf '%s' \"${HERMET_MODE-unset}\" > built-with-mode\nif [ -e fail-build ]; then exit 3; fi\nmkdir -p build && echo \"export default {}; // $HERMET_MODE\" > build/index.js\nif [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; fi\n",
-        )
-        .unwrap();
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::rename(&tmp, &script).unwrap();
-    });
-    let mut paths = vec![dir];
+    write_tools();
+    let mut paths = vec![tools()];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     std::env::join_paths(paths).unwrap()
+}
+
+/// The stand-in `workerd` the check of the manifest runs in: it answers the check's path with the value in its
+/// configuration, as the Renderer of a real Worker does. In a site with `manifest-panics`, it prints a panic and answers
+/// 500, as a Worker whose manifest stops; with `manifest-answers-wrong`, it answers another value; with
+/// `manifest-redirects`, it answers with a redirect; with
+/// `files-change-during-the-check`, it changes the site's `build/index.js` while it answers.
+fn fake_workerd() -> PathBuf {
+    write_tools();
+    tools().join("workerd")
+}
+
+const WORKER_BUILD: &str = "#!/bin/sh
+if [ \"$1\" = \"--version\" ]; then echo 'worker-build 0.9.0'; exit 0; fi
+printf '%s' \"${HERMET_MODE-unset}\" > built-with-mode
+if [ -e fail-build ]; then exit 3; fi
+mkdir -p build && printf 'import \"./index_bg.wasm\";\\nexport default {}; // %s\\n' \"$HERMET_MODE\" > build/index.js
+if [ -e old-hermet ]; then printf '\\000asm\\001\\000\\000\\000' > build/index_bg.wasm
+else printf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\001' > build/index_bg.wasm; fi
+if [ -d static ]; then mkdir -p .hermet/public && cp static/* .hermet/public/; fi
+";
+
+const WORKERD: &str = r#"#!/usr/bin/env python3
+import os, re, socket, sys, time
+if sys.argv[1:] == ["--version"]:
+    print("workerd 2026-12-07")
+    sys.exit(0)
+config = open("config.capnp").read()
+value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', config).group(1)
+# The check runs in a folder of its own in .hermet/manifest-check of the site
+site = os.path.join("..", "..", "..")
+fd = int([a for a in sys.argv if a.startswith("--socket-fd=check=")][0].split("=")[2])
+s = socket.socket(fileno=fd)
+conn, _ = s.accept()
+req = b""
+while b"\r\n\r\n" not in req:
+    req += conn.recv(4096)
+status, body = 200, value
+if os.path.exists(os.path.join(site, "manifest-panics")):
+    print("panicked at src/manifest.rs:9:10:\npage path /a has the same shape as /a, declared earlier\n    at stack", file=sys.stderr, flush=True)
+    status, body = 500, "Internal Server Error"
+elif os.path.exists(os.path.join(site, "manifest-answers-wrong")):
+    body = "0" * 32
+elif os.path.exists(os.path.join(site, "manifest-redirects")):
+    status, body = 307, ""
+if os.path.exists(os.path.join(site, "files-change-during-the-check")):
+    open(os.path.join(site, "build", "index.js"), "a").write("// changed while the check ran\n")
+extra = "location: http://127.0.0.1:9/elsewhere\r\n" if status == 307 else ""
+conn.sendall(("HTTP/1.1 %d X\r\n%scontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, extra, len(body), body)).encode())
+conn.close()
+time.sleep(600)
+"#;
+
+/// Writes the stand-in tools, once per test process (the tests run in parallel threads).
+fn write_tools() {
+    use std::os::unix::fs::PermissionsExt;
+    static WRITTEN: std::sync::Once = std::sync::Once::new();
+    WRITTEN.call_once(|| {
+        let dir = tools();
+        fs::create_dir_all(&dir).unwrap();
+        for (name, text) in [("worker-build", WORKER_BUILD), ("workerd", WORKERD)] {
+            let tmp = dir.join(format!("{name}.{}", std::process::id()));
+            fs::write(&tmp, text).unwrap();
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::rename(&tmp, dir.join(name)).unwrap();
+        }
+    });
 }
 
 /// Two modes with different Workers in different accounts. `EXTRA` is replaced by code that runs when dev is evaluated.
@@ -229,6 +289,7 @@ impl Site {
             .current_dir(&self.0)
             .env("CARGO_TARGET_DIR", Path::new(env!("CARGO_MANIFEST_DIR")).join("target/check-rust-sites"))
             .env("PATH", path_with_worker_build())
+            .env("HERMET_WORKERD_BIN", fake_workerd())
             .env("HERMET_TEST_API_BASE", &mock.base)
             // What the caller's renderer holds must not choose the mode
             .env("HERMET_MODE", "default")
@@ -456,6 +517,76 @@ fn no_build_stops_when_the_artifacts_are_not_what_the_record_describes() {
     let mock = Mock::start();
     let (code, out) = site.hermet(&["deploy", "--mode", "dev"], &mock, "");
     assert_eq!(code, Some(0), "{out}");
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&dev, &mock, "");
+    assert_eq!(code, Some(0), "{out}");
+}
+
+/// Every build that writes a record (`hermet build`, the build of `hermet deploy` and of `hermet dev`) starts the Worker it
+/// has made once and asks it whether it completed its manifest (#398). A Worker whose manifest stops, one that gives
+/// another answer, and one built with a Hermet older than the check are not recorded, deployed or served; a record that
+/// was there before is gone, and the folder the check ran in is removed. A record written before the check existed is
+/// not taken by `--no-build`.
+#[test]
+fn a_build_is_recorded_only_when_its_worker_completes_its_manifest() {
+    let site = Site::new("manifest", "");
+    let record = site.0.join(".hermet/build-record.json");
+    let check_folder = site.0.join(".hermet/manifest-check");
+    site.build("dev");
+    assert!(!check_folder.exists());
+    let dev = ["deploy", "--no-build", "--mode", "dev"];
+    let stopped = |args: &[&str], token: bool, expected: &[&str]| {
+        let mock = Mock::start();
+        let (code, out) = site.run(args, &mock, "", token);
+        assert_eq!(code, Some(1), "{args:?}: {out}");
+        for e in expected {
+            assert!(out.contains(e), "{args:?}: {e}: {out}");
+        }
+        assert!(!record.exists() && !check_folder.exists(), "{args:?}: {out}");
+        assert!(mock.writes().is_empty(), "{args:?}: {out}");
+    };
+    // Each command starts with a record of a good build in place: the failed one removes it
+    let all = |marker: &str, expected: &[&str]| {
+        for (args, token) in [(&["build", "--mode", "dev"][..], false), (&["deploy", "--mode", "dev"][..], true), (&["dev", "--mode", "dev", "--no-watch"][..], false)] {
+            site.build("dev");
+            fs::write(site.0.join(marker), "").unwrap();
+            stopped(args, token, expected);
+            fs::remove_file(site.0.join(marker)).unwrap();
+        }
+    };
+
+    // The manifest stops when the Worker starts: what it printed, and no record
+    all("manifest-panics", &["error [build.manifest]", "src/manifest.rs:9:10: page path /a has the same shape as /a, declared earlier", "the site's manifest is not complete"]);
+    // An answer that is not the value this check gave the Worker
+    all("manifest-answers-wrong", &["Failed: the check of the manifest", "not the one this check gave it"]);
+    // A redirect is not followed: the first response is the answer
+    all("manifest-redirects", &["Failed: the check of the manifest", "status 307, not 200"]);
+    // A Worker built with a Hermet that has no check: told apart from its files, with what to do
+    all("old-hermet", &["cannot be asked whether it completes its manifest", "older than this check", "hermet update", "by hand"]);
+
+    // The Worker's files change while the check runs: the record describes the files that were checked, so the changed
+    // ones are not sent
+    fs::write(site.0.join("files-change-during-the-check"), "").unwrap();
+    site.build("dev");
+    fs::remove_file(site.0.join("files-change-during-the-check")).unwrap();
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&dev, &mock, "");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("the Worker file index.js is not the one that was built"), "{out}");
+    assert_eq!(mock.requests(), Vec::<String>::new(), "{out}");
+
+    // A record from before the check (version 1) describing exactly these files is not taken
+    site.build("dev");
+    let text = fs::read_to_string(&record).unwrap();
+    assert!(text.starts_with("{\"version\":2,"), "{text}");
+    fs::write(&record, text.replacen("\"version\":2", "\"version\":1", 1)).unwrap();
+    let mock = Mock::start();
+    let (code, out) = site.hermet(&dev, &mock, "");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("did not check the manifest") && out.contains("build again with hermet build --mode dev"), "{out}");
+    assert_eq!(mock.requests(), Vec::<String>::new(), "{out}");
+    // Built again, it deploys
+    site.build("dev");
     let mock = Mock::start();
     let (code, out) = site.hermet(&dev, &mock, "");
     assert_eq!(code, Some(0), "{out}");
@@ -1153,6 +1284,9 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     // (Both are waited for: a build after the first one takes the file away until it has written the new one.)
     let text = "<p>This page was rendered when the site was built.</p>";
     let about = page.as_ref().and_then(|_| wait_for(&mut child, port, "/about", |status, body| status.contains(" 200") && body.contains(text)));
+    // The path `hermet build` asks the Renderer to check the manifest (#398) is not reachable from outside: the Gate has
+    // no route there
+    let check = about.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/1")).map(|(status, _)| status);
     let file = base.join("first/.hermet/public/about.html");
     let started = std::time::Instant::now();
     let mut written = fs::read_to_string(&file).ok();
@@ -1172,6 +1306,7 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     assert!(body.contains("<h1>first</h1>") && body.contains("Running on Hermet."), "{body}\n{output}");
     // `/about`: the page's text in the shared layout (the footer is the layout's)
     let sent = about.unwrap_or_else(|| panic!("/about did not answer 200 with the page:\n{output}"));
+    assert!(check.as_deref().is_some_and(|status| status.contains(" 404")), "{check:?}\n{output}");
     assert!(sent.contains("<h1>About</h1>") && sent.contains("<footer"), "{sent}\n{output}");
     let written = written.unwrap_or_else(|| panic!("no .hermet/public/about.html:\n{output}"));
     assert!(written.contains(text), "{written}");
@@ -1181,6 +1316,140 @@ fn a_new_site_runs_by_following_the_printed_steps() {
     // The build inside hermet dev also wrote the file for Wrangler, for the Worker named after the project
     let config = fs::read_to_string(base.join("first/.hermet/wrangler/default.json")).unwrap();
     assert!(config.contains("\"name\":\"first\"") && config.contains("hermet build --mode default"), "{config}");
+    let _ = fs::remove_dir_all(&base);
+}
+
+/// `hermet build` starts the Worker it has made in workerd and asks its Renderer whether it completed its manifest
+/// (#398), with the real tools.
+///
+/// - The check builds nothing but the manifest: a middleware that stops when it is built, and a page's load, a form and
+///   two APIs that stop when they are called, do not stop it.
+/// - Through the Gate (`hermet dev`), with the check's binding set (from `.dev.vars`), the check's path is a 404 that
+///   does not carry the value.
+/// - Mistakes the manifest stops on stop `hermet build` with no build record: a route declared twice, a page at the URL
+///   of a public file, a page under a reserved path, and a page at a language's path (#302). Written only in code that
+///   the Worker (wasm32) compiles, they pass `hermet check --full`, which compiles without running, and `hermet build`
+///   names them with the manifest's own message. Written for every target, the build stops on them too (static
+///   generation builds the manifest natively first).
+#[test]
+fn hermet_build_runs_the_built_worker_once_to_check_its_manifest() {
+    if !real_tools() {
+        return;
+    }
+    let (_, base, repo) = new_site("checked");
+    let site = base.join("checked");
+    let run = |script: &str, log: &str| {
+        let log = base.join(log);
+        let status = shell(&format!("export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
+        (status, fs::read_to_string(&log).unwrap_or_default())
+    };
+    let record = site.join(".hermet/build-record.json");
+    let check_folder = site.join(".hermet/manifest-check");
+    let lib = site.join("src/lib.rs");
+    let lib_text = fs::read_to_string(&lib).unwrap();
+    let manifest = site.join("src/manifest.rs");
+    let manifest_text = fs::read_to_string(&manifest).unwrap();
+    let start = "    App::new(hermet::generated!())\n";
+    assert!(manifest_text.contains(start) && manifest_text.contains("use hermet::{App, Page};"), "{manifest_text}");
+    // The manifest with `routes` added first
+    let with = |routes: &str| manifest_text.replacen(start, &format!("{start}{routes}"), 1);
+
+    // A Gate with a middleware that stops as soon as it is built, and handlers that stop when they are called
+    let gate = "hermet::gate(hermet::cached_app!(manifest::app), req, env, ctx).await";
+    assert!(lib_text.contains(gate), "{lib_text}");
+    let stopping = lib_text.replace(gate, "hermet::gate_with(hermet::cached_middleware!(middleware), hermet::cached_app!(manifest::app), req, env, ctx).await")
+        + "\npub fn middleware() -> hermet::Middleware {\n    panic!(\"the middleware was built\")\n}\n";
+    fs::write(&lib, stopping).unwrap();
+    let handlers = r#"
+// Each of these stops the Worker if it is called
+pub async fn never_load(_ctx: hermet::context::BundledPage) -> hermet::Result<Option<home::HomeView>> {
+    panic!("a page's load was called")
+}
+pub async fn never_form(_deps: hermet::Deps, _session: Option<hermet::Session>, _form: hermet::FormData) -> Result<hermet::Redirect, hermet::Reject> {
+    panic!("a form's handler was called")
+}
+pub async fn never_get(_deps: hermet::GetDeps, _session: Option<hermet::Session>, _query: hermet::Query) -> Result<u8, hermet::Reject> {
+    panic!("an API was called")
+}
+pub async fn never_post(_deps: hermet::Deps, _session: Option<hermet::Session>, _body: hermet::ApiBody) -> Result<hermet::Json<u8>, hermet::Reject> {
+    panic!("an API was called")
+}
+"#;
+    let never = "        .page(Page::at(\"/never\", never_load).layout(layout(\"Never\")).until_deploy())\n        .form(Form::at(\"/never\", never_form))\n        .api(Api::get(\"/api/never\", never_get))\n        .api(Api::post(\"/api/never\", never_post))\n";
+    fs::write(&manifest, with(never).replace("use hermet::{App, Page};", "use hermet::{Api, App, Form, Page};") + handlers).unwrap();
+    let (status, output) = run("hermet build", "nothing-called.log");
+    assert!(status.success() && output.contains("Manifest: complete") && record.is_file() && !check_folder.exists(), "{output}");
+    assert!(!output.contains("was built") && !output.contains("was called"), "{output}");
+    fs::write(&lib, &lib_text).unwrap();
+    fs::write(&manifest, &manifest_text).unwrap();
+
+    // Through the Gate, with the check's binding set, the path is a 404 without the value
+    let value = "0123456789abcdef0123456789abcdef";
+    fs::write(site.join(".dev.vars"), format!("{}={value}\n", "HERMET_MANIFEST_CHECK")).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let log = base.join("gate.log");
+    let mut child = shell(&format!("export CARGO_TERM_COLOR=never; hermet dev --no-watch --port {port}"), &site, &repo, &log);
+    let home = wait_for(&mut child, port, "/", |status, _| status.contains(" 200"));
+    let check = home.as_ref().and_then(|_| http_get(port, "/__hermet/manifest-check/1"));
+    stop(child);
+    let output = fs::read_to_string(&log).unwrap_or_default();
+    assert!(home.is_some() && output.contains(".dev.vars: HERMET_MANIFEST_CHECK"), "{output}");
+    let (status, body) = check.unwrap_or_else(|| panic!("no answer:\n{output}"));
+    assert!(status.contains(" 404") && !body.contains(value), "{status} {body}\n{output}");
+    fs::remove_file(site.join(".dev.vars")).unwrap();
+
+    // Mistakes the manifest stops on. Only in the Worker's code: check --full passes them, the build names them
+    let only_in_worker = |path: &str| format!("        .page(Page::at(if cfg!(target_arch = \"wasm32\") {{ \"{path}\" }} else {{ \"/elsewhere\" }}, home::load).layout(layout(\"X\")).until_deploy())\n");
+    let everywhere = |path: &str| format!("        .page(Page::at(\"{path}\", home::load).layout(layout(\"X\")).until_deploy())\n");
+    let public = site.join("public");
+    let cases: [(&str, String, bool, &str); 5] = [
+        ("twice", only_in_worker("/"), true, "page path / has the same shape as /"),
+        ("public-file", only_in_worker("/robots.txt"), true, "page path /robots.txt is also the file public/robots.txt"),
+        ("public-file-everywhere", everywhere("/robots.txt"), false, "page path /robots.txt is also the file public/robots.txt"),
+        ("reserved", only_in_worker("/__hermet/x"), true, "page path /__hermet/x is under a path reserved by Hermet"),
+        ("reserved-everywhere", everywhere("/__hermet/x"), false, "page path /__hermet/x is under a path reserved by Hermet"),
+    ];
+    for (name, routes, only_worker, reason) in cases {
+        fs::write(&manifest, with(&routes)).unwrap();
+        if name.starts_with("public-file") {
+            fs::create_dir_all(&public).unwrap();
+            fs::write(public.join("robots.txt"), "User-agent: *\n").unwrap();
+        }
+        if only_worker {
+            let (status, output) = run("hermet check --full", &format!("{name}-check.log"));
+            assert!(status.success(), "{name}: hermet check --full compiles the code and does not run it, so it passes:\n{output}");
+        }
+        let (status, output) = run("hermet build", &format!("{name}-build.log"));
+        assert_eq!(status.code(), Some(1), "{name}: {output}");
+        assert!(output.contains(reason) && !record.exists() && !check_folder.exists(), "{name}: {output}");
+        if only_worker {
+            let line = output.lines().find(|l| l.starts_with("error [build.manifest]")).unwrap_or_else(|| panic!("{name}: {output}"));
+            assert!(line.contains(reason) && output.contains("No build record was written"), "{name}: {output}");
+        }
+        let _ = fs::remove_dir_all(&public);
+    }
+
+    // A page at a language's path (#302), only in the Worker's code: the site has languages (the feature `locales`)
+    let cargo = site.join("Cargo.toml");
+    let cargo_text = fs::read_to_string(&cargo).unwrap();
+    let dep = cargo_text.lines().find(|l| l.starts_with("hermet = { path = ")).unwrap_or_else(|| panic!("{cargo_text}"));
+    fs::write(&cargo, cargo_text.replace(dep, &dep.replace(" }", ", features = [\"locales\"] }"))).unwrap();
+    let layout = site.join("src/components/layout.html");
+    let layout_text = fs::read_to_string(&layout).unwrap();
+    assert!(layout_text.contains("<html lang=\"en\">"), "{layout_text}");
+    fs::write(&layout, layout_text.replace("<html lang=\"en\">", "<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">")).unwrap();
+    let languages = with(&only_in_worker("/ja/x"))
+        .replace("pub fn app() -> App {", "#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]\npub enum Lang {\n    #[locale(default)]\n    En,\n    Ja,\n}\n\npub fn app() -> App<Lang> {")
+        .replace(start, &format!("{start}        .locales()\n"))
+        .replace(".prerender())", ".prerender().unlocalized())");
+    fs::write(&manifest, languages).unwrap();
+    let (status, output) = run("hermet check --full", "language-check.log");
+    assert!(status.success(), "hermet check --full compiles the code and does not run it, so it passes:\n{output}");
+    let (status, output) = run("hermet build", "language-build.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    let line = output.lines().find(|l| l.starts_with("error [build.manifest]")).unwrap_or_else(|| panic!("{output}"));
+    assert!(line.contains("page path /ja/x starts with /ja/, the path of the language ja"), "{output}");
+    assert!(!record.exists() && !check_folder.exists(), "{output}");
     let _ = fs::remove_dir_all(&base);
 }
 

@@ -237,7 +237,7 @@ pub(crate) fn consumers_json(consumers: &[(target::QueueConsumer, target::QueueC
 }
 
 /// The module name of the site's entry (`entry.js` imports the built main module from under `worker/`).
-fn module_line(name: &str) -> Result<String, String> {
+pub(crate) fn module_line(name: &str) -> Result<String, String> {
     let kind = if name.ends_with(".wasm") {
         "wasm"
     } else if name.ends_with(".js") || name.ends_with(".mjs") {
@@ -549,6 +549,16 @@ fn migrate(admin: &Admin, binding: &str, folder: &Path) -> Result<(usize, usize)
 fn start(bin: &Path, folder: &Path) -> Result<Child, String> {
     let mut command = credentials::command(bin);
     command.args(["serve", "config.capnp"]).current_dir(folder);
+    stop_with_parent(&mut command);
+    let child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
+    #[cfg(unix)]
+    stop_with_this_process(child.id());
+    Ok(child)
+}
+
+/// On Linux, the process `command` starts is told to stop (SIGTERM) when this process ends, however it ends. Elsewhere
+/// it does nothing.
+pub(crate) fn stop_with_parent(command: &mut std::process::Command) {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -566,10 +576,8 @@ fn start(bin: &Path, folder: &Path) -> Result<Child, String> {
             });
         }
     }
-    let child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))?;
-    #[cfg(unix)]
-    stop_with_this_process(child.id());
-    Ok(child)
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
 }
 
 /// The workerd to pass a stop signal on to (0: none), and whether this process was told to stop.

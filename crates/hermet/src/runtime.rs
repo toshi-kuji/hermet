@@ -5916,12 +5916,18 @@ async fn reserved(req: &Request, path: &str) -> Result<Response> {
 /// of each Renderer call ([`crate::cache::renderer_props`]). Without it nothing is asked of the Renderer: the caller
 /// answers 500, and the Renderer returns nothing that could be cached.
 fn worker_version(env: &Env) -> Option<String> {
-    use worker::js_sys::Reflect;
-    let binding = Reflect::get(env, &JsValue::from(hermet_syntax::WORKER_VERSION_BINDING)).ok()?;
+    let binding = member(env, hermet_syntax::WORKER_VERSION_BINDING)?;
     if binding.is_undefined() || binding.is_null() {
         return None;
     }
-    Reflect::get(&binding, &JsValue::from("id")).ok()?.as_string().filter(|id| !id.is_empty())
+    member(&binding, "id")?.as_string().filter(|id| !id.is_empty())
+}
+
+/// `object[name]`: how Hermet reads the bindings it gives the Worker itself (the version, and the value of the check of
+/// the manifest).
+#[inline(never)]
+fn member(object: &JsValue, name: &str) -> Option<JsValue> {
+    worker::js_sys::Reflect::get(object, &JsValue::from(name)).ok()
 }
 
 /// 500 from the Gate when the Worker cannot tell its own version (see [`worker_version`]), with the reason in the log.
@@ -7552,6 +7558,13 @@ pub(crate) fn found_at<L: Locale>(app: &App, path: &str) -> crate::locale::Found
     }
 }
 
+/// What tells `hermet build` that this Worker answers [`hermet_syntax::MANIFEST_CHECK_PATH`] (#398), read from the built
+/// Wasm before the Worker is started: one byte, the version of the check. Beside the Renderer, which every Worker has.
+#[cfg(target_arch = "wasm32")]
+#[used]
+#[unsafe(link_section = "hermet_manifest_check")]
+static MANIFEST_CHECK_SECTION: [u8; 1] = [hermet_syntax::MANIFEST_CHECK_VERSION];
+
 async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> Result<Response> {
     let path = req.url()?.path().to_string();
     // A purge request from the Gate. POST does not go through the cache, so this always runs.
@@ -7565,6 +7578,15 @@ async fn renderer_inner(app: &App, mut req: Request, env: Env, ctx: Context) -> 
             return renderer_response(413, "no-store", renderer_message("Payload Too Large"), "");
         };
         return purge_own_cache(&body).await;
+    }
+    // `hermet build` asks this once, in the workerd it starts for the Worker it has just built (#398): the manifest was
+    // completed to call this function, and the answer says so. Like the purge, this path cannot be called from outside.
+    // The value comes from a binding only that workerd has, not from the request. Without it, the path is what any
+    // other path without a route is
+    if path == hermet_syntax::MANIFEST_CHECK_PATH {
+        if let Some(value) = member(&env, hermet_syntax::MANIFEST_CHECK_BINDING).and_then(|v| v.as_string()) {
+            return renderer_typed_response(200, "no-store", "text/plain; charset=utf-8", value, "");
+        }
     }
     // What this call was made with, and what the Gate makes for the response about to be returned
     // (crate::cache::renderer_props): the two must be the same, or the response would be cached where no later request
@@ -7780,6 +7802,17 @@ mod tests {
     use super::*;
 
     static GENERATED: crate::Generated = crate::Generated { head: "", csp: "default-src 'none'", form_redirects: &[], fixed_files: &[], public_origin: None, page_scripts: &[], files: &[], html_key: "", websocket_classes: None };
+
+    /// The Renderer writes the section that says it answers the check of the manifest (#398) under the name `hermet build`
+    /// reads it by, with the version of the check; the check's path is one the Gate never serves (it starts with `/__hermet/`,
+    /// which no route may)
+    #[test]
+    fn the_check_of_the_manifest_is_where_hermet_build_looks() {
+        let source = include_str!("runtime.rs");
+        assert!(source.contains(&format!("#[unsafe(link_section = \"{}\")]\nstatic MANIFEST_CHECK_SECTION: [u8; 1] = [hermet_syntax::MANIFEST_CHECK_VERSION];", hermet_syntax::MANIFEST_CHECK_SECTION)));
+        assert_eq!(hermet_syntax::MANIFEST_CHECK_VERSION, 1);
+        assert!(hermet_syntax::MANIFEST_CHECK_PATH.starts_with("/__hermet/"));
+    }
 
     /// A page per member type given as a `load` function, put in the site's layout with `.layout(f)` before or after
     /// `.only_for(…)`: the page and the layout are rendered with the member type of the request, and the page is still

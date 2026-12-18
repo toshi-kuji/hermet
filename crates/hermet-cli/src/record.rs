@@ -26,7 +26,9 @@ use crate::assets::Entry;
 /// Where the record is, relative to the site folder.
 pub(crate) const FILE: &str = ".hermet/build-record.json";
 
-const VERSION: i64 = 1;
+/// 2: the build also checked the manifest of the Worker it made (#398). A record of version 1 says nothing of that, and
+/// is not taken: the build that wrote it may have made a Worker whose manifest stops at its first request.
+const VERSION: i64 = 2;
 
 /// What a deploy sends, as the record describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,8 +70,10 @@ impl Record {
 
     fn from_json(text: &str) -> Result<Record, String> {
         let json = Json::parse(text.trim_end()).ok_or("it is not JSON")?;
-        if !matches!(json.get("version"), Some(Json::Int(VERSION))) {
-            return Err(format!("it is not a version {VERSION} record"));
+        match json.get("version") {
+            Some(Json::Int(VERSION)) => {}
+            Some(Json::Int(1)) => return Err("it was written by an earlier hermet, whose build did not check the manifest of the Worker it made".to_string()),
+            _ => return Err(format!("it is not a version {VERSION} record")),
         }
         let text_of = |key: &str| json.get(key).and_then(|v| v.str()).map(str::to_string).ok_or(format!("it has no {key}"));
         let map = |value: &Json, key: &str| -> Result<BTreeMap<String, String>, String> {
@@ -206,9 +210,26 @@ mod tests {
         for r in [record("dev", "c", &[("index.js", "1"), ("a\"b.wasm", "2")], Some(&[("/x.html", "h:3"), ("_headers", "4")])), record("default", "c", &[("index.js", "1")], None)] {
             assert_eq!(Record::from_json(&r.to_json()).unwrap(), r);
         }
-        for bad in ["", "[]", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{},\"public\":null}", "{\"version\":1,\"mode\":\"a\",\"config\":\"c\",\"worker\":{}}", "{\"version\":1,\"mode\":\"a\",\"config\":\"c\",\"worker\":{\"x\":1},\"public\":null}"] {
+        for bad in ["", "[]", "{\"version\":3,\"mode\":\"a\",\"config\":\"c\",\"worker\":{},\"public\":null}", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{}}", "{\"version\":2,\"mode\":\"a\",\"config\":\"c\",\"worker\":{\"x\":1},\"public\":null}"] {
             assert!(Record::from_json(bad).is_err(), "{bad}");
         }
+    }
+
+    /// A record of version 1 was written by a build that did not check the manifest (#398): it is not taken, and the
+    /// reason says so, even when everything else in it matches
+    #[test]
+    fn a_record_from_before_the_check_of_the_manifest_is_refused() {
+        let now = record("dev", "c", &[("index.js", "1")], None);
+        let old = now.to_json().replace("\"version\":2", "\"version\":1");
+        assert!(old.contains("\"version\":1"));
+        let why = Record::from_json(&old).unwrap_err();
+        assert!(why.contains("earlier hermet") && why.contains("manifest"), "{why}");
+        let dir = std::env::temp_dir().join(format!("hermet-record-v1-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".hermet")).unwrap();
+        std::fs::write(dir.join(FILE), &old).unwrap();
+        let why = now.check(&dir).unwrap_err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(why.contains("cannot use the build record") && why.contains("did not check the manifest"), "{why}");
     }
 
     #[test]

@@ -56,6 +56,7 @@ use hermet_build::{
 use crate::{
     api::{Api, Body, Credentials, Reply},
     assets, codes,
+    manifest_check,
     json::Json,
     print_text,
     record::{self, Record},
@@ -365,6 +366,34 @@ fn artifacts(dir: &Path, me: &Resolved, no_build: bool, stopped: &str) -> Result
     Ok(Some(Artifacts { public, modules, main_module }))
 }
 
+/// The check of the manifest ([`manifest_check`]) of the Worker a build has just made, before its record is written:
+/// `true` when the Worker completed its manifest. Otherwise why is printed, ending with `stopped`. Every build that writes
+/// a record runs it (`hermet build`, the build of `hermet deploy` and of `hermet dev`), and there is no way to leave it
+/// out: a record says that the build was checked.
+fn manifest_checked(dir: &Path, me: &Resolved, built: &Artifacts, stopped: &str) -> Result<bool, String> {
+    let site = manifest_check::Site::of(me, &built.modules, &built.main_module)?;
+    match manifest_check::check(dir, &site) {
+        manifest_check::Outcome::Passed => {
+            println!("Manifest: complete (the built Worker was started once in workerd and built it)");
+            Ok(true)
+        }
+        manifest_check::Outcome::Unsupported => {
+            println!("Failed: the built Worker cannot be asked whether it completes its manifest: the site builds with a version of the hermet crate older than this check. {stopped}");
+            println!("  build the site with the hermet crate of this hermet ({}). With a tag in Cargo.toml: hermet update. With a path, a branch or a commit: change it in Cargo.toml by hand", env!("CARGO_PKG_VERSION"));
+            Ok(false)
+        }
+        manifest_check::Outcome::Stopped(message) => {
+            println!("error [build.manifest] the site's manifest stopped when the built Worker started: {message}");
+            println!("Failed: the site's manifest is not complete; the Worker would stop at its first request in the same way. {stopped}");
+            Ok(false)
+        }
+        manifest_check::Outcome::Failed(why) => {
+            println!("Failed: the check of the manifest ({why}). {stopped}");
+            Ok(false)
+        }
+    }
+}
+
 /// One mode's build, read from the site folder, for `hermet dev`.
 pub(crate) struct Built {
     pub(crate) me: Resolved,
@@ -411,6 +440,9 @@ pub(crate) fn built_for_dev(dir: &Path, env: Option<&str>, no_build: bool, unsup
         let Some(found) = artifacts(dir, &me, false, STOPPED)? else {
             return Ok(None);
         };
+        if !manifest_checked(dir, &me, &found, STOPPED)? {
+            return Ok(None);
+        }
         found.record(&mode, &me).write(dir)?;
         found
     };
@@ -439,6 +471,9 @@ pub(crate) fn build(args: &[String]) -> Result<ExitCode, String> {
     let Some(built) = artifacts(&dir, &me, false, STOPPED)? else {
         return Ok(ExitCode::from(1));
     };
+    if !manifest_checked(&dir, &me, &built, STOPPED)? {
+        return Ok(ExitCode::from(1));
+    }
     built.record(&mode, &me).write(&dir)?;
     println!("Built mode {mode}: {} Worker files{}", built.modules.len(), built.public.as_ref().map(|(e, _, _)| format!(", {} public files", e.len())).unwrap_or_default());
     println!("Build record: {} (it describes the folder of main{}; deploy them together with hermet deploy --no-build --mode {mode})", record::FILE, if built.public.is_some() { format!(" and {PUBLIC_DIR}") } else { String::new() });
@@ -492,6 +527,9 @@ pub(crate) fn deploy(args: &[String]) -> Result<ExitCode, String> {
         let Some(built) = artifacts(&dir, &me, false, NOTHING_WRITTEN)? else {
             return Ok(ExitCode::from(1));
         };
+        if !manifest_checked(&dir, &me, &built, NOTHING_WRITTEN)? {
+            return Ok(ExitCode::from(1));
+        }
         // The build is complete: the record says so, as after hermet build (a later --no-build can send the same output)
         built.record(&mode, &me).write(&dir)?;
         (api, built)
