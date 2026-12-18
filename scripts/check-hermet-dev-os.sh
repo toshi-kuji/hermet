@@ -23,8 +23,11 @@ workerds() { if command -v tasklist >/dev/null 2>&1; then tasklist 2>/dev/null |
 
 # Counted against what was there before (a developer's machine may have other workerd processes)
 before=$(workerds)
-# Starts hermet dev (its arguments after the port) and waits until it says Ready
+# Starts hermet dev (its arguments after the port) and waits until it says Ready. The log is emptied first: the
+# redirection below empties it only once the background process has started, and the wait must not find the Ready of the
+# run before
 start() {
+  : >"$log"
   hermet dev --no-build --port "$port" "$@" >"$log" 2>&1 &
   pid=$!
   for i in $(seq 240); do grep -q '^Ready' "$log" && break; kill -0 "$pid" 2>/dev/null || break; sleep 1; done
