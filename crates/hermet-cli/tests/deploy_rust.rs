@@ -1450,6 +1450,62 @@ pub async fn never_post(_deps: hermet::Deps, _session: Option<hermet::Session>, 
     let line = output.lines().find(|l| l.starts_with("error [build.manifest]")).unwrap_or_else(|| panic!("{output}"));
     assert!(line.contains("page path /ja/x starts with /ja/, the path of the language ja"), "{output}");
     assert!(!record.exists() && !check_folder.exists(), "{output}");
+
+    // A Server Island whose language type is not the site's (#302): the compiler does not see it (the page is put
+    // together from its template), check --full passes it, and the build names it. Everywhere, the render program of
+    // static generation stops first; only in the Worker's code, the check of the built Worker
+    fs::write(site.join("src/components/with_island.html"), "<!doctype html>\n<html lang=\"{hermet:lang}\" dir=\"{hermet:dir}\">\n<head>\n<title>Island</title>\n{hermet:head}\n</head>\n<body>\n<div data-island=\"who\"></div>\n</body>\n</html>\n").unwrap();
+    fs::write(site.join("src/components/who.html"), "<p>who</p>\n").unwrap();
+    let island = r#"
+#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]
+pub enum Other {
+    #[locale(default)]
+    En,
+    Fr,
+}
+
+pub struct WithIsland;
+hermet::template!(WithIsland, "components/with_island.html", islands {
+    "who": who,
+});
+pub struct Who;
+hermet::template!(Who, "components/who.html");
+
+#[cfg(any(target_arch = "wasm32", not(feature = "only-in-worker")))]
+pub async fn who(ctx: hermet::context::ServerIsland<Other>) -> hermet::Result<Who> {
+    let _ = ctx.locale();
+    Ok(Who)
+}
+#[cfg(all(not(target_arch = "wasm32"), feature = "only-in-worker"))]
+pub async fn who(_ctx: hermet::context::ServerIsland) -> hermet::Result<Who> {
+    Ok(Who)
+}
+pub async fn with_island(_ctx: hermet::context::BundledPage) -> hermet::Result<WithIsland> {
+    Ok(WithIsland)
+}
+"#;
+    fs::write(&lib, format!("{lib_text}{island}")).unwrap();
+    let other_island = with("        .page(Page::at(\"/island\", crate::with_island).until_deploy())\n")
+        .replace("pub fn app() -> App {", "#[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)]\npub enum Lang {\n    #[locale(default)]\n    En,\n    Ja,\n}\n\npub fn app() -> App<Lang> {")
+        .replace(start, &format!("{start}        .locales()\n"))
+        .replace(".prerender())", ".prerender().unlocalized())");
+    fs::write(&manifest, other_island).unwrap();
+    let reason = |output: &str| output.contains("page /island: the Server Island \"who\" takes the language type") && output.contains("::Other, and the site's is") && output.contains("::manifest::Lang (App::locales)");
+    let (status, output) = run("hermet check --full", "island-check.log");
+    assert!(status.success(), "hermet check --full compiles the code and does not run it, so it passes:\n{output}");
+    let (status, output) = run("hermet build", "island-build.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    assert!(reason(&output) && output.contains("render: the manifest stopped") && !record.exists(), "{output}");
+    // Only in the Worker's code (a feature of the site, on in this build only)
+    let cargo_with_languages = fs::read_to_string(&cargo).unwrap();
+    fs::write(&cargo, format!("{cargo_with_languages}\n[features]\ndefault = [\"only-in-worker\"]\nonly-in-worker = []\n")).unwrap();
+    let (status, output) = run("hermet check --full", "island-worker-check.log");
+    assert!(status.success(), "{output}");
+    let (status, output) = run("hermet build", "island-worker-build.log");
+    assert_eq!(status.code(), Some(1), "{output}");
+    let line = output.lines().find(|l| l.starts_with("error [build.manifest]")).unwrap_or_else(|| panic!("{output}"));
+    assert!(reason(line) && line.contains("checked::Other") && output.contains("No build record was written"), "{output}");
+    assert!(!record.exists() && !check_folder.exists(), "{output}");
     let _ = fs::remove_dir_all(&base);
 }
 
