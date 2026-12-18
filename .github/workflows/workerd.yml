@@ -88,6 +88,9 @@ jobs:
           test -x "$XDG_CACHE_HOME/hermet/workerd/$(jq -r .workerd <<< "$CANDIDATE")/workerd"
 
   propose:
+    outputs:
+      branch: ${{ steps.pr.outputs.branch }}
+      sha: ${{ steps.pr.outputs.sha }}
     needs: [resolve, compare, regression]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     permissions:
@@ -102,6 +105,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 .github/scripts/update-workerd.py apply
       - name: Open one review per Wrangler release
+        id: pr
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -125,8 +129,10 @@ jobs:
           if [[ -n "$remote" ]]; then
             git fetch --depth=1 origin "refs/heads/$branch"
             git diff --exit-code HEAD FETCH_HEAD
+            sha=$(git rev-parse FETCH_HEAD)
           else
             git push origin "HEAD:refs/heads/$branch"
+            sha=$(git rev-parse HEAD)
           fi
           gh pr create --base main --head "$branch" --title "$title" --body "$(cat <<EOF
           [Verification run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) on $GITHUB_SHA
@@ -135,6 +141,31 @@ jobs:
           - CLI regression tests and the real Worker manifest check passed on Linux x64.
           - Verified npm integrity and computed SHA-256 for all five platforms. Only Linux x64 ran.
 
-          Review the pins and run CI and CLI on macOS and Windows on this branch before merging.
+          The updater starts CI on this branch separately. Check that run for this commit even if GitHub shows PR workflows waiting for approval. Review the pins and run CLI on macOS and Windows before merging.
           EOF
           )"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  dispatch-ci:
+    needs: propose
+    if: needs.propose.outputs.branch != '' && github.ref == 'refs/heads/main'
+    # Token-created PRs can leave pull_request runs waiting for approval.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Run on the proposed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.propose.outputs.branch }}
+          EXPECTED_SHA: ${{ needs.propose.outputs.sha }}
+        run: |
+          [[ "$BRANCH" =~ ^automation/wrangler-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          actual=$(gh api "repos/$GH_REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          [[ -n "$EXPECTED_SHA" && "$actual" == "$EXPECTED_SHA" ]]
+          gh workflow run ci.yml --ref "$BRANCH"
+          echo "[CI runs for $EXPECTED_SHA]($GITHUB_SERVER_URL/$GH_REPO/actions/workflows/ci.yml?query=branch%3A$BRANCH)" >> "$GITHUB_STEP_SUMMARY"
