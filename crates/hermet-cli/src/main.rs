@@ -27,6 +27,8 @@ mod dev;
 mod json;
 mod mime_table;
 mod new;
+#[cfg(test)]
+mod overlap;
 mod record;
 mod site_version;
 mod update;
