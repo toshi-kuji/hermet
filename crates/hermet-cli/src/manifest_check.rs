@@ -1,0 +1,552 @@
+//! The check of the manifest (#398): the Worker a build has just made is started once in `workerd`, and its Renderer is
+//! asked one internal path, before the build record is written.
+//!
+//! A site's manifest (`App::new()…`) is built when the Worker gets its first request, and the checks it makes (a route
+//! declared twice, a page whose language is missing, …) stop it there. `cargo build` and `hermet check --full` compile the
+//! code without running it, so before this check such a mistake was found by the first request in production.
+//!
+//! - Only the Renderer is started, through its named entrypoint: the Gate's middleware does not run, and no page, Load,
+//!   form or API is called. The Worker has one binding, the value of the check; no storage, no secret and no network
+//!   (its outbound requests go to a network service that allows nothing). It runs with the mode's compatibility date and
+//!   flags, from the exact files the build record is about to describe.
+//! - The answer counts only when it is the value this check made: a random value given to this `workerd` in its
+//!   configuration, never in the request. A server that is not this `workerd` cannot give it.
+//! - On Unix the socket is opened here and handed to `workerd` (`--socket-fd`): no other process can hold the port, and
+//!   the request cannot reach one.
+//! - Whether the Worker can answer is read from its Wasm before anything is started (the custom section the runtime
+//!   writes, [`hermet_syntax::MANIFEST_CHECK_SECTION`]). A Worker built with a Hermet that has no check is told apart that
+//!   way, not by its not answering: a Worker that can answer and does not is a failure of the check.
+//! - `workerd` is stopped and its folder removed whatever the outcome.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    net::TcpListener,
+    path::Path,
+    process::{Child, Stdio},
+    time::{Duration, Instant},
+};
+
+use hermet_build::{credentials, target};
+
+use crate::{deploy::Module, dev::capnp_string};
+
+/// Where the check's `workerd` runs, relative to the site folder. Removed when the check ends.
+pub(crate) const FOLDER: &str = ".hermet/manifest-check";
+
+/// How long the Worker has to answer, from the start of `workerd`.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What the check found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// The Worker answered with this check's value: its manifest was completed
+    Passed,
+    /// The Worker's Wasm has no answer to the check: it was built with a Hermet older than the check
+    Unsupported,
+    /// The site's manifest stopped (a panic while it was being built): the message, as the Worker printed it
+    Stopped(String),
+    /// The check could not be made, or the answer was not the one asked for: why
+    Failed(String),
+}
+
+/// What the check starts: the Worker's files, its main module and the mode's compatibility settings.
+pub(crate) struct Site<'a> {
+    pub(crate) modules: &'a BTreeMap<String, Module>,
+    pub(crate) main_module: &'a str,
+    pub(crate) compatibility_date: &'a str,
+    pub(crate) compatibility_flags: Vec<String>,
+}
+
+impl<'a> Site<'a> {
+    /// The built Worker (`modules`, `main_module`) of the mode `me`.
+    pub(crate) fn of(me: &'a target::Resolved, modules: &'a BTreeMap<String, Module>, main_module: &'a str) -> Result<Site<'a>, String> {
+        let compatibility_date = me.table.get("compatibility_date").and_then(|v| v.as_str()).ok_or("compatibility_date is not set")?;
+        let compatibility_flags = me.table.get("compatibility_flags").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        Ok(Site { modules, main_module, compatibility_date, compatibility_flags })
+    }
+}
+
+/// Runs the check of the site in `dir` with the `workerd` Hermet uses (`HERMET_WORKERD_BIN`, or the pinned one).
+pub(crate) fn check(dir: &Path, site: &Site) -> Outcome {
+    if let Some(outcome) = cannot_answer(site.modules) {
+        return outcome;
+    }
+    match crate::workerd::binary() {
+        Ok(bin) => run(&bin, &dir.join(FOLDER), site, TIMEOUT),
+        Err(why) => Outcome::Failed(format!("workerd, which runs the check, is not available ({why})")),
+    }
+}
+
+/// `Some` when the Worker's files say that it cannot be asked: it has no answer to the check, or one this `hermet` does
+/// not know. Read from the Wasm, before anything is started.
+fn cannot_answer(modules: &BTreeMap<String, Module>) -> Option<Outcome> {
+    let mut wasm = false;
+    let mut version = None;
+    for (name, module) in modules.iter().filter(|(name, _)| name.ends_with(".wasm")) {
+        wasm = true;
+        match target::manifest_check_in_wasm(&module.bytes) {
+            Ok(None) => {}
+            Ok(Some(found)) if version.is_some_and(|v| v != found) => return Some(Outcome::Failed(format!("the Worker's Wasm files answer two versions of the check ({name})"))),
+            Ok(Some(found)) => version = Some(found),
+            Err(why) => return Some(Outcome::Failed(format!("{why} ({name})"))),
+        }
+    }
+    match version {
+        _ if !wasm => Some(Outcome::Failed("the built Worker has no Wasm file, and a Worker built with Hermet has one".to_string())),
+        None => Some(Outcome::Unsupported),
+        Some(v) if v != hermet_syntax::MANIFEST_CHECK_VERSION => Some(Outcome::Failed(format!(
+            "the built Worker answers version {v} of the check, and this hermet asks version {} (the site's hermet crate is newer than this command: install the hermet of the site's version)",
+            hermet_syntax::MANIFEST_CHECK_VERSION
+        ))),
+        Some(_) => None,
+    }
+}
+
+/// Starts `bin` (a `workerd`) in `folder` with the Worker of `site`, asks the check's path once and stops it. The folder
+/// is emptied first and removed at the end.
+pub(crate) fn run(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome {
+    // A folder left by a check that was stopped half way
+    let _ = fs::remove_dir_all(folder);
+    let outcome = run_in(bin, folder, site, timeout);
+    if let Err(e) = fs::remove_dir_all(folder) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            println!("Note: cannot remove {} ({e}); nothing in it is used again", folder.display());
+        }
+    }
+    outcome
+}
+
+fn run_in(bin: &Path, folder: &Path, site: &Site, timeout: Duration) -> Outcome {
+    let value = match value() {
+        Ok(value) => value,
+        Err(why) => return Outcome::Failed(why),
+    };
+    // The socket is opened here. On Unix workerd is given it as it is; elsewhere it is closed again just before workerd
+    // opens the same address
+    let listener = match TcpListener::bind(("127.0.0.1", 0)) {
+        Ok(listener) => listener,
+        Err(e) => return Outcome::Failed(format!("cannot open a local port ({e})")),
+    };
+    let port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(e) => return Outcome::Failed(format!("cannot open a local port ({e})")),
+    };
+    let log = folder.join("workerd.log");
+    let prepared = (|| -> Result<std::fs::File, String> {
+        let io = |what: String| move |e: std::io::Error| format!("{what} ({e})");
+        for (name, module) in site.modules {
+            let file = folder.join("worker").join(name);
+            fs::create_dir_all(file.parent().unwrap()).and_then(|_| fs::write(&file, &module.bytes)).map_err(io(format!("cannot write {}", file.display())))?;
+        }
+        let config = config(site, &value, port)?;
+        fs::write(folder.join("config.capnp"), config).map_err(io(format!("cannot write {}", folder.join("config.capnp").display())))?;
+        fs::File::create(&log).map_err(io(format!("cannot write {}", log.display())))
+    })();
+    let log_file = match prepared {
+        Ok(file) => file,
+        Err(why) => return Outcome::Failed(why),
+    };
+    let mut child = match start(bin, folder, listener, log_file) {
+        Ok(child) => child,
+        Err(why) => return Outcome::Failed(why),
+    };
+    let answer = ask(port, timeout);
+    // workerd is stopped before its log is read, so that everything it wrote is in the file
+    let _ = child.kill();
+    let ended = child.wait();
+    let log = fs::read_to_string(&log).unwrap_or_default();
+    match answer {
+        Ok((200, body)) if body == value => return Outcome::Passed,
+        _ => {}
+    }
+    if let Some(message) = panic_message(&log) {
+        return Outcome::Stopped(message);
+    }
+    let why = match answer {
+        Ok((200, _)) => "the Worker answered the check with a value that is not the one this check gave it".to_string(),
+        Ok((status, _)) => format!("the Worker answered the check with status {status}, not 200"),
+        Err(Asked::Timeout) => format!("the Worker did not answer within {} seconds", timeout.as_secs()),
+        Err(Asked::Other(e)) => match ended {
+            // Ended before the check stopped it
+            Ok(status) if !status_is_kill(&status) => format!("workerd ended ({status}) before the Worker answered"),
+            _ => format!("the request to the Worker failed ({e})"),
+        },
+    };
+    Outcome::Failed(with_log(why, &log))
+}
+
+/// A random value, as hex: what the Worker is to answer.
+fn value() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("the operating system gave no random bytes ({e})"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// The configuration of the check's `workerd`: the Worker alone, its Renderer on the socket `check`.
+fn config(site: &Site, value: &str, port: u16) -> Result<String, String> {
+    let q = capnp_string;
+    // The main module first: workerd starts the Worker from the first module
+    let mut modules = crate::dev::module_line(site.main_module)?;
+    for name in site.modules.keys().filter(|n| *n != site.main_module) {
+        modules.push_str(&crate::dev::module_line(name)?);
+    }
+    let flags: Vec<String> = site.compatibility_flags.iter().map(|f| q(f)).collect();
+    Ok(format!(
+        "# Written by hermet for the check of the manifest. Removed when the check ends.\n\
+using Workerd = import \"/workerd/workerd.capnp\";\n\n\
+const config :Workerd.Config = (\n  services = [\n    (name = \"site\", worker = .site),\n    (name = \"none\", network = (allow = [])),\n  ],\n  sockets = [\n    (name = \"check\", address = {address}, http = (), service = (name = \"site\", entrypoint = \"Renderer\")),\n  ],\n);\n\n\
+const site :Workerd.Worker = (\n  modules = [\n{modules}  ],\n  compatibilityDate = {date},\n  compatibilityFlags = [{flags}],\n  bindings = [\n    (name = {binding}, text = {value}),\n  ],\n  globalOutbound = \"none\",\n);\n",
+        address = q(&format!("127.0.0.1:{port}")),
+        date = q(site.compatibility_date),
+        flags = flags.join(", "),
+        binding = q(hermet_syntax::MANIFEST_CHECK_BINDING),
+        value = q(value),
+    ))
+}
+
+/// Starts `workerd`, writing what it prints to `log`.
+fn start(bin: &Path, folder: &Path, listener: TcpListener, log: fs::File) -> Result<Child, String> {
+    let mut command = credentials::command(bin);
+    command.args(["serve", "config.capnp"]).current_dir(folder).stdin(Stdio::null());
+    let err = log.try_clone().map_err(|e| format!("cannot write the log of workerd ({e})"))?;
+    command.stdout(log).stderr(err);
+    crate::dev::stop_with_parent(&mut command);
+    #[cfg(unix)]
+    {
+        use std::os::unix::{io::AsRawFd, process::CommandExt};
+        extern "C" {
+            fn fcntl(fd: std::os::raw::c_int, cmd: std::os::raw::c_int, ...) -> std::os::raw::c_int;
+        }
+        // The same number on Linux and macOS
+        const F_SETFD: std::os::raw::c_int = 2;
+        let fd = listener.as_raw_fd();
+        command.arg(format!("--socket-fd=check={fd}"));
+        // SAFETY: runs in the child between fork and exec; fcntl(F_SETFD, 0) only clears close-on-exec on the child's copy
+        // of the socket, so that workerd has it
+        unsafe {
+            command.pre_exec(move || {
+                if fcntl(fd, F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()));
+        // The child has its own copy; this one is closed, so that the socket goes away with workerd
+        drop(listener);
+        child
+    }
+    #[cfg(not(unix))]
+    {
+        drop(listener);
+        command.spawn().map_err(|e| format!("cannot start {} ({e})", bin.display()))
+    }
+}
+
+enum Asked {
+    Timeout,
+    Other(String),
+}
+
+/// One GET of the check's path: the status and the body.
+fn ask(port: u16, timeout: Duration) -> Result<(u16, String), Asked> {
+    let client = reqwest::blocking::Client::builder().no_proxy().timeout(timeout).build().map_err(|e| Asked::Other(format!("cannot set up the HTTP client: {e}")))?;
+    let url = format!("http://127.0.0.1:{port}{}", hermet_syntax::MANIFEST_CHECK_PATH);
+    // Elsewhere than on Unix workerd opens the port itself, a moment after it starts: until then the connection is refused
+    let deadline = Instant::now() + timeout;
+    loop {
+        match client.get(&url).send().and_then(|r| {
+            let status = r.status().as_u16();
+            r.text().map(|body| (status, body))
+        }) {
+            Ok(answer) => return Ok(answer),
+            Err(e) if e.is_timeout() => return Err(Asked::Timeout),
+            Err(e) if cfg!(not(unix)) && e.is_connect() && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => return Err(Asked::Other(e.to_string())),
+        }
+    }
+}
+
+fn status_is_kill(status: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal() == Some(9)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        false
+    }
+}
+
+/// What a Rust panic printed in the log, without the stack: `file:line:column: message`.
+fn panic_message(log: &str) -> Option<String> {
+    let start = log.find("panicked at ")? + "panicked at ".len();
+    let rest = &log[start..];
+    // The message ends where the stack starts (`at …` lines, or `Stack:`), or at a blank line
+    let lines: Vec<&str> = rest.lines().take_while(|l| !l.trim().is_empty() && !l.trim_start().starts_with("at ") && !l.trim_start().starts_with("Stack")).take(20).collect();
+    Some(lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" "))
+}
+
+/// `why`, with the last lines `workerd` printed.
+fn with_log(why: String, log: &str) -> String {
+    let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return why;
+    }
+    let mut out = why;
+    out.push_str(". workerd printed:");
+    for line in &lines[lines.len().saturating_sub(20)..] {
+        out.push_str("\n    ");
+        out.push_str(line);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Wasm file with the custom sections `sections` (name, contents) and nothing else.
+    fn wasm(sections: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = b"\0asm\x01\0\0\0".to_vec();
+        for (name, content) in sections {
+            let body = [&[name.len() as u8][..], name.as_bytes(), content].concat();
+            out.push(0);
+            out.push(body.len() as u8);
+            out.extend(body);
+        }
+        out
+    }
+
+    fn modules(wasm: Vec<u8>) -> BTreeMap<String, Module> {
+        BTreeMap::from([
+            ("index.js".to_string(), Module { bytes: b"export default {}".to_vec(), mime: "application/javascript+module" }),
+            ("index_bg.wasm".to_string(), Module { bytes: wasm, mime: "application/wasm" }),
+        ])
+    }
+
+    fn answering() -> BTreeMap<String, Module> {
+        modules(wasm(&[(hermet_syntax::MANIFEST_CHECK_SECTION, &[hermet_syntax::MANIFEST_CHECK_VERSION])]))
+    }
+
+    fn site(modules: &BTreeMap<String, Module>) -> Site<'_> {
+        Site { modules, main_module: "index.js", compatibility_date: "2026-11-13", compatibility_flags: vec!["nodejs_compat".to_string()] }
+    }
+
+    #[test]
+    fn what_the_wasm_says_decides_whether_the_worker_is_asked() {
+        assert_eq!(cannot_answer(&answering()), None);
+        // Built with a Hermet older than the check: told apart from its files, before anything is started
+        assert_eq!(cannot_answer(&modules(wasm(&[("producers", b"x")]))), Some(Outcome::Unsupported));
+        let failed = |m| matches!(cannot_answer(&m), Some(Outcome::Failed(_)));
+        assert!(failed(modules(wasm(&[(hermet_syntax::MANIFEST_CHECK_SECTION, &[2])]))), "a version this hermet does not ask");
+        assert!(failed(modules(wasm(&[(hermet_syntax::MANIFEST_CHECK_SECTION, &[1, 1])]))));
+        assert!(failed(modules(b"not wasm".to_vec())));
+        assert!(failed(BTreeMap::from([("index.js".to_string(), Module { bytes: b"export default {}".to_vec(), mime: "application/javascript+module" })])), "no Wasm at all");
+    }
+
+    #[test]
+    fn the_configuration_has_the_renderer_and_nothing_else() {
+        let modules = answering();
+        let text = config(&site(&modules), "abc", 4242).unwrap();
+        assert!(text.contains("service = (name = \"site\", entrypoint = \"Renderer\")"), "{text}");
+        assert!(text.contains("address = \"127.0.0.1:4242\""));
+        // The main module first; the one binding is the value; outbound requests go to a network that allows nothing
+        assert!(text.find("worker/index.js").unwrap() < text.find("worker/index_bg.wasm").unwrap());
+        // Two services, one socket (and the service it names), two modules, one binding
+        assert_eq!(text.matches("(name = ").count(), 7, "{text}");
+        assert!(text.contains("(name = \"HERMET_MANIFEST_CHECK\", text = \"abc\")"));
+        assert!(text.contains("(name = \"none\", network = (allow = []))") && text.contains("globalOutbound = \"none\""));
+        assert!(text.contains("compatibilityDate = \"2026-11-13\"") && text.contains("compatibilityFlags = [\"nodejs_compat\"]"));
+        assert_ne!(value().unwrap(), value().unwrap());
+    }
+
+    #[test]
+    fn the_panic_message_without_the_stack() {
+        let log = "workerd/io/worker.c++:1: info\npanicked at src/manifest.rs:3:5:\npage path /a has the same shape as /a\n    at __wbg_new (worker/index_bg.js:1:2)\n";
+        assert_eq!(panic_message(log).as_deref(), Some("src/manifest.rs:3:5: page path /a has the same shape as /a"));
+        assert_eq!(panic_message("nothing"), None);
+    }
+
+    /// A stand-in for workerd: Python that reads the configuration, takes the socket it is given and answers as `mode`
+    /// says. What it saw (its pid, the configuration, the request) is kept in `out`.
+    #[cfg(unix)]
+    mod run {
+        use super::*;
+        use std::{os::unix::fs::PermissionsExt, path::PathBuf};
+
+        const FAKE: &str = r#"#!/usr/bin/env python3
+import os, re, socket, sys, time
+mode, out = sys.argv[1], sys.argv[2]
+args = sys.argv[3:]
+open(os.path.join(out, "pid"), "w").write(str(os.getpid()))
+config = open("config.capnp").read()
+open(os.path.join(out, "config.capnp"), "w").write(config)
+value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', config).group(1)
+if mode == "crash":
+    print("workerd: something went wrong", file=sys.stderr, flush=True)
+    sys.exit(3)
+if mode == "port":
+    print("workerd/server/server.c++: bind: Address already in use", file=sys.stderr, flush=True)
+    sys.exit(1)
+fd = int([a for a in args if a.startswith("--socket-fd=check=")][0].split("=")[2])
+s = socket.socket(fileno=fd)
+conn, _ = s.accept()
+req = b""
+while b"\r\n\r\n" not in req:
+    req += conn.recv(4096)
+open(os.path.join(out, "request"), "wb").write(req)
+if mode == "hang":
+    time.sleep(600)
+status, body = {"pass": (200, value), "wrong": (200, "0" * 32), "404": (404, "Not Found")}.get(mode, (500, "Internal Server Error"))
+if mode == "panic":
+    print("panicked at src/manifest.rs:3:5:\npage path /a has the same shape as /a\n    at stack", file=sys.stderr, flush=True)
+conn.sendall(("HTTP/1.1 %d X\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, len(body), body)).encode())
+conn.close()
+time.sleep(600)
+"#;
+
+        struct Fake {
+            root: PathBuf,
+        }
+
+        impl Fake {
+            fn new(name: &str) -> Fake {
+                let root = std::env::temp_dir().join(format!("hermet-manifest-check-{name}-{}", std::process::id()));
+                let _ = fs::remove_dir_all(&root);
+                fs::create_dir_all(root.join("out")).unwrap();
+                Fake { root }
+            }
+
+            /// Runs the check with a workerd that behaves as `mode`.
+            fn run(&self, mode: &str, timeout: Duration) -> Outcome {
+                let bin = self.root.join(format!("workerd-{mode}"));
+                // The mode and where to write go first: the check adds `serve config.capnp --socket-fd=…`
+                let script = self.root.join("fake.py");
+                fs::write(&script, FAKE).unwrap();
+                fs::write(&bin, format!("#!/bin/sh\nexec python3 {} {mode} {} \"$@\"\n", script.display(), self.root.join("out").display())).unwrap();
+                fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+                let modules = answering();
+                run(&bin, &self.folder(), &site(&modules), timeout)
+            }
+
+            fn folder(&self) -> PathBuf {
+                self.root.join("site").join(FOLDER)
+            }
+
+            fn seen(&self, file: &str) -> String {
+                fs::read_to_string(self.root.join("out").join(file)).unwrap_or_default()
+            }
+
+            /// workerd has ended and its folder is gone, whatever the outcome
+            fn assert_cleaned_up(&self) {
+                assert!(!self.folder().exists(), "the check's folder is left");
+                let pid = self.seen("pid");
+                assert!(!pid.is_empty());
+                let alive = std::process::Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success();
+                assert!(!alive, "workerd {pid} is still running");
+            }
+        }
+
+        impl Drop for Fake {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.root);
+            }
+        }
+
+        const LONG: Duration = Duration::from_secs(30);
+
+        #[test]
+        fn the_value_it_was_given_passes() {
+            let fake = Fake::new("pass");
+            assert_eq!(fake.run("pass", LONG), Outcome::Passed);
+            fake.assert_cleaned_up();
+            // The value is in the configuration, never in the request
+            let value = value_in(&fake.seen("config.capnp"));
+            let request = fake.seen("request");
+            assert!(request.starts_with(&format!("GET {} HTTP/1.1", hermet_syntax::MANIFEST_CHECK_PATH)), "{request}");
+            assert!(!request.contains(&value), "{request}");
+            // Each check makes its own value
+            let first = value;
+            assert_eq!(fake.run("pass", LONG), Outcome::Passed);
+            assert_ne!(value_in(&fake.seen("config.capnp")), first);
+        }
+
+        #[test]
+        fn another_answer_fails() {
+            for mode in ["wrong", "404", "500"] {
+                let fake = Fake::new(mode);
+                let outcome = fake.run(mode, LONG);
+                assert!(matches!(&outcome, Outcome::Failed(why) if why.contains(if mode == "wrong" { "not the one this check gave it" } else { "status" })), "{mode}: {outcome:?}");
+                fake.assert_cleaned_up();
+            }
+        }
+
+        #[test]
+        fn a_panic_of_the_manifest_stops_it() {
+            let fake = Fake::new("panic");
+            assert_eq!(fake.run("panic", LONG), Outcome::Stopped("src/manifest.rs:3:5: page path /a has the same shape as /a".to_string()));
+            fake.assert_cleaned_up();
+        }
+
+        #[test]
+        fn a_workerd_that_ends_fails_with_what_it_printed() {
+            for (mode, printed) in [("crash", "something went wrong"), ("port", "Address already in use")] {
+                let fake = Fake::new(mode);
+                let outcome = fake.run(mode, LONG);
+                assert!(matches!(&outcome, Outcome::Failed(why) if why.contains("workerd ended") && why.contains(printed)), "{mode}: {outcome:?}");
+                fake.assert_cleaned_up();
+            }
+        }
+
+        #[test]
+        fn no_answer_in_time_fails() {
+            let fake = Fake::new("hang");
+            let started = Instant::now();
+            let outcome = fake.run("hang", Duration::from_secs(1));
+            assert!(matches!(&outcome, Outcome::Failed(why) if why.contains("did not answer")), "{outcome:?}");
+            assert!(started.elapsed() < Duration::from_secs(10));
+            fake.assert_cleaned_up();
+        }
+
+        /// A server left from an earlier check (or anything else listening on this machine) answers whatever it is
+        /// asked; the check does not reach it, and its own workerd not answering is a failure
+        #[test]
+        fn a_server_left_running_cannot_pass_it() {
+            let stale = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = stale.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                for conn in stale.incoming().flatten() {
+                    let mut conn = conn;
+                    let _ = std::io::Write::write_all(&mut conn, b"HTTP/1.1 200 OK\r\ncontent-length: 32\r\nconnection: close\r\n\r\n00000000000000000000000000000000");
+                }
+            });
+            let fake = Fake::new("stale");
+            let outcome = fake.run("crash", LONG);
+            assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+            assert!(!fake.seen("config.capnp").contains(&format!(":{port}\"")));
+            fake.assert_cleaned_up();
+        }
+
+        #[test]
+        fn a_missing_workerd_fails() {
+            let modules = answering();
+            let root = std::env::temp_dir().join(format!("hermet-manifest-check-missing-{}", std::process::id()));
+            let outcome = run(&root.join("no-workerd"), &root.join(FOLDER), &site(&modules), LONG);
+            assert!(matches!(&outcome, Outcome::Failed(why) if why.contains("cannot start")), "{outcome:?}");
+            assert!(!root.join(FOLDER).exists());
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        /// The value in a configuration the check wrote
+        fn value_in(config: &str) -> String {
+            let start = config.find("text = \"").unwrap() + "text = \"".len();
+            config[start..].split('"').next().unwrap().to_string()
+        }
+    }
+}

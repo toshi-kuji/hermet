@@ -72,11 +72,31 @@ fn dev_no_build_escalates_to_sigkill_on_sigterm() {
     )
     .unwrap();
 
-    // Stand-in worker-build so `hermet build` creates build/index.js and .hermet/build-record.json without wasm32
+    // Stand-in worker-build so `hermet build` creates build/index.js and .hermet/build-record.json without wasm32: the
+    // Wasm file only says that the Worker answers the check of the manifest
     let worker_build = tools.join("worker-build");
     write_executable(
         &worker_build,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'worker-build 0.9.0'; exit 0; fi\nmkdir -p build && echo 'export default {};' > build/index.js\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'worker-build 0.9.0'; exit 0; fi\nmkdir -p build && printf 'import \"./index_bg.wasm\";\\nexport default {};\\n' > build/index.js\nprintf '\\000asm\\001\\000\\000\\000\\000\\027\\025hermet_manifest_check\\001' > build/index_bg.wasm\n",
+    );
+    // Stand-in workerd for the check of the manifest: it answers the check's path with the value of its configuration
+    let check_workerd = tools.join("check-workerd");
+    write_executable(
+        &check_workerd,
+        r#"#!/usr/bin/env python3
+import re, socket, sys
+if sys.argv[1:] == ["--version"]:
+    print("workerd 2026-12-07")
+    sys.exit(0)
+value = re.search(r'name = "HERMET_MANIFEST_CHECK", text = "([0-9a-f]+)"', open("config.capnp").read()).group(1)
+fd = int([a for a in sys.argv if a.startswith("--socket-fd=check=")][0].split("=")[2])
+conn, _ = socket.socket(fileno=fd).accept()
+req = b""
+while b"\r\n\r\n" not in req:
+    req += conn.recv(4096)
+conn.sendall(("HTTP/1.1 200 OK\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (len(value), value)).encode())
+conn.close()
+"#,
     );
     let mut paths = vec![tools.clone()];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
@@ -86,6 +106,7 @@ fn dev_no_build_escalates_to_sigkill_on_sigterm() {
         .args(["build"])
         .current_dir(&site)
         .env("PATH", &path_env)
+        .env("HERMET_WORKERD_BIN", &check_workerd)
         .output()
         .unwrap();
     assert!(build.status.success(), "hermet build failed:\n{}\n{}", String::from_utf8_lossy(&build.stdout), String::from_utf8_lossy(&build.stderr));

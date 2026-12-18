@@ -867,7 +867,44 @@ pub fn durable_object_export_problems(me: &Resolved, main_module: &str) -> Vec<S
 ///
 /// The Worker is not run for this. `Err` for a file that is not Wasm, or whose section is not what the macro writes.
 pub fn websocket_routes_in_wasm(wasm: &[u8]) -> Result<Vec<String>, String> {
-    const UNREADABLE: &str = "the built Worker's Wasm cannot be read for its WebSocket routes";
+    let sections = custom_sections(wasm).ok_or("the built Worker's Wasm cannot be read for its WebSocket routes")?;
+    let mut routes = Vec::new();
+    for (name, mut entries) in sections {
+        if name != hermet_syntax::WEBSOCKET_ROUTES_SECTION.as_bytes() {
+            continue;
+        }
+        while let Some((&length, after)) = entries.split_first() {
+            let id = after.get(..usize::from(length)).and_then(|id| std::str::from_utf8(id).ok()).filter(|id| !id.is_empty());
+            let id = id.ok_or("the built Worker's list of WebSocket routes is not one this version of Hermet writes. Build the site again with the hermet crate of this version")?;
+            routes.push(id.to_string());
+            entries = &after[usize::from(length)..];
+        }
+    }
+    Ok(routes)
+}
+
+/// The version of the check of the manifest that the built Worker answers ([`hermet_syntax::MANIFEST_CHECK_SECTION`],
+/// which the runtime writes beside the Renderer), read from its Wasm without running it. `None` for a Worker built with a
+/// Hermet older than the check. `Err` for a file that is not Wasm, or a section that is not one byte.
+pub fn manifest_check_in_wasm(wasm: &[u8]) -> Result<Option<u8>, String> {
+    let sections = custom_sections(wasm).ok_or("the built Worker's Wasm cannot be read")?;
+    let mut found = None;
+    for (name, content) in sections {
+        if name != hermet_syntax::MANIFEST_CHECK_SECTION.as_bytes() {
+            continue;
+        }
+        // The section is one byte in each copy of the runtime that is linked; one runtime is linked into a Worker
+        match (content, found) {
+            ([version], None) => found = Some(*version),
+            ([version], Some(seen)) if *version == seen => {}
+            _ => return Err(format!("the built Worker's section {} is not one this version of Hermet reads", hermet_syntax::MANIFEST_CHECK_SECTION)),
+        }
+    }
+    Ok(found)
+}
+
+/// The custom sections of a Wasm module, in order: name, then content. `None` when `wasm` is not one.
+fn custom_sections(wasm: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
     // An unsigned LEB128 number of at most 32 bits, and what follows it
     fn number(bytes: &[u8]) -> Option<(usize, &[u8])> {
         let mut value = 0u32;
@@ -883,27 +920,17 @@ pub fn websocket_routes_in_wasm(wasm: &[u8]) -> Result<Vec<String>, String> {
         let (length, rest) = number(bytes)?;
         (rest.len() >= length).then(|| rest.split_at(length))
     }
-    let mut rest = wasm.strip_prefix(b"\0asm").and_then(|after| after.get(4..)).ok_or(UNREADABLE)?;
-    let mut routes = Vec::new();
+    let mut rest = wasm.strip_prefix(b"\0asm").and_then(|after| after.get(4..))?;
+    let mut sections = Vec::new();
     while let Some((&kind, after)) = rest.split_first() {
-        let (section, after) = counted(after).ok_or(UNREADABLE)?;
+        let (section, after) = counted(after)?;
         rest = after;
         // A custom section: its name, then its content
-        if kind != 0 {
-            continue;
-        }
-        let (name, mut entries) = counted(section).ok_or(UNREADABLE)?;
-        if name != hermet_syntax::WEBSOCKET_ROUTES_SECTION.as_bytes() {
-            continue;
-        }
-        while let Some((&length, after)) = entries.split_first() {
-            let id = after.get(..usize::from(length)).and_then(|id| std::str::from_utf8(id).ok()).filter(|id| !id.is_empty());
-            let id = id.ok_or("the built Worker's list of WebSocket routes is not one this version of Hermet writes. Build the site again with the hermet crate of this version")?;
-            routes.push(id.to_string());
-            entries = &after[usize::from(length)..];
+        if kind == 0 {
+            sections.push(counted(section)?);
         }
     }
-    Ok(routes)
+    Some(sections)
 }
 
 /// What the routes the site's code registers (`routes`: [`websocket_routes_in_wasm`]) and the mode's state for them do
@@ -1310,6 +1337,21 @@ id = "kv-alice"
         let cut = wasm_with(&[("hermet_websocket_routes", b"\x05rooms")]);
         assert!(ids(&cut[..cut.len() - 1]).is_err());
         assert_eq!(hermet_syntax::WEBSOCKET_ROUTES_SECTION, "hermet_websocket_routes");
+    }
+
+    #[test]
+    fn the_check_of_the_manifest_a_built_worker_answers() {
+        let check = |wasm: &[u8]| manifest_check_in_wasm(wasm);
+        // A Worker built with a Hermet older than the check has no section
+        assert_eq!(check(&wasm_with(&[("producers", b"\x05rooms")])), Ok(None));
+        assert_eq!(check(&wasm_with(&[("hermet_manifest_check", b"\x01")])), Ok(Some(1)));
+        // The same byte twice is one check; two versions, or a section of another size, are not what the runtime writes
+        assert_eq!(check(&wasm_with(&[("hermet_manifest_check", b"\x01"), ("hermet_manifest_check", b"\x01")])), Ok(Some(1)));
+        assert!(check(&wasm_with(&[("hermet_manifest_check", b"\x01"), ("hermet_manifest_check", b"\x02")])).is_err());
+        assert!(check(&wasm_with(&[("hermet_manifest_check", b"")])).is_err());
+        assert!(check(&wasm_with(&[("hermet_manifest_check", b"\x01\x01")])).is_err());
+        assert!(check(b"export default {}").is_err());
+        assert_eq!(hermet_syntax::MANIFEST_CHECK_SECTION, "hermet_manifest_check");
     }
 
     #[test]

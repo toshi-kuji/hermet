@@ -2,7 +2,8 @@
 //!
 //! - `hermet new <project>`: generates a minimal project
 //! - `hermet check [--deploy] [--mode <name>] [--format json] [--full]`: checks a site without compiling the site
-//! - `hermet build [--mode <name>]`: builds one mode without a token and writes the build record
+//! - `hermet build [--mode <name>]`: builds one mode without a token, checks the manifest of the Worker it built, and
+//!   writes the build record
 //! - `hermet deploy [--mode <name>]`, `hermet secret put <KEY> [--mode <name>]`: publish directly via the Cloudflare REST API
 //! - `hermet session-key add [--mode <name>]`, `hermet session-key remove <number> [--mode <name>]`: change the key the
 //!   cookies of sessions are signed with, keeping the sessions there are (2026-12-13)
@@ -25,6 +26,7 @@ mod d1;
 mod deploy;
 mod dev;
 mod json;
+mod manifest_check;
 mod mime_table;
 mod new;
 mod record;
@@ -74,6 +76,10 @@ const USAGE: &str = "Usage:
   hermet build [--mode <name>] [--dir <site folder>]
       Run the checks of check --deploy and the build (worker-build, or static generation) for that mode (default
       without it), and write the build record (.hermet/build-record.json).
+      Before the record is written, the built Worker is started once in workerd (as hermet dev runs it) and its
+      Renderer is asked whether it completed its manifest: a manifest that stops (a route declared twice, …) stops the
+      build, with its message. Only the Renderer runs, with no storage, no secrets and no network; the middleware,
+      Loads, forms and APIs are not called. The builds of hermet deploy and hermet dev check it in the same way.
       Needs no Cloudflare token and calls no API. Deploy the result with hermet deploy --no-build --mode <name>
       The Worker build also writes that mode's configuration for Wrangler, .hermet/wrangler/<name>.json. To run the
       site locally, pass it to Wrangler in the site folder: npx wrangler dev --config .hermet/wrangler/<name>.json

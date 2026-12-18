@@ -9,6 +9,11 @@ there with `hermet deploy --no-build`: neither Node.js nor Wrangler is used. To 
 secrets it reads (`CLOUDFLARE_API_TOKEN`, and the account in `CLOUDFLARE_ACCOUNT_ID` or in `cloudflare.rs`). They use
 the composite action `.github/actions/hermet-tools` of this repository to install Rust and `hermet`.
 
+`hermet build` starts the Worker it has built once in workerd, to check its manifest, before it writes the build record.
+On a runner that does not have it yet, the build job downloads the pinned workerd once (about 50 MB, from the npm
+registry, checked by SHA-256) to `~/.cache/hermet`; `HERMET_WORKERD_BIN` names one already on the machine instead. The
+deploy job does not run it.
+
 Every action from outside (`actions/checkout` and the like) is named by a full commit SHA, with its version in a
 comment beside it: a tag can be moved to other code, a commit cannot. Keep that form when you copy one
 (`.github/scripts/check-action-pins.rb` checks it here, and says how to move a pin).

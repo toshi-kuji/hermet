@@ -656,6 +656,14 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact check_full_lists_what_the_checks_and_the_compiler_find_in_one_run --nocapture
+      # hermet build starts the Worker it has made once in workerd and asks its Renderer whether it completed its manifest
+      # (Issue #398): a route declared twice only in the Worker's code passes hermet check --full and stops hermet build,
+      # with no build record; a middleware that stops when it is built does not stop the check. One test of
+      # deploy_rust.rs, by name
+      - name: hermet build checks the manifest of the Worker it has built (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_build_runs_the_built_worker_once_to_check_its_manifest --nocapture
 
   deploy_mock:
     name: hermet deploy against a mock of Cloudflare's API (nothing is sent to a real account)

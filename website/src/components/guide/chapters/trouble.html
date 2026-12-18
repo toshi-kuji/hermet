@@ -25,7 +25,15 @@
 </tr>
 <tr>
 <td data-label="Symptom"><code>deploy --no-build</code> stops with an error about the build record</td>
-<td data-label="What to check and how to fix it">Check that the build and the deploy use the same mode and the same configuration values. If needed, build again, and hand over the artifacts and the build record together.</td>
+<td data-label="What to check and how to fix it">Check that the build and the deploy use the same mode and the same configuration values. If needed, build again, and hand over the artifacts and the build record together. A record written by an earlier <code>hermet</code>, whose build did not check the manifest, is not taken: build again.</td>
+</tr>
+<tr>
+<td data-label="Symptom"><code>hermet build</code> stops with <code>error [build.manifest]</code></td>
+<td data-label="What to check and how to fix it">The built Worker stopped while it built its manifest, as it would at its first request. The message after it is the manifest's own: fix the line it names in <code>src/manifest.rs</code> (see <a href="#mistakes-that-stop-the-worker-when-it-starts">Mistakes that stop the Worker when it starts</a> below). <code>hermet check --full</code> does not run the code, so it does not find these.</td>
+</tr>
+<tr>
+<td data-label="Symptom"><code>hermet build</code> says the built Worker cannot be asked whether it completes its manifest</td>
+<td data-label="What to check and how to fix it">The site builds with a version of the <code>hermet</code> crate older than the command. Build it with the command's version: run <code>hermet update</code> when <code>Cargo.toml</code> names a tag; change a path, a branch or a commit in <code>Cargo.toml</code> by hand. Then run <code>hermet check --full</code> and <code>hermet build</code> again.</td>
 </tr>
 <tr>
 <td data-label="Symptom">A page returns 500 and is not cached</td>
@@ -114,7 +122,7 @@
 <li>A static <code>import</code> in a module, or in Client Island JS on a site that has modules (write <code>await import("name")</code>; see <a href="/guide/client#libraries">Using a library</a>)</li>
 <li><code>disable_ctx_exports</code> in <code>compatibility_flags</code>, or a compatibility date before 2025-11-17</li>
 <li>Two bindings in the same mode that point to the same storage</li>
-</ul><h2>Mistakes that stop the Worker when it starts</h2><ul>
+</ul><h2 id="mistakes-that-stop-the-worker-when-it-starts">Mistakes that stop the Worker when it starts</h2><p>These are mistakes in the manifest, which the Worker builds when it starts. Compiling the code does not run it, so <code>hermet check --full</code> does not find them. <code>hermet build</code>, and the builds of <code>hermet deploy</code> and <code>hermet dev</code>, start the Worker they have just built once, on your machine, and stop on them with <code>error [build.manifest]</code> and the manifest's message. No build record is written, so nothing is deployed. Only the Worker's Renderer runs for this: no storage, no secrets and no network, and your middleware, Loads, forms and APIs are not called.</p><ul>
 <li>The same route shape declared twice (<code>/products/&#123;id}</code> and <code>/products/&#123;slug}</code>)</li>
 <li>A page under <code>/assets/</code> or <code>/__hermet/</code></li>
 <li>A path that ends in <code>/</code> (other than <code>/</code> itself), or that contains <code>//</code>, <code>?</code> or <code>#</code></li>
@@ -123,4 +131,4 @@
 <li><code>.prerender()</code> on a path with a <code>&#123;…}</code> (write <code>.prerender_each(paths)</code>)</li>
 <li>A route at the same URL as a file in <code>public/</code> (<code>Page::at("/robots.txt", …)</code> and <code>public/robots.txt</code>, for example)</li>
 <li>A login path (<code>App::guest_redirect</code>) with a query, <code>#</code>, or a <code>.</code> or <code>..</code> part</li>
-</ul><p>The request that builds the manifest returns 500, and the reason is in the log. A manifest that stopped is not kept, so the next request builds it again.</p><p>To find out more, see <code>hermet check --format json</code> (error codes and how to fix them), the "Local vs. production" table in the README (how local runs differ from production), and <code>docs/verification.md</code> (verification records and edge-case rules).</p>
+</ul><p>A Worker built and deployed in another way stops at its first request: the request that builds the manifest returns 500, and the reason is in the log. A manifest that stopped is not kept, so the next request builds it again.</p><p>To find out more, see <code>hermet check --format json</code> (error codes and how to fix them), the "Local vs. production" table in the README (how local runs differ from production), and <code>docs/verification.md</code> (verification records and edge-case rules).</p>
