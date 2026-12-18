@@ -71,6 +71,14 @@ jobs:
         timeout-minutes: 5
         with:
           node-version: 22
+      # The time limit itself on this system: a command with processes under it (a native program among them) that
+      # reaches its limit is ended with all of them and exits 124, the log says what and after how long, a process
+      # that is not the command's keeps running, and a command that ends in time keeps its exit status. Not run under
+      # limit.sh, which is what it checks: its own waits are bounded, and timeout-minutes is the step's limit
+      - name: The time limit of these steps (scripts/check-limit.sh)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/check-limit.sh
       # hermet dev rebuilds when a file changes: the version from before answers meanwhile, a build that passes takes its
       # place, a failing one leaves it (examples/min-form/tests/watch.cjs), and a new version that cannot start (a
       # failing migration) leaves nothing served until the next change (examples/shop/tests/watch-migration.cjs)
