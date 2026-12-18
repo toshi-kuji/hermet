@@ -305,6 +305,7 @@ dependencies = [
  "hermet-config",
  "hermet-syntax",
  "reqwest",
+ "url",
 ]
 
 [[package]]
