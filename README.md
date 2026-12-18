@@ -2288,12 +2288,12 @@ pub fn app() -> App<Lang> {
     App::new(hermet::generated!())
         .locales()
         .page(Page::at("/articles/{id}", pages::article::load).cache(Cache::Ttl(300)))  // /articles/1 and /ja/articles/1
-        .page(Page::at("/campaign", pages::campaign::load).only_in([Lang::Ja]))  // /ja/campaign only
-        .page(Page::at("/legal", pages::legal::load).unlocalized())  // one page, at /legal only
+        .page(Page::at("/campaign", pages::campaign::load).cache(Cache::Ttl(300)).only_in([Lang::Ja]))  // /ja/campaign only
+        .page(Page::at("/legal", pages::legal::load).cache(Cache::Ttl(300)).unlocalized())  // one page, at /legal only
 }
 
 // pages/article.rs: a load that reads the language takes the site's type
-pub fn load(ctx: context::Page<Lang>) -> Result<Article, Reject> {
+pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
     let lang = ctx.locale();  // Lang::Ja for /ja/articles/1, the default language for /articles/1
     let here = ctx.url();     // the path this copy was asked for: /ja/articles/1
     // …
@@ -2301,8 +2301,8 @@ pub fn load(ctx: context::Page<Lang>) -> Result<Article, Reject> {
 ```
 
 - **Routes**: a page is written once, at its path without a language, and is served at the path of each language (`/articles/1`, `/ja/articles/1`). A page whose `load` reads no language (`context::Page`, without a type) is served the same way; one whose `load` reads `Lang` can be added only to an `App<Lang>`, and one of another language type does not compile. The prefix is matched as written in URLs, in lowercase: `/JA/about` is no language's path (404). Forms, APIs and webhooks have one path and no language.
-- **A path without a language**, on a site with a prefix on every language (`#[locale(prefix = "all")]`): `/about` is redirected (302) to the page in the visitor's language, chosen from `Accept-Language` among the page's languages (`ja-JP` matches `ja`), else the default language when the page is in it, else the page's first language. The redirect is per visitor, so it has `Cache-Control: private, no-store` and `Vary: Accept-Language`, and keeps the query. A path that is no page is a 404, with no redirect.
-- **`.only_in([Lang::Ja])`**: the page is served only at the paths of those languages. With `.only_in([Lang::Ja])` on a site with a prefix on every language, `/ja/campaign` is the page, `/en/campaign` is a 404, and `/campaign` redirects to `/ja/campaign` for every visitor. On a site whose default language has no prefix, `/campaign` is the default language's path, so it is a 404 when the page is not in that language. `.only_in([])` does not compile (when the code is built: `cargo build`, `hermet build`, `hermet check --full`).
+- **A path without a language**, on a site with a prefix on every language (`#[locale(prefix = "all")]`): `/about` is redirected (302) to the page in the visitor's language, chosen from `Accept-Language` among the page's languages (`ja-JP` matches `ja`; `zh-Hant-TW` is looked up as `zh-Hant`, then `zh`, so it matches `zh-Hant` before `zh-Hans`), else the default language when the page is in it, else the page's first language. The redirect is per visitor, so it has `Cache-Control: private, no-store` and `Vary: Accept-Language`, and keeps the query. A path that is no page is a 404, with no redirect.
+- **`.only_in([Lang::Ja])`**, written after the cache (`.cache(…)`, `.until_deploy()`): the page is served only at the paths of those languages. With `.only_in([Lang::Ja])` on a site with a prefix on every language, `/ja/campaign` is the page, `/en/campaign` is a 404, and `/campaign` redirects to `/ja/campaign` for every visitor. On a site whose default language has no prefix, `/campaign` is the default language's path, so it is a 404 when the page is not in that language. `.only_in([])` does not compile (when the code is built: `cargo build`, `hermet build`, `hermet check --full`).
 - **`.unlocalized()`**: one page at its path only, in no language (`/legal`; `/ja/legal` is a 404). Only a page whose `load` reads no language can be unlocalized, and it cannot also be `.only_in(…)`: neither compiles. Its template keeps what it writes; `{hermet:lang}` in it is the default language.
 - **`<html lang dir>`**: a template writes `<html lang="{hermet:lang}" dir="{hermet:dir}">`, and each copy of the page gets its language's tag and direction, written when the template is compiled (no HTML is read or rewritten at run time). The two placeholders are accepted only as the whole value of `lang` and `dir` on `<html>`; anywhere else the template does not compile. What each combination does:
 
@@ -2310,10 +2310,12 @@ pub fn load(ctx: context::Page<Lang>) -> Result<Article, Reject> {
   |---|---|---|
   | in each language (or `.only_in`) | refused when the server starts | the language of the path |
   | `.unlocalized()` | kept as written | the default language |
-  | on a site without languages | as before | refused when the page is first rendered: at build time for a page generated at build time, at run time for the others |
+  | on a site without languages | as before | refused when the server starts (and in the render program, at build time) |
+
+  A document that is not a page in a language, such as the page a form's handler shows again (`InvalidPage`), writes the site's default language.
 
 - **The kept HTML** (`.until_deploy()`, `.keep_across_deploys()`): the key of a kept page includes what the declaration of the languages decides (each language's tag, prefix and direction, and the default). A deploy that changes the declaration renders the kept pages again; a page that `.only_in(…)` no longer lists in a language is a 404 at that language's path, and its kept copy there is not served.
-- **Mistakes refused when the server starts**: a route of the site at a language's path (`/ja/…`, which the routing never gives it), a file in `public/` at the path of a page in a language (`public/ja/about.html`, which Static Assets would serve before the page), more than 64 languages, and a page in a language generated at build time (`.prerender()`; see below).
+- **Mistakes refused when the server starts**, whether `.locales()` comes before the pages or after: a route of the site at a language's path (`/ja/…`, which the routing never gives it), a file in `public/` at the path of a page in a language (`public/ja/about.html`, which Static Assets would serve before the page), more than 64 languages, and a page in a language generated at build time (`.prerender()`; see below).
 
 Generating the pages of each language at build time, the language of a Server Island, and the sample site come in later steps of [#302](https://github.com/toshi-kuji/hermet/issues/302). Until then a page in a language cannot be `.prerender()`ed: a page whose `load` reads `Lang` does not compile with it (when the code is built), and any other page in a language stops the server at startup. An `.unlocalized()` page can be generated at build time as before.
 

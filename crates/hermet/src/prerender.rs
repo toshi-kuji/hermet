@@ -362,7 +362,12 @@ pub fn render_main<L: crate::locale::SiteLocale>(app: fn() -> crate::App<L>) -> 
             for at in app.generated_pages_kept() {
                 eprintln!("{}", kept_warning(&at));
             }
-            app.write_prerendered(std::path::Path::new(&out))
+            // A site with languages writes its pages in the site: its default language for what is not a page in a
+            // language (the pages of a folder of Markdown)
+            match app.core.locales {
+                Some(hooks) => crate::locale::in_site((hooks.default_locale)(), || app.write_prerendered(std::path::Path::new(&out))),
+                None => app.write_prerendered(std::path::Path::new(&out)),
+            }
         }
         Err(panic) => Err(format!("the manifest stopped: {}", panic_text(&panic))),
     };

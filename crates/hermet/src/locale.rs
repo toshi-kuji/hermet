@@ -476,20 +476,57 @@ pub(crate) fn render_in<R>(locale: Option<PageLocale>, f: impl FnOnce() -> R) ->
 }
 
 std::thread_local! {
-    /// The default language of a site with languages (`App::locales`): what `{hermet:lang}` writes in a document
-    /// that is not rendered as a page in a language (the pages of a folder of Markdown, until a folder has languages)
+    /// The default language of the site with languages whose work is running ([`in_site`], [`InSite`]): what
+    /// `{hermet:lang}` writes in a document that is not rendered as a page in a language (a page a form's handler
+    /// renders, the pages of a folder of Markdown). Set only while that work runs, so another site on the same thread
+    /// (a test, a process with two manifests) never takes it
     static SITE_DEFAULT: std::cell::Cell<Option<PageLocale>> = const { std::cell::Cell::new(None) };
 }
 
-pub(crate) fn set_site_default(locale: PageLocale) {
-    SITE_DEFAULT.with(|default| default.set(Some(locale)));
+/// Puts back the site's default language that was there before, also when what ran panics.
+struct RestoreSite(Option<PageLocale>);
+
+impl Drop for RestoreSite {
+    fn drop(&mut self) {
+        SITE_DEFAULT.with(|default| default.set(self.0));
+    }
 }
 
-/// The language `{hermet:lang}` and `{hermet:dir}` write: the page's, else the site's default. A site that declares no
-/// languages has neither, and its template stops there with the reason, at its first rendering: at build time for a
-/// page generated then, at the first request for any other. (Not when the manifest is built: a check there would be
-/// in the Worker of every site without languages, and these functions are only in the Worker of a site whose
-/// templates write the language.)
+/// Runs `f` with `default` as the site's default language, and puts back what was there (the render program, for the
+/// pages it writes).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn in_site<R>(default: PageLocale, f: impl FnOnce() -> R) -> R {
+    let _restore = RestoreSite(SITE_DEFAULT.with(|site| site.replace(Some(default))));
+    f()
+}
+
+/// A future of a site with languages (a handler's work in the Gate), run with the site's default language: set on each
+/// poll and put back when the poll returns, so the requests of the site that are awaited in between, and any other
+/// site, see what was there.
+pub(crate) struct InSite<'a, T> {
+    pub(crate) default: PageLocale,
+    pub(crate) work: std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>,
+}
+
+impl<T> std::future::Future for InSite<'_, T> {
+    type Output = T;
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<T> {
+        let _restore = RestoreSite(SITE_DEFAULT.with(|site| site.replace(Some(self.default))));
+        self.work.as_mut().poll(cx)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn site_default_is_empty() -> bool {
+    SITE_DEFAULT.with(|site| site.get().is_none())
+}
+
+/// What a handler of the Gate returns (`crate::runtime::in_site`)
+pub(crate) type InSiteWork = std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<worker::Response, crate::Reject>>>>;
+
+/// The language `{hermet:lang}` and `{hermet:dir}` write: the page's, else the default of the site whose work is
+/// running. A site that declares no languages has neither, and its template stops there with the reason. (A page of
+/// such a site that writes them stops it before, when the manifest is complete: [`crate::runtime::__erase_app`].)
 fn written() -> PageLocale {
     RENDERING.with(|rendering| rendering.get()).or_else(|| SITE_DEFAULT.with(|default| default.get())).unwrap_or_else(|| {
         panic!("a template writes {{hermet:lang}} or {{hermet:dir}}, and the site declares no languages (App::locales): write the language as text (<html lang=\"en\">), or declare the site's languages")
@@ -540,8 +577,9 @@ pub struct LocaleHooks {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) with_page: fn(PageLocale, &str, &mut dyn FnMut()),
     /// The site's default language (the render program writes a generated page in it)
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) default_locale: fn() -> PageLocale,
+    /// A handler's work (a form, an API), run in the site ([`InSite`])
+    pub(crate) in_site: fn(InSiteWork) -> InSiteWork,
     /// The tag of the language whose prefix is this first segment of a path, compared ignoring case
     pub(crate) prefix_of: fn(&str) -> Option<&'static str>,
     /// The prefix of the language at this index of `Locale::ALL`, if it has one
@@ -553,11 +591,12 @@ pub(crate) struct HooksOf<L>(PhantomData<L>);
 
 impl<L: Locale> HooksOf<L> {
     pub(crate) const HOOKS: &'static LocaleHooks = &LocaleHooks {
-        route: |app, path, accept| route::<L>(path, &|p| crate::runtime::found_at(app, p), accept),
-        gate: |app, req, url, path| crate::runtime::gate_language(app, HooksOf::<L>::HOOKS, req, url, path),
+        route: |app, path, accept| route::<L>(path, &|p| crate::runtime::found_at::<L>(app, p), accept),
+        gate: |app, req, url, path| crate::runtime::gate_language::<L>(app, HooksOf::<L>::HOOKS, req, url, path),
         kept_html_key: |html_key| format!("{html_key}-{}", fingerprint::<L>()),
         with_page,
         default_locale: || locale_of::<L>(default_index::<L>()),
+        in_site: |work| Box::pin(InSite { default: locale_of::<L>(default_index::<L>()), work }),
         prefix_of: prefix_of::<L>,
         prefix_at: |index| L::ALL.get(index).and_then(|l| l.prefix()).map(|p| p.0),
         count: || L::ALL.len(),
@@ -616,7 +655,7 @@ fn url_in<L: Locale>(index: usize, path: &str) -> String {
 }
 
 /// The language a visitor is sent to, among the page's: the first in `Accept-Language`, by its weight, that is one of
-/// them (`ja-JP` matches `ja`, and `pt` matches `pt-BR`), else the default language when the page is in it, else the
+/// them (`ja-JP` matches `ja`, `zh-Hant-TW` matches `zh-Hant` before `zh-Hans`, and `pt` matches `pt-BR`), else the default language when the page is in it, else the
 /// page's first language in the order of the enum.
 fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
     let allowed = |i: &usize| langs.has(*i);
@@ -633,10 +672,24 @@ fn choose<L: Locale>(accept: Option<&str>, langs: PageLangs) -> Option<usize> {
     // By weight, the order of the header among equals
     wanted.sort_by(|a, b| b.1.cmp(&a.1));
     let primary = |tag: &str| tag.split('-').next().unwrap_or("").to_ascii_lowercase();
+    let exactly = |range: &str| (0..L::ALL.len()).filter(allowed).find(|&i| L::ALL[i].tag().eq_ignore_ascii_case(range));
     for (range, _) in &wanted {
-        let found = (0..L::ALL.len()).filter(allowed).find(|&i| L::ALL[i].tag().eq_ignore_ascii_case(range)).or_else(|| {
-            (0..L::ALL.len()).filter(allowed).find(|&i| primary(L::ALL[i].tag()) == primary(range))
-        });
+        // The range, then the range with its last subtags taken off, one at a time (RFC 4647, lookup): zh-Hant-TW is
+        // zh-Hant before it is zh. A subtag of one letter goes with the one after it (x-…, an extension)
+        let mut lookup: &str = range;
+        let found = loop {
+            if let Some(i) = exactly(lookup) {
+                break Some(i);
+            }
+            let Some(at) = lookup.rfind('-') else { break None };
+            lookup = &lookup[..at];
+            if lookup.rfind('-').is_some_and(|at| lookup.len() - at == 2) {
+                lookup = &lookup[..lookup.len() - 2];
+            }
+        };
+        // Else a language of the page with the same primary subtag: zh-HK finds zh-Hant or zh-Hans, the first in the
+        // order of the enum
+        let found = found.or_else(|| (0..L::ALL.len()).filter(allowed).find(|&i| primary(L::ALL[i].tag()) == primary(range)));
         if found.is_some() {
             return found;
         }
@@ -860,6 +913,47 @@ mod tests {
         assert_eq!(at::<All>("/status", Some("ja")), page::<All>("/status", 0));
         assert_eq!(at::<All>("/en/status", None), Routed::NotFound);
         assert_eq!(at::<All>("/feed.xml", Some("ja")), Routed::Path("/feed.xml", None));
+    }
+
+    /// Languages whose tags share a primary subtag: `enum Zh { En, #[locale(tag = "zh-Hans")] ZhHans,
+    /// #[locale(tag = "zh-Hant")] ZhHant, #[locale(tag = "sr-Cyrl")] SrCyrl, #[locale(tag = "sr-Latn")] SrLatn }`
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Zh {
+        En,
+        ZhHans,
+        ZhHant,
+        SrCyrl,
+        SrLatn,
+    }
+    impl Locale for Zh {
+        const ALL: &'static [Self] = &[Zh::En, Zh::ZhHans, Zh::ZhHant, Zh::SrCyrl, Zh::SrLatn];
+        const DEFAULT: Self = Zh::En;
+        fn tag(self) -> &'static str {
+            match self {
+                Zh::En => "en",
+                Zh::ZhHans => "zh-Hans",
+                Zh::ZhHant => "zh-Hant",
+                Zh::SrCyrl => "sr-Cyrl",
+                Zh::SrLatn => "sr-Latn",
+            }
+        }
+        fn prefix(self) -> Option<Prefix> {
+            None
+        }
+        fn dir(self) -> Dir {
+            Dir::Ltr
+        }
+    }
+
+    #[test]
+    fn accept_language_takes_off_one_subtag_at_a_time() {
+        let every = PageLangs::EVERY;
+        assert_eq!(choose::<Zh>(Some("zh-Hant-TW"), every), Some(2), "zh-Hant before zh");
+        assert_eq!(choose::<Zh>(Some("sr-Latn-RS"), every), Some(4), "sr-Latn before sr");
+        assert_eq!(choose::<Zh>(Some("zh-Hant-x-private"), every), Some(2), "a private use subtag goes with its x");
+        assert_eq!(choose::<Zh>(Some("zh-HK"), every), Some(1), "the same primary subtag, else: the first in the enum");
+        assert_eq!(choose::<Zh>(Some("zh-Hant-TW"), PageLangs::only(0b00011)), Some(1), "a page in zh-Hans only");
+        assert_eq!(choose::<Zh>(Some("zh-Hant-TW, sr-Latn"), every), Some(2));
     }
 
     #[test]

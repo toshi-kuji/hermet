@@ -4562,6 +4562,17 @@ impl App {
     /// `/en/about` and `/ja/about`, and `/about` redirects to one of them), unless it says otherwise (`.only_in(…)`,
     /// `.unlocalized()`). `.locales::<Lang>()` is the same.
     ///
+    /// `.only_in(…)` and `.unlocalized()` come after the cache, as in the README's example:
+    ///
+    /// ```
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// use hermet::{App, Cache, Page};
+    /// fn pages(app: App<Lang>) -> App<Lang> {
+    ///     app.page(Page::at("/campaign", hermet::html!("testdata/html/Languages.html")).cache(Cache::Ttl(300)).only_in([Lang::Ja]))
+    ///         .page(Page::at("/legal", hermet::html!("testdata/html/Terms.html")).cache(Cache::Ttl(300)).unlocalized())
+    /// }
+    /// ```
+    ///
     /// A page's language type is checked against the site's when the page is added:
     ///
     /// ```
@@ -4630,15 +4641,15 @@ impl App {
         for pattern in self.get_routes().chain(self.post_routes()) {
             refuse_language_path(hooks, "route", pattern);
         }
+        // What App::page checks on a site with languages, for the pages added before: the same whichever comes first
         for page in &self.core.pages {
-            refuse_files_at_language_paths(hooks, &page.pattern, page.langs, self.core.generated.fixed_files);
+            refuse_page_in_languages(hooks, page, self.core.generated.fixed_files);
         }
         self.core.locales = Some(hooks);
-        (self.core.lookup, self.core.load_in) = (language_lookup, Some(load_in_language as LoadPage));
+        (self.core.lookup, self.core.load_in) = (language_lookup::<L>, Some(load_in_language::<L> as LoadPage));
         if !self.core.html_key.is_empty() {
             self.core.html_key = Box::leak((hooks.kept_html_key)(self.core.html_key).into_boxed_str());
         }
-        crate::locale::set_site_default((hooks.default_locale)());
         App { core: self.core, _locale: std::marker::PhantomData }
     }
 }
@@ -4651,6 +4662,24 @@ fn refuse_language_path(hooks: &crate::locale::LocaleHooks, kind: &str, pattern:
     let first = source.trim_start_matches('/').split('/').next().unwrap_or("");
     if let Some(tag) = (hooks.prefix_of)(first) {
         panic!("{kind} path {source} starts with /{first}/, the path of the language {tag}: the routing per language gives such a path to the pages in {tag}, and never to this {kind}. Use another path");
+    }
+}
+
+/// On a site with languages: stops at startup on what a page cannot be there. Called by `App::page` for a page added
+/// after `App::locales`, and by `App::locales` for the pages added before, so the order of the two does not matter.
+#[inline(never)]
+fn refuse_page_in_languages(hooks: &crate::locale::LocaleHooks, page: &Page, fixed_files: &[&str]) {
+    refuse_files_at_language_paths(hooks, &page.pattern, page.langs, fixed_files);
+    if page.langs == PageLangs::UNLOCALIZED {
+        return;
+    }
+    // A page in each language writes the language of its path: a `lang` written as text would say one language on all
+    // of them. A page marked .unlocalized() keeps what it writes
+    if page.body.language & hermet_syntax::PAGE_LANGUAGE_WRITTEN != 0 {
+        panic!("page {} is in each of the site's languages, and its template writes lang or dir on <html> as text, the same in every language: write <html lang=\"{{hermet:lang}}\" dir=\"{{hermet:dir}}\">, or mark the page .unlocalized() if it is one page in one language", page.pattern.source());
+    }
+    if page.prerender.is_some() {
+        panic!("page {} is in the site's languages and generated at build time (.prerender(), .prerender_each(…)): a page in each language cannot be generated at build time yet. Render it on request (.cache(…), .until_deploy()), or mark it .unlocalized() to generate it once, at its path", page.pattern.source());
     }
 }
 
@@ -4674,6 +4703,15 @@ fn refuse_files_at_language_paths(hooks: &crate::locale::LocaleHooks, pattern: &
     }
 }
 
+/// On a complete manifest without languages: stops at startup when a page's template writes `{hermet:lang}` or
+/// `{hermet:dir}`, which have no language to write.
+#[inline(never)]
+fn refuse_language_without_languages(pages: &[Page]) {
+    if let Some(page) = pages.iter().find(|page| page.body.language & hermet_syntax::PAGE_LANGUAGE_PLACEHOLDER != 0) {
+        panic!("page {} writes {{hermet:lang}} or {{hermet:dir}}, and the site declares no languages (App::locales): write the language as text (<html lang=\"en\">), or declare the site's languages", page.pattern.source());
+    }
+}
+
 /// The path to look up for a request: the path itself, and on a site with languages the path without its language
 /// ([`language_lookup`], which `App::locales` puts in its place).
 #[inline(always)]
@@ -4682,9 +4720,16 @@ fn lookup_path<'a>(app: &App, path: &'a str) -> &'a str {
 }
 
 /// The manifest of a site with the language type `L`, as the entry points take it: `hermet::cached_app!` and the
-/// classes of `hermet::websocket_classes!` call it. A site does not.
+/// classes of `hermet::websocket_classes!` call it, and the render program. A site does not.
+///
+/// The manifest is complete here: on a site without languages, a page whose template writes `{hermet:lang}` or
+/// `{hermet:dir}` stops it, before any page is rendered (`App::page` cannot tell, since `App::locales` may come after
+/// it).
 #[doc(hidden)]
 pub fn __erase_app<L: SiteLocale>(app: App<L>) -> App {
+    if !L::LOCALIZED {
+        refuse_language_without_languages(&app.core.pages);
+    }
     App { core: app.core, _locale: std::marker::PhantomData }
 }
 
@@ -5060,15 +5105,7 @@ impl<L: SiteLocale> App<L> {
         let page: Page = page.retyped();
         self.check_get("page", &page.pattern);
         if let Some(hooks) = L::hooks() {
-            refuse_files_at_language_paths(hooks, &page.pattern, page.langs, self.core.generated.fixed_files);
-            // A page in each language writes the language of its path: a `lang` written as text would say one
-            // language on all of them. A page marked .unlocalized() keeps what it writes
-            if page.langs != PageLangs::UNLOCALIZED && page.body.language & hermet_syntax::PAGE_LANGUAGE_WRITTEN != 0 {
-                panic!("page {} is in each of the site's languages, and its template writes lang or dir on <html> as text, the same in every language: write <html lang=\"{{hermet:lang}}\" dir=\"{{hermet:dir}}\">, or mark the page .unlocalized() if it is one page in one language", page.pattern.source());
-            }
-            if page.prerender.is_some() && page.langs != PageLangs::UNLOCALIZED {
-                panic!("page {} is in the site's languages and generated at build time (.prerender(), .prerender_each(…)): a page in each language cannot be generated at build time yet. Render it on request (.cache(…), .until_deploy()), or mark it .unlocalized() to generate it once, at its path", page.pattern.source());
-            }
+            refuse_page_in_languages(hooks, &page, self.core.generated.fixed_files);
         }
         if let Some(prerender) = page.prerender {
             if matches!(prerender, Prerender::ThisPath) && page.pattern.has_params() {
@@ -6600,7 +6637,8 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
 
     let sessions = app.session_ctl(&env, session_id, session.clone());
     let for_islands = (session.clone(), cookie_header.clone());
-    match handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body).await {
+    let answer = in_site(app, handle(Deps { bindings: app.bindings(&env), cookie_header, renderer, sessions, queue: app.core.purge_queue, ip: client_ip }, session, body));
+    match answer.await {
         Ok(response) if is_form => form_redirect_guard(app, path, response),
         Ok(response) => Ok(response),
         Err(Reject::Invalid(page)) if is_form => invalid_response(app, &env, url, path, page, for_islands.0, for_islands.1, referer.as_deref(), &self_origin).await,
@@ -7328,7 +7366,7 @@ async fn read_inner(app: &App, req: &Request, env: Env, url: &worker::Url, path:
         }
     }
     let deps = GetDeps { bindings: app.bindings(&env), cookie_header, login_url: None };
-    match handle(deps, session, Query(query)).await {
+    match in_site(app, handle(deps, session, Query(query))).await {
         Ok(response) => Ok(response),
         Err(reject) => reject_response(path, reject),
     }
@@ -7339,9 +7377,20 @@ pub async fn renderer(app: impl std::borrow::Borrow<App>, req: Request, env: Env
     renderer_inner(app.borrow(), req, env, ctx).await
 }
 
+/// A handler's work (a form, an API), run in its site: on a site with languages, with the site's default language for
+/// a page it renders, which is no page in a language (`InvalidPage`); as it is on a site without
+/// ([`crate::locale::InSite`]).
+#[inline(always)]
+fn in_site(app: &App, work: Boxed<std::result::Result<Response, Reject>>) -> Boxed<std::result::Result<Response, Reject>> {
+    match app.core.locales {
+        Some(hooks) => (hooks.in_site)(work),
+        None => work,
+    }
+}
+
 /// The Gate's routing per language ([`crate::locale::LocaleHooks::gate`]): the path to look up, without its language,
 /// or the answer itself (a 404, or a redirect to the page in one of its languages).
-pub(crate) fn gate_language(app: &App, hooks: &crate::locale::LocaleHooks, req: &Request, url: &worker::Url, path: &str) -> Option<Result<Response>> {
+pub(crate) fn gate_language<L: Locale>(app: &App, hooks: &crate::locale::LocaleHooks, req: &Request, url: &worker::Url, path: &str) -> Option<Result<Response>> {
     let accept = match req.headers().get("accept-language") {
         Ok(accept) => accept,
         Err(e) => return Some(Err(e)),
@@ -7349,13 +7398,13 @@ pub(crate) fn gate_language(app: &App, hooks: &crate::locale::LocaleHooks, req: 
     match (hooks.route)(app, path, accept.as_deref()) {
         crate::locale::Routed::Path(..) => None,
         crate::locale::Routed::NotFound => Some(plain(404, "Not Found")),
-        crate::locale::Routed::Redirect(to) => Some(language_redirect(url, &to)),
+        crate::locale::Routed::Redirect(to) => Some(language_redirect::<L>(url, &to)),
     }
 }
 
 /// The path the Gate and the Renderer look up for a request on a site with languages: without the language's prefix,
 /// and `""`, which nothing answers, for a path the routing per language does not serve (the Gate answered it first).
-pub(crate) fn language_lookup<'a>(app: &App, path: &'a str) -> &'a str {
+pub(crate) fn language_lookup<'a, L: Locale>(app: &App, path: &'a str) -> &'a str {
     let Some(hooks) = app.core.locales else { return path };
     match (hooks.route)(app, path, None) {
         crate::locale::Routed::Path(rest, _) => rest,
@@ -7366,7 +7415,7 @@ pub(crate) fn language_lookup<'a>(app: &App, path: &'a str) -> &'a str {
 /// Calls a page's `load` with its language set, and puts the language back when the call returns, before the future is
 /// awaited: the call takes the language into the page's context, and into its template's rendering. A path that is not
 /// a page in a language (what is not a page, which has none) calls it as it is.
-pub(crate) fn load_in_language(app: &App, path: &str, load: &LoadFn<Closed>, shared: Shared, params: RouteParams, member: Option<Member>) -> Boxed<Result<Option<Closed>>> {
+pub(crate) fn load_in_language<L: Locale>(app: &App, path: &str, load: &LoadFn<Closed>, shared: Shared, params: RouteParams, member: Option<Member>) -> Boxed<Result<Option<Closed>>> {
     let Some(crate::locale::Routed::Path(_, Some(locale))) = app.core.locales.map(|hooks| (hooks.route)(app, path, None)) else {
         return load(shared, params, member);
     };
@@ -7382,7 +7431,7 @@ pub(crate) fn load_in_language(app: &App, path: &str, load: &LoadFn<Closed>, sha
 
 /// The redirect of a page's path without a language (`/about`) to the page in one of its languages (`/ja/about`), on a
 /// site with a prefix on every language. Chosen per visitor (`Accept-Language`), so it is not cached anywhere.
-fn language_redirect(url: &worker::Url, to: &str) -> Result<Response> {
+fn language_redirect<L: Locale>(url: &worker::Url, to: &str) -> Result<Response> {
     let mut at = url.clone();
     at.set_path(to);
     let headers = write_headers()?;
@@ -7394,7 +7443,7 @@ fn language_redirect(url: &worker::Url, to: &str) -> Result<Response> {
 
 /// What is at `path` (a path without a language) for the routing per language: a page and its languages, something
 /// else that answers GET, or nothing.
-pub(crate) fn found_at(app: &App, path: &str) -> crate::locale::Found {
+pub(crate) fn found_at<L: Locale>(app: &App, path: &str) -> crate::locale::Found {
     match app.find_get(path) {
         Some((GetRoute::Page(page), _)) => crate::locale::Found::Page(page.langs),
         Some(_) => crate::locale::Found::Other,
@@ -9617,10 +9666,56 @@ mod tests {
                 let _ = App::new(&GENERATED).locales::<Lang>().page(Page::at("/about", campaign).prerender());
             });
             assert!(generated.contains("cannot be generated at build time yet"), "{generated}");
+            // The same when the languages are declared after the page
+            let written_before = stopped(|| {
+                let _ = App::new(&GENERATED).page(Page::at("/about", fixed).until_deploy()).locales::<Lang>();
+            });
+            assert!(written_before.contains("page /about is in each of the site's languages, and its template writes lang or dir on <html> as text"), "{written_before}");
+            let generated_before = stopped(|| {
+                let _ = App::new(&GENERATED).page(Page::at("/about", campaign).prerender()).locales::<Lang>();
+            });
+            assert!(generated_before.contains("page /about is in the site's languages and generated at build time"), "{generated_before}");
             // What is allowed: a page marked .unlocalized() keeps the language it writes, and can be generated
             let _ = App::new(&GENERATED).locales::<Lang>().page(Page::at("/about", fixed).prerender().unlocalized());
             // A site without languages is as before: a page writes its language as text
             let _ = App::new(&GENERATED).page(Page::at("/about", fixed).until_deploy());
+        }
+
+        #[test]
+        fn a_complete_manifest_without_languages_refuses_a_page_that_writes_one() {
+            let refused = stopped(|| {
+                let _ = __erase_app(App::new(&GENERATED).page(Page::at("/about", campaign).until_deploy()));
+            });
+            assert!(refused.contains("page /about writes {hermet:lang} or {hermet:dir}, and the site declares no languages"), "{refused}");
+            // The languages may come after the page: the manifest is checked when it is complete
+            let _ = __erase_app(App::new(&GENERATED).page(Page::at("/about", campaign).until_deploy()).locales::<Lang>());
+            // A page that writes its language as text is as before
+            let _ = __erase_app(App::new(&GENERATED).page(Page::at("/about", fixed).until_deploy()));
+        }
+
+        #[test]
+        fn the_default_language_is_the_running_sites_only() {
+            // What a form's handler renders on a site with languages is in the site's default language, while the
+            // site's work runs; a poll puts back what was there
+            let localized = __erase_app(app());
+            let work: Boxed<std::result::Result<Response, Reject>> = Box::pin(async { Err(Reject::Invalid(InvalidPage::of(&Article { said: "a form's page".into() }))) });
+            let Some(Err(Reject::Invalid(page))) = crate::prerender::finished(in_site(&localized, work)) else { panic!("the handler answers its page") };
+            assert_eq!(page.html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>a form's page</body></html>");
+            assert!(crate::locale::site_default_is_empty(), "nothing is left set after the poll");
+            // A site with languages built and served on this thread, then a site without languages on the same thread:
+            // the second has no language to write, and does not take the first one's
+            let (page, params) = match localized.find_get("/articles/1") {
+                Some((GetRoute::Page(page), params)) => (page, params),
+                _ => panic!("the article is a page"),
+            };
+            let load_in = localized.core.load_in.expect("a site with languages calls a load in its language");
+            let _ = rendered(crate::prerender::finished(load_in(&localized, "/ja/articles/1", &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+            let without = Page::at("/about", campaign).until_deploy();
+            let html = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::prerender::finished((without.body.load)(Shared { env: None, names: Default::default() }, RouteParams::default(), None))
+            }));
+            let Err(panic) = html else { panic!("the template of the site without languages stops") };
+            assert!(crate::prerender::panic_text(&panic).contains("the site declares no languages"));
         }
 
         #[test]
