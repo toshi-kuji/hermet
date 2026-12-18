@@ -176,8 +176,10 @@ pub trait Locale: Copy + Eq + 'static {
     }
 
     /// The URL of the page in this language: the path with the language's prefix (`/ja/articles/1`), or the path itself
-    /// for a language without a prefix. The top page is `/ja`, with no `/` at the end: the form the Gate answers without a
-    /// redirect ([`page_path`](crate::page_path)), as every page but `/` is.
+    /// for a language without a prefix. Any other path keeps its spelling, a `/` at the end included (`/docs/setup/` is
+    /// `/ja/docs/setup/`): a public file or a generated page may be served there, before the Gate. The top page is `/ja`,
+    /// with no `/` at the end: for a page the Gate serves, that is the form it answers without a redirect
+    /// ([`page_path`](crate::page_path)).
     fn url(self, path: &PagePath<Self>) -> Url {
         let url = match self.prefix() {
             None => path.path.clone(),

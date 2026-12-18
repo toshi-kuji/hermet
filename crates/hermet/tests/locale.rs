@@ -123,6 +123,12 @@ fn the_url_of_a_page_in_a_language() {
         assert_eq!(&hermet::page_path(url), url);
     }
     assert_eq!(Prefixed::urls(&Prefixed::path("/").unwrap()).iter().map(|u| u.as_str()).collect::<Vec<_>>(), ["/en", "/fr"]);
+    // Any other path keeps its spelling, with or without a / at the end: a public file or a generated page may be served
+    // at either form, before the Gate, and the path alone does not say which the caller means
+    for (path, ja) in [("/docs/setup", "/ja/docs/setup"), ("/docs/setup/", "/ja/docs/setup/")] {
+        let page = Lang::path(path).unwrap();
+        assert_eq!((Lang::En.url(&page).as_str(), Lang::Ja.url(&page).as_str()), (path, ja));
+    }
 }
 
 /// A Server Island with the page's query, for a site with languages: the type has its `query()` as without them
