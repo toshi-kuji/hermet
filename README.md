@@ -1673,6 +1673,7 @@ pub async fn render(ctx: context::ServerIsland) -> Result<CartView> {
 | `ctx.cookie(name)` | a cookie of the request |
 | `ctx.login_url()` | the login page, with this page in `?next=` |
 | `ctx.query()` | only on `context::ServerIslandWithQuery`, for an Island registered `with query(…)` (below) |
+| `ctx.locale()` | only on `context::ServerIsland<Lang>` (and `context::ServerIslandWithQuery<Lang>`), on a site with languages: the language of the page ([Serving a site in its languages](#serving-a-site-in-its-languages)) |
 
 The three arguments the context holds are accepted too, as before: `render(deps: GetDeps, session: Option<Session>, params: RouteParams)`. The two forms can be mixed, even in one template's `islands { … }`.
 
@@ -2298,7 +2299,7 @@ Lang::urls(&article);                       // the URL in each language, in the 
 
 #### Serving a site in its languages
 
-Serving a site in its languages needs the Cargo feature `locales` on the `hermet` dependency in the site's Cargo.toml (`hermet = { git = "…", tag = "…", features = ["locales"] }`; with Markdown, `features = ["markdown", "locales"]`). A site without the feature has none of the code below in its Worker. Without it, `.locales()`, `.only_in(…)`, `.unlocalized()`, a page context with a language (`context::Page<Lang>`), `{hermet:lang}` and `{hermet:dir}` do not compile, and the message names the feature to add. The language type itself (`#[derive(Locale)]`, `Lang::path`, the URLs, above) needs no feature.
+Serving a site in its languages needs the Cargo feature `locales` on the `hermet` dependency in the site's Cargo.toml (`hermet = { git = "…", tag = "…", features = ["locales"] }`; with Markdown, `features = ["markdown", "locales"]`). A site without the feature has none of the code below in its Worker. Without it, `.locales()`, `.only_in(…)`, `.unlocalized()`, a page or Server Island context with a language (`context::Page<Lang>`, `context::ServerIsland<Lang>`), `{hermet:lang}` and `{hermet:dir}` do not compile, and the message names the feature to add. The language type itself (`#[derive(Locale)]`, `Lang::path`, the URLs, above) needs no feature.
 
 The manifest declares the languages with `.locales()`; the type comes from the manifest's return type (`.locales::<Lang>()` is the same).
 
@@ -2309,6 +2310,7 @@ pub fn app() -> App<Lang> {
         .page(Page::at("/articles/{id}", pages::article::load).cache(Cache::Ttl(300)))  // /articles/1 and /ja/articles/1
         .page(Page::at("/campaign", pages::campaign::load).cache(Cache::Ttl(300)).only_in([Lang::Ja]))  // /ja/campaign only
         .page(Page::at("/legal", pages::legal::load).cache(Cache::Ttl(300)).unlocalized())  // one page, at /legal only
+        .page(Page::at("/status", pages::status::load).until_deploy().unlocalized())  // its load reads Lang: the default
 }
 
 // pages/article.rs: a load that reads the language takes the site's type
@@ -2322,7 +2324,7 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
 - **Routes**: a page is written once, at its path without a language, and is served at the path of each language (`/articles/1`, `/ja/articles/1`). A page whose `load` reads no language (`context::Page`, without a type) is served the same way; one whose `load` reads `Lang` can be added only to an `App<Lang>`, and one of another language type does not compile. The prefix is matched as written in URLs, in lowercase: `/JA/about` is no language's path (404). Forms, APIs and webhooks have one path and no language.
 - **A path without a language**, on a site with a prefix on every language (`#[locale(prefix = "all")]`): `/about` is redirected (302) to the page in the visitor's language, chosen from `Accept-Language` among the page's languages (`ja-JP` matches `ja`; `zh-Hant-TW` is looked up as `zh-Hant`, then `zh`, so it matches `zh-Hant` before `zh-Hans`), else the default language when the page is in it, else the page's first language. The redirect is per visitor, so it has `Cache-Control: private, no-store` and `Vary: Accept-Language`, and keeps the query. A path that is no page is a 404, with no redirect.
 - **`.only_in([Lang::Ja])`**, written after the cache (`.cache(…)`, `.until_deploy()`): the page is served only at the paths of those languages. With `.only_in([Lang::Ja])` on a site with a prefix on every language, `/ja/campaign` is the page, `/en/campaign` is a 404, and `/campaign` redirects to `/ja/campaign` for every visitor. On a site whose default language has no prefix, `/campaign` is the default language's path, so it is a 404 when the page is not in that language. `.only_in([])` does not compile (when the code is built: `cargo build`, `hermet build`, `hermet check --full`).
-- **`.unlocalized()`**: one page at its path only, in no language (`/legal`; `/ja/legal` is a 404). Only a page whose `load` reads no language can be unlocalized, and it cannot also be `.only_in(…)`: neither compiles. Its template keeps what it writes; `{hermet:lang}` in it is the default language.
+- **`.unlocalized()`**: one page at its path only (`/legal`), in the site's default language. It is at no language's path: `/ja/legal` is a 404, and on a site with a prefix on every language `/en/legal` is a 404 too. It is cached once, at its path, and no other language's URL is made for it. Its `load` may read the language (`context::Page<Lang>`): `ctx.locale()` is the default language and `ctx.url()` the path itself (`/legal`); its Server Islands get the default language too. Its template keeps what it writes; `{hermet:lang}` in it is the default language. A page whose `load` reads another language type than the site's does not compile, unlocalized or not, and an unlocalized page cannot also be `.only_in(…)`, in either order.
 - **`<html lang dir>`**: a template writes `<html lang="{hermet:lang}" dir="{hermet:dir}">`, and each copy of the page gets its language's tag and direction, written when the template is compiled (no HTML is read or rewritten at run time). The two placeholders are accepted only as the whole value of `lang` and `dir` on `<html>`; anywhere else the template does not compile. What each combination does:
 
   | Page | `lang`/`dir` written as text (`lang="en"`) | `{hermet:lang}`/`{hermet:dir}` |
@@ -2334,9 +2336,19 @@ pub async fn load(ctx: context::Page<Lang>) -> Result<Option<Article>> {
   A document that is not a page in a language, such as the page a form's handler shows again (`InvalidPage`), writes the site's default language.
 
 - **The kept HTML** (`.until_deploy()`, `.keep_across_deploys()`): the key of a kept page includes what the declaration of the languages decides (each language's tag, prefix and direction, and the default). A deploy that changes the declaration renders the kept pages again; a page that `.only_in(…)` no longer lists in a language is a 404 at that language's path, and its kept copy there is not served.
+- **Server Islands**: an Island whose render function takes `context::ServerIsland<Lang>` (or `context::ServerIslandWithQuery<Lang>`) reads the language of the page it is on with `ctx.locale()`: the language of the path, the default language on an `.unlocalized()` page. The Gate passes it to each Island of the request. An Island that takes no language (`context::ServerIsland`) is on any page, as before.
+
+  ```rust
+  pub async fn cart(ctx: context::ServerIsland<Lang>) -> Result<CartView> {
+      let label = match ctx.locale() { Lang::Ja => "カート", _ => "Cart" };
+      // …
+  }
+  ```
+
+  A page is put together from templates and layouts that are written apart from the manifest, so the compiler does not compare an Island's language type with the site's. The manifest does, when it is complete: an Island of another language type (in the page, its layout, or a page added before `.locales()`), and one that takes a language on a site without languages, stop it. `hermet build` (and `hermet dev`, `hermet deploy`, which build first) reports it as `build.manifest`; `cargo build` and `hermet check --full` compile the code without running the manifest, so they pass it. Two types of the same name are two types. The page a form shows for input that was not accepted (`InvalidPage`) does not run an Island that takes a language yet: a template with one, given to `InvalidPage::of` or `InvalidPage::in_layout`, stops the build of the code (`cargo build`, `hermet check --full`, `hermet build`; `cargo check` does not build it).
 - **Mistakes refused when the server starts**, whether `.locales()` comes before the pages or after: a route of the site at a language's path (`/ja/…`, which the routing never gives it), a file in `public/` at the path of a page in a language (`public/ja/about.html`, which Static Assets would serve before the page), more than 64 languages, and a page in a language generated at build time (`.prerender()`; see below).
 
-Generating the pages of each language at build time, the language of a Server Island, and the sample site come in later steps of [#302](https://github.com/toshi-kuji/hermet/issues/302). Until then a page in a language cannot be `.prerender()`ed: a page whose `load` reads `Lang` does not compile with it (when the code is built), and any other page in a language stops the server at startup. An `.unlocalized()` page can be generated at build time as before.
+Generating the pages of each language at build time, the language of the page a form shows again, and the sample site come in later steps of [#302](https://github.com/toshi-kuji/hermet/issues/302). Until then a page in a language cannot be `.prerender()`ed: a page whose `load` reads `Lang` does not compile with it (when the code is built), and any other page in a language stops the server at startup. An `.unlocalized()` page can be generated at build time as before.
 
 ### Forms, APIs, and cache purge
 
