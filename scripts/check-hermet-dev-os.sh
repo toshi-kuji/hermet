@@ -43,8 +43,13 @@ start() {
   for i in $(seq 240); do grep -q '^Ready' "$log" && break; kill -0 "$pid" 2>/dev/null || break; sleep 1; done
   waited="$((SECONDS - began)) s, $(kill -0 "$pid" 2>/dev/null && echo "still running" || echo "it has ended")"
 }
-# The answer of the site for a path: the status (and the type with a second argument)
-answer() { limit 30 "curl $1" curl -s -o /dev/null -w "%{http_code}${2:+ %{content_type\}}" "$base$1"; }
+# The answer of the site for a path: the status (and the type with a second argument). The format is chosen outside
+# ${2:+...}: the bash of macOS (3.2) keeps the backslash a } inside it needs
+answer() {
+  local format='%{http_code}'
+  [ -n "${2:-}" ] && format='%{http_code} %{content_type}'
+  limit 30 "curl $1" curl -s -o /dev/null -w "$format" "$base$1"
+}
 # Stops it as a script would: a signal to hermet dev (on Windows, kill ends the process outright). What must not be
 # left on any system: the process, a workerd, the port. admin.json must be gone on Linux and macOS
 stop() {
