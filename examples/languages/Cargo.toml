@@ -1,0 +1,36 @@
+[package]
+name = "hermet-languages"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "A site in two languages: pages in each language, generated at build time and rendered on request, a Server Island that reads the language, and posts that are not translated into every language"
+
+[lib]
+# cdylib: the Worker (worker-build). The render program below reads src/lib.rs as a module
+crate-type = ["cdylib"]
+
+# The render program static generation runs natively
+[[bin]]
+name = "render"
+path = "src/bin/render.rs"
+test = false
+
+# Static generation (cloudflare.rs chooses it with Build::prerender()): the pages are rendered by this package's render program
+[package.metadata.hermet.prerender]
+native = "hermet-languages"
+
+[dependencies]
+hermet = { path = "../../crates/hermet", features = ["locales"] }
+worker = { workspace = true }
+# The answers of the routes of the build for checks
+serde = { version = "1", features = ["derive"] }
+
+[features]
+# The routes for checks (an API, a webhook and a WebSocket route), only in the build of mode local-checks: the default
+# build has none of them
+local-checks = []
+
+[build-dependencies]
+hermet-build = { path = "../../crates/hermet-build" }
+# cloudflare.rs is compiled into build.rs and uses this
+hermet-config = { path = "../../crates/hermet-config" }

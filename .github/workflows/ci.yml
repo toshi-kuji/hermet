@@ -207,7 +207,7 @@ jobs:
         run: sh ../../scripts/with-hermet-dev.sh 8786 / default node tests/dev.cjs http://127.0.0.1:8786
 
   samples:
-    name: Samples in a running Worker, on hermet dev (shop, law, the forms, the knowledge base; macro and build checks)
+    name: Samples in a running Worker, on hermet dev (shop, law, the forms, the knowledge base, languages; macro and build checks)
     # Not on a push to main (see "Which jobs run on a push to main" above): manual runs and pull requests only
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -405,6 +405,21 @@ jobs:
           # .only_for on a POST API and a GET API (tests/only-for.py), on the checks build, which has those two APIs
           hermet build --mode local-checks
           KB_MODE=local-checks sh tests/local.sh python3 tests/only-for.py
+      # Languages (examples/languages; every language has a prefix): the pages of lists generated in each language they
+      # were written in, the record of those languages in the Worker, and on hermet dev the redirect of a path without a
+      # language to a language the page was written in, or a 404 when it was written in none (tests/local.py). The mode
+      # local-checks has an API, a webhook and a WebSocket route, which are not under any language's path; its secret is
+      # a local test value. Nothing reaches Cloudflare
+      - name: Languages - tests, hermet build, and the pages of each language and the redirects in a running Worker (tests/local.py)
+        working-directory: examples/languages
+        run: |
+          cargo test --locked -p hermet-languages
+          hermet build
+          hermet-check-public
+          sh ../../scripts/with-hermet-dev.sh 8812 /en default python3 tests/local.py 8812
+          hermet build --mode local-checks
+          printf 'CHECKS_WEBHOOK_SECRET=whsec_local_test\n' > .dev.vars
+          sh ../../scripts/with-hermet-dev.sh 8812 /checks/api local-checks python3 tests/local.py 8812 local-checks
 
   browser:
     name: Samples in Chromium, on hermet dev (Client Islands' loading, footnotes, the Service Worker, search, login)

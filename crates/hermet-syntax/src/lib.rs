@@ -7,6 +7,7 @@ mod html;
 mod trusted;
 mod anchors;
 pub mod prerender;
+pub mod langs_record;
 pub mod css;
 pub mod js;
 pub mod markdown_layout;

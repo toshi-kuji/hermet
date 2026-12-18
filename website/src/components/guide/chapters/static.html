@@ -79,6 +79,7 @@ test = false                       # the site's tests run once, in the library
 native = "my-site"                 # the site's own package name</code></pre></x-code><p>In <code>src/manifest.rs</code>, say which routes are generated statically.</p><ul>
 <li><strong>A path without a <code>&#123;…}</code> is one page:</strong> add <code>.prerender()</code>. The page is written at that path (<code>/about</code> becomes <code>about.html</code>).</li>
 <li><strong>A path with a <code>&#123;…}</code> is many pages:</strong> add <code>.prerender_each(paths)</code>. <code>paths</code> is a function that returns the list of URLs to generate.</li>
+<li><strong>On a site in more than one language</strong> (the feature <code>locales</code>), each page is written in the language of its URL: <code>.prerender()</code> writes it at its path in each of its languages, and the list of <code>.prerender_each(paths)</code> writes each URL in its language, with <code>Lang::url</code>. A page of the list need not be in every language: its URL in a language the list does not name is a 404. On a site with a prefix on every language, a path without a language is redirected to one of the languages the list wrote it in, or is a 404 when the list wrote it in none. See "Serving a site in its languages" in the README, and the sample <code>examples/languages</code>.</li>
 </ul><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs and src/pages/note.rs</span><pre><code>// src/manifest.rs
 pub fn app() -&gt; App {
     App::new(hermet::generated!())
