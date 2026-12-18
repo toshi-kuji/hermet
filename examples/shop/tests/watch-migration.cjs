@@ -16,7 +16,8 @@ const windows = process.platform === "win32";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + (typeof detail === "string" ? detail : JSON.stringify(detail))}`); };
-const get = async () => { try { const res = await fetch(base + "/products"); await res.text(); return res.status; } catch { return 0; } };
+// A request that gets no answer in 10 s counts as no answer (status 0), so that no wait below can hang on one
+const get = async () => { try { const res = await fetch(base + "/products", { signal: AbortSignal.timeout(10000) }); await res.text(); return res.status; } catch { return 0; } };
 
 (async () => {
   fs.rmSync(file, { force: true });
@@ -25,7 +26,7 @@ const get = async () => { try { const res = await fetch(base + "/products"); awa
   dev.stdout.on("data", (d) => (log += d));
   dev.stderr.on("data", (d) => (log += d));
   const gone = () => dev.exitCode !== null || dev.signalCode !== null;
-  const until = async (what, test, seconds) => { for (let i = 0; i < seconds * 4; i++) { if (await test()) return true; if (gone()) break; await wait(250); } console.log(`timed out: ${what}\n${log.slice(-3000)}`); return false; };
+  const until = async (what, test, seconds) => { const began = Date.now(); for (let i = 0; i < seconds * 4; i++) { if (await test()) return true; if (gone()) break; await wait(250); } const after = Math.round((Date.now() - began) / 1000); console.log(`${gone() ? `hermet dev ended (exit code ${dev.exitCode}, signal ${dev.signalCode}) after ${after} s while waiting for` : `timed out after ${after} s (the limit is ${seconds} s) waiting for`}: ${what}\nthe end of hermet dev's output:\n${log.slice(-3000)}`); return false; };
   try {
     check("hermet dev starts (the migrations of the repository applied) and watches", await until("Ready", () => /^Ready/m.test(log) && /Watching /.test(log), 900));
     check("the product list answers 200", (await get()) === 200);
@@ -43,10 +44,12 @@ const get = async () => { try { const res = await fetch(base + "/products"); awa
     const fixed = log.length;
     fs.writeFileSync(file, "CREATE TABLE watch_test (id INTEGER PRIMARY KEY, note TEXT);\n");
     check("once the file is right, the site is served again", await until("the start after the fix", async () => /^Ready/m.test(log.slice(fixed)) && (await get()) === 200, 900));
-    const columns = spawnSync("hermet", ["dev", "d1", "DB", "SELECT name FROM pragma_table_info('watch_test') ORDER BY cid"], { cwd: root, encoding: "utf8" });
+    // hermet dev d1 has 60 s: one that has not ended by then is ended, and its check fails with the reason
+    const d1 = (sql) => { const r = spawnSync("hermet", ["dev", "d1", "DB", sql], { cwd: root, encoding: "utf8", timeout: 60000 }); if (r.error) r.stderr = `hermet dev d1: ${r.error.code === "ETIMEDOUT" ? "no end in 60 s, stopped" : r.error.message}`; return r; };
+    const columns = d1("SELECT name FROM pragma_table_info('watch_test') ORDER BY cid");
     check("the table is the one of the corrected file (the failed file was applied as a whole or not at all)", /"name":"id"/.test(columns.stdout) && /"name":"note"/.test(columns.stdout), columns.stdout.trim().slice(0, 200) || columns.stderr.trim().slice(0, 200));
-    const before = spawnSync("hermet", ["dev", "d1", "DB", "SELECT count(*) AS n FROM products"], { cwd: root, encoding: "utf8" });
-    check("the data from before is still there (the storage is not emptied by a rebuild)", /"n":[1-9]/.test(before.stdout), before.stdout.trim().slice(0, 120));
+    const before = d1("SELECT count(*) AS n FROM products");
+    check("the data from before is still there (the storage is not emptied by a rebuild)", /"n":[1-9]/.test(before.stdout), before.stdout.trim().slice(0, 120) || before.stderr.trim().slice(0, 200));
 
     // 3. Stopping it
     if (windows) {

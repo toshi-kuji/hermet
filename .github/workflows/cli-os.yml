@@ -31,59 +31,87 @@ jobs:
     defaults:
       run:
         shell: bash
+    # Each step has a time limit, and each command a shorter one of its own (scripts/limit.sh): a command that reaches its
+    # limit is stopped with every process it started, the log says which and after how long, with its last output, and
+    # the step fails; the steps after it still run. timeout-minutes is a few minutes above, for a limit.sh that hangs
+    # itself; it is the only limit of the action steps (checkout, hermet-tools, setup-node)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
       - uses: ./.github/actions/hermet-tools
+        timeout-minutes: 30
       - name: cargo test (CLI)
-        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
+        timeout-minutes: 22
+        run: bash scripts/limit.sh 1200 "cargo test (CLI)" cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
       # The steps below run even when an earlier one failed, so one run shows everything that differs on this system
       - name: Build the shop sample (D1, KV, public files)
         if: ${{ !cancelled() }}
+        timeout-minutes: 12
         working-directory: examples/shop
-        run: hermet build
+        run: bash ../../scripts/limit.sh 600 "hermet build (shop)" hermet build
+      # Inside, each command that waits on hermet dev has its own limit
       - name: hermet dev - download workerd, serve the shop, reach its D1 and KV, stop it
         if: ${{ !cancelled() }}
+        timeout-minutes: 22
         working-directory: examples/shop
-        run: bash ../../scripts/check-hermet-dev-os.sh 8788 /products
+        run: bash ../../scripts/limit.sh 1200 "check-hermet-dev-os.sh" bash ../../scripts/check-hermet-dev-os.sh 8788 /products
       # Ctrl-C in the console of a running hermet dev (Windows only: on Linux and macOS the step above stops it with a
-      # signal). The script starts it in a console of its own and sends that console a Ctrl-C
+      # signal). The script starts it in a console of its own and sends that console a Ctrl-C. Its waits have limits of
+      # their own, and it ends hermet dev and workerd however it ends
       - name: hermet dev - Ctrl-C in its console (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 5
         working-directory: examples/shop
         shell: pwsh
         run: ../../scripts/check-hermet-dev-ctrl-c.ps1 8787
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !cancelled() }}
+        timeout-minutes: 5
         with:
           node-version: 22
+      # The time limit itself on this system: a command with processes under it (a native program among them) that
+      # reaches its limit is ended with all of them and exits 124, the log says what and after how long, a process
+      # that is not the command's keeps running, and a command that ends in time keeps its exit status. Not run under
+      # limit.sh, which is what it checks: its own waits are bounded, and timeout-minutes is the step's limit
+      - name: The time limit of these steps (scripts/check-limit.sh)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash scripts/check-limit.sh
       # hermet dev rebuilds when a file changes: the version from before answers meanwhile, a build that passes takes its
       # place, a failing one leaves it (examples/min-form/tests/watch.cjs), and a new version that cannot start (a
       # failing migration) leaves nothing served until the next change (examples/shop/tests/watch-migration.cjs)
       - name: hermet dev builds and serves a change (examples/min-form/tests/watch.cjs)
         if: ${{ !cancelled() }}
+        timeout-minutes: 22
         working-directory: examples/min-form
-        run: node tests/watch.cjs
+        run: bash ../../scripts/limit.sh 1200 "watch.cjs" node tests/watch.cjs
       - name: hermet dev, a rebuild whose new version cannot start (examples/shop/tests/watch-migration.cjs)
         if: ${{ !cancelled() }}
+        timeout-minutes: 22
         working-directory: examples/shop
-        run: node tests/watch-migration.cjs
+        run: bash ../../scripts/limit.sh 1200 "watch-migration.cjs" node tests/watch-migration.cjs
       # hermet keeps its own worker-build: with none on PATH, the first build installs the verified one under the cache
       # folder with cargo (a few minutes), and it passes the check of where it was installed from
       - name: hermet build installs worker-build when none is on PATH (scripts/check-worker-build-install.sh)
         if: ${{ !cancelled() }}
+        timeout-minutes: 32
         working-directory: examples/min-form
-        run: bash ../../scripts/check-worker-build-install.sh
+        run: bash ../../scripts/limit.sh 1800 "check-worker-build-install.sh" bash ../../scripts/check-worker-build-install.sh
       - name: hermet dev's answers for public files, as Wrangler gave them (crates/hermet-cli/tests/front/run.sh)
         if: ${{ !cancelled() }}
-        run: bash crates/hermet-cli/tests/front/run.sh
+        timeout-minutes: 7
+        run: bash scripts/limit.sh 300 "front/run.sh" bash crates/hermet-cli/tests/front/run.sh
       - name: hermet dev's R2 stand-in, as Wrangler's local R2 answered (crates/hermet-cli/tests/r2/run.sh)
         if: ${{ !cancelled() }}
-        run: bash crates/hermet-cli/tests/r2/run.sh
+        timeout-minutes: 7
+        run: bash scripts/limit.sh 300 "r2/run.sh" bash crates/hermet-cli/tests/r2/run.sh
       - name: hermet dev's D1 stand-in, as Wrangler's local D1 answered (crates/hermet-cli/tests/d1/run.sh)
         if: ${{ !cancelled() }}
-        run: bash crates/hermet-cli/tests/d1/run.sh
+        timeout-minutes: 7
+        run: bash scripts/limit.sh 300 "d1/run.sh" bash crates/hermet-cli/tests/d1/run.sh
       - name: hermet dev's KV stand-in, as Wrangler's local KV answered (crates/hermet-cli/tests/kv/run.sh)
         if: ${{ !cancelled() }}
-        run: bash crates/hermet-cli/tests/kv/run.sh
+        timeout-minutes: 7
+        run: bash scripts/limit.sh 300 "kv/run.sh" bash crates/hermet-cli/tests/kv/run.sh
