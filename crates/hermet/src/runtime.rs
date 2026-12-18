@@ -3169,8 +3169,8 @@ impl<V: 'static, K, D> PageBody<V, K, D> {
 ///
 /// `Lc` is the page's language type, which [`App::page`] compares with the site's: [`NoLocale`] for a page whose `load`
 /// reads no language (it is in every language of a site that has them, and on a site without), the site's language type
-/// for a page whose `load` reads it (`context::Page<Lang>`) or that says its languages (`.only_in(…)`), and
-/// [`Unlocalized`] for a page marked `.unlocalized()`.
+/// for a page whose `load` reads it (`context::Page<Lang>`), [`OnlyIn`](crate::OnlyIn) for one that says its languages
+/// (`.only_in(…)`), and [`Unlocalized`] for a page marked `.unlocalized()`, with the language type its `load` reads.
 pub struct Page<Lc = NoLocale> {
     pattern: Pattern,
     body: PageBody<Closed, Placed, Placed>,
@@ -3940,16 +3940,6 @@ impl Page {
         body.into_page_at(Pattern::parse(pattern))
     }
 
-    /// Makes the page one page on a site with languages: it is at its path as written (`/status`), in the site's
-    /// default language (`{hermet:lang}`), and at no language's path (`/ja/status` is a 404). For a page that is not
-    /// read in a language: a status page, a page a program reads.
-    ///
-    /// Only a page whose `load` reads no language can be marked so, and a site without languages does not take one
-    /// (both do not compile). It cannot be given `.only_in(…)` as well.
-    #[cfg(feature = "locales")]
-    pub fn unlocalized(self) -> Page<Unlocalized> {
-        Page { langs: PageLangs::UNLOCALIZED, ..self }.retyped()
-    }
 }
 
 impl<Lc> Page<Lc> {
@@ -3971,6 +3961,23 @@ impl<Lc> Page<Lc> {
         Lc: crate::locale::LocalesFeature,
     {
         self
+    }
+
+    /// Makes the page one page on a site with languages: it is at its path as written (`/status`), in the site's
+    /// default language, and at no language's path (`/ja/status` is a 404; with a prefix on every language,
+    /// `/en/status` too). For a page that is not read in a language: a status page, a page a program reads. It is
+    /// cached once, at its path.
+    ///
+    /// Its `load` may read the language (`context::Page<Lang>`): it receives the site's default language, and
+    /// `ctx.url()` is the path itself. `{hermet:lang}` writes the default language too. A `load` that reads another
+    /// language type than the site's still does not compile, nor does a page marked so on a site without languages,
+    /// nor one given `.only_in(…)` as well, in either order.
+    #[cfg(feature = "locales")]
+    pub fn unlocalized(self) -> Page<Unlocalized<Lc>>
+    where
+        Lc: crate::locale::TakesUnlocalized,
+    {
+        Page { langs: PageLangs::UNLOCALIZED, ..self }.retyped()
     }
 
     /// The same page, under another language type. `App::page` keeps every page as `Page<NoLocale>`: the language type
@@ -4005,9 +4012,9 @@ impl<Lc> Page<Lc> {
     ///
     /// An empty list, and a page marked `.unlocalized()`, do not compile. Given twice, the second list is the page's.
     #[cfg(feature = "locales")]
-    pub fn only_in<L: Locale, const N: usize>(self, langs: [L; N]) -> Page<L>
+    pub fn only_in<L: Locale, const N: usize>(self, langs: [L; N]) -> Page<crate::OnlyIn<L>>
     where
-        Lc: crate::locale::OnlyIn<L>,
+        L: crate::locale::LangsFor<Lc>,
     {
         const { assert!(N > 0, ".only_in([]) names no language: a page in no language is no page. Remove the page, or name its languages") };
         let mut mask = 0_u64;
@@ -4656,16 +4663,81 @@ impl App {
     /// fn add(app: hermet::App, page: hermet::Page) -> hermet::App { app.page(page.unlocalized()) }
     /// ```
     ///
-    /// ```compile_fail,E0599
+    /// A page at its path only may have a `load` that reads the language: it receives the default language. Its
+    /// language type is still the site's:
+    ///
+    /// ```
     /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
-    /// // A page whose load reads the language is a page in each language
-    /// fn one(page: hermet::Page<Lang>) { let _ = page.unlocalized(); }
+    /// fn add(app: hermet::App<Lang>, status: hermet::Page<Lang>) -> hermet::App<Lang> { app.page(status.unlocalized()) }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Other { #[locale(default)] En, Fr }
+    /// // A page whose load reads another language type, at its path only
+    /// fn add(app: hermet::App<Lang>, page: hermet::Page<Other>) -> hermet::App<Lang> { app.page(page.unlocalized()) }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// // A page whose load reads a language, at its path only, on a site without languages
+    /// fn add(app: hermet::App, page: hermet::Page<Lang>) -> hermet::App { app.page(page.unlocalized()) }
     /// ```
     ///
     /// ```compile_fail,E0277
     /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
     /// // A page at its path only is in no language
     /// fn both(page: hermet::Page) { let _ = page.unlocalized().only_in([Lang::Ja]); }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// // The same, for a page whose load reads the language
+    /// fn both(page: hermet::Page<Lang>) { let _ = page.unlocalized().only_in([Lang::Ja]); }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// // A page in some languages is not at its path only as well
+    /// fn both(page: hermet::Page) { let _ = page.only_in([Lang::Ja]).unlocalized(); }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// // The same, for a page whose load reads the language
+    /// fn both(page: hermet::Page<Lang>) { let _ = page.only_in([Lang::Ja]).unlocalized(); }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// // Marked twice
+    /// fn twice(page: hermet::Page) { let _ = page.unlocalized().unlocalized(); }
+    /// ```
+    ///
+    /// ```
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja, Fr }
+    /// // Languages given twice: the second list is the page's
+    /// fn add(app: hermet::App<Lang>, page: hermet::Page<Lang>) -> hermet::App<Lang> { app.page(page.only_in([Lang::Ja]).only_in([Lang::Fr])) }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Other { #[locale(default)] En, Fr }
+    /// // Languages of another type than the one the load reads
+    /// fn other(page: hermet::Page<Lang>) { let _ = page.only_in([Other::Fr]); }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Other { #[locale(default)] En, Fr }
+    /// // The same, given twice
+    /// fn other(page: hermet::Page) { let _ = page.only_in([Lang::Ja]).only_in([Other::Fr]); }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Other { #[locale(default)] En, Fr }
+    /// // A page in languages of another type than the site's
+    /// fn add(app: hermet::App<Lang>, page: hermet::Page) -> hermet::App<Lang> { app.page(page.only_in([Other::Fr])) }
     /// ```
     ///
     /// ```compile_fail
@@ -9765,6 +9837,58 @@ mod tests {
             assert_eq!(rendered(crate::prerender::finished(ar)), "<html lang=\"ar\" dir=\"rtl\"><head></head><body>ar /ar/articles/1</body></html>");
             assert_eq!(rendered(crate::prerender::finished(en)), "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /articles/1</body></html>");
             assert_eq!(rendered(crate::prerender::finished(ja)), "<html lang=\"ja\" dir=\"ltr\"><head></head><body>ja /ja/articles/1</body></html>");
+            assert!(crate::locale::rendering_is_empty());
+        }
+
+        /// English by default, with a prefix on every language (`/en/…`, `/ja/…`)
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Prefixed {
+            En,
+            Ja,
+        }
+        impl Locale for Prefixed {
+            const ALL: &'static [Self] = &[Prefixed::En, Prefixed::Ja];
+            const DEFAULT: Self = Prefixed::En;
+            fn tag(self) -> &'static str {
+                match self {
+                    Prefixed::En => "en",
+                    Prefixed::Ja => "ja",
+                }
+            }
+            fn prefix(self) -> Option<Prefix> {
+                const EN: Prefix = Prefix::new("en");
+                const JA: Prefix = Prefix::new("ja");
+                Some(if self == Prefixed::En { EN } else { JA })
+            }
+            fn dir(self) -> Dir {
+                Dir::Ltr
+            }
+        }
+        async fn status(ctx: context::BundledPage<Prefixed>) -> crate::Result<Article> {
+            Ok(Article { said: format!("{} {}", ctx.locale().tag(), ctx.url().as_str()) })
+        }
+
+        #[test]
+        fn a_page_at_its_path_only_reads_the_default_language_there() {
+            // A load that reads the language, on a page marked .unlocalized(), on a site with a prefix on every language
+            let app = __erase_app(App::new(&GENERATED).locales::<Prefixed>().page(Page::at("/status", status).until_deploy().unlocalized()));
+            let routed = |path| (app.core.locales.expect("a site with languages has its hooks").route)(&app, path, None);
+            assert!(matches!(routed("/status"), Routed::Path("/status", Some(l)) if l.tag == "en"));
+            // At no language's path, the default language's included: only /status reaches the Renderer, so the page
+            // has one cache entry
+            for other in ["/en/status", "/ja/status"] {
+                assert_eq!(routed(other), Routed::NotFound, "{other}");
+                assert_eq!(lookup_path(&app, other), "", "{other}");
+            }
+            let (page, params) = match app.find_get(lookup_path(&app, "/status")) {
+                Some((GetRoute::Page(page), params)) => (page, params),
+                _ => panic!("the status page is a page"),
+            };
+            let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
+            let html = rendered(crate::prerender::finished(load_in(&app, "/status", &page.body.load, Shared { env: None, names: Default::default() }, params, None)));
+            // ctx.locale() is the default language, ctx.url() the path itself, and <html lang> the default language.
+            // No other language's URL is written (no hreflang)
+            assert_eq!(html, "<html lang=\"en\" dir=\"ltr\"><head></head><body>en /status</body></html>");
             assert!(crate::locale::rendering_is_empty());
         }
 
