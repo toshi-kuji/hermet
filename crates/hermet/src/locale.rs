@@ -577,6 +577,7 @@ pub struct LocaleHooks {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) with_page: fn(PageLocale, &str, &mut dyn FnMut()),
     /// The site's default language (the render program writes a generated page in it)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) default_locale: fn() -> PageLocale,
     /// A handler's work (a form, an API), run in the site ([`InSite`])
     pub(crate) in_site: fn(InSiteWork) -> InSiteWork,
