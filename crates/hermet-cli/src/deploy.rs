@@ -752,10 +752,7 @@ where
                         }
                         Err(err) => {
                             failed.store(true, Ordering::Release);
-                            let mut slot = first_err.lock().unwrap();
-                            if slot.as_ref().is_none_or(|(best, _)| idx < *best) {
-                                *slot = Some((idx, err));
-                            }
+                            keep_lowest(&mut first_err.lock().unwrap(), idx, err);
                             break;
                         }
                     }
@@ -768,6 +765,13 @@ where
         return Err(err);
     }
     Ok(results.into_inner().unwrap().into_iter().map(|r| r.expect("every item completed without error")).collect())
+}
+
+/// Keeps the error of the lowest index in `slot`, whichever order the errors come in.
+fn keep_lowest<E>(slot: &mut Option<(usize, E)>, idx: usize, err: E) {
+    if slot.as_ref().is_none_or(|(best, _)| idx < *best) {
+        *slot = Some((idx, err));
+    }
 }
 
 fn detach_queues<'a>(api: &Api, detach: &'a [Detach]) -> Result<(), (&'a str, String)> {
@@ -1833,6 +1837,7 @@ mod tests {
         .unwrap();
         assert_eq!(out, vec![0, 10, 20, 30, 40, 50, 60, 70]);
         assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY items in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // Fail-fast: 12 items. Items 0..4 run at the same time; item 0 fails, and the other three end after it. A worker
         // that has not failed may have taken its next item before it sees the failure, so at most one more item per worker
@@ -1856,13 +1861,16 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err, "err-0");
+        assert!(first.kept(), "items 0..MAX_API_CONCURRENCY were not in flight at the same time, or item 0 did not end first");
         let started = started.load(Ordering::SeqCst);
         assert!(
             (MAX_API_CONCURRENCY..=2 * MAX_API_CONCURRENCY - 1).contains(&started),
             "expected fail-fast to stop unstarted items, started={started}"
         );
 
-        // Error precedence: both items are in flight and fail; item 1 fails first, item 0 after it -> item 0's error wins.
+        // Error precedence: both items are in flight at the same time and fail, item 1 first and item 0 after it -> item 0's
+        // error wins. (Which error reaches the slot first is up to the scheduler; keep_lowest is tested with both orders
+        // below.)
         let both = Overlap::new(2);
         let err = run_bounded(&[0usize, 1usize], |&i| {
             both.call(|| {
@@ -1876,6 +1884,21 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err, "err-0");
+        assert!(both.kept(), "the two items were not in flight at the same time, or item 1 did not end first");
+    }
+
+    #[test]
+    fn the_error_of_the_lowest_index_is_kept_in_either_order() {
+        let mut slot = None;
+        keep_lowest(&mut slot, 1, "err-1");
+        keep_lowest(&mut slot, 0, "err-0");
+        assert_eq!(slot, Some((0, "err-0")), "a lower index replaces a higher one");
+        let mut slot = None;
+        keep_lowest(&mut slot, 0, "err-0");
+        keep_lowest(&mut slot, 1, "err-1");
+        assert_eq!(slot, Some((0, "err-0")), "a higher index does not replace a lower one");
+        keep_lowest(&mut slot, 0, "again");
+        assert_eq!(slot, Some((0, "err-0")), "the same index does not replace the error kept");
     }
 
     #[test]
@@ -1917,6 +1940,7 @@ mod tests {
         let err = set_domains(&api, "/workers/scripts/app", "app", "[]").unwrap_err();
 
         assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY lookups in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
         assert!(
             err.starts_with(
                 "d0.example.com is a custom domain of the Worker other-0; d1.example.com is a custom domain of the Worker other-1; d2.example.com is a custom domain of the Worker other-2; d3.example.com is a custom domain of the Worker other-3; d4.example.com is a custom domain of the Worker other-4; d5.example.com is a custom domain of the Worker other-5."
@@ -1967,6 +1991,7 @@ mod tests {
         assert!(matches!(outcome.queues, Some(Ok(()))));
         assert_eq!(outcome.domains.unwrap().unwrap(), vec!["old.example.com".to_string()]);
         assert_eq!(overlap.peak(), 4, "expected the 4 post-upload requests in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // Partial failure: domains succeeds and removes a hostname while cron fails -> outcome preserves removed
         // hostnames and format_failure surfaces them alongside steps already applied.
@@ -2013,6 +2038,7 @@ mod tests {
         detach_queues(&api, &detaches).expect("all detaches succeed");
 
         assert_eq!(overlap.peak(), MAX_API_CONCURRENCY, "expected exactly MAX_API_CONCURRENCY deletes in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
     }
 
     #[test]
@@ -2042,6 +2068,7 @@ mod tests {
         assert_eq!(sub.as_deref(), Some("my-sub"));
         assert_eq!(secrets, Some(vec!["API_KEY".to_string()]));
         assert_eq!(overlap.peak(), 2, "expected /workers/subdomain and /secrets to be in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
 
         // When workers_dev is false, /workers/subdomain is not called.
         subdomain_calls.store(0, Ordering::SeqCst);

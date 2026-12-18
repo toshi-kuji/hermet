@@ -580,6 +580,7 @@ mod tests {
 
         assert_eq!(res, Uploaded { jwt: "comp-multipart".to_string(), sent: GROUPS, mode: Some(Mode::Multipart), requests: GROUPS });
         assert_eq!(overlap.peak(), MAX_UPLOAD_CONCURRENCY, "expected exactly MAX_UPLOAD_CONCURRENCY uploads in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
 
         let all_bodies = bodies.lock().unwrap().join("\n");
         for (i, e) in entries.iter().enumerate() {

@@ -7,7 +7,8 @@
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
-/// How long a call waits for the others before it goes on alone. Only a test that is going to fail waits this long.
+/// How long a call waits for the others before it goes on alone. Only a test that is going to fail waits this long: a
+/// wait that runs out is recorded, and [`Overlap::kept`] is then false.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
 
 /// How long the first `want` calls stay in flight once they have met, unless one more call comes in sooner: work that
@@ -31,6 +32,8 @@ struct State {
     peak: usize,
     met: bool,
     done: usize,
+    /// A wait for the others ([`Overlap::call`]) or for calls to finish ([`Overlap::wait_done`]) ran out
+    missed: bool,
 }
 
 impl Overlap {
@@ -49,7 +52,10 @@ impl Overlap {
                 s.met = true;
             }
             self.changed.notify_all();
-            let (s, _) = self.changed.wait_timeout_while(s, PATIENCE, |s| !s.met).unwrap();
+            let (mut s, _) = self.changed.wait_timeout_while(s, PATIENCE, |s| !s.met).unwrap();
+            if !s.met {
+                s.missed = true;
+            }
             if first && s.met {
                 let _ = self.changed.wait_timeout_while(s, LINGER, |s| s.peak <= self.want).unwrap();
             }
@@ -65,7 +71,10 @@ impl Overlap {
     /// Inside a call: waits until `n` calls have finished (or [`PATIENCE`]), to make this call end after them.
     pub(crate) fn wait_done(&self, n: usize) {
         let s = self.state.lock().unwrap();
-        let _ = self.changed.wait_timeout_while(s, PATIENCE, |s| s.done < n).unwrap();
+        let (mut s, _) = self.changed.wait_timeout_while(s, PATIENCE, |s| s.done < n).unwrap();
+        if s.done < n {
+            s.missed = true;
+        }
     }
 
     /// The most calls that were in flight at the same time.
@@ -73,9 +82,11 @@ impl Overlap {
         self.state.lock().unwrap().peak
     }
 
-    /// Whether `want` calls were in flight at the same time.
-    pub(crate) fn met(&self) -> bool {
-        self.state.lock().unwrap().met
+    /// Whether every wait got what it waited for: `want` calls met, and no wait (for them, or in [`Overlap::wait_done`])
+    /// ran out. A test asserts this on its own thread, since a call may run on a thread whose panic the test does not see.
+    pub(crate) fn kept(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        s.met && !s.missed
     }
 }
 
@@ -92,7 +103,7 @@ mod tests {
                 s.spawn(|| overlap.call(|| ()));
             }
         });
-        assert!(overlap.met());
+        assert!(overlap.kept());
         assert_eq!(overlap.peak(), 3);
         // The gate is open now: a call on its own does not wait
         let began = Instant::now();
@@ -111,6 +122,7 @@ mod tests {
             }
         });
         assert_eq!(overlap.peak(), 3);
+        assert!(overlap.kept());
     }
 
     #[test]
@@ -127,5 +139,6 @@ mod tests {
             s.spawn(|| overlap.call(|| order.lock().unwrap().push("second, ends first")));
         });
         assert_eq!(*order.lock().unwrap(), ["second, ends first", "first, ends last"]);
+        assert!(overlap.kept());
     }
 }

@@ -666,6 +666,7 @@ mod tests {
 
         assert_eq!(account, "acc999");
         assert_eq!(overlap.peak(), 2, "expected /accounts and /memberships to be in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
     }
 
     #[test]
