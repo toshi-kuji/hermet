@@ -20,7 +20,8 @@ const windows = process.platform === "win32";
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? "OK " : "NG "} ${name}${detail === undefined ? "" : "  " + (typeof detail === "string" ? detail : JSON.stringify(detail))}`); };
-const get = async () => { try { const res = await fetch(base + "/"); return { status: res.status, body: await res.text() }; } catch (e) { return { status: 0, body: "" }; } };
+// A request that gets no answer in 10 s counts as no answer (status 0), so that no wait below can hang on one
+const get = async () => { try { const res = await fetch(base + "/", { signal: AbortSignal.timeout(10000) }); return { status: res.status, body: await res.text() }; } catch (e) { return { status: 0, body: "" }; } };
 const title = (text) => original.page.replace("<h1>Hermet form sample</h1>", `<h1>${text}</h1>`);
 
 (async () => {
@@ -29,7 +30,7 @@ const title = (text) => original.page.replace("<h1>Hermet form sample</h1>", `<h
   let log = "";
   dev.stdout.on("data", (d) => (log += d));
   dev.stderr.on("data", (d) => (log += d));
-  const until = async (what, test, seconds) => { for (let i = 0; i < seconds * 4; i++) { if (await test()) return true; if (dev.exitCode !== null) break; await wait(250); } console.log(`timed out: ${what}\n${log.slice(-3000)}`); return false; };
+  const until = async (what, test, seconds) => { const began = Date.now(); for (let i = 0; i < seconds * 4; i++) { if (await test()) return true; if (dev.exitCode !== null) break; await wait(250); } const after = Math.round((Date.now() - began) / 1000); console.log(`${dev.exitCode !== null ? `hermet dev ended (exit code ${dev.exitCode}, signal ${dev.signalCode}) after ${after} s while waiting for` : `timed out after ${after} s (the limit is ${seconds} s) waiting for`}: ${what}\nthe end of hermet dev's output:\n${log.slice(-3000)}`); return false; };
   try {
     // 0. A file saved while the first build runs is not lost: it is in that build, or built right after it
     await wait(2000);
