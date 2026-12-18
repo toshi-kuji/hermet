@@ -538,23 +538,20 @@ mod tests {
     #[test]
     fn upload_multipart_runs_with_bounded_concurrency_and_parallel_speedup() {
         use std::sync::Arc;
-        use std::time::{Duration, Instant};
 
         const GROUPS: usize = 8;
-        const DELAY_MS: u64 = 80;
         let files: Vec<(String, Vec<u8>)> = (0..GROUPS).map(|i| (format!("f{i}.js"), format!("console.log({i});").into_bytes())).collect();
         let file_refs: Vec<(&str, &[u8])> = files.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
         let dir = temp_public_dir("parallel-multipart", &file_refs);
         let entries = manifest(&dir).unwrap();
         let buckets_json = entries.iter().map(|e| format!("[\"{}\"]", e.hash)).collect::<Vec<_>>().join(",");
 
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
+        // The uploads are answered once MAX_UPLOAD_CONCURRENCY of them are in flight at the same time
+        let overlap = Arc::new(crate::overlap::Overlap::new(MAX_UPLOAD_CONCURRENCY));
         let uploaded_count = Arc::new(AtomicUsize::new(0));
         let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
 
-        let in_flight_srv = Arc::clone(&in_flight);
-        let peak_srv = Arc::clone(&peak);
+        let overlap_srv = Arc::clone(&overlap);
         let uploaded_srv = Arc::clone(&uploaded_count);
         let bodies_srv = Arc::clone(&bodies);
 
@@ -568,10 +565,7 @@ mod tests {
             }
             assert_eq!(req.path, "/accounts/acc/workers/assets/upload?base64=true");
             assert_eq!(req.auth.as_deref(), Some("Bearer h.e30.s"));
-            let cur = in_flight_srv.fetch_add(1, Ordering::SeqCst) + 1;
-            peak_srv.fetch_max(cur, Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(DELAY_MS));
-            in_flight_srv.fetch_sub(1, Ordering::SeqCst);
+            overlap_srv.call(|| ());
             bodies_srv.lock().unwrap().push(String::from_utf8_lossy(&req.body).to_string());
             let done = uploaded_srv.fetch_add(1, Ordering::SeqCst) + 1;
             if done == GROUPS {
@@ -582,15 +576,11 @@ mod tests {
         });
 
         let api = Api::for_test(server.base.clone(), "acc", "acct-token");
-        let start = Instant::now();
         let res = upload(&api, "site", &dir, &entries).expect("multipart upload succeeds");
-        let elapsed = start.elapsed();
 
         assert_eq!(res, Uploaded { jwt: "comp-multipart".to_string(), sent: GROUPS, mode: Some(Mode::Multipart), requests: GROUPS });
-        let observed_peak = peak.load(Ordering::SeqCst);
-        assert!(observed_peak >= 2 && observed_peak <= MAX_UPLOAD_CONCURRENCY, "expected peak concurrency in 2..={MAX_UPLOAD_CONCURRENCY}, got {observed_peak}");
-        // Serial execution of 8 x 80ms = 640ms; 4 workers should complete in ~160ms (+ small overhead).
-        assert!(elapsed < Duration::from_millis(DELAY_MS * (GROUPS as u64 - 2)), "expected parallel speedup, elapsed={elapsed:?}");
+        assert_eq!(overlap.peak(), MAX_UPLOAD_CONCURRENCY, "expected exactly MAX_UPLOAD_CONCURRENCY uploads in flight at the same time");
+        assert!(overlap.kept(), "a wait for the other calls ran out");
 
         let all_bodies = bodies.lock().unwrap().join("\n");
         for (i, e) in entries.iter().enumerate() {

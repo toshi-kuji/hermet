@@ -164,7 +164,7 @@ fn another_hermet_version_in_the_site_is_a_warning() {
     }
     let original = fs::read_to_string(site.file("Cargo.toml")).unwrap();
     let line = original.lines().find(|l| l.starts_with("hermet-build = ")).expect("the hermet-build line of the template").to_string();
-    let url = format!("file://{}", fs::canonicalize(&other).unwrap().to_string_lossy().replace('\\', "/"));
+    let url = url::Url::from_file_path(fs::canonicalize(&other).unwrap()).expect("an absolute path");
     fs::write(site.file("Cargo.toml"), original.replace(&line, &format!("hermet-build = {{ git = \"{url}\" }}"))).unwrap();
 
     let (code, codes, json) = warnings(&site);
