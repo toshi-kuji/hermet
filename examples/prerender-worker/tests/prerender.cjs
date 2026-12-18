@@ -11,7 +11,8 @@
 //   3. A URL that matches a route declared with prerender but was not generated: the Gate returns 404 without calling Load
 //      (Load returns a body for any URL, so if it ran the result would be 200). /__hermet/prerender is 404 too
 //   4. Pages that cannot be prerendered (Server Island, only_for), and a page rendered on request whose load is marked
-//      #[hermet::build_time]: the manifest stops at startup. They are in a separate test
+//      #[hermet::build_time]: the manifest stops when the Worker starts, so hermet build, which starts the Worker it has
+//      built once, stops with the manifest's message and writes no build record. They are in a separate test
 //      site (examples/prerender-refusals), so the sample's build stays as a site's would
 //
 // Usage (in examples/prerender-worker): node tests/prerender.cjs [output JSON]
@@ -155,22 +156,21 @@ const parseHeaders = (text) => {
   await stopDev(d);
 
   // 4. Pages that cannot be prerendered, in the test site examples/prerender-refusals (2026-11-27; before, in this sample
-  // behind a feature): with NOTE_REFUSAL, its manifest gets one such page and stops at startup (the first request that
-  // reaches the Gate builds it). hermet dev builds the site first, with NOTE_REFUSAL in the build's environment
+  // behind a feature): with NOTE_REFUSAL, its manifest gets one such page and stops when the Worker starts. hermet build
+  // starts the Worker it has built once to check its manifest (Issue #398), so the build stops, with the manifest's
+  // message, and writes no build record (before, hermet dev served the build and the first request stopped it)
   const refusalRoot = path.join(root, "..", "prerender-refusals");
+  const refusalRecord = path.join(refusalRoot, ".hermet/build-record.json");
   const { HERMET_MODE: _mode, ...envWithoutMode } = process.env;
   for (const kind of ["island", "only_for", "layout_island", "build_time"]) {
-    const dd = await startDev({ port: 8798, cwd: refusalRoot, build: true, env: { ...envWithoutMode, NOTE_REFUSAL: kind } });
-    const res = await get("/notes/none", 8798).catch((e) => ({ status: "cannot connect", text: String(e) }));
+    const r = spawnSync("hermet", ["build"], { cwd: refusalRoot, env: { ...envWithoutMode, NOTE_REFUSAL: kind }, encoding: "utf8" });
+    const all = (r.stdout || "") + (r.stderr || "");
     // build_time: a page rendered on request, in a layout, whose load is marked #[hermet::build_time] (the Worker has
     // no body for it). The others cannot be prerendered
     const [stopped, reason] = kind === "build_time" ? ["page /checks/build-time is rendered on request", "its load is marked #[hermet::build_time]"] : ["cannot be prerendered", kind === "only_for" ? "it has only_for" : "it has 1 Server Island(s)"];
-    // The reason appears in the Worker log (hermet dev's output). It can arrive after the response, so wait a little for it
-    for (let i = 0; i < 100 && !(dd.log().includes(stopped) && dd.log().includes(reason)); i++) await wait(100);
-    const log = dd.log();
     const what = { island: "prerendering a page with a Server Island", only_for: "prerendering a page with only_for", layout_island: "prerendering a page with a Server Island that only its layout has (.layout after Page::at)", build_time: "a page rendered on request with a build-time load (.layout after Page::at)" }[kind];
-    check(`${what} stops at startup`, res.status !== 200 && log.includes(stopped) && log.includes(reason), `${res.status}, ${(log.match(/page [^\n]*(cannot be prerendered|is rendered on request)[^\n.]*/) || ["reason not found"])[0]}`);
-    await stopDev(dd);
+    const line = (all.match(/error \[build\.manifest\][^\n]*/) || ["no build.manifest error"])[0];
+    check(`${what} stops hermet build when it starts the built Worker`, r.status === 1 && line.includes(stopped) && line.includes(reason) && !fs.existsSync(refusalRecord), `${r.status}, ${line}`);
   }
 
   const ng = out.checks.filter((c) => !c.ok).length;

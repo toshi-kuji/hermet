@@ -5,7 +5,8 @@
 //   3. A KV that was not declared, broken JSON and HTML that fails the check are Err: a 500 each time, with the reason in the
 //      Worker's log, and nothing of the value in the response
 //   4. In the Gate (a form, an API, a Server Island) Bindings::kv gives the same KV (2026-11-28; refused before), and Deps::shared() reads it
-//   5. Declaring the session KV as shared data stops the manifest at startup, in both orders
+//   5. Declaring the session KV as shared data stops the manifest when the Worker starts, in both orders, so hermet build
+//      stops (it starts the built Worker once)
 //      (.shared_kv(SESSIONS).sessions(…) and .sessions(…).shared_kv(SESSIONS))
 //   6. The scheduled job (run by hand with hermet dev cron) writes with CronDeps::shared_kv. The page was cached with the
 //      old value (hermet dev has a stand-in for the Renderer's cache); after a purge it shows the new one. (The stand-in's
@@ -39,7 +40,7 @@ const run = (cmd, args, env = {}) => {
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")} failed:\n${((r.stdout || "") + (r.stderr || "")).slice(-2000)}`);
 };
 
-// hermet dev, stopped with SIGTERM (it tells workerd to stop). `env` reaches the build it runs first (part 5)
+// hermet dev, stopped with SIGTERM (it tells workerd to stop). `env` reaches the build it runs first
 async function startDev(env = {}) {
   const busy = await fetch(base + "/").then(() => true, () => false);
   if (busy) throw new Error(`port ${PORT} already answers: stop what serves it first`);
@@ -165,18 +166,16 @@ const value = (text) => (text.match(/value=\[([^\]]*)\]/) || [])[1];
     await stopDev(d);
   }
 
-  // 5. The session KV declared as shared data, in both orders: the manifest stops when it is built (the first request).
-  // hermet dev builds first, with SHARED_KV_ORDER in its environment (the site reads it at build time)
+  // 5. The session KV declared as shared data, in both orders: the manifest stops when the Worker builds it. hermet build
+  // starts the Worker it has built once to check its manifest (Issue #398), so the build stops with the manifest's
+  // message and writes no build record (before, hermet dev served the build and the first request stopped it). The
+  // site reads SHARED_KV_ORDER at build time
   const reason = "SESSIONS is the session store (App::sessions) and cannot also be a shared-data KV (App::shared_kv)";
+  const record = path.join(root, ".hermet/build-record.json");
   for (const [order, written] of [["shared_first", ".shared_kv(SESSIONS).sessions(…)"], ["sessions_first", ".sessions(…).shared_kv(SESSIONS)"]]) {
-    d = await startDev({ ...env, SHARED_KV_ORDER: order });
-    try {
-      const res = await get("/kv/text/text").catch((e) => ({ status: "cannot connect", text: String(e) }));
-      for (let i = 0; i < 100 && !d.log().includes(reason); i++) await wait(100);
-      check(`${written} stops the manifest at startup`, res.status !== 200 && !(res.text || "").includes("value=[") && d.log().includes(reason), { status: res.status, log: (d.log().match(/[^\n]*session store[^\n]*/) || ["reason not in the log"])[0] });
-    } finally {
-      await stopDev(d);
-    }
+    const r = spawnSync("hermet", ["build"], { cwd: root, env: { ...env, SHARED_KV_ORDER: order }, encoding: "utf8" });
+    const line = (((r.stdout || "") + (r.stderr || "")).match(/error \[build\.manifest\][^\n]*/) || ["no build.manifest error"])[0];
+    check(`${written} stops hermet build when it starts the built Worker`, r.status === 1 && line.includes(reason) && !fs.existsSync(record), { status: r.status, line });
   }
   fs.rmSync(tmp, { recursive: true, force: true });
 
