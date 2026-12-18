@@ -1,0 +1,140 @@
+name: Check for a new Wrangler and workerd
+on:
+  schedule:
+    - cron: "27 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/workerd.yml"
+      - ".github/scripts/*workerd*.py"
+      - ".github/scripts/compare-wrangler.sh"
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workerd-update-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      candidate: ${{ steps.registry.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/test-workerd.py
+      - id: registry
+        if: github.event_name != 'pull_request'
+        run: python3 .github/scripts/update-workerd.py discover >> "$GITHUB_OUTPUT"
+
+  compare:
+    needs: resolve
+    if: needs.resolve.outputs.candidate != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the selected Wrangler and check its Linux runtime
+        run: |
+          mkdir "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          npm install --ignore-scripts --no-fund --no-audit "wrangler@$(jq -r .wrangler <<< "$CANDIDATE")"
+          test "$(node -p 'require("./node_modules/wrangler/package.json").version')" = "$(jq -r .wrangler <<< "$CANDIDATE")"
+          test "$(node -p 'require("./node_modules/@cloudflare/workerd-linux-64/package.json").version')" = "$(jq -r .workerd <<< "$CANDIDATE")"
+      - name: Compare public files, D1, R2 and KV with the recorded answers
+        env:
+          WRANGLER: ${{ runner.temp }}/tools/node_modules/.bin/wrangler
+          HERMET_WORKERD_BIN: ${{ runner.temp }}/tools/node_modules/@cloudflare/workerd-linux-64/bin/workerd
+        run: bash .github/scripts/compare-wrangler.sh
+
+  regression:
+    needs: resolve
+    if: needs.resolve.outputs.candidate != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+      XDG_CACHE_HOME: ${{ github.workspace }}/.cache-candidate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 .github/scripts/update-workerd.py apply
+      - uses: ./.github/actions/hermet-tools
+      - name: CLI regression tests
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml
+      - name: Check manifests in real Workers with the proposed pin
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: |
+          cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact hermet_build_runs_the_built_worker_once_to_check_its_manifest --nocapture | tee "$RUNNER_TEMP/result"
+          grep -F "test result: ok. 1 passed" "$RUNNER_TEMP/result"
+          test -x "$XDG_CACHE_HOME/hermet/workerd/$(jq -r .workerd <<< "$CANDIDATE")/workerd"
+
+  propose:
+    needs: [resolve, compare, regression]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CANDIDATE: ${{ needs.resolve.outputs.candidate }}
+    steps:
+      # Fresh runner. No npm install, downloaded executables or files from the test jobs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 .github/scripts/update-workerd.py apply
+      - name: Open one review per Wrangler release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .wrangler <<< "$CANDIDATE")
+          runtime=$(jq -r .workerd <<< "$CANDIDATE")
+          branch="automation/wrangler-$version"
+          existing=$(gh pr list --head "$branch" --state all --json url --jq '.[0].url // empty')
+          if [[ -n "$existing" ]]; then
+            echo "Already proposed at $existing"
+            exit 0
+          fi
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          title="[cli] Check against Wrangler $version and pin workerd $runtime"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add README.md crates/hermet-cli/src/workerd.rs
+          git diff --cached --check
+          git commit -m "$title"
+          # A retry after PR creation failed can reuse the exact tree. Never overwrite a branch.
+          remote=$(git ls-remote origin "refs/heads/$branch")
+          if [[ -n "$remote" ]]; then
+            git fetch --depth=1 origin "refs/heads/$branch"
+            git diff --exit-code HEAD FETCH_HEAD
+          else
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          gh pr create --base main --head "$branch" --title "$title" --body "$(cat <<EOF
+          [Verification run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) on $GITHUB_SHA
+
+          - Wrangler $version and Hermet on workerd $runtime matched the recorded public file, D1, R2 and KV responses. Fixtures are unchanged.
+          - CLI regression tests and the real Worker manifest check passed on Linux x64.
+          - Verified npm integrity and computed SHA-256 for all five platforms. Only Linux x64 ran.
+
+          Review the pins and run CI and CLI on macOS and Windows on this branch before merging.
+          EOF
+          )"
