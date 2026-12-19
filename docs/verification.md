@@ -104,7 +104,9 @@ Static generation writes one rule per page, so a site hits this limit at around 
 
 If the combined count still exceeds 100, Hermet tries a second pass. A rule such as `/docs/v1/:folder/:page/` can replace the individual rules and first-pass rules at that depth. The prefix can be arbitrarily deep. Only the last two segments vary. Each additional variable would broaden the set of matches and require separate verification. A broad `*` would also match redirects and other assets.
 
-The second pass starts from the same eligible pages and compares each proposed replacement against the original responses. A different policy anywhere in a group prevents that replacement. Earlier merges and independent groups are preserved. Only if both passes leave too many rules does Hermet try sharing the Service Worker version and repeat the passes as needed. A site that used to need a shared version can now retain individual versions, changing both `_headers` and `/sw.js`.
+The second pass starts from the same eligible pages. Each pass tries all independent replacements together and compares the responses for every URL and host scope against the original, including header values and order. If any response differs, Hermet splits the batch in two and retries each half with all earlier successes in place. A replacement that fails on its own is skipped.
+
+A different policy anywhere in a group prevents that replacement. Earlier merges and independent groups are preserved. Only if both passes leave too many rules does Hermet try sharing the Service Worker version and repeat the passes as needed. A site that used to need a shared version can now retain individual versions, changing both `_headers` and `/sw.js`.
 
 ### Conditions for merging
 
@@ -120,6 +122,20 @@ The second pass starts from the same eligible pages and compares each proposed r
 ### The one thing that changes when rules are merged
 
 A URL that points to a page with a different `%` spelling (`/x/%61/`) gets a 307 from Static Assets to the correct URL (`/x/a/`). That 307 also gets the 4 page headers (it is a redirect response with no body).
+
+### Time to fold independent groups of pages
+
+Each group below has two sibling folders with one page each. All pages have the same four headers. The table gives the median of five calls to `fold_page_rules_for_build` on the same machine with Rust 1.100.1 and the workspace release profile. It excludes fixture setup and the rest of the build.
+
+| Pages | Groups | One comparison per group (`d40a9cd`) | Batched comparisons |
+| ---: | ---: | ---: | ---: |
+| 200 | 100 | 170.38 ms | 6.19 ms |
+| 400 | 200 | 1.04 s | 18.86 ms |
+| 800 | 400 | 6.58 s | 65.43 ms |
+
+Each group produces one rule. The last two cases still exceed the 100-rule limit. The benchmark measures the work before the builder decides whether to retry or report the excess.
+
+Run `cargo test --release -p hermet-syntax --test fold_scaling -- --ignored --nocapture`. To compare with `d40a9cd`, copy the same `crates/hermet-syntax/tests/fold_scaling.rs` into that checkout. The test also times folders with two pages each to exercise the first pass.
 
 ### Local verification of two named segments
 

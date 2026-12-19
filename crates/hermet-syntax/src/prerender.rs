@@ -714,6 +714,47 @@ pub fn fold_page_rules_for_build(current: &str, staged: &str, files: &[String], 
     fold_rules(current, staged, files, redirects, true)
 }
 
+struct Fold<'a> {
+    pattern: String,
+    headers: &'a [(String, String)],
+    parents: Vec<&'a str>,
+    remove: Vec<String>,
+}
+
+// Within a pass the candidates replace disjoint sets of rules. Check the
+// complete result once. If it differs, split the batch to isolate failures.
+// Each trial includes all earlier successes and compares against the original.
+fn apply_folds(
+    result: &mut String,
+    batch: &[Fold<'_>],
+    equivalent: &impl Fn(&str) -> bool,
+    record: &mut impl FnMut(&Fold<'_>, bool),
+) {
+    if batch.is_empty() {
+        return;
+    }
+    let remove = batch.iter().flat_map(|f| f.remove.iter().map(String::as_str)).collect();
+    let mut trial = remove_blocks(result, &remove);
+    if !trial.is_empty() && !trial.ends_with('\n') {
+        trial.push('\n');
+    }
+    for f in batch {
+        trial.push_str(&format_rule(&f.pattern, f.headers));
+    }
+    if equivalent(&trial) {
+        *result = trial;
+        for f in batch {
+            record(f, true);
+        }
+    } else if batch.len() == 1 {
+        record(&batch[0], false);
+    } else {
+        let (left, right) = batch.split_at(batch.len() / 2);
+        apply_folds(result, left, equivalent, record);
+        apply_folds(result, right, equivalent, record);
+    }
+}
+
 fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, siblings: bool) -> (String, Vec<String>) {
     let sources = match redirect_sources(redirects) {
         Ok(sources) => sources,
@@ -886,15 +927,13 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         }
         None
     }
-    // Only replace rules written by this run. A rejected trial leaves every
-    // earlier successful fold in place, including folds at other depths.
-    let trial_fold = |result: &str, remove: &HashSet<&str>, pattern: &str, set: &Headers| {
-        let trial = join(&remove_blocks(result, remove), &format_rule(pattern, set));
-        let blocks = read_blocks(&join(current, &trial), usize::MAX);
-        (served_all(&ConfiguredRules::from_blocks(&blocks)) == original).then_some(trial)
+    let equivalent = |trial: &str| {
+        let blocks = read_blocks(&join(current, trial), usize::MAX);
+        served_all(&ConfiguredRules::from_blocks(&blocks)) == original
     };
     let mut result = staged.to_string();
     let mut folded: HashSet<String> = HashSet::new();
+    let mut candidates = Vec::new();
     for (i, (parent, set, urls)) in buckets.iter().enumerate() {
         if urls.len() < 2 {
             // A page alone with its headers: said where the folder's largest group names it, or here when every page of the folder is alone
@@ -931,15 +970,18 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             note(&mut folders, &mut folder_idx, parent, reason, "");
             continue;
         }
-        if let Some(trial) = trial_fold(&result, &url_set, &pattern, set) {
-            result = trial;
-            folded.insert(parent.clone());
-        } else {
-            note(&mut folders, &mut folder_idx, parent, "would be answered with other headers after folding (another rule matches there)".to_string(), &pattern);
-        }
+        candidates.push(Fold { pattern, headers: set, parents: vec![parent], remove: urls.clone() });
     }
+    apply_folds(&mut result, &candidates, &equivalent, &mut |f, accepted| {
+        let parent = f.parents[0];
+        if accepted {
+            folded.insert(parent.to_string());
+        } else {
+            note(&mut folders, &mut folder_idx, parent, "would be answered with other headers after folding (another rule matches there)".to_string(), &f.pattern);
+        }
+    });
     let sibling_notes = if siblings && header_blocks(&join(current, &result)).len() > HEADERS_MAX_RULES {
-        fold_siblings(&mut result, &buckets, &mut folded, &requests, trial_fold)
+        fold_siblings(&mut result, &buckets, &mut folded, &requests, &equivalent)
     } else {
         Vec::new()
     };
@@ -948,9 +990,10 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
         buckets: &[(String, Headers, Vec<String>)],
         folded: &mut HashSet<String>,
         requests: &[(String, Option<String>)],
-        trial_fold: impl Fn(&str, &HashSet<&str>, &str, &Headers) -> Option<String>,
+        equivalent: &impl Fn(&str) -> bool,
     ) -> Vec<String> {
-        let mut sibling_notes = Vec::new();
+        // Keep reasons in prefix order, including failures found by the final comparison.
+        let mut sibling_notes = std::collections::BTreeMap::new();
         // Group the original eligible pages, never arbitrary patterns in a
         // user's _headers. The fixed prefix can be at any depth. Only the last
         // two segments vary, so the pattern cannot span a slash like '*' can.
@@ -960,6 +1003,7 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
                 groups.entry(parent_of(parent)).or_insert_with(Vec::new).push((parent, set, urls));
             }
         }
+        let mut candidates = Vec::new();
         for (prefix, group) in groups {
             if group.iter().all(|(parent, _, _)| *parent == group[0].0) {
                 continue;
@@ -973,36 +1017,43 @@ fn fold_rules(current: &str, staged: &str, files: &[String], redirects: &str, si
             }
             let &(_, common, example) = group.iter().max_by_key(|(_, set, _)| counts[set]).unwrap();
             if let Some(&(_, other, urls)) = group.iter().find(|(_, set, _)| *set != common) {
-                sibling_notes.push(format!("Cannot fold into {pattern}: {} differs from {} in {}.", urls[0], example[0], differ(common, other)));
+                sibling_notes.insert(prefix, format!("Cannot fold into {pattern}: {} differs from {} in {}.", urls[0], example[0], differ(common, other)));
                 continue;
             }
             if let Some(reason) = placeholder_conflict(&pattern, common) {
-                sibling_notes.push(format!("Cannot fold into {pattern}: {reason} for {}.", example[0]));
+                sibling_notes.insert(prefix, format!("Cannot fold into {pattern}: {reason} for {}.", example[0]));
                 continue;
             }
             let pages: HashSet<_> = group.iter().flat_map(|(_, _, urls)| urls.iter()).collect();
             if let Some((path, _)) = requests.iter().find(|(r, p)| {
                 rule_matches(&pattern, r) && !p.as_ref().is_some_and(|page| pages.contains(page))
             }) {
-                sibling_notes.push(format!("Cannot fold into {pattern}: it also matches {path} outside this group."));
+                sibling_notes.insert(prefix, format!("Cannot fold into {pattern}: it also matches {path} outside this group."));
                 continue;
             }
             // Replace the exact rules that remain and the one-segment rules
             // we made in pass one. A folder with a single page has no such rule.
-            let generated: Vec<_> = group.iter()
-                .filter(|(p, _, _)| folded.contains(*p))
-                .map(|(p, _, _)| format!("{p}:p/"))
-                .collect();
-            let remove = pages.into_iter().chain(&generated).map(String::as_str).collect();
-            if let Some(trial) = trial_fold(result, &remove, &pattern, common) {
-                *result = trial;
-                // A conflict with :p alone no longer matters after a successful second pass.
-                folded.extend(group.iter().map(|(parent, _, _)| (*parent).clone()));
-            } else {
-                sibling_notes.push(format!("Cannot fold into {pattern}: the served headers would change."));
+            let mut remove = Vec::new();
+            let mut parents = Vec::new();
+            for (parent, _, urls) in group {
+                parents.push(parent.as_str());
+                if folded.contains(parent) {
+                    remove.push(format!("{parent}:p/"));
+                } else {
+                    remove.extend_from_slice(urls);
+                }
             }
+            candidates.push(Fold { pattern, headers: common, parents, remove });
         }
-        sibling_notes
+        apply_folds(result, &candidates, equivalent, &mut |f, accepted| {
+            if accepted {
+                // A conflict with :p alone no longer matters after a successful second pass.
+                folded.extend(f.parents.iter().map(|p| p.to_string()));
+            } else {
+                sibling_notes.insert(parent_of(f.parents[0]), format!("Cannot fold into {}: the served headers would change.", f.pattern));
+            }
+        });
+        sibling_notes.into_values().collect()
     }
     let mut left: Vec<(String, Folder)> = folders.into_iter().filter(|(d, f)| f.rules >= 2 && !f.notes.is_empty() && !folded.contains(d)).collect();
     left.sort_by(|a, b| b.1.rules.cmp(&a.1.rules).then_with(|| a.0.cmp(&b.0)));
@@ -1710,6 +1761,54 @@ mod tests {
         let (result, why) = fold_page_rules_for_build(&current, &rules(":prod"), &files, "");
         assert_eq!(result, "/docs/:folder/:page/\n  cache-control: no-cache, tag=\"item:prod\"\n");
         assert!(why.is_empty(), "{why:?}");
+    }
+
+    #[test]
+    fn independent_replacements_need_one_complete_comparison() {
+        let mut result = String::new();
+        let headers = vec![("cache-control".to_string(), "no-cache".to_string())];
+        let mut batch = Vec::new();
+        for i in 0..400 {
+            let remove = vec![format!("/{i}/a/one/"), format!("/{i}/b/two/")];
+            for path in &remove {
+                result.push_str(&format_rule(path, &headers));
+            }
+            batch.push(Fold { pattern: format!("/{i}/:folder/:page/"), headers: &headers, parents: vec![], remove });
+        }
+        let checks = std::cell::Cell::new(0);
+        apply_folds(&mut result, &batch, &|trial| {
+            checks.set(checks.get() + 1);
+            parse_headers(trial).len() == 400
+        }, &mut |_, accepted| assert!(accepted));
+        assert_eq!(checks.get(), 1);
+        assert_eq!(result.matches("/:folder/:page/\n").count(), 400);
+    }
+
+    #[test]
+    fn a_failed_comparison_keeps_the_original_rules_and_other_folds_in_both_passes() {
+        // Each input line fits. Combining the two values onto one line makes
+        // it too long for Static Assets, caught only by the response comparison.
+        let long = format!("  Cache-Control: {}\n", "x".repeat(1100)).repeat(2);
+        let mut staged = String::new();
+        let mut files = Vec::new();
+        for prefix in ["first", "middle", "last"] {
+            for folder in ["a", "b"] {
+                for page in ["one", "two"] {
+                    let path = format!("/{prefix}/{folder}/{page}/");
+                    files.push(output_file(&path).unwrap());
+                    staged.push_str(&format!("{path}\n"));
+                    staged.push_str(if prefix == "middle" { &long } else { "  Cache-Control: no-cache\n" });
+                }
+            }
+        }
+        let current = (0..100).map(|i| format!("/other/{i}\n  X-Test: unchanged\n")).collect::<String>();
+        let (one, reasons) = fold_page_rules_why(&current, &staged, &files, "");
+        assert_eq!(one.matches("/:p/\n").count(), 4);
+        assert_eq!(reasons.len(), 2);
+        let (both, reasons) = fold_page_rules_for_build(&current, &staged, &files, "");
+        let original = &staged[staged.find("/middle/").unwrap()..staged.find("/last/").unwrap()];
+        assert_eq!(both, format!("{original}/first/:folder/:page/\n  cache-control: no-cache\n/last/:folder/:page/\n  cache-control: no-cache\n"));
+        assert!(reasons.iter().any(|r| r.contains("/middle/:folder/:page/") && r.contains("served headers would change")), "{reasons:?}");
     }
 
     #[test]
