@@ -7,7 +7,9 @@
 // mask names only the site's languages); here, again, when the isolate starts, for what the lookup depends on: the
 // header, that each entry is where the one before it ends and inside the record, and that each path comes after the
 // one before it in the order of their bytes (no path twice), which the binary search needs. A record that cannot be
-// read is an error at each lookup and never an answer. A mask is checked when it is found (locale/serve.rs).
+// read is an error at each lookup and never an answer. Each lookup is given the site's number of languages, and a
+// record written for another number is an error too, whether the path is in it or not. A mask is checked when it is
+// found (locale/serve.rs).
 import data from "./hermet-langs.bin";
 
 const bytes = new Uint8Array(data);
@@ -63,9 +65,11 @@ function compareAt(at, key) {
 }
 
 // The mask of the languages `path` was written in (a Uint8Array of the mask's bytes), or null when it was written in
-// none. Throws when the record cannot be read.
-globalThis.__hermetLangsOf = (path) => {
+// none. `languages` is the site's number of languages. Throws when the record cannot be read, or was written for
+// another number of languages.
+globalThis.__hermetLangsOf = (path, languages) => {
   if (broken) throw new Error(`the record of languages is broken: ${broken}`);
+  if (languages !== bytes[5]) throw new Error(`it was written for ${bytes[5]} languages, and the site has ${languages}. Build the Worker again with hermet build`);
   const key = encoder.encode(path);
   let lo = 0;
   let hi = count - 1;

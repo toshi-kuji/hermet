@@ -6,9 +6,10 @@
 //     path is found with its mask, a path not in it is null.
 //  2. A record of 100,000 paths, written here in the same form: every path is found, and the time of the check when
 //     the isolate starts is printed.
-//  3. A record that cannot be read throws at each lookup, with the reason, and never answers: a wrong start, another
-//     version, a header of no language, offsets or an entry past the end, an entry not where the one before it ends,
-//     bytes after the last entry, two paths out of order, and one path twice.
+//  3. A record written for another number of languages than the site's throws at each lookup, for a path in it and for
+//     one not in it. A record that cannot be read throws at each lookup, with the reason, and never answers: a wrong
+//     start, another version, a header of no language, offsets or an entry past the end, an entry not where the one
+//     before it ends, bytes after the last entry, two paths out of order, and one path twice.
 "use strict";
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -19,13 +20,14 @@ const SOURCE = fs.readFileSync(path.join(__dirname, "..", "src", "langs.js"), "u
 const IMPORT = 'import data from "./hermet-langs.bin";';
 assert.ok(SOURCE.includes(IMPORT), "langs.js imports the record");
 
-// The lookup of a Worker whose record is `bytes`: langs.js as the isolate starts it, with the import given
-function lookupOf(bytes) {
+// The lookup of a Worker of `languages` languages whose record is `bytes`: langs.js as the isolate starts it, with the
+// import given
+function lookupOf(bytes, languages) {
   const data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   const context = { data, Uint8Array, DataView, TextEncoder, Math, Error };
   context.globalThis = context;
   vm.runInNewContext(SOURCE.replace(IMPORT, ""), context);
-  return context.__hermetLangsOf;
+  return (p) => context.__hermetLangsOf(p, languages);
 }
 
 // The bytes of 1. (hermet-syntax: write(2, {"/posts/a": 0b01, "": 0b11}))
@@ -71,14 +73,14 @@ const mask = (found) => (found === null ? null : [...found]);
 // 1.
 check("the record of hermet-syntax's writer: each path with its mask, and null for a path not in it", () => {
   assert.deepEqual(write(2, sorted([["/posts/a", 0b01], ["", 0b11]])), FORM, "this test writes the form hermet-syntax writes");
-  const of = lookupOf(FORM);
+  const of = lookupOf(FORM, 2);
   assert.deepEqual(mask(of("")), [3]);
   assert.deepEqual(mask(of("/posts/a")), [1]);
   for (const p of ["/", "/posts", "/posts/a/", "/posts/b", "/posts/"]) assert.equal(of(p), null, p);
 });
 
 check("paths that are not ASCII, and masks of more than one byte", () => {
-  const of = lookupOf(write(20, sorted([["/記事/a", 1 << 19], ["/z", 1], ["/a", (1 << 8) | 1]])));
+  const of = lookupOf(write(20, sorted([["/記事/a", 1 << 19], ["/z", 1], ["/a", (1 << 8) | 1]])), 20);
   assert.deepEqual(mask(of("/記事/a")), [0, 0, 8]);
   assert.deepEqual(mask(of("/a")), [1, 1, 0]);
   assert.equal(of("/記事"), null);
@@ -90,17 +92,27 @@ check("a record of 100,000 paths: every path is found", () => {
   for (let i = 0; i < 100000; i++) entries.push([`/posts/${String(i).padStart(6, "0")}-a-title-of-some-length`, (i % 3) + 1]);
   const bytes = write(2, entries);
   const start = process.hrtime.bigint();
-  const of = lookupOf(bytes);
+  const of = lookupOf(bytes, 2);
   const ms = Number(process.hrtime.bigint() - start) / 1e6;
   console.log(`    ${bytes.length} bytes; the module ran (with its check) in ${ms.toFixed(1)} ms`);
   for (let i = 0; i < 100000; i += 997) assert.deepEqual(mask(of(entries[i][0])), [(i % 3) + 1]);
   assert.equal(of("/posts/100000-a-title-of-some-length"), null);
 });
 
+check("a record written for another number of languages than the site's: an error for a path in it and for one not in it", () => {
+  // FORM is for 2 languages; its masks are one byte wide, as they would be for any number up to 8
+  for (const languages of [1, 3, 8, 9]) {
+    const of = lookupOf(FORM, languages);
+    for (const p of ["/posts/a", "/posts/zzz"]) {
+      assert.throws(() => of(p), (e) => e.message === `it was written for 2 languages, and the site has ${languages}. Build the Worker again with hermet build`, `${languages} ${p}`);
+    }
+  }
+});
+
 // 3.
 const broken = (name, bytes, says) =>
   check(`refused: ${name}`, () => {
-    const of = lookupOf(bytes);
+    const of = lookupOf(bytes, 2);
     for (const p of ["", "/posts/a"]) assert.throws(() => of(p), (e) => e.message === `the record of languages is broken: ${says}`, name);
   });
 const changed = (f) => {

@@ -379,10 +379,12 @@ fn listed<'a, L: Locale>(path: &'a str, langs: PageLangs, accept: Option<&str>) 
 
 /// The languages the URL of a list at `path` (without its language) was written in, as bits of `Locale::ALL`, or
 /// `None` when it was written in none. An error when the Worker's record is missing, broken, or of another number of
-/// languages.
+/// languages: the lookup compares the number in the record's header with the site's before it searches, so a record
+/// of other languages is an error for a path it has and for one it does not have (a 404 would be an answer). The
+/// width of the mask and its bits are checked again here, on what the lookup gives.
 fn written_in<L: Locale>(path: &str) -> Result<Option<u64>, String> {
     let languages = L::ALL.len();
-    let Some(mask) = record_lookup(path)? else { return Ok(None) };
+    let Some(mask) = record_lookup(path, languages)? else { return Ok(None) };
     let width = hermet_syntax::langs_record::mask_bytes(languages);
     let mut bits = [0u8; 8];
     if mask.len() != width {
@@ -397,16 +399,17 @@ fn written_in<L: Locale>(path: &str) -> Result<Option<u64>, String> {
 }
 
 /// The mask the Worker's record has for `path`: read by the module static generation puts beside the main module
-/// (`hermet-langs.js`), in this isolate. No request is made.
+/// (`hermet-langs.js`), in this isolate. No request is made. The module refuses a record written for another number
+/// of languages than `languages`, the site's.
 #[cfg(target_arch = "wasm32")]
-fn record_lookup(path: &str) -> Result<Option<Vec<u8>>, String> {
+fn record_lookup(path: &str, languages: usize) -> Result<Option<Vec<u8>>, String> {
     use worker::js_sys::{Function, Reflect, Uint8Array};
     use worker::wasm_bindgen::{JsCast, JsValue};
     let find = Reflect::get(&worker::js_sys::global(), &JsValue::from_str("__hermetLangsOf")).map_err(|_| "the global object cannot be read".to_string())?;
     let Some(find) = find.dyn_ref::<Function>() else {
         return Err(format!("the Worker has no record of the languages its generated pages were written in ({}): build and deploy it with hermet build", hermet_syntax::langs_record::JS_MODULE));
     };
-    let found = find.call1(&JsValue::NULL, &JsValue::from_str(path)).map_err(|e| {
+    let found = find.call2(&JsValue::NULL, &JsValue::from_str(path), &JsValue::from(languages as u32)).map_err(|e| {
         let why = e.dyn_ref::<worker::js_sys::Error>().map(|e| String::from(e.message())).unwrap_or_else(|| "it failed".to_string());
         format!("the record of languages cannot be read: {why}")
     })?;
@@ -422,15 +425,18 @@ std::thread_local! {
     static RECORD: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Natively, the record of the tests ([`RECORD`]).
+/// Natively, the record of the tests ([`RECORD`]), checked as `hermet-langs.js` checks it.
 #[cfg(not(target_arch = "wasm32"))]
-fn record_lookup(path: &str) -> Result<Option<Vec<u8>>, String> {
+fn record_lookup(path: &str, languages: usize) -> Result<Option<Vec<u8>>, String> {
     RECORD.with(|record| {
         let record = record.borrow();
         let Some(bytes) = record.as_deref() else {
             return Err(format!("the Worker has no record of the languages its generated pages were written in ({}): build and deploy it with hermet build", hermet_syntax::langs_record::JS_MODULE));
         };
         let read = hermet_syntax::langs_record::read(bytes)?;
+        if read.languages() != languages {
+            return Err(format!("the record of languages cannot be read: it was written for {} languages, and the site has {languages}. Build the Worker again with hermet build", read.languages()));
+        }
         Ok(read.lookup(path).map(|mask| mask.to_le_bytes()[..hermet_syntax::langs_record::mask_bytes(read.languages())].to_vec()))
     })
 }
@@ -692,11 +698,15 @@ mod tests {
         broken[4] = 9;
         set_record(Some(broken));
         assert!(matches!(listed_at::<All>("/posts/a", None), Routed::Broken(why) if why.contains("is broken") && why.contains("version is 9")));
-        // A record of other languages than the site's: masks of another width, or a language the site does not have
-        set_record(Some(record(9, &[("/posts/a", 0b1)])));
-        assert!(matches!(listed_at::<All>("/posts/a", None), Routed::Broken(why) if why.contains("masks of 2 bytes")));
-        set_record(Some(record(3, &[("/posts/a", 0b100)])));
-        assert!(matches!(listed_at::<All>("/posts/a", None), Routed::Broken(why) if why.contains("languages the site does not have")));
+        // A record of other languages than the site's (2): an error for a path it has and for one it does not have,
+        // whatever the width of its masks and whatever bits they have
+        for (languages, mask) in [(3, 0b001), (3, 0b100), (9, 0b1), (1, 0b1)] {
+            set_record(Some(record(languages, &[("/posts/a", mask)])));
+            for path in ["/posts/a", "/posts/zzz"] {
+                let said = format!("it was written for {languages} languages, and the site has 2");
+                assert!(matches!(listed_at::<All>(path, None), Routed::Broken(why) if why.contains(&said)), "{languages} {mask:#b} {path}");
+            }
+        }
         // What does not read the record is not stopped by it: the path of a language, and a page that is not listed
         set_record(None);
         assert_eq!(listed_at::<All>("/ja/posts/a", None), page::<All>("/posts/a", 1));
