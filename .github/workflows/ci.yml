@@ -429,8 +429,10 @@ jobs:
       # cached before a translation goes with the purge of every language (Lang::purges), a page kept across deploys
       # is purged the same way, a page at its path only is one entry, and a queue's consumer purges as a form does.
       # A form in the language of its page (part 6): the field {hermet:lang-field} in each language, the redirect and the
-      # page shown again (422) in the form's language with the reasons in it, and the 400s of the field
-      - name: Languages - the cache and the purges of a page in each language, and a form in its page's language (tests/local.py)
+      # page shown again (422) in the form's language with the reasons in it, and the 400s of the field. Logging in by email
+      # in the visitor's language (part 6-b): the guest redirect per language, the pages shown again, the email and the
+      # code page in the form's language, `next` kept as it was sent, and a flow without with_locale
+      - name: Languages - the cache and the purges of a page in each language, forms and the login in its page's language (tests/local.py)
         working-directory: examples/languages-checks
         run: |
           cargo test --locked -p hermet-languages-checks

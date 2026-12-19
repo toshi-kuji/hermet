@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="{hermet:lang}" dir="{hermet:dir}">
+<head>
+<meta charset="utf-8">
+<title>Log in</title>
+{hermet:head}
+</head>
+<body>
+<main>
+<p class="said">{said}</p>
+<form method="post" action="/checks/login">{hermet:lang-field}
+<input name="email" value="{typed}">
+<input type="hidden" name="next" value="{next}">
+<button>Send the code</button>
+</form>
+</main>
+</body>
+</html>
