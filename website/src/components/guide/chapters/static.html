@@ -410,27 +410,38 @@ order = 0
 The first page of the blog.
 </code></pre></x-code><p><b>4. Name the folder in the manifest</b>, at a path no other page has. Run <code>hermet dev</code> and open <code>/blog/</code>: the page is there, in Hermet's standard layout.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs (one more line of the chain)</span><pre><code>.markdown(hermet::markdown!("content/blog").at("/blog/"), hermet::markdown::page)
 </code></pre></x-code><p><b>5. Replace the standard page with a page of your own</b>, when you want your own HTML around a post. The standard page puts each file into Hermet's layout. A page function of your own puts it into a template of your site: the render program calls the function once for each file when the site is built, and writes what it returns as the page. Nothing of it is in the Worker.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/post.rs (in outline)</span><pre><code>pub struct Post &#123; title: String, body: TrustedHtml, turn: Markup }
-hermet::template!(Post, "pages/post.html");   // one field for each &#123;…} of post.html
+hermet::template!(Post, "pages/post.html");            // one field for each &#123;…} of post.html
+
+pub struct PostLink &#123; label: &amp;'static str, href: Url, title: String }
+hermet::template!(PostLink, "pages/post_link.html");   // one link to another page
 
 pub fn page(page: &amp;MarkdownPage) -&gt; Post &#123;
-    // page.title(), page.body(): the title of the file, and its Markdown converted to HTML
-    // page.previous(), page.next(): the pages before and after in the folder's order, if there are any
-    …
+    // The page before and the page after: each is a page, or None at an end of the folder
+    let links = [page.previous().map(…), page.next().map(…)];   // a PostLink for each page there is
+    Post &#123;
+        title: page.title().to_string(),
+        body: page.body(),                                // the Markdown of the file, converted to HTML
+        turn: Markup::each(links.into_iter().flatten()),  // the links there are, each rendered with post_link.html
+    }
 }
-</code></pre></x-code><p>The function reads the page it is given, and fills the fields of the template. The blog template has one to start from, in three files:</p><div class="doc-table" role="region" tabindex="0" aria-label="The files of the blog's page"><table>
+</code></pre></x-code><p>The function reads the page it is given, and fills the fields of the template. The links to the pages before and after show how a value becomes HTML:</p><ol>
+<li><code>page.previous()</code> and <code>page.next()</code> give the page before and the page after in the folder's order. Each is a page, or nothing: the first page of the folder has no page before it, and the last has none after it.</li>
+<li>For each page there is, the function makes a <code>PostLink</code>: the words of the link, the page's URL and its title. <code>post_link.html</code> is the HTML of that one link.</li>
+<li><code>Markup::each</code> renders the links there are, and the result goes where <code>post.html</code> has <code>&#123;turn}</code>.</li>
+</ol><p>Where there is no page, the function above writes nothing. That is the site's choice too: your function can give other HTML in that place, such as a line that says this is the newest post.</p><p>The page is three files:</p><div class="doc-table" role="region" tabindex="0" aria-label="The files of the blog's page"><table>
 <thead>
 <tr><th>File</th><th>What it is</th><th>Change it to</th></tr>
 </thead>
 <tbody>
-<tr><td><code>src/pages/post.rs</code></td><td>The page function, and the words of the links to the pages before and after</td><td>Change those words, or give the template another value (a list of posts, a date)</td></tr>
+<tr><td><code>src/pages/post.rs</code></td><td>The page function, and the words of the links to the pages before and after</td><td>Change those words, or give the template another value: the file's description (<code>page.description()</code>), or a list of the folder's pages (<code>page.pages()</code>)</td></tr>
 <tr><td><code>src/pages/post.html</code></td><td>The HTML of a page of the blog: a whole document, with <code>&#123;title}</code>, <code>&#123;body}</code> and <code>&#123;turn}</code> where the values go, and a <code>&lt;style&gt;</code> for these pages alone</td><td>Change the HTML around a post, and the look of the blog's pages</td></tr>
-<tr><td><code>src/pages/post_link.html</code></td><td>The HTML of one link to the page before or after</td><td>Change how such a link is written</td></tr>
+<tr><td><code>src/pages/post_link.html</code></td><td>The HTML of one link to the page before or after, with <code>&#123;href}</code>, <code>&#123;label}</code> and <code>&#123;title}</code></td><td>Change how such a link is written</td></tr>
 </tbody>
-</table></div><p>To get the three files, make a site with <code>hermet new my-blog --template blog</code> in another folder, and copy them from its <code>src/pages/</code> to yours. Add <code>pub mod post;</code> to <code>src/pages/mod.rs</code>, and name the function in the manifest:</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre><code>// before: Hermet's standard page
+</table></div><p>Write the three files in <code>src/pages/</code>, add <code>pub mod post;</code> to <code>src/pages/mod.rs</code>, and name the function in the manifest:</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre><code>// before: Hermet's standard page
 .markdown(hermet::markdown!("content/blog").at("/blog/"), hermet::markdown::page)
 // after: the page of your site
 .markdown(hermet::markdown!("content/blog").at("/blog/"), crate::pages::post::page)
-</code></pre></x-code><ul>
+</code></pre></x-code><p>A shortcut, if you like: the blog template has these three files written already. <code>hermet new my-blog --template blog</code>, run in another folder, makes a site with them in its <code>src/pages/</code>, and you can copy them to yours in place of writing them. Adding a blog to your site does not need a second project.</p><ul>
 <li>The CSS of the blog's pages is the <code>&lt;style&gt;</code> of <code>post.html</code>. <code>src/global.css</code> applies to them as to every page of the site.</li>
 <li>A post is one more file in <code>content/blog/</code>. <code>order</code> at the top of each file places it, and the links to the pages before and after follow.</li>
 <li>Link to the blog from a page of the site as to any page: <code>&lt;a href="/blog/"&gt;</code>.</li>
