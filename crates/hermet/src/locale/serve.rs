@@ -349,29 +349,32 @@ fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Op
 }
 
 /// Where a path without a language of a page generated from a list goes: the URL in one of the languages it was
-/// written in, chosen by `Accept-Language` among those, or a 404 when it was written in none. The path is looked up as
-/// it is, then with a `/` at its end, and the redirect is to the URL that was written: the Gate has already sent a
-/// path with a `/` at its end to the path without it (`crate::page_path`), and a URL of a list can be written as a
-/// folder (`/en/posts/a/`).
+/// written in, chosen by `Accept-Language` among those, or a 404 when it was written in none.
+///
+/// A list can write a URL in two spellings, without a `/` at its end and with one (as a folder: `/ja/posts/a/`), and
+/// each language in either (`/en/posts/a` and `/ja/posts/a/`). The Gate has already sent a path with a `/` at its end
+/// to the path without it (`crate::page_path`), so both spellings are looked up, the language is chosen among the
+/// languages of both, and the redirect is to the URL that was written in that language: the spelling without a `/`
+/// at its end when the list wrote both.
 fn listed<'a, L: Locale>(path: &'a str, langs: PageLangs, accept: Option<&str>) -> Routed<'a> {
     // `/` itself is the top page, written at `/en` (the empty path) or `/en/`
-    let other = match path {
-        "/" => String::new(),
-        _ => format!("{path}/"),
+    let spellings: [String; 2] = match path {
+        "/" => [String::new(), "/".to_string()],
+        _ => [path.to_string(), format!("{path}/")],
     };
-    for key in [path, other.as_str()] {
-        match written_in::<L>(key) {
+    let mut written = [0_u64; 2];
+    for (spelling, mask) in spellings.iter().zip(&mut written) {
+        match written_in::<L>(spelling) {
             Err(why) => return Routed::Broken(why),
-            Ok(None) => continue,
-            Ok(Some(mask)) => {
-                return match choose::<L>(accept, langs.and(PageLangs::only(mask))) {
-                    Some(index) => Routed::Redirect(format!("/{}{key}", L::ALL[index].prefix().map_or("", |p| p.0))),
-                    None => Routed::NotFound,
-                };
-            }
+            Ok(found) => *mask = found.unwrap_or(0),
         }
     }
-    Routed::NotFound
+    let Some(index) = choose::<L>(accept, langs.and(PageLangs::only(written[0] | written[1]))) else { return Routed::NotFound };
+    let spelling = match written[0] >> index & 1 {
+        1 => &spellings[0],
+        _ => &spellings[1],
+    };
+    Routed::Redirect(format!("/{}{spelling}", L::ALL[index].prefix().map_or("", |p| p.0)))
 }
 
 /// The languages the URL of a list at `path` (without its language) was written in, as bits of `Locale::ALL`, or
@@ -663,6 +666,21 @@ mod tests {
         // The top page written as a folder, at /en/ only
         set_record(Some(record(2, &[("/", 0b01)])));
         assert_eq!(listed_at::<All>("/", Some("ja")), Routed::Redirect("/en/".into()));
+        set_record(None);
+    }
+
+    #[test]
+    fn a_url_written_in_one_spelling_in_one_language_and_in_the_other_in_another_is_found_in_both() {
+        // /en/posts/a and /ja/posts/a/: the language is chosen among both, and the redirect is to the URL written in it
+        set_record(Some(record(2, &[("/posts/a", 0b01), ("/posts/a/", 0b10), ("", 0b10), ("/", 0b01), ("/posts/both", 0b11), ("/posts/both/", 0b10)])));
+        assert_eq!(listed_at::<All>("/posts/a", Some("ja")), Routed::Redirect("/ja/posts/a/".into()));
+        assert_eq!(listed_at::<All>("/posts/a", Some("en")), Routed::Redirect("/en/posts/a".into()));
+        assert_eq!(listed_at::<All>("/posts/a", Some("fr")), Routed::Redirect("/en/posts/a".into()));
+        // The top page: /ja and /en/
+        assert_eq!(listed_at::<All>("/", Some("ja")), Routed::Redirect("/ja".into()));
+        assert_eq!(listed_at::<All>("/", Some("en")), Routed::Redirect("/en/".into()));
+        // Written in both spellings in one language: the one without a / at its end
+        assert_eq!(listed_at::<All>("/posts/both", Some("ja")), Routed::Redirect("/ja/posts/both".into()));
         set_record(None);
     }
 

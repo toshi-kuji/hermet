@@ -204,6 +204,16 @@ mod tests {
         assert!(read(&empty).unwrap().is_empty() && read(&empty).unwrap().lookup("/").is_none());
     }
 
+    /// The bytes of one record, as they are: the Worker's reader (hermet-build's langs.js) is tested on the same bytes
+    /// (crates/hermet-build/tests/langs_js.cjs), so that the writer and that reader agree on the form
+    #[test]
+    fn the_form_of_a_record() {
+        let bytes = write(2, &entries(&[("/posts/a", 0b01), ("", 0b11)])).unwrap();
+        let mut expected = b"HMLR\x01\x02\x01\x00\x02\x00\x00\x00\x14\x00\x00\x00\x17\x00\x00\x00\x00\x00\x03\x08\x00".to_vec();
+        expected.extend_from_slice(b"/posts/a\x01");
+        assert_eq!(bytes, expected);
+    }
+
     #[test]
     fn the_mask_takes_the_bytes_the_languages_need() {
         for (languages, width) in [(1, 1), (8, 1), (9, 2), (20, 3), (24, 3), (25, 4), (64, 8)] {

@@ -3,13 +3,28 @@
 // module into the Worker, only when the site's render program wrote a record. The form is in hermet-syntax
 // (langs_record.rs): "HMLR", the version, the languages, the bytes of a mask, a zero byte, the number of entries, the
 // offset of each entry, then the entries in the order of their paths' bytes (u16 length, the path, the mask). All
-// little-endian. The record is checked when it is placed; here, again, when the isolate starts, so that a record that
-// cannot be read is an error at each lookup and never an answer.
+// little-endian. The record is checked when it is placed (hermet-syntax's read: also that each path is UTF-8 and each
+// mask names only the site's languages); here, again, when the isolate starts, for what the lookup depends on: the
+// header, that each entry is where the one before it ends and inside the record, and that each path comes after the
+// one before it in the order of their bytes (no path twice), which the binary search needs. A record that cannot be
+// read is an error at each lookup and never an answer. A mask is checked when it is found (locale/serve.rs).
 import data from "./hermet-langs.bin";
 
 const bytes = new Uint8Array(data);
 const view = new DataView(data);
 const encoder = new TextEncoder();
+
+// The order of the paths of the entries at `a` and `b`: below 0 when a's comes first
+function compareEntries(a, b) {
+  const la = view.getUint16(a, true);
+  const lb = view.getUint16(b, true);
+  const n = Math.min(la, lb);
+  for (let i = 0; i < n; i++) {
+    const d = bytes[a + 2 + i] - bytes[b + 2 + i];
+    if (d !== 0) return d;
+  }
+  return la - lb;
+}
 
 function check() {
   if (bytes.length < 12 || bytes[0] !== 0x48 || bytes[1] !== 0x4d || bytes[2] !== 0x4c || bytes[3] !== 0x52) return "it does not start with HMLR";
@@ -19,11 +34,15 @@ function check() {
   const count = view.getUint32(8, true);
   let expected = 12 + 4 * count;
   if (expected > bytes.length) return "its offsets go past its end";
+  let before = -1;
   for (let i = 0; i < count; i++) {
     if (view.getUint32(12 + 4 * i, true) !== expected) return `entry ${i} is not where the one before it ends`;
     if (expected + 2 > bytes.length) return `entry ${i} goes past its end`;
-    expected += 2 + view.getUint16(expected, true) + bytes[6];
+    const at = expected;
+    expected += 2 + view.getUint16(at, true) + bytes[6];
     if (expected > bytes.length) return `entry ${i} goes past its end`;
+    if (before >= 0 && compareEntries(before, at) >= 0) return `entry ${i} is not after the one before it in the order of the paths`;
+    before = at;
   }
   if (expected !== bytes.length) return "there are bytes after its last entry";
   return null;

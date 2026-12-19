@@ -75,6 +75,8 @@ pub struct Members;
 hermet::template!(Members, "components/guide/chapters/members.html");
 pub struct Static;
 hermet::template!(Static, "components/guide/chapters/static.html");
+pub struct Languages;
+hermet::template!(Languages, "components/guide/chapters/languages.html");
 pub struct Deploy;
 hermet::template!(Deploy, "components/guide/chapters/deploy.html");
 pub struct Trouble;

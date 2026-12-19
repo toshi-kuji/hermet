@@ -163,6 +163,10 @@ jobs:
       # The Service Worker reuses unchanged pages and files from earlier complete caches of the same scope during install
       - name: The Service Worker reuses unchanged entries from prior complete caches (Node)
         run: node crates/hermet-build/tests/sw_reuse.cjs
+      # The Worker's reader of the record of languages (#302): the bytes hermet-syntax's writer is tested to give, a
+      # record of 100,000 paths, and each way a record cannot be read, its paths out of order or one path twice included
+      - name: The Worker reads the record of languages, and refuses one that cannot be read (Node)
+        run: node crates/hermet-build/tests/langs_js.cjs
       # hermet-patch preserves keyboard focus across streamed replacements, clears aria-busy on patch and DOMContentLoaded, and complies with strict CSP / Trusted Types
       - name: Server Island patch preserves focus and ARIA busy/alert states (Chromium)
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" node crates/hermet-build/tests/hermet_patch_browser.cjs
