@@ -72,7 +72,7 @@ check("plain: its one URL purged (303)", write(1, "plain", "plain two", "one") =
 check(f"{plain}: MISS with the new text", cached(plain) == (200, "MISS", "plain two"), cached(plain))
 
 # 6. The queue's consumer, as the form, for a page and a page kept across deploys (notes 2 and 4): a Japanese text
-#    added, every language purged; then a Japanese text changed, Japanese purged alone
+#    added, every language purged; then a Japanese text changed, Japanese purged alone; then every language again
 def queue(id, lang, text, purge):
     """hermet dev queue: the consumer writes a note's text and purges as the form does. Whether it finished the message."""
     message = json.dumps({"id": str(id), "lang": lang, "text": text, "purge": purge})
@@ -93,4 +93,7 @@ for page, id in [("notes", 2), ("kept", 4)]:
     check("queue: the Japanese text changes, Japanese purged alone (exit 0)", *queue(id, "ja", "二", "one"))
     check(f"{ja}: MISS with its new text", cached(ja) == (200, "MISS", "二"), cached(ja))
     check(f"{en}: still a HIT, with its old text (the purge of Japanese left it)", cached(en) == (200, "HIT", "one"), cached(en))
+    check("queue: the English text is written again, every language purged (exit 0)", *queue(id, "en", "three", "every"))
+    check(f"{en}: MISS with its new text", cached(en) == (200, "MISS", "three"), cached(en))
+    check(f"{ja}: MISS too, with its text", cached(ja) == (200, "MISS", "二"), cached(ja))
 finish()

@@ -1657,30 +1657,9 @@ async fn drain_queue(env: &Env, db: &str, renderer: &Fetcher) -> Result<String> 
         }
         // From the front, take only what fits in one purge (up to 100, body up to the Renderer's limit). Mark only the rows taken as done.
         // Before, the 100 rows read were sent at once, so with many long prefixes the body exceeded the Renderer's limit and it stopped at the same first row every time (2026-11-18)
-        let mut items: Vec<Purge> = Vec::new();
-        let mut bad = Vec::new();
-        let mut batch = crate::PurgeBatch::default();
-        let mut taken = 0;
-        // What the rows taken purge, each key made once ([`crate::cache::purge_key`]) and looked up in a set. Comparing
-        // each row with the ones before made the keys of both again for each pair: up to 4,950 pairs for 100 rows
-        let mut seen = std::collections::HashSet::new();
-        for r in &rows {
-            match Purge::from_row(&r.kind, &r.value) {
-                Some(p) => {
-                    let key = crate::cache::purge_key(&p);
-                    // The same pages as a row before (the same URL, or another spelling of it): taken, and deleted with it
-                    if !key.as_ref().is_some_and(|key| seen.contains(key)) {
-                        if !batch.try_add(&p) {
-                            break;
-                        }
-                        seen.extend(key);
-                        items.push(p);
-                    }
-                }
-                None => bad.push(r.id),
-            }
-            taken += 1;
-        }
+        // A row naming the same pages as a row before it (the same URL, or another spelling of it) is taken, and deleted with it
+        let crate::cache::QueueTake { items, taken, unreadable } = crate::cache::take_from_queue(rows.iter().map(|r| Purge::from_row(&r.kind, &r.value)));
+        let bad: Vec<i64> = unreadable.iter().map(|&i| rows[i].id).collect();
         let rows = &rows[..taken];
         if !bad.is_empty() {
             console_warn!("queue: discarding unreadable rows: {bad:?}");

@@ -321,8 +321,8 @@ pub fn purge_body(items: &[Purge]) -> Option<String> {
 /// What a purge names as it is sent to Cloudflare: the tag (of a page, from its normalized path, or one the site
 /// declared) or the normalized prefix. Two purges with the same key purge the same pages: `/products/1` and
 /// `/products/1/`, or `/tags/憲法` and `/tags/%E6%86%B2%E6%B3%95`. `None` for one that cannot be requested. Made once
-/// for each target and kept in a set ([`distinct_purges`], the purge queue): a page's key hashes its normalized path.
-pub fn purge_key(item: &Purge) -> Option<(bool, String)> {
+/// for each target and kept in a set ([`distinct_purges`], [`take_from_queue`]): a page's key hashes its normalized path.
+fn purge_key(item: &Purge) -> Option<(bool, String)> {
     if !item.valid() {
         return None;
     }
@@ -397,6 +397,46 @@ impl PurgeBatch {
         self.bytes += len;
         true
     }
+}
+
+/// What one purge of the purge queue takes from the front of its rows ([`take_from_queue`]).
+#[derive(Debug, PartialEq)]
+pub struct QueueTake {
+    /// The targets to send, each once, in the order of their rows.
+    pub items: Vec<Purge>,
+    /// How many rows from the front the purge accounts for: the rows of `items`, the rows naming the same pages as one
+    /// of them, and the rows that cannot be read. They are deleted when the purge is accepted; the rows after stay.
+    pub taken: usize,
+    /// The positions of the rows that cannot be read (`None`), among the ones taken.
+    pub unreadable: Vec<usize>,
+}
+
+/// Takes from the front of the purge queue's rows what fits in one purge (up to 100 targets, and a body within the
+/// Renderer's limit), stopping at the first row that does not fit, which stays queued with the ones after it. A row
+/// naming the same pages as a row taken before it ([`purge_key`]: `/a` and `/a/`) is taken without being sent again.
+/// Each row's key is made once and looked up in a set: comparing each row with the ones before made the keys of both
+/// again for each pair, up to 4,950 pairs for 100 rows, each hashing a normalized path.
+pub fn take_from_queue(rows: impl IntoIterator<Item = Option<Purge>>) -> QueueTake {
+    let mut take = QueueTake { items: Vec::new(), taken: 0, unreadable: Vec::new() };
+    let mut batch = PurgeBatch::default();
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        match row {
+            Some(item) => {
+                let key = purge_key(&item);
+                if !key.as_ref().is_some_and(|key| seen.contains(key)) {
+                    if !batch.try_add(&item) {
+                        break;
+                    }
+                    seen.extend(key);
+                    take.items.push(item);
+                }
+            }
+            None => take.unreadable.push(take.taken),
+        }
+        take.taken += 1;
+    }
+    take
 }
 
 /// Splits `items` into chunks that fit in one purge each (returns each range).
@@ -483,6 +523,30 @@ mod tests {
         let bad = Purge::Tag(String::new());
         assert_eq!(distinct_purges(&[bad.clone(), bad.clone(), page("/a")]), [bad.clone(), bad.clone(), page("/a")]);
         assert!(purge_key(&page("/a")) == purge_key(&page("/a/")) && purge_key(&page("/a")) != purge_key(&page("/b")) && purge_key(&bad).is_none());
+    }
+
+    #[test]
+    fn the_queue_takes_a_row_naming_the_same_pages_and_stops_at_the_first_that_does_not_fit() {
+        let page = |p: &str| Purge::Page(crate::Url::local(p).unwrap());
+        // Prefixes of 1,024 bytes, as many as fit in one purge after /a; the next one does not fit
+        let long: Vec<Purge> = (0..100).map(|n| Purge::Prefix(format!("/{n:03}{}", "a".repeat(1020)))).collect();
+        let fit = purge_batches(&[vec![page("/a")], long.clone()].concat())[0].end - 1;
+        assert!(fit < 99, "the body, not the count, stops the purge: {fit}");
+        let mut rows = vec![Some(page("/a")), Some(page("/a/")), None];
+        rows.extend(long[..fit].iter().cloned().map(Some));
+        // The same page again when the purge is full: taken, since it is not sent again
+        rows.push(Some(page("/a#top")));
+        rows.push(Some(long[fit].clone()));
+        rows.push(Some(page("/a")));
+        let take = take_from_queue(rows);
+        assert_eq!(take.items, [vec![page("/a")], long[..fit].to_vec()].concat());
+        // /a, /a/, the unreadable row, the prefixes that fit and /a#top; the prefix that does not fit and the row after stay
+        assert_eq!(take.taken, 3 + fit + 1);
+        assert_eq!(take.unreadable, [2]);
+        assert!(purge_body(&take.items).unwrap().len() <= PURGE_BODY_MAX);
+        // Nothing to take; and the same long prefix twice: sent once, both rows taken
+        assert_eq!(take_from_queue(Vec::new()), QueueTake { items: Vec::new(), taken: 0, unreadable: Vec::new() });
+        assert_eq!(take_from_queue([Some(long[0].clone()), Some(long[0].clone())]).taken, 2);
     }
 
     #[test]
