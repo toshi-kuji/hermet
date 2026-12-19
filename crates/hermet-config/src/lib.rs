@@ -1306,7 +1306,8 @@ impl Config {
     /// them is the one to show. With this, Hermet writes what needs an absolute URL:
     /// - `<link rel="canonical" href="<origin><path>">` in the `<head>` of every page, rendered by the Worker or generated
     ///   at build time (a page with `only_for` gets none, and `Page::canonical` names another URL or none);
-    /// - `sitemap.xml`, written by static generation with the URL of every generated page.
+    /// - `sitemap.xml`, written by static generation with the URL of every generated page (a sitemap index naming
+    ///   `sitemap-1.xml`, `sitemap-2.xml`, … above 50,000 URLs or 25 MiB).
     ///
     /// A response on another host (the `workers.dev` address, a second domain) carries the same canonical URL; it is
     /// not redirected. Without this, Hermet writes neither, as before. A mode for development usually has none.

@@ -1062,8 +1062,18 @@ fn escape_xml(s: &str, apos: &str, out: &mut String) {
     }
 }
 
-/// The most URLs one sitemap file may list (the sitemap protocol's limit).
+/// The most URLs one sitemap file may list (the sitemap protocol's limit). A sitemap index names at most as many files.
 pub const SITEMAP_MAX_URLS: usize = 50_000;
+
+/// The most bytes one sitemap file may have, uncompressed: 25 MiB, the most Cloudflare serves as one static file
+/// (Workers Static Assets, on every plan). The sitemap protocol allows 50 MB; a larger file would be built, and then
+/// refused when it is deployed. The same for an index.
+pub const SITEMAP_MAX_BYTES: usize = 26_214_400;
+
+/// The start of a sitemap file, up to its first `<url>`.
+const SITEMAP_URLSET_START: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+/// The end of a sitemap file, after its last `<url>`.
+const SITEMAP_URLSET_END: &str = "</urlset>\n";
 
 /// A `sitemap.xml` listing `urls` (absolute URLs), in the order given, without `<lastmod>`.
 pub fn sitemap_xml(urls: &[String]) -> String {
@@ -1075,20 +1085,114 @@ pub fn sitemap_xml(urls: &[String]) -> String {
 /// for every page, and a date that is not the page's is worse than none. The dates are written as given: check each
 /// with [`sitemap_lastmod`] first.
 pub fn sitemap_xml_dated(entries: &[(String, Option<String>)]) -> String {
-    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n");
+    let mut out = String::from(SITEMAP_URLSET_START);
     for (url, modified) in entries {
-        out.push_str("<url><loc>");
-        escape_xml(url, "&apos;", &mut out);
-        out.push_str("</loc>");
-        if let Some(date) = modified {
-            out.push_str("<lastmod>");
-            escape_xml(date, "&apos;", &mut out);
-            out.push_str("</lastmod>");
-        }
-        out.push_str("</url>\n");
+        sitemap_url(url, modified.as_deref(), &mut out);
     }
-    out.push_str("</urlset>\n");
+    out.push_str(SITEMAP_URLSET_END);
     out
+}
+
+/// One `<url>` of a sitemap file, with its line end.
+fn sitemap_url(url: &str, modified: Option<&str>, out: &mut String) {
+    out.push_str("<url><loc>");
+    escape_xml(url, "&apos;", out);
+    out.push_str("</loc>");
+    if let Some(date) = modified {
+        out.push_str("<lastmod>");
+        escape_xml(date, "&apos;", out);
+        out.push_str("</lastmod>");
+    }
+    out.push_str("</url>\n");
+}
+
+/// The name of the `n`th file a sitemap index names, from 1: `sitemap-1.xml`, `sitemap-2.xml`, …
+pub fn sitemap_part(n: usize) -> String {
+    format!("sitemap-{n}.xml")
+}
+
+/// Whether `file` (a path relative to the output folder) has the name of a file a sitemap index names
+/// ([`sitemap_part`]): `sitemap-` and a number from 1, written without a leading 0, then `.xml`.
+pub fn is_sitemap_part(file: &str) -> bool {
+    file.strip_prefix("sitemap-").and_then(|rest| rest.strip_suffix(".xml")).is_some_and(|n| !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A sitemap index (`<sitemapindex>`) naming the sitemap files at `urls` (absolute URLs), in the order given, without
+/// `<lastmod>`.
+pub fn sitemap_index_xml(urls: &[String]) -> String {
+    let mut out = String::from(SITEMAP_INDEX_START);
+    for url in urls {
+        out.push_str("<sitemap><loc>");
+        escape_xml(url, "&apos;", &mut out);
+        out.push_str("</loc></sitemap>\n");
+    }
+    out.push_str("</sitemapindex>\n");
+    out
+}
+
+/// The start of a sitemap index, up to its first `<sitemap>`.
+pub const SITEMAP_INDEX_START: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+
+/// The files of the sitemap for these absolute URLs (see [`sitemap_xml_dated`]), as (name in the output folder, XML),
+/// for a site whose public origin is `origin` (`https://example.com`).
+///
+/// Within the limits of one sitemap file ([`SITEMAP_MAX_URLS`] URLs and [`SITEMAP_MAX_BYTES`] bytes), that is one
+/// `sitemap.xml`, the same as [`sitemap_xml_dated`]. Above them, `sitemap.xml` is a sitemap index naming
+/// `sitemap-1.xml`, `sitemap-2.xml`, …, and the URLs are split among those files in the order given: each file takes
+/// as many as fit within both limits, as the file is written. `Err` when one URL alone makes a file larger than the
+/// limit, or the index would be beyond the limits.
+pub fn sitemap_files(origin: &str, entries: &[(String, Option<String>)]) -> Result<Vec<(String, String)>, String> {
+    sitemap_files_within(origin, entries, SITEMAP_MAX_URLS, SITEMAP_MAX_BYTES)
+}
+
+/// [`sitemap_files`] with the limits given, so a test can use small ones.
+fn sitemap_files_within(origin: &str, entries: &[(String, Option<String>)], max_urls: usize, max_bytes: usize) -> Result<Vec<(String, String)>, String> {
+    let wrapper = SITEMAP_URLSET_START.len() + SITEMAP_URLSET_END.len();
+    // Each <url> as it is written, so the sizes below are the bytes of the files
+    let lines: Vec<String> = entries
+        .iter()
+        .map(|(url, modified)| {
+            let mut line = String::new();
+            sitemap_url(url, modified.as_deref(), &mut line);
+            line
+        })
+        .collect();
+    let file_of = |lines: &[String]| {
+        let mut xml = String::with_capacity(wrapper + lines.iter().map(String::len).sum::<usize>());
+        xml.push_str(SITEMAP_URLSET_START);
+        lines.iter().for_each(|line| xml.push_str(line));
+        xml.push_str(SITEMAP_URLSET_END);
+        xml
+    };
+    if lines.len() <= max_urls && wrapper + lines.iter().map(String::len).sum::<usize>() <= max_bytes {
+        return Ok(vec![("sitemap.xml".to_string(), file_of(&lines))]);
+    }
+    // Above the limits: as many URLs in each file as fit, in the order given
+    let mut parts: Vec<std::ops::Range<usize>> = Vec::new();
+    let (mut start, mut size) = (0, wrapper);
+    for (i, line) in lines.iter().enumerate() {
+        if wrapper + line.len() > max_bytes {
+            return Err(format!("sitemap.xml: the URL {} alone makes a sitemap file of {} bytes, and one sitemap file may have at most {max_bytes}", entries[i].0, wrapper + line.len()));
+        }
+        if i - start == max_urls || size + line.len() > max_bytes {
+            parts.push(start..i);
+            (start, size) = (i, wrapper);
+        }
+        size += line.len();
+    }
+    parts.push(start..lines.len());
+    let names: Vec<String> = (1..=parts.len()).map(sitemap_part).collect();
+    let index = sitemap_index_xml(&names.iter().map(|name| format!("{origin}/{name}")).collect::<Vec<_>>());
+    if parts.len() > max_urls || index.len() > max_bytes {
+        return Err(format!("sitemap.xml: the sitemap index would name {} sitemap files in {} bytes, and an index may name at most {max_urls} in {max_bytes} bytes", parts.len(), index.len()));
+    }
+    let mut files = vec![("sitemap.xml".to_string(), index)];
+    for (name, part) in names.into_iter().zip(parts) {
+        let xml = file_of(&lines[part]);
+        debug_assert!(xml.len() <= max_bytes, "{name}: {} bytes", xml.len());
+        files.push((name, xml));
+    }
+    Ok(files)
 }
 
 /// Whether `date` can be a sitemap's `<lastmod>`: a date (`2026-12-01`), or a date and time with its seconds and its
@@ -2919,6 +3023,114 @@ mod tests {
         assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n<url><loc>https://example.com/a</loc><lastmod>2026-12-01</lastmod></url>\n<url><loc>https://example.com/b</loc></url>\n<url><loc>https://example.com/c</loc><lastmod>2026-12-01T09:30:00+09:00</lastmod></url>\n</urlset>\n");
         let urls = ["https://example.com/".to_string(), "https://example.com/a?b=1&c=2".to_string()];
         assert_eq!(sitemap_xml_dated(&urls.iter().map(|u| (u.clone(), None)).collect::<Vec<_>>()), sitemap_xml(&urls));
+    }
+
+    /// Within both limits of one sitemap file, the one sitemap.xml of before; above either, an index and numbered files
+    /// that hold every URL once, in the order given, each within both limits (#383)
+    #[test]
+    fn sitemap_files_split_by_count_and_by_bytes() {
+        let entries = |n: usize| (1..=n).map(|i| (format!("https://example.com/{i}"), (i % 2 == 0).then(|| "2026-12-01".to_string()))).collect::<Vec<_>>();
+        let names = |files: &[(String, String)]| files.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
+        // The URLs of each numbered file, read back from the file
+        let urls_in = |xml: &str| xml.split("<loc>").skip(1).map(|rest| rest.split("</loc>").next().unwrap().to_string()).collect::<Vec<_>>();
+        let index_of = |n: usize| sitemap_index_xml(&(1..=n).map(|i| format!("https://example.com/sitemap-{i}.xml")).collect::<Vec<_>>());
+        // Checks a split: the index names exactly the files after it, each is within both limits, and the URLs are all there once, in order
+        let check = |files: &[(String, String)], all: &[(String, Option<String>)], max_urls: usize, max_bytes: usize| {
+            assert_eq!(files[0].0, "sitemap.xml");
+            assert_eq!(files[0].1, index_of(files.len() - 1));
+            let mut seen = Vec::new();
+            for (i, (name, xml)) in files[1..].iter().enumerate() {
+                assert_eq!(name, &sitemap_part(i + 1));
+                assert!(xml.len() <= max_bytes, "{name}: {}", xml.len());
+                let urls = urls_in(xml);
+                assert!(!urls.is_empty() && urls.len() <= max_urls, "{name}: {}", urls.len());
+                assert_eq!(xml, &sitemap_xml_dated(&all[seen.len()..seen.len() + urls.len()]));
+                seen.extend(urls);
+            }
+            assert_eq!(seen, all.iter().map(|(url, _)| url.clone()).collect::<Vec<_>>());
+        };
+        // Within the limits: sitemap.xml as sitemap_xml_dated writes it, and nothing else. Exactly at either limit too
+        for n in [1, 3] {
+            assert_eq!(sitemap_files_within("https://example.com", &entries(n), 3, usize::MAX), Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&entries(n)))]));
+        }
+        let exact = sitemap_xml_dated(&entries(5)).len();
+        assert_eq!(sitemap_files_within("https://example.com", &entries(5), 100, exact), Ok(vec![("sitemap.xml".to_string(), sitemap_xml_dated(&entries(5)))]));
+        // One over the count: two files, the second with the URL that did not fit
+        let files = sitemap_files_within("https://example.com", &entries(4), 3, usize::MAX).unwrap();
+        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        assert_eq!(urls_in(&files[2].1), ["https://example.com/4"]);
+        check(&files, &entries(4), 3, usize::MAX);
+        let files = sitemap_files_within("https://example.com", &entries(9), 3, usize::MAX).unwrap();
+        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml", "sitemap-3.xml"]);
+        check(&files, &entries(9), 3, usize::MAX);
+        // One byte over: split by the bytes, though the count is within its limit. A file exactly at the limit is kept whole
+        let files = sitemap_files_within("https://example.com", &entries(5), 100, exact - 1).unwrap();
+        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        check(&files, &entries(5), 100, exact - 1);
+        let first_four = sitemap_xml_dated(&entries(4)).len();
+        assert_eq!(files[1].1.len(), first_four);
+        let files = sitemap_files_within("https://example.com", &entries(9), 100, first_four).unwrap();
+        assert_eq!(files[1].1, sitemap_xml_dated(&entries(4)));
+        check(&files, &entries(9), 100, first_four);
+        // Both limits at once: whichever comes first ends a file
+        let files = sitemap_files_within("https://example.com", &entries(9), 5, first_four).unwrap();
+        assert_eq!(files[1..].iter().map(|(_, xml)| urls_in(xml).len()).collect::<Vec<_>>(), [4, 4, 1]);
+        check(&files, &entries(9), 5, first_four);
+        let files = sitemap_files_within("https://example.com", &entries(9), 3, first_four).unwrap();
+        assert!(files[1..].iter().all(|(_, xml)| urls_in(xml).len() == 3));
+        check(&files, &entries(9), 3, first_four);
+        // The bytes are those of the file as written: an escaped & is five bytes
+        let long_path = "x".repeat(300);
+        let amp = vec![(format!("https://example.com/{long_path}?a=1&b=2"), None), (format!("https://example.com/{long_path}"), None)];
+        let whole = sitemap_xml_dated(&amp).len();
+        assert_eq!(sitemap_files_within("https://example.com", &amp, 100, whole).unwrap().len(), 1);
+        assert_eq!(sitemap_files_within("https://example.com", &amp, 100, whole - 1).unwrap().len(), 3);
+        // One URL that alone makes a file larger than the limit, and an index beyond the limits, stop
+        let alone = sitemap_xml_dated(&entries(1)).len();
+        let why = sitemap_files_within("https://example.com", &entries(3), 100, alone - 1).unwrap_err();
+        assert!(why.starts_with("sitemap.xml: the URL https://example.com/1 alone makes a sitemap file of"), "{why}");
+        assert!(sitemap_files_within("https://example.com", &entries(10), 2, usize::MAX).unwrap_err().contains("the sitemap index would name 5 sitemap files"));
+        assert!(sitemap_files_within("https://example.com", &entries(10), 5, usize::MAX).is_ok());
+        let long = format!("https://{}.example", "a".repeat(5000));
+        assert!(sitemap_files_within(&long, &entries(9), 3, 20_000).is_ok());
+        assert!(sitemap_files_within(&long, &entries(9), 3, 10_000).unwrap_err().contains("the sitemap index would name 3 sitemap files in"));
+        // The real limits: 50,000 URLs, then the next file
+        let many = entries(SITEMAP_MAX_URLS + 1);
+        assert_eq!(sitemap_files("https://example.com", &many[..SITEMAP_MAX_URLS]).unwrap().len(), 1);
+        let files = sitemap_files("https://example.com", &many).unwrap();
+        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        check(&files, &many, SITEMAP_MAX_URLS, SITEMAP_MAX_BYTES);
+        assert_eq!(urls_in(&files[1].1).len(), SITEMAP_MAX_URLS);
+        assert_eq!(SITEMAP_MAX_BYTES, 25 * 1024 * 1024);
+        // The real byte limit, 25 MiB, with fewer URLs than 50,000: long URLs make a second file, the first as full as
+        // the limit lets it be
+        let long_urls = (1..=45_000).map(|i| (format!("https://example.com/{}/{i}", "p".repeat(600)), None)).collect::<Vec<_>>();
+        let files = sitemap_files("https://example.com", &long_urls).unwrap();
+        assert_eq!(names(&files), ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]);
+        check(&files, &long_urls, SITEMAP_MAX_URLS, SITEMAP_MAX_BYTES);
+        let first = urls_in(&files[1].1).len();
+        assert!(files[1].1.len() <= SITEMAP_MAX_BYTES && files[1].1.len() + sitemap_xml(&[long_urls[first].0.clone()]).len() - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len() > SITEMAP_MAX_BYTES, "{}", files[1].1.len());
+        // Within 25 MiB, one file of the same URLs (as many as fit at the length of the longest)
+        let fit = (SITEMAP_MAX_BYTES - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len()) / (sitemap_xml(&[long_urls[44_999].0.clone()]).len() - SITEMAP_URLSET_START.len() - SITEMAP_URLSET_END.len());
+        assert!(fit < first + 1 && fit > 40_000, "{fit} {first}");
+        assert_eq!(sitemap_files("https://example.com", &long_urls[..fit]).unwrap().len(), 1);
+    }
+
+    /// The index names the files with absolute URLs, escaped, and its files' names are told from other files
+    #[test]
+    fn sitemap_index_and_its_files_names() {
+        assert_eq!(
+            sitemap_index_xml(&["https://example.com/sitemap-1.xml".to_string(), "https://example.com/sitemap-2.xml".to_string()]),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n<sitemap><loc>https://example.com/sitemap-1.xml</loc></sitemap>\n<sitemap><loc>https://example.com/sitemap-2.xml</loc></sitemap>\n</sitemapindex>\n"
+        );
+        assert!(sitemap_index_xml(&[]).starts_with(SITEMAP_INDEX_START));
+        assert_eq!((sitemap_part(1), sitemap_part(12)), ("sitemap-1.xml".to_string(), "sitemap-12.xml".to_string()));
+        for part in ["sitemap-1.xml", "sitemap-9.xml", "sitemap-10.xml", "sitemap-123.xml"] {
+            assert!(is_sitemap_part(part), "{part}");
+        }
+        for other in ["sitemap.xml", "sitemap-0.xml", "sitemap-01.xml", "sitemap-.xml", "sitemap-a.xml", "sitemap-1.xml.html", "a/sitemap-1.xml", "sitemap-1.XML", "sitemap-1-2.xml"] {
+            assert!(!is_sitemap_part(other), "{other}");
+        }
     }
 
     /// Every form of date `sitemap_lastmod` accepts (also given to the schema check below)

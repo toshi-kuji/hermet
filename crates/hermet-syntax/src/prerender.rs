@@ -1645,6 +1645,9 @@ mod tests {
         assert_eq!(ok, format!("/*.xml\n  Content-Security-Policy: {XML_CSP}\n  X-Content-Type-Options: nosniff\n"));
         assert_eq!(xml_problem("/sitemap.xml", &ok), None);
         assert_eq!(xml_problem("/feeds/all.xml", &ok), None);
+        // The files a sitemap index names are under the same rule (#383)
+        assert_eq!(xml_problem("/sitemap-1.xml", &ok), None);
+        assert!(xml_problem("/sitemap-12.xml", "").unwrap().contains("/*.xml"));
         assert!(xml_problem("/sitemap.xml", "").unwrap().contains("/*.xml"));
         assert!(xml_problem("/sitemap.XML", &ok).unwrap().contains("lowercase"));
         // The SVG rule is not the XML rule, and the reverse

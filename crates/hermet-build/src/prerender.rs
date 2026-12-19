@@ -709,10 +709,15 @@ fn reflect_inner(out: &Path, public: &Path, fold: bool, origin: bool) -> Result<
     }
     // Paths relative to the public directory (as resolved by check_page against the page URL)
     let exists = |rel: &str| !rel.is_empty() && (out.join(rel).is_file() || public.join(rel).is_file());
+    // Whether static generation wrote sitemap.xml as a sitemap index: then sitemap-1.xml, … in `out` are the files it names
+    let index = || origin && fs::read_to_string(out.join("sitemap.xml")).is_ok_and(|xml| xml.starts_with(hermet_syntax::SITEMAP_INDEX_START));
     for rel in &files {
         if origin && rel == "sitemap.xml" && public.join(rel).exists() {
             // Two sources for one list: the site's own file (public/sitemap.xml) and the one written from the manifest
             problems.push(Failure { step: Step::Check, url: Some("/sitemap.xml".to_string()), message: "sitemap.xml is already in .hermet/public (from public/sitemap.xml?), and the site declares its public origin, so static generation writes one from the generated pages. Remove the file, or the public origin".to_string() });
+        } else if hermet_syntax::is_sitemap_part(rel) && public.join(rel).exists() && index() {
+            // The same for a file the index names (public/sitemap-1.xml)
+            problems.push(Failure { step: Step::Check, url: Some(format!("/{rel}")), message: format!("{rel} is already in .hermet/public (from public/{rel}?), and the site declares its public origin and has more URLs than one sitemap file holds, so static generation writes sitemap.xml as a sitemap index and {rel} as one of the files it names. Remove the file, or the public origin") });
         } else if rel != "_headers" && public.join(rel).exists() {
             problems.push(Failure { step: Step::Check, url: served_url(rel), message: format!("{rel} already exists in .hermet/public (a file written by hermet-build cannot be overwritten)") });
         }
@@ -1239,6 +1244,34 @@ mod tests {
         assert!(!problems.iter().any(|f| f.message.contains("public origin")), "{problems:?}");
         let problems = reflect_inner(&out, &public, false, true).unwrap_err();
         assert!(problems.iter().any(|f| f.url.as_deref() == Some("/sitemap.xml") && f.message.contains("the site declares its public origin")), "{problems:?}");
+        // A file a sitemap index names (#383), and the site's own file of that name: refused, and the message says where
+        // the file in the output comes from when static generation wrote an index. Under the XML rule too
+        let (out, public, _) = setup("xml-part", "<p>b</p>");
+        let index = hermet_syntax::sitemap_index_xml(&["https://example.com/sitemap-1.xml".to_string(), "https://example.com/sitemap-2.xml".to_string()]);
+        write(&out.join("sitemap.xml"), &index);
+        write(&out.join("sitemap-1.xml"), "<urlset/>");
+        write(&out.join("sitemap-2.xml"), "<urlset/>");
+        let report = reflect_inner(&out, &public, false, true).unwrap().0;
+        let headers = fs::read_to_string(public.join("_headers")).unwrap();
+        for file in ["/sitemap.xml", "/sitemap-1.xml", "/sitemap-2.xml"] {
+            assert_eq!(hermet_syntax::prerender::xml_problem(file, &headers), None, "{file}");
+        }
+        assert!(report.files.iter().any(|f| f == "sitemap-2.xml"), "{:?}", report.files);
+        let (out, public, _) = setup("xml-part-twice", "<p>b</p>");
+        write(&out.join("sitemap.xml"), &index);
+        write(&out.join("sitemap-1.xml"), "<urlset/>");
+        write(&out.join("sitemap-2.xml"), "<urlset/>");
+        write(&public.join("sitemap-2.xml"), "<urlset/>");
+        let problems = reflect_inner(&out, &public, false, true).unwrap_err();
+        assert!(problems.iter().any(|f| f.url.as_deref() == Some("/sitemap-2.xml") && f.message.starts_with("sitemap-2.xml is already in .hermet/public (from public/sitemap-2.xml?)") && f.message.contains("as one of the files it names")), "{problems:?}");
+        assert!(!problems.iter().any(|f| f.message.contains("sitemap-1.xml")), "{problems:?}");
+        // Without an index (no public origin, or a sitemap.xml that lists URLs), the file is not the index's: refused as any second file
+        for (with_origin, sitemap) in [(false, index.as_str()), (true, "<urlset/>")] {
+            write(&out.join("sitemap.xml"), sitemap);
+            let problems = reflect_inner(&out, &public, false, with_origin).unwrap_err();
+            assert!(problems.iter().any(|f| f.message == "sitemap-2.xml already exists in .hermet/public (a file written by hermet-build cannot be overwritten)"), "{problems:?}");
+            assert!(!problems.iter().any(|f| f.message.contains("sitemap index")), "{problems:?}");
+        }
         // A generated page at /robots.txt while public/ placed robots.txt: nothing is published
         let (out, public, _) = setup("fixed-page", "<p>b</p>");
         write(&public.join("robots.txt"), "User-agent: *\n");
