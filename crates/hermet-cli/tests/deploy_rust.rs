@@ -1108,6 +1108,65 @@ fn a_new_site_checks_and_builds_as_it_is_made() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// `hermet new . --template blog` (Issues #415 and #419): the site builds as it is made, with nothing changed. Its home
+/// page links to the blog, the blog's first page links to the two posts, and each page of the blog has the links to
+/// the pages before and after, with none past either end.
+///
+/// The first changes the template names are then made: a post is added, and "Next" becomes "Next article".
+#[test]
+fn the_blog_template_builds_as_it_is_made() {
+    if !real_tools() {
+        return;
+    }
+    let (printed, base, repo) = new_site_here("journal", &["--template", "blog"]);
+    let site = base.join("journal");
+    assert!(printed.contains("Created the project journal in the current folder (20 files).") && printed.contains("content/blog/") && !printed.contains("cd "), "{printed}");
+    let run = |script: &str, log: &str| {
+        let log = base.join(log);
+        let status = shell(&format!("export CARGO_TERM_COLOR=never; {script}"), &site, &repo, &log).wait().unwrap();
+        (status, fs::read_to_string(&log).unwrap_or_default())
+    };
+
+    let (status, output) = run("hermet check --full", "check.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("No problems. Warnings: 0"), "{output}");
+    let (status, output) = run("hermet build", "build.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("rendered 4 page(s)"), "{output}");
+
+    let public = site.join(".hermet/public");
+    let page = |path: &str| fs::read_to_string(public.join(path)).unwrap_or_else(|e| panic!("{path}: {e}\n{output}"));
+    let mut written = Vec::new();
+    list_files(&public, &public, &mut written);
+    written.sort();
+    assert_eq!(written, ["_headers", "blog/first-post/index.html", "blog/index.html", "blog/second-post/index.html", "index.html"]);
+    // The home page: an HTML page of the site, in the shared layout, with the link to the blog
+    let home = page("index.html");
+    assert!(home.contains("<title>journal</title>") && home.contains("<h1>Hello, Hermet!</h1>") && home.contains("<a href=\"/blog/\">Read the blog</a>"), "{home}");
+    // The first page of the blog: the links written to the file are the posts' addresses; the first post is next
+    let (index, first, second) = (page("blog/index.html"), page("blog/first-post/index.html"), page("blog/second-post/index.html"));
+    assert!(index.contains("<title>Blog</title>") && index.contains("<li><a href=\"/blog/first-post/\">A first post</a></li>") && index.contains("<li><a href=\"/blog/second-post/\">A second post</a></li>"), "{index}");
+    assert!(index.contains("<a href=\"/blog/first-post/\">Next: A first post</a>") && !index.contains("Previous: "), "{index}");
+    // A post: its title, the site's CSS and the page's own, the way back, and the pages before and after
+    assert!(first.contains("<title>A first post</title>") && first.contains("<h1 id=\"c-a-first-post\">A first post</h1>") && first.contains("<a href=\"/\">Home</a>"), "{first}");
+    assert!(first.contains("<a href=\"/blog/\">Previous: Blog</a>") && first.contains("<a href=\"/blog/second-post/\">Next: A second post</a>"), "{first}");
+    assert!(first.contains("body{margin:0;") && first.contains("{display:flex;") && !first.contains("<script") && !first.contains("md-nav"), "{first}");
+    assert!(second.contains("<a href=\"/blog/first-post/\">Previous: A first post</a>") && !second.contains("Next: "), "{second}");
+
+    // The first changes: a post is one more file, and the words of the links are in src/pages/post.rs
+    fs::write(site.join("content/blog/third-post.md"), "+++\ntitle = \"A third post\"\norder = 3\n+++\n\n# A third post\n\nBack to [the first](first-post.md).\n").unwrap();
+    let post = fs::read_to_string(site.join("src/pages/post.rs")).unwrap();
+    assert_eq!(post.matches("link(\"Next\", to)").count(), 1, "{post}");
+    fs::write(site.join("src/pages/post.rs"), post.replace("link(\"Next\", to)", "link(\"Next article\", to)")).unwrap();
+    let (status, output) = run("hermet build", "more.log");
+    assert_eq!(status.code(), Some(0), "{output}");
+    assert!(output.contains("rendered 5 page(s)"), "{output}");
+    let (second, third) = (page("blog/second-post/index.html"), page("blog/third-post/index.html"));
+    assert!(second.contains("<a href=\"/blog/third-post/\">Next article: A third post</a>"), "{second}");
+    assert!(third.contains("<title>A third post</title>") && third.contains("<a href=\"/blog/second-post/\">Previous: A second post</a>") && third.contains("<a href=\"/blog/first-post/\">the first</a>") && !third.contains("Next article: "), "{third}");
+    let _ = fs::remove_dir_all(&base);
+}
+
 /// `hermet new . --template docs` (Issues #348, #415 and #419): the site builds as it is made, with nothing changed, and its pages are the two
 /// files of `content/`, the first at `/`, each with its title, the list of pages and the link to the other page. It has
 /// no `style.css`, no `layout.html`, and no page that is not from the folder.

@@ -508,7 +508,7 @@ fn hermet_new_refuses_an_option_it_does_not_have() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `--template` (Issue #415): `docs` is the site of Markdown pages, also in the current folder. A name that is no
+/// `--template` (Issue #415): `docs` is the site of Markdown pages and `blog` the site with a blog, also in the current folder. A name that is no
 /// template stops the command with exit code 2 before a folder is made, with the names there are. `hermet new --help`
 /// lists the templates.
 #[test]
@@ -528,17 +528,17 @@ fn hermet_new_takes_a_template_by_name() {
     let (code, help, err) = hermet(&["new", "--help"], &dir);
     assert!(code == Some(0) && err.is_empty(), "{err}");
     assert!(help.starts_with("Usage: hermet new <project> [--template <name>] [--hermet-path <path to the Hermet repository>]\n"), "{help}");
-    assert!(help.contains("\n  docs  a documentation site of Markdown pages: ") && help.contains("Hello, Hermet!"), "{help}");
+    assert!(help.contains("\n  blog  an HTML home page, and a blog of Markdown posts at /blog/: ") && help.contains("\n  docs  a documentation site of Markdown pages: ") && help.contains("Hello, Hermet!"), "{help}");
     assert_eq!(hermet(&["new", "my-site", "-h"], &dir).1, help);
     // The usage printed with an error lists them too
     let (code, _, usage) = hermet(&["new"], &dir);
-    assert!(code == Some(2) && usage.contains("hermet new <project> [--template <name>]") && usage.contains("\n        docs  a documentation site of Markdown pages: "), "{usage}");
+    assert!(code == Some(2) && usage.contains("hermet new <project> [--template <name>]") && usage.contains("\n        blog  an HTML home page, and a blog of Markdown posts at /blog/: ") && usage.contains("\n        docs  a documentation site of Markdown pages: "), "{usage}");
 
     // A name that is no template
     let (code, out, err) = hermet(&["new", "my-site", "--template", "shop"], &dir);
-    assert!(code == Some(2) && out.is_empty() && err.starts_with("hermet: new: there is no template named shop. The templates: docs (hermet new --help says what each one is)\n"), "{err}");
+    assert!(code == Some(2) && out.is_empty() && err.starts_with("hermet: new: there is no template named shop. The templates: blog, docs (hermet new --help says what each one is)\n"), "{err}");
     let (code, _, err) = hermet(&["new", "my-site", "--template"], &dir);
-    assert!(code == Some(2) && err.starts_with("hermet: missing value for --template. The templates: docs "), "{err}");
+    assert!(code == Some(2) && err.starts_with("hermet: missing value for --template. The templates: blog, docs "), "{err}");
     assert!(empty(&dir));
 
     // docs: the site of Markdown pages, which checks as it is
@@ -556,6 +556,24 @@ fn hermet_new_takes_a_template_by_name() {
     let (code, out, err) = hermet(&["new", ".", "--template", "docs", "--hermet-path", repo], &here);
     assert!(code == Some(0) && out.starts_with("Created the project my-docs in the current folder (10 files).\n"), "{out}{err}");
     for file in ["Cargo.toml", "AGENTS.md", "src/manifest.rs", "content/index.md", "content/about.md"] {
+        assert_eq!(fs::read_to_string(here.join(file)).unwrap(), fs::read_to_string(site.join(file)).unwrap(), "{file}");
+    }
+
+    // blog: the home page and the folder of the blog, which checks as it is. In the current folder, the same files
+    let (code, out, err) = hermet(&["new", "my-blog", "--template", "blog", "--hermet-path", repo], &dir);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.starts_with("Created my-blog (20 files).\n") && out.lines().last().unwrap().contains("content/blog/"), "{out}");
+    let site = dir.join("my-blog");
+    let blog = ["Cargo.toml", "src/manifest.rs", "src/pages/home.rs", "src/pages/home.html", "src/pages/post.rs", "src/pages/post.html", "src/pages/post_link.html", "content/blog/index.md", "content/blog/first-post.md", "content/blog/second-post.md"];
+    assert!(blog.iter().all(|file| site.join(file).is_file()));
+    assert!(fs::read_to_string(site.join("src/pages/home.html")).unwrap().contains("<a href=\"/blog/\">"));
+    let (code, out, err) = hermet(&["check"], &site);
+    assert!(code == Some(0) && out.contains("No problems"), "{out}{err}");
+    let here = dir.join("here/my-blog");
+    fs::create_dir_all(&here).unwrap();
+    let (code, out, err) = hermet(&["new", ".", "--template", "blog", "--hermet-path", repo], &here);
+    assert!(code == Some(0) && out.starts_with("Created the project my-blog in the current folder (20 files).\n"), "{out}{err}");
+    for file in blog {
         assert_eq!(fs::read_to_string(here.join(file)).unwrap(), fs::read_to_string(site.join(file)).unwrap(), "{file}");
     }
     let _ = fs::remove_dir_all(&dir);

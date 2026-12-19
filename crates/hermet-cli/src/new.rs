@@ -208,12 +208,20 @@ pub(crate) struct Template {
 }
 
 /// The templates, in the order `hermet new --help` lists them.
-pub(crate) const TEMPLATES: [Template; 1] = [Template {
-    name: "docs",
-    about: "a documentation site of Markdown pages: the .md files of content/, served at /, in Hermet's standard layout",
-    files: docs_files,
-    first: "The pages are the Markdown files in content/: content/about.md says how to add a page and how to change the look.",
-}];
+pub(crate) const TEMPLATES: [Template; 2] = [
+    Template {
+        name: "blog",
+        about: "an HTML home page, and a blog of Markdown posts at /blog/: the .md files of content/blog/, in a page of the site's own",
+        files: blog_files,
+        first: "The posts are the Markdown files in content/blog/, and src/pages/post.rs puts each one into src/pages/post.html: add a post, or change the words of the links there.",
+    },
+    Template {
+        name: "docs",
+        about: "a documentation site of Markdown pages: the .md files of content/, served at /, in Hermet's standard layout",
+        files: docs_files,
+        first: "The pages are the Markdown files in content/: content/about.md says how to add a page and how to change the look.",
+    },
+];
 
 /// The names of the templates, for a message about a name that is not one.
 fn templates_listed() -> String {
@@ -341,6 +349,33 @@ pub(crate) fn files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'stat
         ("src/pages/home.rs", HOME_RS.to_string()),
         ("src/pages/home.html", HOME_HTML.to_string()),
     ])
+}
+
+/// The files of the template `blog` (Issue #415), by their paths in it.
+///
+/// The site without a template, and a blog beside its home page: the folder `content/blog/` (an index and two posts),
+/// served at `/blog/` with a page function of the site's own (`src/pages/post.rs`, with its HTML), which adds the
+/// links to the pages before and after. The home page links to the blog. Every other file is the one the site
+/// without a template has, so what is said of that site holds here too.
+pub(crate) fn blog_files(name: &str, hermet_path: Option<&str>) -> Result<Vec<(&'static str, String)>, String> {
+    let mut files = files(name, hermet_path)?;
+    for (path, text) in [
+        ("Cargo.toml", cargo_toml_with(name, hermet_path, &["markdown"])?),
+        ("src/manifest.rs", BLOG_MANIFEST_RS.replace("{name}", name)),
+        ("src/pages/mod.rs", BLOG_PAGES_MOD_RS.to_string()),
+        ("src/pages/home.html", BLOG_HOME_HTML.to_string()),
+    ] {
+        files.iter_mut().find(|(file, _)| *file == path).expect("a file of the site without a template").1 = text;
+    }
+    files.extend([
+        ("src/pages/post.rs", BLOG_POST_RS.to_string()),
+        ("src/pages/post.html", BLOG_POST_HTML.to_string()),
+        ("src/pages/post_link.html", BLOG_POST_LINK_HTML.to_string()),
+        ("content/blog/index.md", BLOG_INDEX_MD.to_string()),
+        ("content/blog/first-post.md", BLOG_FIRST_POST_MD.to_string()),
+        ("content/blog/second-post.md", BLOG_SECOND_POST_MD.to_string()),
+    ]);
+    Ok(files)
 }
 
 /// The files of the template `docs` (Issues #348 and #415), by their paths in it.
@@ -641,6 +676,131 @@ const HOME_HTML: &str = r#"<h1>Hello, {name}!</h1>
 <p><a href="https://hermet.build/guide">Read the guide</a></p>
 "#;
 
+/// `src/manifest.rs` of the template `blog`: the home page, and the folder of the blog with the site's own page.
+const BLOG_MANIFEST_RS: &str = r#"//! The manifest: what the site serves (pages, forms, APIs), and for each page when its HTML is made.
+
+use hermet::{App, Page};
+
+use crate::{
+    components::layout,
+    pages::{home, post},
+};
+
+pub fn app() -> App {
+    App::new(hermet::generated!())
+        // The home page. `home::load` (src/pages/home.rs) makes what src/pages/home.html shows, and `.layout(…)` puts
+        // the page into the shared layout (src/components/layout.html) with its <title>.
+        // `.prerender()`: `hermet build` writes the HTML to a file, and Cloudflare serves the file
+        .page(Page::at("/", home::load).layout(layout("{name}")).prerender())
+        // The blog. Each .md file of content/blog/ becomes a page when the site is built: content/blog/index.md is
+        // /blog/, and content/blog/first-post.md is /blog/first-post/. `post::page` (src/pages/post.rs) puts each
+        // file into src/pages/post.html.
+        // The next page, a form or an API is one more line of this chain: `.page(…)`, `.form(…)`, `.api(…)`
+        .markdown(hermet::markdown!("content/blog").at("/blog/"), post::page)
+}
+"#;
+
+const BLOG_PAGES_MOD_RS: &str = "//! The pages' Rust files, one line for each.\n\npub mod home;\npub mod post;\n";
+
+const BLOG_HOME_HTML: &str = r#"<h1>Hello, {name}!</h1>
+<p>Edit <code>src/pages/home.html</code> to change this page. The blog is the folder of Markdown files <code>content/blog/</code>.</p>
+<p><a href="/blog/">Read the blog</a> · <a href="https://hermet.build/guide">Read the guide</a></p>
+"#;
+
+/// `src/pages/post.rs`: the page function of the blog.
+const BLOG_POST_RS: &str = r#"//! A page of the blog: what `post.html` shows, and `page`, which makes it from a Markdown file of `content/blog/`.
+//! The manifest (src/manifest.rs) gives `page` to `.markdown(…)`, and `hermet build` calls it once for each file.
+
+use hermet::{MarkdownEntry, MarkdownPage, Markup, TrustedHtml, Url};
+
+/// One field for each `{…}` of `post.html`.
+pub struct Post {
+    title: String,
+    /// The Markdown of the file, converted to HTML
+    body: TrustedHtml,
+    /// The links to the pages before and after
+    turn: Markup,
+}
+hermet::template!(Post, "pages/post.html");
+
+/// One of those links (`post_link.html`).
+pub struct PostLink {
+    label: &'static str,
+    href: Url,
+    title: String,
+}
+hermet::template!(PostLink, "pages/post_link.html");
+
+pub fn page(page: &MarkdownPage) -> Post {
+    // The pages of the folder are in the order of `order` at the top of each file: index.md, then the posts.
+    // The words of the links are here: change "Next" to "Next article", and every page follows
+    let link = |label, to: &MarkdownEntry| PostLink { label, href: Url::local(to.url()).expect("a page's URL is a path of the site"), title: to.title().to_string() };
+    let turn = [page.previous().map(|to| link("Previous", to)), page.next().map(|to| link("Next", to))];
+    Post { title: page.title().to_string(), body: page.body(), turn: Markup::each(turn.into_iter().flatten()) }
+}
+"#;
+
+/// `src/pages/post.html`: a whole document, as the shared layout is. The CSS of the site (`src/global.css`) applies.
+const BLOG_POST_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+{hermet:head}
+</head>
+<body>
+<main>
+<p><a href="/">Home</a> · <a href="/blog/">Blog</a></p>
+<article>
+{body}
+</article>
+<nav class="turn" aria-label="Previous and next">{turn}</nav>
+</main>
+</body>
+</html>
+<style>
+  .turn { display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem; }
+</style>
+"#;
+
+const BLOG_POST_LINK_HTML: &str = "<a href=\"{href}\">{label}: {title}</a>\n";
+
+const BLOG_INDEX_MD: &str = r#"+++
+title = "Blog"
+order = 0
++++
+
+# Blog
+
+- [A first post](first-post.md)
+- [A second post](second-post.md)
+
+Each post is a Markdown file in `content/blog/`. To add one, make a new file there and add it to this list.
+"#;
+
+const BLOG_FIRST_POST_MD: &str = r#"+++
+title = "A first post"
+order = 1
++++
+
+# A first post
+
+This post is the file `content/blog/first-post.md`. Change its text and save: `hermet dev` builds the site again and
+shows the new page.
+"#;
+
+const BLOG_SECOND_POST_MD: &str = r#"+++
+title = "A second post"
+order = 2
++++
+
+# A second post
+
+`order` at the top of each file places the posts. The links to the posts before and after are made from the files,
+by `src/pages/post.rs`.
+"#;
+
 /// `src/lib.rs` of a site of Markdown pages: the two entrypoints and the manifest.
 const MARKDOWN_LIB_RS: &str = r#"//! The two entrypoints of the Worker, and the manifest.
 //!
@@ -898,6 +1058,50 @@ mod tests {
 
     fn template(name: &str) -> &'static Template {
         TEMPLATES.iter().find(|template| template.name == name).unwrap()
+    }
+
+    /// `hermet new --template blog`: the site without a template, with a blog beside its home page. The files the two
+    /// have in common are the same but for four: the feature in `Cargo.toml`, the folder in the manifest, the module of
+    /// the blog's page, and a home page that links to the blog. The blog has an index and two posts, and a page function
+    /// of the site's own with the words of the links to the pages before and after.
+    #[test]
+    fn the_blog_template_is_the_site_without_a_template_with_a_blog_beside_its_home_page() {
+        let written = (template("blog").files)("my-blog", None).unwrap();
+        let plain = files("my-blog", None).unwrap();
+        let names: Vec<&str> = written.iter().map(|(name, _)| *name).collect();
+        let added = ["src/pages/post.rs", "src/pages/post.html", "src/pages/post_link.html", "content/blog/index.md", "content/blog/first-post.md", "content/blog/second-post.md"];
+        assert_eq!(names, plain.iter().map(|(name, _)| *name).chain(added).collect::<Vec<_>>());
+        let text = |name: &str| written.iter().find(|(n, _)| *n == name).map(|(_, text)| text.as_str()).unwrap();
+        let changed: Vec<&str> = plain.iter().filter(|(name, plain)| text(name) != plain).map(|(name, _)| *name).collect();
+        assert_eq!(changed, ["Cargo.toml", "src/manifest.rs", "src/pages/mod.rs", "src/pages/home.html"]);
+
+        assert_eq!(text("Cargo.toml"), cargo_toml_with("my-blog", None, &["markdown"]).unwrap());
+        // The home page as without a template, and after it the folder at /blog/ with the site's own page
+        let manifest = text("src/manifest.rs");
+        assert!(manifest.contains(".page(Page::at(\"/\", home::load).layout(layout(\"my-blog\")).prerender())") && manifest.contains(".markdown(hermet::markdown!(\"content/blog\").at(\"/blog/\"), post::page)"), "{manifest}");
+        assert!(text("src/pages/mod.rs").contains("pub mod home;") && text("src/pages/mod.rs").contains("pub mod post;"));
+        // The home page: the greeting with the field of home.rs, the file to change, the blog and the guide
+        let home = text("src/pages/home.html");
+        assert!(home.contains("<h1>Hello, {name}!</h1>") && home.contains("<code>src/pages/home.html</code>") && home.contains("<a href=\"/blog/\">") && home.contains("<a href=\"https://hermet.build/guide\">"), "{home}");
+        // The page of the blog: a whole document with the body and the links, and the words of the links in the Rust
+        let (post, html) = (text("src/pages/post.rs"), text("src/pages/post.html"));
+        assert!(post.contains("pub fn page(page: &MarkdownPage) -> Post") && post.contains("link(\"Previous\", to)") && post.contains("link(\"Next\", to)") && post.contains("change \"Next\" to \"Next article\""), "{post}");
+        assert!(html.starts_with("<!doctype html>") && html.contains("{hermet:head}") && html.contains("<title>{title}</title>") && html.contains("{body}") && html.contains("{turn}") && html.contains("<a href=\"/blog/\">"), "{html}");
+        assert_eq!(text("src/pages/post_link.html"), "<a href=\"{href}\">{label}: {title}</a>\n");
+        // The index comes first and links to each post by its file; the posts follow in their order
+        let index = text("content/blog/index.md");
+        assert!(index.contains("order = 0") && index.contains("](first-post.md)") && index.contains("](second-post.md)"), "{index}");
+        assert!(text("content/blog/first-post.md").contains("order = 1") && text("content/blog/second-post.md").contains("order = 2"));
+        // Every file of the site a file names is a file of the site
+        for (name, body) in &written {
+            for path in body.split(|c: char| !(c.is_alphanumeric() || "/._-".contains(c))).filter(|word| (word.starts_with("src/") || word.starts_with("content/")) && word.contains('.')) {
+                let path = path.trim_end_matches('.');
+                assert!(names.contains(&path), "{name} names {path}, which the template does not write");
+            }
+        }
+        // The notes for agents are the ones of every site
+        assert_eq!(text("AGENTS.md"), crate::agents::notes());
+        assert!(next_steps(Some("my-blog"), Some(template("blog"))).last().unwrap().contains("content/blog/"));
     }
 
     /// `hermet new --template docs`: the site has one folder of Markdown and nothing of the site without a template

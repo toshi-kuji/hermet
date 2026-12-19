@@ -146,7 +146,7 @@ pub async fn load(params: RouteParams) -&gt; Result&lt;Option&lt;Note&gt;&gt; {
 <li>Inside the function, write what exists only on your machine with its path, as <code>hermet::built_html(…)</code> above. A <code>use hermet::built_html;</code> at the top of the file does not compile for the Worker.</li>
 <li>A <code>use</code> or a function that only this <code>load</code> needs is unused in the Worker's build, and the compiler warns. Write it inside the <code>load</code>, or put <code>#[cfg(not(target_arch = "wasm32"))]</code> on it.</li>
 <li>The attribute goes on an <code>async fn</code> without type parameters that says what it returns. In a test, <code>load(params).await</code> works as before.</li>
-</ul><div class="doc-note" data-kind="warn"><b>Do not forget the <code>native</code> line</b><p>If you use <code>Build::prerender()</code>, <code>native</code> is required. Without it, <code>hermet check</code> and <code>hermet build</code> report <code>site.prerender_native_missing</code>. Follow its guidance and write the render program's package name in <code>Cargo.toml</code>.</p></div><h2 id="pages-from-a-folder-of-markdown">Pages from a folder of Markdown</h2><p>A documentation site or a blog can write its pages as Markdown files in a folder. Enable <code>features = ["markdown"]</code> on the <code>hermet</code> dependency in <code>Cargo.toml</code>, and name the folder in the manifest. The render program above reads the folder, converts each file, checks it, and writes its page. You do not write code that reads the files or converts them.</p><p>To start a new site this way, <code>hermet new my-docs --template docs</code> makes one with all of this in place: the feature, the line in the manifest, and a folder <code>content/</code> with two pages, served at <code>/</code>. The second page says how to add a page and how to change the look and the HTML. A site made by <code>hermet new</code> without a template gets a folder of Markdown with three additions: the feature in <code>Cargo.toml</code>, the line in the manifest, and the folder with a first file.</p><p>You start from Markdown alone, and add one thing at each step:</p><div class="doc-table" role="region" tabindex="0" aria-label="Steps from Markdown to Rust"><table>
+</ul><div class="doc-note" data-kind="warn"><b>Do not forget the <code>native</code> line</b><p>If you use <code>Build::prerender()</code>, <code>native</code> is required. Without it, <code>hermet check</code> and <code>hermet build</code> report <code>site.prerender_native_missing</code>. Follow its guidance and write the render program's package name in <code>Cargo.toml</code>.</p></div><h2 id="pages-from-a-folder-of-markdown">Pages from a folder of Markdown</h2><p>A documentation site or a blog can write its pages as Markdown files in a folder. Enable <code>features = ["markdown"]</code> on the <code>hermet</code> dependency in <code>Cargo.toml</code>, and name the folder in the manifest. The render program above reads the folder, converts each file, checks it, and writes its page. You do not write code that reads the files or converts them.</p><p>To start a new site this way, <code>hermet new my-docs --template docs</code> makes one with all of this in place: the feature, the line in the manifest, and a folder <code>content/</code> with two pages, served at <code>/</code>. The second page says how to add a page and how to change the look and the HTML. For a site with pages of its own and a blog, <code>hermet new my-blog --template blog</code> makes one, and <a href="#add-a-blog-to-a-site">Add a blog to a site</a> adds the same blog to a site you have already.</p><p>You start from Markdown alone, and add one thing at each step:</p><div class="doc-table" role="region" tabindex="0" aria-label="Steps from Markdown to Rust"><table>
 <thead>
 <tr>
 <th scope="col">To change</th>
@@ -389,6 +389,63 @@ pub fn page(page: &amp;MarkdownPage) -&gt; Doc &#123;   // called at build time,
 </table></div><ul>
 <li><strong>The values for your template:</strong> <code>title()</code>, <code>description()</code>, <code>url()</code>, <code>body()</code>, and <code>pages()</code>, the folder's list of pages for a navigation. <code>previous()</code> and <code>next()</code> are the pages before and after. The list is in order of <code>order</code>, then by URL. It is not the order of <code>&#123;nav}</code>.</li>
 <li><strong>The CSS:</strong> style the converted HTML from an element of your template that holds it (<code>&lt;main class="doc"&gt;&#123;body}&lt;/main&gt;</code> with <code>.doc h2 &#123; … }</code>). The classes the conversion writes, such as <code>align-right</code> on a table cell and <code>footnotes</code>, go in <code>src/global.css</code> or in the folder's <code>style.css</code>.</li>
+</ul><h3 id="add-a-blog-to-a-site">Add a blog to a site</h3><p>The steps in this section and the blog template assume a site without language declarations. If your site declares languages, see <a href="/guide/languages#markdown">A folder of Markdown in languages</a> for the differences in Cargo features, folder structure, page functions and HTML.</p><p><code>hermet new my-blog --template blog</code> makes a new site with a blog in place: the home page of the site without a template, and a folder <code>content/blog/</code> with a first page and two posts, in a page of the site's own.</p><div class="doc-table" role="region" tabindex="0" aria-label="The files and URLs of the blog template"><table>
+<thead>
+<tr><th>File</th><th>URL</th></tr>
+</thead>
+<tbody>
+<tr><td><code>src/pages/home.html</code></td><td><code>/</code></td></tr>
+<tr><td><code>content/blog/index.md</code></td><td><code>/blog/</code></td></tr>
+<tr><td><code>content/blog/first-post.md</code></td><td><code>/blog/first-post/</code></td></tr>
+<tr><td><code>content/blog/second-post.md</code></td><td><code>/blog/second-post/</code></td></tr>
+</tbody>
+</table></div><p>A first change: in <code>src/pages/post.rs</code>, change <code>"Next"</code> to <code>"Next article"</code>, and every page of the blog follows. Or add a file to <code>content/blog/</code>, with a <code>title</code> and an <code>order</code>, and add it to the list in <code>index.md</code>.</p><p>To add the same blog to a site you have already, take the five steps below. The site here is the one <code>hermet new</code> makes without a template.</p><p><b>1. Check that the site uses static generation.</b> The pages of a folder are made at build time, so the site needs what <a href="#render-at-build-time-static-generation">Render at build time</a> sets up: <code>Build::prerender()</code> in <code>cloudflare.rs</code>, the render program (<code>src/bin/render.rs</code>), and its package name under <code>[package.metadata.hermet.prerender]</code> in <code>Cargo.toml</code>. A site made by <code>hermet new</code> has all three.</p><p><b>2. Turn on the feature.</b> Add <code>features = ["markdown"]</code> to the <code>hermet</code> dependency, and keep the rest of the line as it is.</p><x-code class="doc-code" data-file><span class="doc-file">Cargo.toml</span><pre><code>hermet = &#123; git = "…", tag = "…", features = ["markdown"] }
+</code></pre></x-code><p><b>3. Add the folder</b> with a first file. <code>order = 0</code> puts this page before the posts.</p><x-code class="doc-code" data-file><span class="doc-file">content/blog/index.md</span><pre><code>+++
+title = "Blog"
+order = 0
++++
+
+# Blog
+
+The first page of the blog.
+</code></pre></x-code><p><b>4. Name the folder in the manifest</b>, at a path no other page has. Run <code>hermet dev</code> and open <code>/blog/</code>: the page is there, in Hermet's standard layout.</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs (one more line of the chain)</span><pre><code>.markdown(hermet::markdown!("content/blog").at("/blog/"), hermet::markdown::page)
+</code></pre></x-code><p><b>5. Replace the standard page with a page of your own</b>, when you want your own HTML around a post. The standard page puts each file into Hermet's layout. A page function of your own puts it into a template of your site: the render program calls the function once for each file when the site is built, and writes what it returns as the page. Nothing of it is in the Worker.</p><x-code class="doc-code" data-file><span class="doc-file">src/pages/post.rs (in outline)</span><pre><code>pub struct Post &#123; title: String, body: TrustedHtml, turn: Markup }
+hermet::template!(Post, "pages/post.html");            // one field for each &#123;…} of post.html
+
+pub struct PostLink &#123; label: &amp;'static str, href: Url, title: String }
+hermet::template!(PostLink, "pages/post_link.html");   // one link to another page
+
+pub fn page(page: &amp;MarkdownPage) -&gt; Post &#123;
+    // The page before and the page after: each is a page, or None at an end of the folder
+    let links = [page.previous().map(…), page.next().map(…)];   // a PostLink for each page there is
+    Post &#123;
+        title: page.title().to_string(),
+        body: page.body(),                                // the Markdown of the file, converted to HTML
+        turn: Markup::each(links.into_iter().flatten()),  // the links there are, each rendered with post_link.html
+    }
+}
+</code></pre></x-code><p>The function reads the page it is given, and fills the fields of the template. The links to the pages before and after show how a value becomes HTML:</p><ol>
+<li><code>page.previous()</code> and <code>page.next()</code> give the page before and the page after in the folder's order. Each is a page, or nothing: the first page of the folder has no page before it, and the last has none after it.</li>
+<li>For each page there is, the function makes a <code>PostLink</code>: the words of the link, the page's URL and its title. <code>post_link.html</code> is the HTML of that one link.</li>
+<li><code>Markup::each</code> renders the links there are, and the result goes where <code>post.html</code> has <code>&#123;turn}</code>.</li>
+</ol><p>Where there is no page, the function above writes nothing. That is the site's choice too: your function can give other HTML in that place, such as a line that says this is the newest post.</p><p>The page is three files:</p><div class="doc-table" role="region" tabindex="0" aria-label="The files of the blog's page"><table>
+<thead>
+<tr><th>File</th><th>What it is</th><th>Change it to</th></tr>
+</thead>
+<tbody>
+<tr><td><code>src/pages/post.rs</code></td><td>The page function, and the words of the links to the pages before and after</td><td>Change those words, or give the template another value: the file's description (<code>page.description()</code>), or a list of the folder's pages (<code>page.pages()</code>)</td></tr>
+<tr><td><code>src/pages/post.html</code></td><td>The HTML of a page of the blog: a whole document, with <code>&#123;title}</code>, <code>&#123;body}</code> and <code>&#123;turn}</code> where the values go, and a <code>&lt;style&gt;</code> for these pages alone</td><td>Change the HTML around a post, and the look of the blog's pages</td></tr>
+<tr><td><code>src/pages/post_link.html</code></td><td>The HTML of one link to the page before or after, with <code>&#123;href}</code>, <code>&#123;label}</code> and <code>&#123;title}</code></td><td>Change how such a link is written</td></tr>
+</tbody>
+</table></div><p>Write the three files in <code>src/pages/</code>, add <code>pub mod post;</code> to <code>src/pages/mod.rs</code>, and name the function in the manifest:</p><x-code class="doc-code" data-file><span class="doc-file">src/manifest.rs</span><pre><code>// before: Hermet's standard page
+.markdown(hermet::markdown!("content/blog").at("/blog/"), hermet::markdown::page)
+// after: the page of your site
+.markdown(hermet::markdown!("content/blog").at("/blog/"), crate::pages::post::page)
+</code></pre></x-code><p>A shortcut, if you like: the blog template has these three files written already. <code>hermet new my-blog --template blog</code>, run in another folder, makes a site with them in its <code>src/pages/</code>, and you can copy them to yours in place of writing them. Adding a blog to your site does not need a second project.</p><ul>
+<li>The CSS of the blog's pages is the <code>&lt;style&gt;</code> of <code>post.html</code>. <code>src/global.css</code> applies to them as to every page of the site.</li>
+<li>A post is one more file in <code>content/blog/</code>. <code>order</code> at the top of each file places it, and the links to the pages before and after follow.</li>
+<li>Link to the blog from a page of the site as to any page: <code>&lt;a href="/blog/"&gt;</code>.</li>
+<li>What a page function gets and what it can return, with the rules for its CSS, is in <a href="#a-page-function-of-your-own">A page function of your own</a>.</li>
 </ul><h3 id="what-a-folder-holds">What a folder holds</h3><ul>
 <li><strong>The folder:</strong> each <code>.md</code> file is a page at the URL of its path. <code>setup.md</code> is <code>/docs/setup/</code>, and <code>index.md</code> is the page of its folder (<code>/docs/</code>, <code>/docs/guide/</code>). A file name holds letters and digits, <code>-._~</code> only. <code>layout.html</code> and <code>style.css</code> are read at the folder's root only. Put images in <code>public/</code> and link to them with their path (<code>/images/a.png</code>): any other file in the folder stops the build. The folder needs <code>Build::prerender()</code> in <code>cloudflare.rs</code>: in a mode without it, <code>hermet::markdown!</code> does not compile.</li>
 <li><strong>What a file says about its page:</strong> a block of TOML at the top, between two lines of <code>+++</code>, with <code>title</code>, <code>description</code>, <code>order</code> and <code>draft</code>. Without <code>title</code>, the title is the text of the first <code>#</code> heading. A file with <code>draft = true</code> gets no page, and a link to it stops the build, by its name or by the path its page would have.</li>
