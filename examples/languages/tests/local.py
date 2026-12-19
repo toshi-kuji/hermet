@@ -15,8 +15,14 @@
 #  5. The page marked .unlocalized() is at its path only
 #  6. The sitemap lists the URLs that were written
 # Mode local-checks: an API, a webhook and a WebSocket route answer at the URLs they have without languages, and at
-# no language's path
-import hashlib, hmac, json, os, re, sys, time
+# no language's path. Then the cache and the purges of a page in languages (the Gate says what the Renderer's cache
+# answered, hermet dev's stand-in here, in x-hermet-renderer-cache: MISS or HIT):
+#  7. A note is cached in each language, one entry each. A purge of the Japanese copy alone leaves the English one a HIT
+#  8. A 404 cached in a language with no text yet is gone after a translation is added and every language is purged
+#  9. A page kept across deploys is purged the same way, in one language or in all
+# 10. A page at its path only is one entry: its language paths are 404s that are never cached
+# 11. A queue's consumer writes and purges as the form does (hermet dev queue)
+import hashlib, hmac, json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "websocket-checks", "tests"))
 import ws
 from ws import Client, check, curl, finish
@@ -106,4 +112,55 @@ else:
         check("... and answers", client.line() == {"kind": "heard", "text": "hi"})
         client.close()
     check("... and not at /ja/checks/rooms/one/ws", Client("/ja/checks/rooms/one/ws", origin=B).status == 404)
+
+    def cached(path):
+        """The status, what the Renderer's cache answered, and the note's text of a GET."""
+        code, h, body = get(path)
+        note = re.search(r'<p class="note">([^<]*)</p>', body)
+        return code, h.get("x-hermet-renderer-cache", ""), note.group(1) if note else None
+
+    def write(id, lang, text, purge):
+        """The form: writes a note's text and purges its pages in that language alone (one) or in every language."""
+        return curl("-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "origin: " + B, "--data-urlencode", f"id={id}", "--data-urlencode", f"lang={lang}",
+                    "--data-urlencode", f"text={text}", "--data-urlencode", f"purge={purge}", B + "/checks/notes")
+
+    # A note's text is the same at /checks/notes/{id} and /checks/kept/{id}: each loop takes a note of its own
+    for page, id in [("notes", 1), ("kept", 3)]:
+        en, ja = f"/en/checks/{page}/{id}", f"/ja/checks/{page}/{id}"
+        # 7. Cached in each language, one entry each
+        check(f"{page}: the English text is written (303)", write(id, "en", f"{page} one", "every") == "303")
+        check(f"{en}: 200 MISS, then HIT", cached(en) == (200, "MISS", f"{page} one") and cached(en) == (200, "HIT", f"{page} one"), cached(en))
+        # 8. No Japanese text yet: a 404, cached as one
+        check(f"{ja}: 404 MISS, then a cached 404 (HIT)", cached(ja)[:2] == (404, "MISS") and cached(ja)[:2] == (404, "HIT"), cached(ja))
+        # A translation added: every language is purged, the cached 404 with it
+        check(f"{page}: the Japanese text is added, every language purged (303)", write(id, "ja", f"{page} 一", "every") == "303")
+        check(f"{ja}: the cached 404 is gone: 200 MISS with the text", cached(ja) == (200, "MISS", f"{page} 一"), cached(ja))
+        check(f"{en}: purged too (every language): MISS", cached(en) == (200, "MISS", f"{page} one"), cached(en))
+        check(f"{ja} and {en}: HIT again", cached(ja)[1] == "HIT" and cached(en)[1] == "HIT")
+        # One translation changed: that language alone
+        check(f"{page}: the Japanese text changes, Japanese purged alone (303)", write(id, "ja", f"{page} 二", "one") == "303")
+        check(f"{ja}: MISS with the new text", cached(ja) == (200, "MISS", f"{page} 二"), cached(ja))
+        check(f"{en}: still a HIT, with what it had", cached(en) == (200, "HIT", f"{page} one"), cached(en))
+
+    # 10. At its path only: one entry, and no entry at a language's path
+    plain = "/checks/plain/1"
+    check("plain: the text is written (303)", write(1, "plain", "plain one", "one") == "303")
+    check(f"{plain}: 200 MISS, then HIT", cached(plain) == (200, "MISS", "plain one") and cached(plain) == (200, "HIT", "plain one"))
+    for path in ["/en" + plain, "/ja" + plain]:
+        first, second = cached(path), cached(path)
+        check(f"{path}: 404, and never cached", first[0] == 404 and second[0] == 404 and first[1] != "HIT" and second[1] != "HIT", (first, second))
+    check("plain: the text changes, its one URL purged (303)", write(1, "plain", "plain two", "one") == "303")
+    check(f"{plain}: MISS with the new text", cached(plain) == (200, "MISS", "plain two"), cached(plain))
+
+    # 11. The queue's consumer, as the form: a Japanese text added to note 2, every language purged
+    en, ja = "/en/checks/notes/2", "/ja/checks/notes/2"
+    check("note 2: the English text is written (303)", write(2, "en", "two", "every") == "303")
+    cached(en), cached(ja)
+    check(f"{en} HIT and {ja} a cached 404", cached(en)[1] == "HIT" and cached(ja)[:2] == (404, "HIT"))
+    queued = subprocess.run([os.environ.get("HERMET", "hermet"), "dev", "queue", "TRANSLATED", json.dumps({"id": "2", "lang": "ja", "text": "二", "every": True}), "--mode", "local-checks"],
+                            cwd=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), capture_output=True)
+    out = queued.stdout.decode("utf-8") + queued.stderr.decode("utf-8")
+    check("hermet dev queue: the consumer finishes the message (exit 0)", queued.returncode == 0 and out.startswith("Done: TRANSLATED finished the message"), out.strip())
+    check(f"{ja}: the cached 404 is gone: 200 MISS with the text", cached(ja) == (200, "MISS", "二"), cached(ja))
+    check(f"{en}: purged too: MISS", cached(en) == (200, "MISS", "two"), cached(en))
 finish()
