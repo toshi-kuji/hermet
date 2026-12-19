@@ -691,6 +691,14 @@ jobs:
         env:
           HERMET_DEPLOY_MOCK_TEST: "1"
         run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_docs_template_builds_as_it_is_made --nocapture
+      # The site `hermet new . --template blog` writes (Issues #415 and #419): `hermet check --full` and `hermet build`
+      # pass on it with nothing changed, the home page links to the blog, and the blog's pages (its first page and two
+      # posts) have the links to the pages before and after. Then a post is added and "Next" is changed in the page
+      # function, and the site builds again with both. One test of deploy_rust.rs, by name
+      - name: The blog template builds as hermet new --template blog makes it (crates/hermet-cli/tests/deploy_rust.rs)
+        env:
+          HERMET_DEPLOY_MOCK_TEST: "1"
+        run: cargo test --locked --manifest-path crates/hermet-cli/Cargo.toml --test deploy_rust -- --exact the_blog_template_builds_as_it_is_made --nocapture
       # hermet check --full on a new site with a problem the checks find and one only the compiler finds: one run names
       # both, a configuration that cannot be read is said once, and the build after it is a build of the site. One test
       # of deploy_rust.rs, by name

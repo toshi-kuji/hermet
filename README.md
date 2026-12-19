@@ -180,10 +180,36 @@ A template is another set of files to start from, in place of the minimal site a
 
 | Template | What the project has |
 |---|---|
+| `blog` | An HTML home page, and a blog of Markdown posts at `/blog/`: the `.md` files of `content/blog/`, in a page of the site's own. [Below](#the-blog-template-a-home-page-and-a-blog-of-markdown-posts) |
 | `docs` | A documentation site of Markdown pages: the `.md` files of `content/`, served at `/`, in Hermet's standard layout. [Below](#the-docs-template-a-site-of-markdown-pages) |
 
 - A name that is not in the list stops the command before anything is written, and the message has the names there are.
 - A project starts from one template: `--template` given twice is refused.
+
+#### The `blog` template: a home page and a blog of Markdown posts
+
+```sh
+hermet new my-blog --template blog
+cd my-blog
+hermet dev                  # the home page at http://127.0.0.1:8787, and the blog at /blog/
+```
+
+With `--template blog`, the new site is the minimal site with a blog beside its home page: the posts are the `.md` files of the folder `content/blog/`, and a page function of the site's own puts each one into the site's HTML ([Pages from a folder of Markdown](#rendering-and-serving-html)). `hermet check --full` and `hermet build` pass on it as it is made. It has the 14 files of the minimal site and 6 more:
+
+| File | Contents |
+|---|---|
+| `content/blog/index.md` | The first page of the blog, at `/blog/`: a list of links to the posts, written by hand |
+| `content/blog/first-post.md`, `content/blog/second-post.md` | Two short posts, at `/blog/first-post/` and `/blog/second-post/`. `order` at the top of each file places it |
+| `src/pages/post.rs` | The page function (`page`): it gives the title, the converted Markdown and the links to the pages before and after to `post.html`. The words of the links ("Previous", "Next") are here |
+| `src/pages/post.html` | The HTML of a page of the blog: a whole document, with the links to the home page and the blog, and a `<style>` of its own |
+| `src/pages/post_link.html` | One link to the page before or after |
+
+Four files of the minimal site differ: `Cargo.toml` has `features = ["markdown"]` on the `hermet` dependency, `src/manifest.rs` has the line `.markdown(hermet::markdown!("content/blog").at("/blog/"), post::page)`, `src/pages/mod.rs` names `post`, and `src/pages/home.html` links to `/blog/`.
+
+- **To add a post**, make a file in `content/blog/` with a `title` and an `order`, and add it to the list in `content/blog/index.md`. The links to the pages before and after follow the files.
+- **To change the words of the links**, change `"Next"` to `"Next article"` in `src/pages/post.rs`: every page of the blog follows.
+- **To change the look**, change `src/pages/post.html` and its `<style>`, or `src/global.css` for the whole site.
+- **To add a blog to a site you have already**, add the same things by hand: the guide has the steps ([Add a blog to a site](https://hermet.build/guide/static#add-a-blog-to-a-site)).
 
 #### The `docs` template: a site of Markdown pages
 
@@ -3730,6 +3756,7 @@ Not a status page: it is updated once a week; for Cloudflare's actual status see
 hermet new my-site                          # creates the smallest site that runs (see "Create a minimal site" above)
 hermet new .                                # the same site in the current folder, named after it; no file is written over
 hermet new my-docs --template docs          # starts from a template instead: docs is a site of Markdown pages (content/*.md)
+hermet new my-blog --template blog          # blog is an HTML home page and a blog of Markdown posts (content/blog/*.md)
 hermet new --help                           # lists the templates
 cd my-site
 hermet check                                # checks cloudflare.rs (every mode), templates, CSS, and Client Island JS (the site's own code is not compiled)

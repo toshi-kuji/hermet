@@ -56,6 +56,7 @@ const USAGE: &str = "Usage:
       project is then named after that folder. What the folder holds (.git/, files of yours) is left as it is, and no
       file is written over: when a path the project writes is taken, the command names it and writes nothing
       --template <name>: other files to start from, written once (hermet new --help prints this list alone):
+        blog  an HTML home page, and a blog of Markdown posts at /blog/: the .md files of content/blog/, in a page of the site's own
         docs  a documentation site of Markdown pages: the .md files of content/, served at /, in Hermet's standard layout
   hermet agents
       Print the notes for AI coding agents that work on a Hermet site: the rules that differ from other frameworks,
