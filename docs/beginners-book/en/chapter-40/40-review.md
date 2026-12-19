@@ -26,7 +26,7 @@ Keeping remaining work explicit in the final row prevents announcing unfinished 
 
 1. The check passed in `local`. In `default` it stopped at a missing sender setting. How much have you verified about the destination for the members table?
 2. The `SELECT` before we added the column failed. Afterward we got a row containing `null`. What’s the difference between those results?
-3. You’ve retrieved four SQL files from Git history. Can you now read which pickup location Tanaka chose?
+3. You’ve retrieved five SQL files from Git history. Can you now read which pickup location Tanaka chose?
 4. Both tests passed. Have you verified that the URL printed on a bookmark will get someone to the members’ page?
 5. We split the work of checking and deploying into two jobs. Why does the second runner need some of the same things we prepared on the first?
 6. We had 12 million billable requests in a month. If all we could do was halve CPU time, which costs in this chapter’s estimate would remain?
@@ -45,7 +45,7 @@ The first query failed because no column with that name existed in the table. Th
 
 #### 3. Migration SQL vs. runtime data
 
-No. The four SQL files define the table schema only; individual member preferences (such as Tanaka’s `desk`) live in the runtime database. That is why Section 40-4 recorded Tanaka’s test data separately in the handoff notes.
+No. The five SQL files define the table schema only; individual member preferences (such as Tanaka’s `desk`) live in the runtime database. That is why Section 40-4 recorded Tanaka’s test data separately in the handoff notes.
 
 #### 4. Unit tests vs. live URL routing checks
 

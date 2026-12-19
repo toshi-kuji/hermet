@@ -64,6 +64,17 @@ Owner Aki is looking at the three email files stored in the local folder: the fi
 
 Key commands used in this chapter: `cp -R` for recursive copy (25-2), `ls -t` for newest-first listing (25-4), and `hermet dev cron` for manually triggering scheduled cleanup (25-7, 25-8).
 
+### Save the starting point for Chapters 31 and 40
+
+Later exercises need the sign-in site exactly as it is now. Stop the local server and run these commands from `bookshop/signin` if you don’t already have the book’s `samples/chapter-25/signin` folder. Copy only the listed files. The local database, email and secrets stay behind.
+
+```sh
+mkdir -p ../samples/chapter-25/signin
+cp -R Cargo.toml Cargo.lock LICENSE build.rs cloudflare.rs db public src ../samples/chapter-25/signin/
+```
+
+In the **copy**, change all three `../hermet/crates/` paths in `Cargo.toml` to `../../../hermet/crates/`. Create a `.gitignore` in that copy with one entry per line for `target/`, `build/`, `.hermet/`, and `.dev.vars`. The original `bookshop/signin` stays where it is for Chapter 26.
+
 ### On to the next chapter
 
 So far, we always entered through `/login` before reaching `/account`. In Chapter 26, we continue with the signed-out `signin` project and implement access control (authorization, redirects, and role restrictions) when someone opens members-only pages directly.

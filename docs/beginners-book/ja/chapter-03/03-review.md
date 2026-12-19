@@ -52,7 +52,7 @@
 
 #### 7　どちらのコマンドでも検出できる
 
-閉じ忘れたHTMLコメントはRustコンパイルなしで検証できるため、`hermet check` でも即座に `html.comment` エラーとして検出されます。`hermet check --full` は `hermet check` の全項目に続けて `cargo check` を実行するため、同様に検出されます。本書では両方を一括確認できる `hermet check --full` を基本とします。
+閉じ忘れたHTMLコメントはRustコンパイルなしで検証できるため、`hermet check` でも即座に `html.comment` エラーとして検出されます。`hermet check --full` は `hermet check` の全項目に続けて `cargo build` を実行するため、同様に検出されます。本書では両方を一括確認できる `hermet check --full` を基本とします。
 
 ### この章の用語
 
@@ -70,8 +70,8 @@
 | 3-6 | 属性 | HTMLタグに付加する設定項目 |
 | 3-6 | href | `<a>` タグでリンク先のURLやパスを指定する属性 |
 | 3-7 | 参照 | 別の場所にある値を `&` で指し示す仕組み |
-| 3-7 | hermet check | Rustコンパイルなしで設定・HTML・CSSを検査するコマンド（`--full` で `cargo check` も実行） |
-| 3-7 | cargo check | 実行ファイルを生成せずにRustコードをコンパイル検査するコマンド |
+| 3-7 | hermet check | Rustコンパイルなしで設定・HTML・CSSを検査するコマンド（`--full` で `cargo build` も実行） |
+| 3-7 | cargo build | ここではWasm向けのデバッグビルドを行うコマンド |
 | 3-7 | hermet build | WorkerファイルやプリレンダリングHTMLを生成するコマンド |
 
 ### 次の章へ

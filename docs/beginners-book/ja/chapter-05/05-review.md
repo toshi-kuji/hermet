@@ -40,7 +40,7 @@
 3. `HomeView` に新しいフィールドを追加しただけでは、Rust側で `"あき"` を `"アキ"` に変えても画面に反映されませんでした。画面へ反映させるために必要だった変更は何ですか。
 4. おすすめの入門書の帯に「最初は `<p>` から」とあります。タグの記号を含めてそのまま画面に表示するには、Rustの文字列にどのように書きますか（段落内のプレースホルダに展開するものとします）。
 5. `owner.name` を借用して署名用の `String` を作り、さらに元の `owner.name` を別フィールドへムーブする場合、ムーブを先に書くとエラーになる理由は何ですか。
-6. `hermet check --full` の最終行に `No problems in the configuration or templates, but cargo check failed` と出力されました。検査は成功したと言えますか。
+6. `hermet check --full` の最終行に `No problems in the configuration or templates, but cargo build failed` と出力されました。検査は成功したと言えますか。
 
 ### 解答と考え方
 
@@ -66,7 +66,7 @@
 
 #### 6　Rust側の検査が失敗している
 
-成功ではありません。前半の `No problems` はHermetの設定・テンプレート検査のみを指し、後半の `but cargo check failed` はRustコンパイラの検査がエラーで停止したことを示します。出力上部の `error[...]` を確認して修正します（成功時の最終行は `No problems. Warnings: 0`）。
+成功ではありません。前半の `No problems` はHermetの設定・テンプレート検査のみを指し、後半の `but cargo build failed` はRustコンパイラの検査がエラーで停止したことを示します。出力上部の `error[...]` を確認して修正します（成功時の最終行は `No problems. Warnings: 0`）。
 
 ### この章の用語
 

@@ -55,7 +55,7 @@ cd hidamari
 
 #### 3　`hermet` フォルダでの `git rev-parse HEAD`
 
-`bookshop/hermet` フォルダで `git rev-parse HEAD` を実行し、2-5の40文字のコミットIDと照合します。
+`bookshop/hermet` フォルダで `git rev-parse HEAD` を実行し、2-5で控えたコミットIDと照合します。
 
 #### 4　既存プロジェクトへの移動
 

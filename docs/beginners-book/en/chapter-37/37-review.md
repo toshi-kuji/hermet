@@ -35,7 +35,7 @@ Both the Chapter 36 dictionary counts and the six-digit login verification are n
 4. Checking only for your own name passes even if the other user’s name also appears on the page. Explicitly asserting the absence of the other user’s name and address across the entire HTML prevents mixed output.
 5. You have not verified that personal data stays isolated when the shared HTML shell is reused from cache; rebuilding from scratch every time tests a different condition.
 6. Record that fictional addresses were used, six-digit codes were read from local `hermet dev` files, and real email delivery was not tested (omit the codes themselves and cookies).
-7. `cargo test` compiles for the host OS and skips `#[cfg(target_arch = "wasm32")]` functions (`of`, `logout`). `hermet check --full --mode local` runs `cargo check` for `wasm32` to catch type errors there.
+7. `cargo test` compiles for the host OS and skips `#[cfg(target_arch = "wasm32")]` functions (`of`, `logout`). `hermet check --full --mode local` runs `cargo build` for `wasm32` to catch type errors there.
 8. First check what holds port `8837`. If an existing `hermet dev` for `testshop` is running, changing ports still fails with `Failed: a hermet dev is already running for mode local here`. Stop the existing process with `Ctrl + C` and restart on `8837`.
 
 ### Key terms
@@ -52,7 +52,7 @@ Both the Chapter 36 dictionary counts and the six-digit login verification are n
 | 37-2 | `HERMET_MODE` | Environment variable specifying the Hermet configuration mode |
 | 37-2 | `--lib` | Option restricting `cargo test` to library crate unit tests |
 | 37-2 | Regression test | Re-running checks to verify prior functionality remains intact after changes |
-| 37-3 | `cargo check` | Command verifying Rust compilation and types without emitting binaries |
+| 37-3 | `cargo build` | Produces a debug build for the selected target |
 | 37-3 | Debugging | Isolating a defect’s root cause, fixing it, and verifying the fix |
 | 37-4 | Chromium | Open-source browser engine underlying Chrome |
 | 37-5 | Node.js | Runtime for executing JavaScript outside the browser |

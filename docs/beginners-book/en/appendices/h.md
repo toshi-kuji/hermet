@@ -2,7 +2,7 @@
 
 “I want to load a cover, but I can’t remember which file I wrote the name in.” Open `cloudflare.rs` in the project where you built the page with the covers and look for `COVERS`. Once you’ve found the name, use this appendix to see what to compare it with next.
 
-This book pins Hermet to `b3ac635`. Use the method names and short expressions in the tables as landmarks when you’re looking for the corresponding settings.
+This book pins Hermet to `v0.13.0`. Use the method names and short expressions in the tables as landmarks when you’re looking for the corresponding settings.
 
 ### Choose a file
 
@@ -117,7 +117,7 @@ In this version, `hermet deploy` won’t automatically create D1 databases, KV n
 | When calling the same counter by name | `exports::durable_object` in `.exports`, plus `.storage("sqlite")` | Distinguish the class name under `#[durable_object]` from the individual object you select with `get_by_name` (Chapter 30). |
 | During a WebSocket conversation | `.websockets(WebSockets::Enabled)` | `hermet::websocket_classes!` and the `.websocket` entry point (Chapter 31). |
 
-v0.12.0 adds two optional settings to `triggers::queue`. Use `.retry_delay(seconds)` for the delay between retries and `.max_concurrency(batches)` for the number of batches Cloudflare may process at once. The local simulator redelivers retries immediately and processes one batch at a time.
+Two settings are optional on `triggers::queue`. Use `.retry_delay(seconds)` for the delay between retries and `.max_concurrency(batches)` for the number of batches Cloudflare may process at once. The local simulator redelivers retries immediately and processes one batch at a time.
 
 If the bookstore sends to a queue and receives from that same queue, check that the two `.name` settings in `.env` and `.triggers` agree. That’s where the print desk’s `bookshop-prints` appeared twice. We only received from `bookshop-review`, so we didn’t add a binding to send to it.
 
