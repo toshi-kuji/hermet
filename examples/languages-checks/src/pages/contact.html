@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="{hermet:lang}" dir="{hermet:dir}">
+<head>
+<meta charset="utf-8">
+<title>Contact</title>
+{hermet:head}
+</head>
+<body>
+<main>
+<form method="post" action="/checks/contact">{hermet:lang-field}
+<input name="name" value="{name}">
+<p class="error">{error}</p>
+<button>Send</button>
+</form>
+{part}
+<div data-island="where"></div>
+</main>
+</body>
+</html>

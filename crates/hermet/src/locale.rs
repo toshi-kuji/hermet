@@ -348,10 +348,6 @@ pub(crate) fn rendering_lang() -> IslandLang {
     rendering()
 }
 
-#[cfg(not(feature = "locales"))]
-#[inline(always)]
-pub(crate) fn rendering_lang() -> IslandLang {}
-
 /// Without the feature `locales`, an Island's work is as it is.
 #[cfg(not(feature = "locales"))]
 #[inline(always)]

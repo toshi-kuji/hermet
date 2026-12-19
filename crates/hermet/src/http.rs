@@ -120,6 +120,26 @@ impl FormData {
     pub(crate) fn pairs(&self) -> &[(String, String)] {
         &self.0
     }
+
+    /// The value of the field that names the language of the page the form was sent from (`hermet-lang`, which
+    /// `{hermet:lang-field}` writes), taken out of the values: `None` unless it is there once and not empty. Every pair
+    /// of that name is taken out either way. `FormData::get` and `FormInput` are not used for it: they read the first
+    /// of two values, and a field sent twice is refused here.
+    #[cfg(feature = "locales")]
+    pub(crate) fn take_lang_field(&mut self) -> Option<String> {
+        let mut found = Vec::new();
+        self.0.retain_mut(|(name, value)| {
+            let field = name == hermet_syntax::LANG_FIELD;
+            if field {
+                found.push(std::mem::take(value));
+            }
+            !field
+        });
+        match <[String; 1]>::try_from(found) {
+            Ok([value]) if !value.is_empty() => Some(value),
+            _ => None,
+        }
+    }
 }
 
 /// A page's query longer than this is not read for its Server Islands: they get no values (plan 7.2)

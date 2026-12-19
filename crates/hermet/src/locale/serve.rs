@@ -364,7 +364,12 @@ impl<L: Locale> HooksOf<L> {
     };
 }
 
-fn locale_of<L: Locale>(index: usize) -> PageLocale {
+/// A language of the site as the templates write it.
+pub(crate) fn locale_index<L: Locale>(locale: L) -> PageLocale {
+    locale_of::<L>(L::ALL.iter().position(|l| *l == locale).unwrap_or(0))
+}
+
+pub(crate) fn locale_of<L: Locale>(index: usize) -> PageLocale {
     let l = L::ALL[index];
     PageLocale { index: index as u8, tag: l.tag(), dir: l.dir().as_str() }
 }

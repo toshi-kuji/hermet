@@ -8,13 +8,22 @@
 //! - `/en/checks/kept/{id}`, `/ja/checks/kept/{id}`: the same, kept across deploys;
 //! - `/checks/plain/{id}`: at its path only (`.unlocalized()`), one entry in the cache (`<id>:plain`).
 //!
+//! The contact form (`POST /checks/contact`, Issue #302 part 6) takes the language of the page it was sent from
+//! (`Form::with_context`, `{hermet:lang-field}`):
+//! - `/en/checks/contact`, `/ja/checks/contact`: the form, a part its `load` renders itself (`Markup::of`), and a Server
+//!   Island (`where`) that shows its language and has a form of its own; each writes the field in the page's language;
+//! - a name that is accepted goes to `/en/checks/thanks` or `/ja/checks/thanks`, in the form's language;
+//! - one that is not shows the page again (422) in the form's language, with the reasons in it (`FormState::worded` with
+//!   `ctx.locale()`; Hermet's English for a reason the site does not word);
+//! - a field that is missing, empty, sent twice, or not a language of the site is a 400.
+//!
 //! `GET /checks/up` answers once the site is up (the probe of `scripts/with-hermet-dev.sh`), at its path only, as an API is.
 //!
 //! The form (`POST /checks/notes`) and the queue's consumer (`TRANSLATED`) write a text and purge the note's pages in
 //! that language alone (a translation changed), in every language (a translation added, with `Lang::purges`), or not
 //! at all (so that a test can see a cached copy keep the text it had).
 
-use hermet::{context, App, Cache, Deps, Form, FormData, LocalUrl, Page, Purge, PurgeOutcome, QueueDeps, Redirect, Reject, Result, Retry, Session, Url};
+use hermet::{context, App, Cache, Deps, Form, FormData, FormInput, FormState, LocalUrl, Markup, Page, Purge, PurgeOutcome, QueueDeps, Reason, Redirect, Reject, Result, Retry, Session, Url};
 use serde::Deserialize;
 
 /// The typed names of cloudflare.rs (`NOTES: hermet::Kv`, `TRANSLATED: hermet::Consumer`)
@@ -42,6 +51,9 @@ pub fn app() -> App<Lang> {
         .page(Page::at("/checks/kept/{id}", note).cache(Cache::Ttl(3600)).keep_across_deploys(1))
         .page(Page::at("/checks/plain/{id}", plain).cache(Cache::Ttl(3600)).unlocalized())
         .form(Form::at("/checks/notes", write))
+        .page(Page::at("/checks/contact", contact).until_deploy())
+        .page(Page::at("/checks/thanks", thanks).until_deploy())
+        .form(Form::with_context("/checks/contact", send))
         .consumer(TRANSLATED, translated)
         .api(hermet::Api::get("/checks/up", up))
 }
@@ -152,6 +164,73 @@ async fn put(kv: &worker::kv::KvStore, key: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// What the contact form sends
+#[derive(hermet::FormInput, Debug, PartialEq)]
+pub struct Contact {
+    #[field(required, max = 20)]
+    pub name: String,
+}
+
+/// The reasons in the form's language: Japanese words for two of them, and Hermet's English for the rest
+pub fn wording(lang: Lang) -> impl Fn(&str, &Reason) -> Option<String> {
+    move |field, reason| match (lang, field, reason) {
+        (Lang::Ja, "name", Reason::Missing) => Some("お名前を入力してください。".to_string()),
+        (Lang::Ja, _, Reason::TooLong { max }) => Some(format!("{max}文字以内で入力してください。")),
+        _ => None,
+    }
+}
+
+/// The contact page: the form, a part its `load` renders, and an Island
+pub struct ContactView {
+    name: String,
+    error: String,
+    part: Markup,
+}
+hermet::template!(ContactView, "pages/contact.html", islands { "where": where_island });
+
+/// A form the `load` (or the form's handler) renders itself
+struct Part;
+hermet::template!(Part, "pages/part.html");
+
+/// What the Island shows: its language, and a form of its own
+pub struct Where {
+    tag: &'static str,
+}
+hermet::template!(Where, "pages/where.html");
+
+impl ContactView {
+    fn of(state: &FormState) -> Self {
+        ContactView { name: state.value("name"), error: state.message("name").unwrap_or_default().to_string(), part: Markup::of(&Part) }
+    }
+}
+
+async fn contact(_ctx: context::BundledPage<Lang>) -> Result<ContactView> {
+    Ok(ContactView::of(&Contact::blank()))
+}
+
+async fn where_island(ctx: context::ServerIsland<Lang>) -> Result<Where> {
+    Ok(Where { tag: ctx.locale().tag() })
+}
+
+async fn thanks(ctx: context::BundledPage<Lang>) -> Result<Note> {
+    let text = match ctx.locale() {
+        Lang::En => "Sent",
+        Lang::Ja => "送信しました",
+    };
+    Ok(Note { text: text.to_string() })
+}
+
+/// `POST /checks/contact`: to the thanks page in the form's language, or the page again (422) in it
+async fn send(ctx: context::Form<Lang>, form: FormData) -> std::result::Result<Redirect, Reject> {
+    match form.read::<Contact>()? {
+        Ok(_contact) => {
+            let thanks = ctx.locale().url(&Lang::path("/checks/thanks")?);
+            Ok(Redirect::to(LocalUrl::new(thanks.as_str()).ok_or(Reject::BadRequest)?))
+        }
+        Err(state) => Err(Reject::Invalid(ctx.invalid_page(&ContactView::of(&state.worded(wording(ctx.locale())))))),
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod worker_entry {
     use worker::*;
@@ -185,6 +264,21 @@ mod tests {
 
     fn pages(purges: &[Purge]) -> Vec<&str> {
         purges.iter().map(|p| if let Purge::Page(url) = p { url.as_str() } else { "" }).collect()
+    }
+
+    fn refused(lang: Lang, body: &str) -> FormState {
+        FormData::parse(body).unwrap().read::<Contact>().unwrap().unwrap_err().worded(wording(lang))
+    }
+
+    #[test]
+    fn the_reasons_are_in_the_forms_language() {
+        assert_eq!(refused(Lang::Ja, "name=").message("name"), Some("お名前を入力してください。"));
+        assert_eq!(refused(Lang::Ja, &format!("name={}", "あ".repeat(21))).message("name"), Some("20文字以内で入力してください。"));
+        // Hermet's English where the site words nothing: every reason in English, and a reason not worded in Japanese
+        assert_eq!(refused(Lang::En, "name=").message("name"), Some(Reason::Missing.text().as_str()));
+        assert_eq!(refused(Lang::En, &format!("name={}", "a".repeat(21))).message("name"), Some(Reason::TooLong { max: 20 }.text().as_str()));
+        // What was sent is kept, whatever the language
+        assert_eq!(refused(Lang::Ja, &format!("name={}", "あ".repeat(21))).value("name"), "あ".repeat(21));
     }
 
     #[test]

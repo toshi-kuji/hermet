@@ -2045,7 +2045,12 @@ pub struct InvalidPage {
     islands: Vec<Island>,
     /// The language the document was written in, which its Islands are run in: the form's, in a handler that takes it
     /// (`context::Form<Lang>`); none elsewhere, and nothing on a site without languages
+    #[cfg(feature = "locales")]
     language: crate::locale::IslandLang,
+    /// An Island that takes another language type than the form's, which stops the answer before any Island runs
+    /// ([`InvalidPage::written_in`])
+    #[cfg(feature = "locales")]
+    other_language: Option<String>,
 }
 
 impl std::fmt::Debug for InvalidPage {
@@ -2059,7 +2064,7 @@ impl InvalidPage {
     pub fn of<U: Template + DocumentTemplate>(document: &U) -> Self {
         let mut registry = IslandRegistry::<OnInvalidPage>::with(Vec::new());
         U::wire(&mut registry);
-        InvalidPage { html: Markup::wired(document).into_html(), islands: registry.islands, language: crate::locale::rendering_lang() }
+        InvalidPage { html: Markup::wired(document).into_html(), islands: registry.islands, #[cfg(feature = "locales")] language: crate::locale::rendering_lang(), #[cfg(feature = "locales")] other_language: None }
     }
 
     /// A view put in the site's layout, as `PageBody::layout` does for a page: `layout` receives the view as a
@@ -2079,8 +2084,66 @@ impl InvalidPage {
         let mut registry = IslandRegistry::<OnInvalidPage>::with(Vec::new());
         V::wire(&mut registry);
         U::wire(&mut registry);
-        InvalidPage { html: Markup::wired(&layout(PageMain(view))).into_html(), islands: registry.islands, language: crate::locale::rendering_lang() }
+        InvalidPage { html: Markup::wired(&layout(PageMain(view))).into_html(), islands: registry.islands, #[cfg(feature = "locales")] language: crate::locale::rendering_lang(), #[cfg(feature = "locales")] other_language: None }
     }
+
+    /// [`InvalidPage::of`] in a form's language (`context::Form::invalid_page`): its Islands may take the language.
+    #[cfg(feature = "locales")]
+    pub(crate) fn of_in<L: Locale, U: Template + DocumentTemplate>(locale: L, document: &U) -> Self {
+        Self::written_in(locale, |registry| {
+            U::wire(registry);
+            Markup::wired(document)
+        })
+    }
+
+    /// [`InvalidPage::in_layout`] in a form's language (`context::Form::invalid_page_in_layout`).
+    #[cfg(feature = "locales")]
+    pub(crate) fn in_layout_in<L, V, U, M>(locale: L, view: V, layout: M) -> Self
+    where
+        L: Locale,
+        V: Template,
+        U: Template + DocumentTemplate,
+        M: FnOnce(PageMain<V>) -> U,
+    {
+        const {
+            assert!(
+                crate::shared_placeholder_name(V::PLACEHOLDER_NAMES, U::PLACEHOLDER_NAMES).is_none(),
+                "the view and its layout have a Server Island placeholder (data-island) with the same name: one name is one placeholder and one Island"
+            )
+        };
+        Self::written_in(locale, |registry| {
+            V::wire(registry);
+            U::wire(registry);
+            Markup::wired(&layout(PageMain(view)))
+        })
+    }
+
+    /// The document `write` renders, written in `locale`, and the Islands it wires, which run in it. An Island of another
+    /// language type than `L` is kept as the reason the Gate answers 500 before any Island runs: the compiler does not
+    /// compare them, since the template is written apart from the site's type, and its index of languages would name
+    /// another language in its own type.
+    #[cfg(feature = "locales")]
+    fn written_in<L: Locale>(locale: L, write: impl FnOnce(&mut IslandRegistry<OnPage>) -> Markup) -> Self {
+        let language = crate::locale::locale_index(locale);
+        let mut registry = IslandRegistry::<OnPage>::with(Vec::new());
+        let html = crate::locale::render_in(Some(language), || write(&mut registry).into_html());
+        let other_language = other_language(&registry.islands, std::any::TypeId::of::<L>(), std::any::type_name::<L>());
+        InvalidPage { html, islands: registry.islands, language: Some(language), other_language }
+    }
+}
+
+/// Why the Islands of a page a form shows cannot run in the form's language (`site`, the site's language type): the
+/// first Island that takes another language type. Not generic, so that one copy is in the Worker.
+#[cfg(feature = "locales")]
+#[inline(never)]
+fn other_language(islands: &[Island], site: std::any::TypeId, site_name: &'static str) -> Option<String> {
+    islands.iter().find_map(|island| match island.locale {
+        Some((of, name)) if of != site => Some(format!(
+            "the Server Island \"{}\" takes the language type {name}, and the form's is {site_name}: an Island takes context::ServerIsland<{site_name}>, or context::ServerIsland without a language",
+            island.name
+        )),
+        _ => None,
+    })
 }
 
 impl From<Error> for Reject {
@@ -2186,14 +2249,45 @@ impl ApiBody {
 type WriteFn = Box<dyn Fn(Deps, Option<Session>, String) -> Boxed<std::result::Result<Response, Reject>>>;
 
 /// A form endpoint (POST, application/x-www-form-urlencoded). Redirects back with 303 after processing.
-pub struct Form {
+///
+/// `Lc` is the language type its handler reads: [`NoLocale`] for one registered with [`Form::at`], and the site's for
+/// one registered with [`Form::with_context`] that takes `context::Form<Lang>`. `App::form` checks it against the
+/// site's. A site writes `Form` without it.
+pub struct Form<Lc = NoLocale> {
+    route: FormRoute,
+    _locale: std::marker::PhantomData<fn() -> Lc>,
+}
+
+/// A form as the manifest keeps it, whatever the language type its handler reads: `App::form` moves it out of the
+/// [`Form`] in one piece
+struct FormRoute {
     pattern: Pattern,
     handle: WriteFn,
     only_for: Option<Vec<Member>>,
     limits: Vec<crate::Limit>,
 }
 
+/// The language types of forms a site with the language type `Site` takes (`App::form`): a form whose handler reads no
+/// language ([`NoLocale`]), and, on a site with languages, one whose handler takes `context::Form<Site>`.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "a form of language type `{Self}` cannot be added to an `App<{Site}>`",
+    label = "the form's language type is not the site's",
+    note = "a form whose handler takes `context::Form<Lang>` is added to the `App<Lang>` that `.locales()` made, with the same `Lang`"
+)]
+pub trait FormOf<Site> {}
+impl<S: SiteLocale> FormOf<S> for NoLocale {}
+#[cfg(feature = "locales")]
+impl<L: Locale> FormOf<L> for L {}
+
 impl Form {
+    /// A form whose handler takes `(Deps, Option<Session>, FormData)`: `Form::at("/contact", contact::receive)`. A
+    /// closure's arguments need no types:
+    ///
+    /// ```
+    /// use hermet::{Form, LocalUrl, Redirect};
+    /// let _form = Form::at("/contact", |_deps, _session, _form| async { Ok(Redirect::to(LocalUrl::new("/thanks").unwrap())) });
+    /// ```
     pub fn at<F, Fut>(pattern: &str, handle: F) -> Self
     where
         F: Fn(Deps, Option<Session>, FormData) -> Fut + 'static,
@@ -2205,8 +2299,52 @@ impl Form {
             let fut = FormData::parse(&body).map(|form| -> Boxed<std::result::Result<Redirect, Reject>> { Box::pin(handle(deps, session, form)) });
             form_response(fut)
         });
-        Form { pattern: fixed_write_path(pattern), handle, only_for: None, limits: Vec::new() }
+        Form { route: FormRoute { pattern: fixed_write_path(pattern), handle, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
     }
+}
+
+#[cfg(feature = "locales")]
+impl<L: Locale> Form<L> {
+    /// A form whose handler takes a context: `Form::with_context("/contact", contact::receive)`, with
+    /// `async fn receive(ctx: context::Form<Lang>, form: FormData) -> Result<Redirect, Reject>`. On a site with
+    /// languages, the context has the language of the page the form was sent from (`ctx.locale()`), which the form sends
+    /// in the field `{hermet:lang-field}` writes. A form registered with [`Form::at`] is as it was: it reads no language.
+    ///
+    /// The Gate reads the field before it calls the handler, and answers 400 without calling it when the field is
+    /// missing, empty, sent twice, or not the tag of one of the site's languages as Hermet writes it (`ja`, not `JA`).
+    /// The handler gets the form's values without the field, and runs in the language: a view it renders writes it
+    /// (`ctx.invalid_page(&view)`).
+    ///
+    /// The language is for what the answer shows. A visitor can send any language of the site, whatever page they were
+    /// on: it does not decide who may do what (sessions and `only_for` do), nor a price or another decision of the site.
+    pub fn with_context<F, Fut>(pattern: &str, handle: F) -> Self
+    where
+        F: Fn(crate::context::Form<L>, FormData) -> Fut + 'static,
+        Fut: Future<Output = std::result::Result<Redirect, Reject>> + 'static,
+    {
+        let handle: WriteFn = Box::new(move |deps, session, body| {
+            let fut = form_language::<L>(&body).map(|(locale, form)| {
+                let work: Boxed<std::result::Result<Redirect, Reject>> = Box::pin(handle(crate::context::Form { deps, session, locale }, form));
+                crate::locale::in_language(Some(crate::locale::locale_index(locale)), work)
+            });
+            form_response(fut)
+        });
+        Form { route: FormRoute { pattern: fixed_write_path(pattern), handle, only_for: None, limits: Vec::new() }, _locale: std::marker::PhantomData }
+    }
+}
+
+/// The language of a form's body and its values without the field (`Form::with_context`): `None`, a 400, for a body that
+/// cannot be read, and for a field that is missing, empty, sent twice, or not one of the site's tags as Hermet writes
+/// them (`ja`, not `JA`): anything else is not a form a page of the site sent.
+#[cfg(feature = "locales")]
+fn form_language<L: Locale>(body: &str) -> Option<(L, FormData)> {
+    let mut form = FormData::parse(body)?;
+    let tag = form.take_lang_field()?;
+    let locale = *L::ALL.iter().find(|l| l.tag() == tag)?;
+    Some((locale, form))
+}
+
+impl<Lc> Form<Lc> {
 
     /// A limit at the form's entrance: `Limit::brake(BRAKE).per_client()` or `.per_route()`. The Gate applies it after
     /// the Origin check, `only_for` and the checks of the body's size and type from the headers, before the body is read.
@@ -2216,7 +2354,7 @@ impl Form {
     /// A brake slows a flood down and does not hold a number (see [`crate::Limit::brake`]). For a key that is known only
     /// once the body is read (the account typed into a login form), the handler calls [`Deps::limit`].
     pub fn limit(mut self, limit: crate::Limit) -> Self {
-        self.limits.push(limit);
+        self.route.limits.push(limit);
         self
     }
 
@@ -2225,7 +2363,7 @@ impl Form {
     /// `next` is the page the form was sent from), or gets 401 on a site without one: what was typed is not kept either way.
     /// Without `only_for`, the handler is called for everyone, guests included, and decides itself.
     pub fn only_for(mut self, members: impl IntoIterator<Item = Member>) -> Self {
-        self.only_for = Some(members.into_iter().collect());
+        self.route.only_for = Some(members.into_iter().collect());
         self
     }
 }
@@ -4608,7 +4746,7 @@ pub struct App<L = NoLocale> {
 pub(crate) struct AppCore {
     generated: &'static Generated,
     pages: Vec<Page>,
-    forms: Vec<Form>,
+    forms: Vec<FormRoute>,
     apis: Vec<Api>,
     downloads: Vec<Download>,
     files: Vec<PrivateDownload>,
@@ -4827,6 +4965,37 @@ impl App {
     /// ```compile_fail,E0599
     /// // An Island of a site without languages has none to read
     /// fn read(ctx: hermet::context::ServerIsland) { let _ = ctx.locale(); }
+    /// ```
+    ///
+    /// A form's handler that reads the language takes `context::Form<Lang>` and is registered with
+    /// [`Form::with_context`]: the language is the one the page sent with the form (`{hermet:lang-field}`). A form
+    /// registered with [`Form::at`] is as on a site without languages.
+    ///
+    /// ```
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// use hermet::{context, App, Form, FormData, Redirect, Reject};
+    /// async fn receive(ctx: context::Form<Lang>, _form: FormData) -> Result<Redirect, Reject> {
+    ///     let _: Lang = ctx.locale();
+    ///     Err(Reject::BadRequest)
+    /// }
+    /// fn add(app: App<Lang>) -> App<Lang> { app.form(Form::with_context("/contact", receive)) }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Other { #[locale(default)] En, Fr }
+    /// // A form whose handler reads another language type than the site's
+    /// use hermet::{context, App, Form, FormData, Redirect, Reject};
+    /// async fn receive(_ctx: context::Form<Other>, _form: FormData) -> Result<Redirect, Reject> { Err(Reject::BadRequest) }
+    /// fn add(app: App<Lang>) -> App<Lang> { app.form(Form::with_context("/contact", receive)) }
+    /// ```
+    ///
+    /// ```compile_fail,E0277
+    /// # #[derive(Debug, Clone, Copy, PartialEq, Eq, hermet::Locale)] enum Lang { #[locale(default)] En, Ja }
+    /// // A form that reads a language, on a site that declares none
+    /// use hermet::{context, App, Form, FormData, Redirect, Reject};
+    /// async fn receive(_ctx: context::Form<Lang>, _form: FormData) -> Result<Redirect, Reject> { Err(Reject::BadRequest) }
+    /// fn add(app: App) -> App { app.form(Form::with_context("/contact", receive)) }
     /// ```
     ///
     /// An Island whose language type is not the site's stops the manifest when it is complete: `hermet build` reports
@@ -5554,13 +5723,15 @@ impl<L: SiteLocale> App<L> {
     }
 
     /// Adds a form. Forms and POST APIs are both POST, so it stops at startup if a form or POST API already exists at the same path.
-    pub fn form(mut self, form: Form) -> Self {
-        check_route("form", &form.pattern, self.post_routes(), self.core.generated.fixed_files);
+    ///
+    /// A form whose handler takes `context::Form<Lang>` ([`Form::with_context`]) is added to the site of that `Lang`.
+    pub fn form<Lc: FormOf<L>>(mut self, form: Form<Lc>) -> Self {
+        check_route("form", &form.route.pattern, self.post_routes(), self.core.generated.fixed_files);
         #[cfg(feature = "locales")]
         if let Some(hooks) = L::hooks() {
-            refuse_language_path(hooks, "form", &form.pattern);
+            refuse_language_path(hooks, "form", &form.route.pattern);
         }
-        self.core.forms.push(form);
+        self.core.forms.push(form.route);
         self
     }
 
@@ -6913,7 +7084,7 @@ async fn write(app: &App, mut req: Request, env: Env, renderer: Fetcher, url: &w
         return webhook(app, req, env, renderer, path, hook).await;
     }
     enum Kind<'a> {
-        Form(&'a Form),
+        Form(&'a FormRoute),
         Api(&'a WriteFn, Option<&'a [Member]>, &'a [crate::Limit]),
     }
     let route = app.core.forms.iter().find(|f| f.pattern.matches(path).is_some()).map(Kind::Form).or_else(|| {
@@ -7058,6 +7229,11 @@ async fn invalid_response(
         console_error!("POST {path}: the Server Island \"{twice}\" is registered twice on the page shown for input that was not accepted");
         return plain(500, "Internal Server Error");
     }
+    #[cfg(feature = "locales")]
+    if let Some(why) = &page.other_language {
+        console_error!("POST {path}: the page shown for input that was not accepted: {why}");
+        return plain(500, "Internal Server Error");
+    }
     let registered: Vec<&str> = page.islands.iter().map(|i| i.name).collect();
     let mut body = match postprocess_owned_html(page.html, &registered, crate::head(), app.core.generated.page_scripts, None) {
         // As on a page from the Renderer: validate, cut at </body>, and keep only the JS of the elements this page has (<script for="x-…">)
@@ -7078,8 +7254,14 @@ async fn invalid_response(
     let page_scripts = app.core.generated.page_scripts;
     let fragments = futures_util::future::join_all(page.islands.iter().map(|island| {
         let name = island.name;
-        // Polled in the language the page was written in: the Island's view writes it too
-        let fut = crate::locale::island_in(page.language, (island.render)(
+        // The language the page was written in: the form's, for a handler that takes it (context::Form<Lang>). Its
+        // Islands get it, and are polled in it: their views write it too. Nothing on a site without the feature, whose
+        // closure takes nothing more
+        #[cfg(feature = "locales")]
+        let language = page.language;
+        #[cfg(not(feature = "locales"))]
+        let language = ();
+        let fut = crate::locale::island_in(language, (island.render)(
             GetDeps { bindings: app.bindings(env), cookie_header: cookie_header.clone(), login_url: login_url.clone() },
             session.clone(),
             // No path values: a form's path is fixed (no {param}: fixed_write_path). So the page shown here is meant to
@@ -7087,8 +7269,7 @@ async fn invalid_response(
             // form at /cart/add) would have Islands that find no value: this answer is not for that
             RouteParams::default(),
             Query(crate::island_query(if island.query_keys.is_empty() { "" } else { url.query().unwrap_or("") }, island.query_keys)),
-            // The language the page was written in: the form's, for a handler that takes it (context::Form<Lang>)
-            page.language,
+            language,
         ));
         async move {
             let outcome = match futures_util::future::select(fut, Box::pin(worker::Delay::from(timeout))).await {
@@ -10415,6 +10596,132 @@ mod tests {
         }
         fn load<I: WireOne>() -> impl Fn() -> std::pin::Pin<Box<dyn Future<Output = crate::Result<Wired<I>>>>> {
             || Box::pin(async { Ok(Wired(std::marker::PhantomData)) })
+        }
+
+        /// `{hermet:lang-field}` alone: a part a load, an Island or a form renders itself
+        struct LangField;
+        impl crate::Islands for LangField {}
+        impl crate::EmbeddableTemplate for LangField {}
+        impl crate::Template for LangField {
+            fn __hermet_render(&self, out: &mut String) {
+                crate::locale::__lang_field(out);
+            }
+        }
+        /// A document with `{hermet:lang}` and a part rendered before it (`Markup::of`)
+        struct WithPart {
+            part: Markup,
+        }
+        impl crate::Islands for WithPart {
+            const PAGE_LANGUAGE: u8 = hermet_syntax::PAGE_LANGUAGE_PLACEHOLDER;
+        }
+        impl crate::DocumentTemplate for WithPart {}
+        impl crate::Template for WithPart {
+            fn __hermet_render(&self, out: &mut String) {
+                out.push_str("<html lang=\"");
+                out.push_str(crate::locale::__page_lang());
+                out.push_str("\"><head></head><body>");
+                crate::TextValue::write_text(&self.part, out);
+                out.push_str("</body></html>");
+            }
+        }
+        /// A load that renders a part itself, as `Markup::of` does, outside the template's rendering
+        async fn with_part(ctx: context::BundledPage<Lang>) -> crate::Result<WithPart> {
+            let _: Lang = ctx.locale();
+            Ok(WithPart { part: Markup::of(&LangField) })
+        }
+        fn field_of(tag: &str) -> String {
+            format!("<input type=\"hidden\" name=\"hermet-lang\" value=\"{tag}\">")
+        }
+
+        #[test]
+        fn what_a_load_renders_itself_is_in_the_pages_language() {
+            let app = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/contact", with_part).until_deploy()));
+            let (page, params) = match app.find_get("/contact") {
+                Some((GetRoute::Page(page), params)) => (page, params),
+                _ => panic!("the contact page is a page"),
+            };
+            let load_in = app.core.load_in.expect("a site with languages calls a load in its language");
+            for (path, tag) in [("/contact", "en"), ("/ja/contact", "ja"), ("/ar/contact", "ar")] {
+                let html = rendered(crate::prerender::finished(load_in(&app, path, &page.body.load, Shared { env: None, names: Default::default() }, params.clone(), None)));
+                assert_eq!(html, format!("<html lang=\"{tag}\"><head></head><body>{}</body></html>", field_of(tag)), "{path}");
+                assert!(crate::locale::rendering_is_empty(), "nothing is left set after the load");
+            }
+            // Generated at build time: the load is polled in the language of each URL
+            let out = out_dir("part");
+            let generated = __erase_app(App::new(&GENERATED).locales::<Lang>().page(Page::at("/contact", with_part).prerender()));
+            assert_eq!(generated.write_prerendered_with(&out, None), Ok(3));
+            assert!(read(&out, "ja/contact.html").contains(&field_of("ja")));
+            assert!(read(&out, "ar/contact.html").contains(&field_of("ar")));
+            assert!(read(&out, "contact.html").contains(&field_of("en")));
+            let _ = std::fs::remove_dir_all(out);
+        }
+
+        #[test]
+        fn a_form_with_context_takes_one_language_of_the_site_and_refuses_the_rest() {
+            let read = |body: &str| form_language::<Lang>(body).map(|(locale, form)| (locale, form.pairs().to_vec()));
+            let name = || vec![("name".to_string(), "Aki".to_string())];
+            assert_eq!(read("hermet-lang=ja&name=Aki"), Some((Lang::Ja, name())), "the field is taken out of the values");
+            assert_eq!(read("name=Aki&hermet-lang=ar"), Some((Lang::Ar, name())));
+            assert_eq!(read("hermet-lang=en"), Some((Lang::En, Vec::new())));
+            // Refused (400), without calling the handler
+            for body in [
+                "name=Aki",                                // missing
+                "hermet-lang=&name=Aki",                   // empty
+                "hermet-lang",                             // empty, without =
+                "hermet-lang=ja&hermet-lang=ja",           // twice, the same
+                "hermet-lang=ja&name=Aki&hermet-lang=en",  // twice, two languages
+                "hermet-lang=fr",                          // not a language of the site
+                "hermet-lang=JA",                          // not as Hermet writes it
+                "hermet-lang=ja-JP",
+                "hermet-lang=%2Fja",                       // a URL's prefix
+                "hermet-lang=%20ja",
+                "hermet-lang=ja&name=%zz",                 // a body that cannot be read
+                "Hermet-Lang=ja",                          // another field's name
+            ] {
+                assert_eq!(read(body), None, "{body}");
+            }
+            // A form registered with Form::at reads no language: its values are as they were sent
+            assert_eq!(FormData::parse("hermet-lang=JA&name=Aki").unwrap().get("hermet-lang"), Some("JA"));
+        }
+
+        #[test]
+        fn the_page_a_form_shows_again_is_in_the_forms_language() {
+            // The handler's work runs in the form's language (Form::with_context): what it renders itself is in it, and
+            // so is the page it shows, and its Islands
+            let ja = crate::locale::locale_index(Lang::Ja);
+            let work: std::pin::Pin<Box<dyn Future<Output = InvalidPage>>> = Box::pin(async { InvalidPage::of_in(Lang::Ja, &WithPart { part: Markup::of(&LangField) }) });
+            let page = crate::prerender::finished(crate::locale::in_language(Some(ja), work)).expect("ready");
+            assert_eq!(page.html, format!("<html lang=\"ja\"><head></head><body>{}</body></html>", field_of("ja")));
+            assert_eq!(page.language, Some(ja), "its Islands run in it");
+            assert!(page.other_language.is_none());
+            // Written in the language given, also outside the work's language
+            let ar = InvalidPage::of_in(Lang::Ar, &Article { said: "refused".into() });
+            assert!(ar.html.starts_with("<html lang=\"ar\" dir=\"rtl\">"), "{}", ar.html);
+            assert!(crate::locale::rendering_is_empty());
+            // InvalidPage::of, in such a handler, keeps the language its document was written in for its Islands
+            let work: std::pin::Pin<Box<dyn Future<Output = InvalidPage>>> = Box::pin(async { InvalidPage::of(&Wired::<CartOfAnyone>(std::marker::PhantomData)) });
+            assert_eq!(crate::prerender::finished(crate::locale::in_language(Some(ja), work)).expect("ready").language, Some(ja));
+            assert_eq!(InvalidPage::of(&Wired::<CartOfAnyone>(std::marker::PhantomData)).language, None, "a handler that takes no language");
+            // In a layout too
+            let laid = InvalidPage::in_layout_in(Lang::Ja, LangField, |main: PageMain<LangField>| WithPart { part: main.into_markup().0 });
+            assert!(laid.html.contains(&field_of("ja")), "{}", laid.html);
+        }
+
+        #[test]
+        fn an_island_of_another_language_type_stops_the_page_a_form_shows_before_it_runs() {
+            let shown = |page: InvalidPage| (page.islands.len(), page.other_language);
+            // The form's language type, or none: run in the form's language
+            assert_eq!(shown(InvalidPage::of_in(Lang::Ja, &Wired::<CartOfLang>(std::marker::PhantomData))), (1, None));
+            assert_eq!(shown(InvalidPage::of_in(Lang::Ja, &Wired::<SortedOfLang>(std::marker::PhantomData))), (1, None));
+            assert_eq!(shown(InvalidPage::of_in(Lang::Ja, &Wired::<CartOfAnyone>(std::marker::PhantomData))), (1, None));
+            // Another type, and another type of the same name: compared by TypeId, whatever the derive or a hand-written impl
+            for (refused, type_name) in [
+                (shown(InvalidPage::of_in(Lang::Ja, &Wired::<CartOfPrefixed>(std::marker::PhantomData))), std::any::type_name::<Prefixed>()),
+                (shown(InvalidPage::of_in(Lang::Ja, &Wired::<CartOfSameName>(std::marker::PhantomData))), std::any::type_name::<same_name::Lang>()),
+            ] {
+                let why = refused.1.expect("refused");
+                assert!(why.starts_with(&format!("the Server Island \"cart\" takes the language type {type_name}, and the form's is {}", std::any::type_name::<Lang>())), "{why}");
+            }
         }
 
         #[test]

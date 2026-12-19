@@ -353,3 +353,67 @@ impl<L: SiteLocale> std::ops::Deref for ServerIslandWithQuery<L> {
         &self.island
     }
 }
+
+/// What a form's handler registered with [`crate::Form::with_context`] receives, beside the form's values
+/// ([`crate::FormData`]): on a site with languages, `context::Form<Lang>`, with the language of the page the form was
+/// sent from ([`Form::locale`]). The methods of [`Deps`](crate::Deps) are on it (`ctx.sessions()`, `ctx.purge(…)`), and
+/// so are the visitor's session ([`Form::session`]) and the page to show for input that was not accepted, in the form's
+/// language ([`Form::invalid_page`]).
+///
+/// The language is the value of the field `hermet-lang` that `{hermet:lang-field}` writes in the form. The Gate takes
+/// that field out of the values, and refuses with 400, without calling the handler, a form whose field is missing,
+/// empty, sent twice, or not the tag of one of the site's languages as Hermet writes it. A visitor can still send any
+/// of the site's languages: the language is for what the answer shows (the words, the page to send them to), and not
+/// for who may do what, nor for a price or another decision of the site.
+pub struct Form<L: SiteLocale = NoLocale> {
+    pub(crate) deps: crate::Deps,
+    pub(crate) session: Option<crate::Session>,
+    #[cfg_attr(not(feature = "locales"), allow(dead_code))]
+    pub(crate) locale: L::Current,
+}
+
+impl<L: SiteLocale> Form<L> {
+    /// The visitor's session, or `None` for a guest, as it was when the form arrived.
+    pub fn session(&self) -> Option<&crate::Session> {
+        self.session.as_ref()
+    }
+}
+
+/// The methods of [`Deps`](crate::Deps): `ctx.bindings()`, `ctx.sessions()`, `ctx.purge(…)`, and the others.
+impl<L: SiteLocale> std::ops::Deref for Form<L> {
+    type Target = crate::Deps;
+    fn deref(&self) -> &crate::Deps {
+        &self.deps
+    }
+}
+
+#[cfg(feature = "locales")]
+impl<L: Locale> Form<L> {
+    /// The language of the page the form was sent from: one of the site's languages, as the form's field says it.
+    /// For what the answer shows (the words of a message, the page to send the visitor to). The visitor can change the
+    /// field: it is not for who may do what, nor for a price or another decision of the site.
+    pub fn locale(&self) -> L {
+        self.locale
+    }
+
+    /// The page to show for input that was not accepted (`Err(Reject::Invalid(ctx.invalid_page(&view)))`), written in
+    /// the form's language: `{hermet:lang}`, `{hermet:dir}` and `{hermet:lang-field}` write it, and its Server Islands
+    /// run in it (`context::ServerIsland<Lang>` has it as its `locale()`). As [`crate::InvalidPage::of`] otherwise.
+    ///
+    /// An Island of another language type than the site's makes the answer 500, before any Island runs, with the
+    /// reason in the log: the compiler does not compare them (the template is written apart from the site's type).
+    pub fn invalid_page<U: crate::Template + crate::DocumentTemplate>(&self, document: &U) -> crate::InvalidPage {
+        crate::InvalidPage::of_in(self.locale, document)
+    }
+
+    /// As [`Form::invalid_page`], for a view put in the site's layout: `layout` receives the view as a
+    /// [`crate::PageMain`] and returns the whole document, as [`crate::InvalidPage::in_layout`] does.
+    pub fn invalid_page_in_layout<V, U, M>(&self, view: V, layout: M) -> crate::InvalidPage
+    where
+        V: crate::Template,
+        U: crate::Template + crate::DocumentTemplate,
+        M: FnOnce(crate::PageMain<V>) -> U,
+    {
+        crate::InvalidPage::in_layout_in(self.locale, view, layout)
+    }
+}
