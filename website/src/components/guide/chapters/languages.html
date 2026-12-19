@@ -65,8 +65,8 @@ pub enum Lang {
 <li><code>Lang::path("/articles")</code> checks the path once: it refuses one that starts with a language's prefix, or that a browser would read as another path (<code>/ja/../about</code>). <code>Lang::urls(&amp;path)</code> gives the URL in each language, for <code>hreflang</code> links.</li>
 <li>Each copy of a page is cached apart: <code>/ja/articles/1</code> and <code>/en/articles/1</code> are two entries.</li>
 <li>A template writes <code>&lt;html lang="&#123;hermet:lang}" dir="&#123;hermet:dir}"&gt;</code>, and each copy gets its language's tag and direction. A page in languages whose template writes <code>lang="en"</code> as text is refused when the server starts, since every copy would say English.</li>
-</ul><h2 id="cache-and-purges">Cache and purges</h2><p>Hermet caches pages rendered on request one language at a time. The first request for <code>/ja/articles/1</code> renders and caches the Japanese page. The English and Brazilian Portuguese entries stay empty until someone requests those URLs.</p>
-<p>The example above sets a five-minute TTL for all languages. Each entry’s five minutes start when it enters the cache. Start with an empty cache. All requests below reach the same cache within a minute, with no evictions. The purge row shows the state after the purge takes effect.</p>
+</ul><h2 id="cache-and-purges">Cache and purges</h2><p>Hermet caches each language's copy of a page rendered on request on its own, when its URL is first requested. The first request for <code>/ja/articles/1</code> renders and caches the Japanese page. The English and Brazilian Portuguese entries stay empty until someone requests those URLs.</p>
+<p>The example above sets a five-minute TTL for all languages. Each entry's five minutes start when it enters the cache. Start with an empty cache. All requests below reach the same cache within a minute, with no evictions. The purge row shows the state after the purge takes effect.</p>
 <div class="doc-table" role="region" tabindex="0" aria-label="Cache entries for article 1 by language"><table>
 <thead>
 <tr>
@@ -109,8 +109,34 @@ pub enum Lang {
 </tr>
 </tbody>
 </table></div>
-<p>A purge removes an entry. The next request for that URL renders the page again. All languages share the route’s TTL and <code>.keep_across_deploys(version)</code> setting. Keeping a page across deploys preserves existing entries without creating missing ones. A page marked <code>.unlocalized()</code> has one cache entry at its own path.</p>
-<p>With <code>.prerender()</code>, the build writes HTML for every language the page supports, even if nobody visits it.</p>
+<p>A purge removes an entry. The next request for that URL renders the page again. All languages share the route's TTL and <code>.keep_across_deploys(version)</code> setting. Keeping a page across deploys preserves existing entries without creating missing ones. A page marked <code>.unlocalized()</code> has one cache entry at its own path.</p>
+<p>A page generated at build time is not in this cache, and a purge (<code>Lang::purges</code> included) does not change it: Static Assets serves the HTML the build wrote, and a new build and deploy updates it.</p>
+<div class="doc-table" role="region" tabindex="0" aria-label="When the HTML of a page is made, and how it is updated"><table>
+<thead>
+<tr>
+<th scope="col">The page</th>
+<th scope="col">When its HTML is made</th>
+<th scope="col">How it is updated</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td data-label="The page">Rendered on request (<code>.cache(…)</code>)</td>
+<td data-label="When its HTML is made">On the first request for each language's URL</td>
+<td data-label="How it is updated">Its TTL ends, or a purge</td>
+</tr>
+<tr>
+<td data-label="The page"><code>.prerender()</code></td>
+<td data-label="When its HTML is made">At build time, in each of the page's languages</td>
+<td data-label="How it is updated">A new build and deploy</td>
+</tr>
+<tr>
+<td data-label="The page"><code>.prerender_each(paths)</code></td>
+<td data-label="When its HTML is made">At build time, the URLs of the list only, each in the language the list wrote it in (<a href="#generated-pages">Pages generated at build time</a>)</td>
+<td data-label="How it is updated">A new build and deploy</td>
+</tr>
+</tbody>
+</table></div>
 <x-code class="doc-code" data-file><span class="doc-file">src/lib.rs</span><pre><code>let article = Lang::path("/articles/1")?;
 // The text of one translation changed: that language alone. The other copies stay cached
 deps.purge(&amp;[Purge::Page(Lang::Ja.url(&amp;article))]).await?;
