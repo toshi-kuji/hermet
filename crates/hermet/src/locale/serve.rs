@@ -383,6 +383,10 @@ pub(crate) enum Found {
     /// A page generated from a list, on a site with a prefix on every language: its path without a language is
     /// redirected only to a language its URL was written in ([`written_in`])
     Listed(PageLangs),
+    /// No route, under where a folder of Markdown is served: on a site with a prefix on every language, redirected as
+    /// a page generated from a list is, to a language the folder has the page in
+    #[cfg(feature = "markdown")]
+    Folder,
     Other,
     Nothing,
 }
@@ -489,6 +493,10 @@ fn route<'a, L: Locale>(path: &'a str, found: &dyn Fn(&str) -> Found, accept: Op
     }
     match found(path) {
         Found::Listed(langs) if L::DEFAULT.prefix().is_some() => listed::<L>(path, langs, accept),
+        #[cfg(feature = "markdown")]
+        Found::Folder if L::DEFAULT.prefix().is_some() => listed::<L>(path, PageLangs::EVERY, accept),
+        #[cfg(feature = "markdown")]
+        Found::Folder => Routed::Path(path, None),
         // One page at its path: written in the default language ({hermet:lang})
         Found::Page(PageLangs::UNLOCALIZED) => Routed::Path(path, Some(locale_of::<L>(default_index::<L>()))),
         Found::Page(langs) | Found::Listed(langs) => {

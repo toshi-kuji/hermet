@@ -343,7 +343,7 @@ fn steps(root: &Path, cfg: &Config, package: &str, build: &[String], hermet: &Pa
     // The record goes into the Worker only when the render program wrote one: a site without it keeps the Worker as the
     // site's build made it
     if let Some(paths) = place_langs_record(root, resolved, &langs_record).map_err(at(Step::Reflect))? {
-        (opts.progress)(&format!("the languages of {paths} URL(s) of lists are in the Worker ({})", hermet_syntax::langs_record::DATA_MODULE));
+        (opts.progress)(&format!("the languages of {paths} generated path(s) are in the Worker ({})", hermet_syntax::langs_record::DATA_MODULE));
     }
     (opts.progress)(&format!("5-6. checks passed. Applied {} HTML files ({} bytes) and {} _headers rules to .hermet/public", report.html, report.bytes, report.rules));
     let _ = fs::remove_dir_all(staging);

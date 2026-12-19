@@ -1968,7 +1968,7 @@ fn the_record_of_languages_against_a_mock_api() {
     let mock = Mock::start(false);
     let (ok, out) = deploy(&site, None, &mock);
     assert!(ok, "{out}");
-    assert!(out.contains("the languages of 3 URL(s) of lists are in the Worker (hermet-langs.bin)"), "{out}");
+    assert!(out.contains("the languages of 3 generated path(s) are in the Worker (hermet-langs.bin)"), "{out}");
     let record = fs::read(site.join("build/hermet-langs.bin")).unwrap();
     assert!(record.starts_with(b"HMLR"));
     let sent = upload(&mock);

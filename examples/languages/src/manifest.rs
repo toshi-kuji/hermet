@@ -1,4 +1,5 @@
-//! The manifest: the languages, the pages in each language, and one page at its path only.
+//! The manifest: the languages, the pages in each language, one page at its path only, and a folder of Markdown in
+//! both languages.
 
 use hermet::{App, Cache, Page};
 
@@ -17,7 +18,20 @@ pub fn app() -> App<Lang> {
         .page(Page::at("/hello", pages::hello::load).cache(Cache::Ttl(300)))
         // One page at its path only: /status, and no /en/status
         .page(Page::at("/status", pages::status::load).until_deploy().unlocalized());
-    checks(app)
+    checks(docs(app))
+}
+
+/// A folder of Markdown in both languages: content/docs/en/ at /en/docs/, content/docs/ja/ at /ja/docs/, in Hermet's
+/// standard page. /docs/start is redirected to the visitor's language among those the folder has the page in. Not in
+/// the build of mode local-checks, which generates no page
+#[cfg(not(feature = "local-checks"))]
+fn docs(app: App<Lang>) -> App<Lang> {
+    app.markdown(hermet::markdown!("content/docs").at("/docs/"), hermet::markdown::page)
+}
+
+#[cfg(feature = "local-checks")]
+fn docs(app: App<Lang>) -> App<Lang> {
+    app
 }
 
 /// The routes for checks, only in the build of mode local-checks (`src/checks.rs`)
