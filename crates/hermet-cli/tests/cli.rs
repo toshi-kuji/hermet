@@ -491,6 +491,23 @@ fn hermet_new_makes_one_page_that_says_hello() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// An option `hermet new` does not have stops the command with exit code 2 and its name, wherever it is given, and
+/// nothing is made: no folder for the project, and no file in the current folder.
+#[test]
+fn hermet_new_refuses_an_option_it_does_not_have() {
+    let dir = std::env::temp_dir().join(format!("hermet-cli-test-{}-unknown", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    for args in [&["new", "my-site", "--unknown"][..], &["new", "--unknown", "my-site"], &["new", ".", "--unknown"], &["new", "my-site", "--template", "docs", "--unknown"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hermet")).args(args).current_dir(&dir).output().unwrap();
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(out.stdout.is_empty() && err.starts_with("hermet: new: unknown argument: --unknown\n"), "{args:?}: {err}");
+        assert!(fs::read_dir(&dir).unwrap().next().is_none(), "{args:?} made something");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `--template` (Issue #415): `docs` is the site of Markdown pages, also in the current folder. A name that is no
 /// template stops the command with exit code 2 before a folder is made, with the names there are. `hermet new --help`
 /// lists the templates.
